@@ -11,7 +11,7 @@ assert(clearStart > end && clearEnd > clearStart, 'production Clear handler foun
 const playStart = source.indexOf('  function playFrom(');
 assert(playStart > end && clearStart > playStart, 'production queue Play handler found');
 const stepStart = source.indexOf('  const stepIn ='), stepEnd = source.indexOf('  // Auto: one switch,', stepStart);
-const readStart = source.indexOf('    read(v, secs) {'), readEnd = source.indexOf('    // a chat\'s seen:', readStart);
+const readStart = source.indexOf('    read(v, secs) {'), readEnd = source.indexOf('    // what the player holds, for a look from outside', readStart);
 const voiceStart = source.indexOf('    setVoice('), voiceEnd = source.indexOf('    attach(', voiceStart);
 assert(voiceStart > end && voiceEnd > voiceStart, 'production project voice update found');
 assert(stepStart > end && stepEnd > stepStart && readStart > end && readEnd > readStart, 'production replay and direct-read handlers found');
@@ -480,6 +480,17 @@ const cases = {
     await b.event('compositionupdate'); b.api.arrivals(); await flush(); assert.equal(b.sounds.length, 0);
     await b.event('compositionend'); await b.advance(2199); assert.equal(b.sounds.length, 0);
     await b.advance(1); assert.equal(b.sounds.length, 1);
+  },
+  async 'a composition the phone goes on with after Send let the box go holds for the grace alone'(b) {
+    await b.line([]); await b.focus(); await b.event('compositionstart'); await b.event('submit'); await b.blur();
+    await b.event('compositionupdate'); await b.advance(5000);
+    b.api.append(b.row('New')); b.api.arrivals(); await flush(); await b.advance(2300);
+    assert.equal(b.api.state().t, 'New', 'the reply that landed is read: ' + JSON.stringify(b.api.hear()));
+  },
+  async 'a reply Auto took up that waits says why in the player\'s log'(b) {
+    await b.line([]); await b.focus(); b.api.append(b.row('New')); b.api.arrivals(); await flush(); await b.advance(3100);
+    assert(b.api.hear().story.includes('waits: writing: a box has the keyboard'), b.api.hear().story.join(' | '));
+    await b.blur(); await b.advance(2300); assert.equal(b.api.state().t, 'New');
   },
   async 'short input without key events extends grace'(b) {
     await b.line(['A']); b.box.value = 'a'; await b.event('beforeinput', {inputType: 'insertText'});

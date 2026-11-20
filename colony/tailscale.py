@@ -38,6 +38,19 @@ def status():
             "name": (me.get("DNSName") or "").rstrip("."), "ip": (me.get("TailscaleIPs") or [""])[0]}
 
 
+def owner():
+    """The login of this machine's owner on the tailnet (the person), as Tailscale Serve names them to what it serves;
+    "" where Tailscale can't say."""
+    if not shutil.which("tailscale"):
+        return ""
+    try:
+        data = json.loads(_run("status", "--json").stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+    me = (data.get("Self") or {}).get("UserID")
+    return ((data.get("User") or {}).get(str(me)) or {}).get("LoginName", "") if me is not None else ""
+
+
 # The addresses Tailscale gives the person's devices (its shared address range, and its IPv6 prefix).
 RANGES = ("100.64.0.0/10", "fd7a:115c:a1e0::/48")
 

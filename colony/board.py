@@ -102,6 +102,7 @@ compaction; your memory of a guide may not):
 - decide what would mean redoing built work, send finished work out of their hands, brainstorm widely, build what others have
   likely solved, or research: `fresh-eyes.md`
 - brief or run helpers, or pair with another project's agent: `helpers.md`
+- run tests: `tests.md`
 - keep something you and the person will refer to (the Library): `library.md`
 - use or look for an outside service or connector (anything needing an account or a key, or that sends, posts or
   spends): `connections.md`
@@ -303,7 +304,7 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
-                    "dev_mode": True, "backup": "", "week_pause": {}}
+                    "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "dev_bar": True}
 # PROVIDER: the keys are the person's provider-neutral choices; the values are Claude Code's permission modes.
 # Another provider maps the same keys to its own approval flags in its command(); move this map into
 # ClaudeCode then, and keep only the keys here.
@@ -322,7 +323,9 @@ SETTING_HELP = {
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, its projects with queued work are turned up as each one ticks",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
-    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev)",
+    "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
+    "dev_bar": "colony's bar over the apps projects serve while they are built, and on their pages: ⌖ to point at a thing and say what to change (off: no bar, and the apps are reached straight)",
+    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and the phone's thumb button has ⌖ to point at a thing on the board itself",
     "trust": "a new console's start-up questions (folder trust, permission mode, Remote Control, hooks) are answered so it runs as set up",
     "permissions": "what new sessions may do unasked: ask, edits, auto (all but the dangerous), all, or plan",
     "model": "main-agent model pin for this provider (blank: colony Auto)",
@@ -362,7 +365,7 @@ def set_setting(key, value):
         reg["new_root"] = str(Path(value).expanduser())
         if reg["new_root"] not in reg["roots"]:
             reg["roots"].append(reg["new_root"])
-    elif key in ("remote", "lan", "messaging", "trust", "consult", "auto_update", "dev_mode"):
+    elif key in ("remote", "lan", "messaging", "trust", "consult", "auto_update", "dev_mode", "read_aloud", "dev_bar"):
         was = reg["settings"].get(key)
         reg["settings"][key] = str(value).lower() in ("on", "true", "yes", "1")
         if key == "lan" and reg["settings"][key] != was:
@@ -507,7 +510,7 @@ def week_shares_text(shares):
 
 
 PROJECT_KEYS = ("provider", "model", "effort", "permissions", "remote", "safe_pause", "week_pause", "auto_balance", "color", "carry_on",
-                "research", *TURBO)
+                "research", "dev_bar", *TURBO)
 # A project's own colour, the person's to choose: its accent in light and dark, which every tint on its page comes
 # from (the bars, the chosen chip, buttons), and a light wash on its chip in the menu. Green is the board's own.
 PALETTE = {"green": ("#2f5d50", "#7fb5a2"), "forest": ("#2e5a2e", "#8fc48f"), "sage": ("#566f50", "#aac4a2"),
@@ -575,7 +578,7 @@ def project_settings(root, changes=None):
                     own[k] = shares
                 else:
                     own.pop(k, None)                       # blank: colony's
-            elif k == "carry_on":                          # on as colony starts it: only off is kept
+            elif k in ("carry_on", "dev_bar"):             # on as colony starts it: only off is kept
                 if str(v).lower() in ("off", "false", "no", "0"):
                     own[k] = "off"
                 else:
@@ -598,6 +601,20 @@ def project_settings(root, changes=None):
     merged.update(TURBO)
     merged.update(own)
     return merged, own
+
+
+def bar_on(root):
+    """Whether colony's bar is over a project's apps and ⌖ on its pages (R174): on in Settings, and the project's own
+    switch not off (the person, Nov 19: a choice for each project, on unless they turn it off)."""
+    return (registry()["settings"].get("dev_bar", True) is not False
+            and project_settings(root)[1].get("dev_bar") != "off")
+
+
+def rebar(port):
+    """A bar switched on or off: each served address pointed again, at the relay or straight at its app, now rather
+    than at the board's next look (serving.keep, five minutes)."""
+    from . import serving
+    threading.Thread(target=lambda: serving.restore(port), daemon=True).start()
 
 
 def reach(saved=False):
@@ -1478,11 +1495,33 @@ def ready_notes(root):
 
 def mark_ready(root, item, what, check="", link=""):
     """The agent says an item is ready for the person's OK: it is back on their list, if they had sent it back. `link`
-    is what its card opens (R170), where its agent gave one."""
+    is what its card opens (R170), where its agent gave one. Its mark becomes [?] (set_mark): what was the mark."""
     append(root, "ready.jsonl", {"type": "ready", "item": item, "at": now(), "what": what.strip(), "check": check.strip(),
                                  **({"open": link.strip()} if (link or "").strip() else {})})
     if "verify:" + item in dismissed(root):
         append(root, "dismissed.jsonl", {"type": "restored", "key": "verify:" + item, "at": now()})
+    return set_mark(root, item, "?")
+
+
+def set_mark(root, iid, mark):
+    """An item's mark in the plan, set to `mark` with the rest of its line kept. The plan's [?] and the person's list
+    say the same, so an agent never reads an item as waiting on the person when their Inbox holds nothing of it (the
+    person, Nov 20, after a project told them of two such items): `colony ready` puts it at [?], their Not yet puts it
+    back at [~]. The mark it had; None where the item isn't on a plan this project edits (a shared project's helper)."""
+    from . import lead
+    shared = lead.group(root)
+    if shared and shared["lead"] != str(Path(root).resolve()):
+        return None
+    path = lead.plan_path(root)
+    lines = path.read_text().splitlines(keepends=True) if path.exists() else []
+    for n, line in enumerate(lines):
+        m = ITEM.match(line.rstrip("\n"))
+        if m and m.group(2) == iid:
+            if m.group(1) != mark:
+                lines[n] = line[:m.start(1)] + mark + line[m.end(1):]
+                path.write_text("".join(lines))
+            return m.group(1)
+    return None
 
 
 def plain(text):
@@ -3396,14 +3435,28 @@ def restore_bar():
             "<button>Checked, resume</button></form></div>")
 
 
+# How often a project page's ▷ has taken the voice since the board started: the board's player, reading, holds when it
+# grows (R173). Kept in the board alone: a restart starts it again, and a player asks afresh.
+PAGE_TOOK = [0]
+
+# Read aloud off in Settings (R173): every way the board reads is out of sight, and Auto reads nothing.
+NO_VOICE = "button.inplay, button.listen, button.needplay, .readaudio, #cplayer { display:none !important }"
+
+
+def voice_on(reg=None):
+    """Whether the person has the voice on: play buttons and the player, on the board and on project pages."""
+    return (reg or registry())["settings"].get("read_aloud", True) is not False
+
+
 def shell(reg, pid, body, wide=False):
     from . import media
     return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
             f"<title>Colony</title><meta name='application-name' content='Colony'>"
             f"<meta name='apple-mobile-web-app-title' content='Colony'><link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
             f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
-            f"<style>{own_colour(reg, pid)}</style></head><body{proj_attr(reg, pid)}><script>{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}</nav>"
-            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}{BAR}</script></body></html>")
+            f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
+            f"<script>{'' if voice_on(reg) else 'window.colonyNoVoice = true;'}{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}</nav>"
+            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}{BAR}{thumb_js(reg)}</script></body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -3475,6 +3528,135 @@ BAR = """
   soon();
 })();
 """
+
+# The phone's thumb button (R175): one round button at the thumb's edge, gathering what is wanted at hand: Apps, a
+# sheet of every project's live addresses, and ⌖, to point at a thing on the board (its note goes to colony's agent,
+# where colony is a project here). It sits at the right edge, where lines of text end rather than begin (at the left
+# it hid the start of a chat's Needs you), just above whatever is lowest there (the player's pill or bar, a chat's
+# Needs you, the message box, the tabs), and never while a box is typed in.
+# Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. Phone width only; the reading
+# player's pill stays as it is, one tap to play. The page frame carries it, so it is made again with each page.
+THUMB = """
+(() => {
+  const AIM = @AIM@;
+  document.querySelectorAll('#thumb, .thumbsheet, .thumbshade').forEach((x) => x.remove());
+  const svg = (inner, fill) => `<svg viewBox="0 0 24 24" width="22" height="22" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'} aria-hidden="true">${inner}</svg>`;
+  const GRID = svg([5, 12, 19].map((y) => [5, 12, 19].map((x) => `<circle cx="${x}" cy="${y}" r="1.9"/>`).join('')).join(''), true);
+  const AIMI = svg('<path d="M11 2h2v3.07A7 7 0 0 1 18.93 11H22v2h-3.07A7 7 0 0 1 13 18.93V22h-2v-3.07A7 7 0 0 1 5.07 13H2v-2h3.07A7 7 0 0 1 11 5.07zm1 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/>', true);
+  // at rest "more at hand" (a + would read as the message box's attach and the board's Add), open a ×
+  const MORE = "<span class='thumbrest'>" + svg('<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>', true)
+    + "</span><span class='thumbshut'>" + svg('<path d="M6 6l12 12M18 6 6 18"/>') + "</span>";
+  const t = document.createElement('div'); t.id = 'thumb'; t.className = 'thumb';
+  t.innerHTML = "<div class='thumbfan' hidden>"
+    + (AIM ? "<button type='button' class='thumbgo' data-go='aim'><span class='thumbdot'>" + AIMI + "</span><span class='thumbsay'>Point at a thing</span></button>" : '')
+    + "<button type='button' class='thumbgo' data-go='apps'><span class='thumbdot'>" + GRID + "</span><span class='thumbsay'>Apps</span></button></div>"
+    + "<button type='button' class='thumbbtn' aria-expanded='false'>" + (AIM ? MORE : GRID) + "</button>";
+  const shade = document.createElement('div'); shade.className = 'thumbshade'; shade.hidden = true;
+  const sheet = document.createElement('div'); sheet.className = 'thumbsheet'; sheet.hidden = true;
+  sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Apps');
+  sheet.innerHTML = "<button type='button' class='thumbgrab' aria-label='Close'></button><div class='thumbhead'>Apps"
+    + "<button type='button' class='thumbname quiet' hidden>Rename</button></div><div class='thumbapps'></div>";
+  document.body.append(shade, sheet, t);
+  const btn = t.querySelector('.thumbbtn'), fan = t.querySelector('.thumbfan'), list = sheet.querySelector('.thumbapps'),
+    named = sheet.querySelector('.thumbname');
+  btn.setAttribute('aria-label', AIM ? 'At hand: Apps, and point at a thing' : 'Apps');
+  const fanned = (yes) => { fan.hidden = !yes; t.classList.toggle('open', yes); btn.setAttribute('aria-expanded', String(yes)); shade.hidden = !yes && sheet.hidden; };
+  // Rename: each app's name for the person's eyes alone, typed over the one its project gave (empty: the project's
+  // again); Done keeps what changed (the person, Nov 20)
+  const unname = () => { sheet.classList.remove('naming'); named.textContent = 'Rename';
+    sheet.querySelectorAll('.appnames').forEach((f) => f.remove()); list.hidden = false; };
+  const shut = () => { unname(); sheet.hidden = true; shade.hidden = true; t.classList.remove('away'); fanned(false); };
+  const apps = () => { unname(); fanned(false); sheet.hidden = shade.hidden = false; t.classList.add('away'); named.hidden = true;
+    list.innerHTML = "<p class='muted'>Looking…</p>";
+    fetch('/apps', {cache: 'no-store'}).then((r) => r.ok ? r.text() : Promise.reject(r.status))
+      .then((h) => { list.innerHTML = h; named.hidden = !list.querySelector('a.app'); })
+      .catch(() => { list.innerHTML = "<p class='muted'>The board isn't answering: try again.</p>"; }); };
+  const naming = async () => {
+    const form = sheet.querySelector('.appnames');
+    if (form) {
+      const changed = [...form.querySelectorAll('input')].filter((i) => i.value.trim() !== i.dataset.was);
+      await Promise.all(changed.map((i) => fetch('/apps/name', {method: 'POST',
+        body: new URLSearchParams({p: i.dataset.p, port: i.dataset.port, name: i.value.trim()})}).catch(() => null)));
+      return apps();
+    }
+    const tiles = [...list.querySelectorAll('a.app')];
+    if (!tiles.length) return;
+    const f = document.createElement('div'); f.className = 'appnames';
+    f.innerHTML = "<p class='muted'>For your eyes only. Left empty, it has its project's name.</p>";
+    tiles.forEach((a) => { const row = document.createElement('label'); row.className = 'appnamerow'; row.setAttribute('style', a.getAttribute('style'));
+      const inp = document.createElement('input'); inp.type = 'text'; inp.maxLength = 40; inp.value = inp.dataset.was = a.dataset.theirs;
+      inp.placeholder = a.dataset.own; inp.dataset.p = a.dataset.p; inp.dataset.port = a.dataset.port;
+      inp.setAttribute('aria-label', 'Name for ' + a.dataset.own + (a.querySelector('.appport') ? ' ' + a.querySelector('.appport').textContent : ''));
+      inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); naming(); } });
+      row.append(a.querySelector('.appicon').cloneNode(true), inp);
+      if (a.querySelector('.appport')) row.append(a.querySelector('.appport').cloneNode(true));   // which of its apps
+      f.appendChild(row); });
+    list.after(f); list.hidden = true; sheet.classList.add('naming'); named.textContent = 'Done'; };
+  named.addEventListener('click', naming);
+  const aim = () => { fanned(false);
+    if (window.colonyAim && window.colonyAim.live()) return window.colonyAim.start();
+    const s = document.createElement('script'); s.src = AIM;
+    s.onload = () => { if (window.colonyAim) window.colonyAim.start(); };
+    document.body.appendChild(s); };
+  btn.addEventListener('click', () => AIM ? fanned(fan.hidden) : apps());
+  t.querySelectorAll('.thumbgo').forEach((b) => b.addEventListener('click', () => b.dataset.go === 'apps' ? apps() : aim()));
+  shade.addEventListener('click', shut);
+  sheet.querySelector('.thumbgrab').addEventListener('click', shut);
+  sheet.addEventListener('click', (ev) => { if (ev.target.closest('a.app')) setTimeout(shut, 0); });   // it opens in a tab of its own
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (!sheet.hidden || !fan.hidden)) shut(); });
+  // its place: from the bottom edge up, above each thing at the right edge where it would sit (the tabs, the message
+  // box, the player's pill or bar, a chat's Needs you); a message box higher up the page (a short chat) is no reason
+  // to rise, nor a pill stepped aside for a field under it. Above what floats (the player, a chat's Needs you), it
+  // stands a button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup):
+  // the last reply's time and context, at the right of its row, are not left under it
+  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, #cplayer .cpfollowidle, .chat details.needs';
+  let queued = 0, still = 0, up = null;
+  const seat = () => { queued = 0; if (!t.isConnected) return;
+    const rs = [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
+      .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
+      .map((el) => [el, el.getBoundingClientRect()]).filter(([, r]) => r.right > innerWidth - 76 && r.height);
+    let b = innerHeight, moved = true, over = false;
+    while (moved) { moved = false;
+      for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(FLOATS); } }
+    t.style.bottom = Math.round(innerHeight - b + 8) + 'px';
+    // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
+    const want = over ? t.offsetHeight + 8 : 0;
+    if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); } };
+  const soon = () => { if (!queued) queued = requestAnimationFrame(seat); };
+  window.addEventListener('resize', soon);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', soon);
+  // it tucks for the person's own scroll alone: a finger, the wheel or a key moving the page up or down (the person,
+  // Nov 19: left alone, it hid and came back about once a second). A scroll the page makes is not theirs, and on a
+  // phone the button tucked past the edge can itself nudge the page sideways, which tucked it again.
+  let lastY = scrollY, touchedAt = 0;
+  const touched = () => { touchedAt = Date.now(); };
+  ['touchstart', 'touchmove', 'wheel', 'keydown'].forEach((type) => window.addEventListener(type, touched, {passive: true}));
+  window.addEventListener('scroll', () => { soon();
+    const y = scrollY, moved = Math.abs(y - lastY) >= 2; lastY = y;
+    if (moved && Date.now() - touchedAt < 2000 && fan.hidden && sheet.hidden) {
+      t.classList.add('tucked'); clearTimeout(still); still = setTimeout(() => t.classList.remove('tucked'), 1000); }
+  }, {passive: true});
+  const watch = new MutationObserver(soon), sizes = window.ResizeObserver ? new ResizeObserver(soon) : null;
+  const player = document.getElementById('cplayer');
+  if (player) watch.observe(player, {attributes: true, subtree: true, attributeFilter: ['class', 'hidden']});
+  watch.observe(document.body, {attributes: true, attributeFilter: ['class']});
+  // the player places a chat's Needs you from the page's root (its classes and measures), and it opens and folds
+  watch.observe(document.documentElement, {attributes: true, attributeFilter: ['class', 'style']});
+  document.addEventListener('toggle', soon, true);
+  if (sizes) document.querySelectorAll('.tabs, #composer, .chat details.needs').forEach((el) => sizes.observe(el));
+  document.addEventListener('colony-leave', () => { watch.disconnect(); if (sizes) sizes.disconnect(); document.removeEventListener('toggle', soon, true); });
+  seat();
+})();
+"""
+
+
+def thumb_js(reg):
+    """The thumb button's script for a page: with ⌖ where colony is a project here, in dev mode, and its Point and say
+    is on. Pointing at the board itself is for building colony (the person, Nov 19: a developer's choice, off for
+    those who only use it), so it is dev mode's: off, the thumb button has Apps alone."""
+    home = colony_project(projects(reg)) if reg["settings"].get("dev_mode") else None
+    return THUMB.replace("@AIM@", json.dumps(f"/read-aloud.js?{project_query(home)}&home=1" if home and bar_on(home) else ""))
+
 
 # The board's player (R108): reading aloud lives in the page's frame, not in a chat, with a bar over every page; and while
 # something is being read, a link or a form changes the page in place, so the voice goes on. At any other time pages
@@ -3677,7 +3859,7 @@ PLAYER = """
   let L = {line: [], projects: {}, total: 0, since: '', ready: false}, tag = '', off = 0;
   // parts this page marked, by project and key (two projects' turns can begin in the same millisecond): out of its line
   // at once, before the board's next answer; and parts another device's Auto will read, as the board said: not seen here
-  const marked = new Set(), held = new Map(), mk = (p, k) => p + ' ' + k;
+  const marked = new Set(), mk = (p, k) => p + ' ' + k;
   const DEV = (() => { let d = ''; try { d = localStorage.getItem('dev') || ''; if (!d) { d = Math.random().toString(36).slice(2, 8);
     localStorage.setItem('dev', d); } } catch (e) {} return d || 'nodev'; })();
   const clock = () => Date.now() + off;   // the board's clock, which a part's own time is set by
@@ -3689,6 +3871,7 @@ PLAYER = """
   // words and how far it got; S: the session it is in, what Play or a row asked for and what Auto took up as it landed;
   // back: the line's reading a ▷ under a reply stepped in front of, taken up again after it.
   let N = null, S = null, back = null, playing = false, paused = false, loading = false, via = '', view = null, now = null;
+  let pageSeen = null, pageAsked = 0, pageOn = false;       // a project page's ▷ taking the voice (R173): below
   // a History tap plays from that reply on to the newest heard (R133, the person: "click to hear from a history item
   // ONWARD to current"): what of that run is left, and how long it was
   let rerun = null;
@@ -3706,7 +3889,16 @@ PLAYER = """
   let why = null, stopAt = 0, letGo = null, unlocked = false, said = null, saidAt = 0, sent = -1, hidAt = 0;
   const rate = () => { let r = 1; try { r = +localStorage.getItem('pace') || 1; } catch (e) {} return [1, 1.25, 1.5, 1.75].includes(r) ? r : 1; };
   const pace = () => rate() + 0.25;               // the voices read slowly: each speed plays a quarter faster than it says
-  const aloud = () => { try { return localStorage.getItem('aloud') === '1'; } catch (e) { return false; } };
+  // The speed is the board's to keep, so a page's ▷ and the person's other devices read at it too: one changed elsewhere
+  // is taken up as the line is looked at; where the board has none yet, this device's own becomes it.
+  let seenPace;
+  const paced = (r) => { if (r === seenPace) return; const first = seenPace === undefined; seenPace = r;
+    if (r == null) { if (first && rate() !== 1) fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r: rate()})}).catch(() => {}); return; }
+    if (r === rate()) return;
+    try { localStorage.setItem('pace', r); } catch (e) {}
+    anew(false); document.querySelectorAll('select.cprate, select#rate').forEach((x) => { x.value = String(r); }); };
+  // Read aloud off in Settings: Auto reads nothing, whatever this phone kept
+  const aloud = () => { if (window.colonyNoVoice) return false; try { return localStorage.getItem('aloud') === '1'; } catch (e) { return false; } };
   const autoPaused = () => get('autopaused') === true;
   // How it reads, set behind the line's settings row: both (aloud, the page following what is read, into each project's
   // Chat), audio (aloud alone, the page left as it is), text (no sound: each reply shown in its chat, ⏭ goes on). A reply
@@ -3726,11 +3918,6 @@ PLAYER = """
   // able: Auto on and the phone letting this page play (a sound played since it opened, and none refused or let go)
   const able = () => aloud() && !autoPaused() && unlocked && !letGo;
   const listening = () => able() && !paused && !writing();
-  // The person's own stop (g55a5c5c3): their pause (on a reading, of Auto, or in the silence between replies), or a
-  // reading left held on this device that they haven't taken up. Not dictation's hold, nor the phone's. What they have
-  // on screen meanwhile is read: it was all kept for the resume, and read aloud to them after they had answered it.
-  const theirStop = () => autoPaused() || !!(letGo && letGo.why === 'paused')
-    || (!!N && !N.document && (paused ? why === 'person' : !playing && !loading && !resuming));
   // The pauses and takings-up, each with its cause and how it went, and each let-go with how long the page had been
   // hidden, for the player-state report: the live trial says from the phone's own record what still cuts it off
   const story = [];
@@ -3770,7 +3957,7 @@ PLAYER = """
       const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && armed ? '&arm=' + encodeURIComponent(new Date(armed).toISOString()) : '');
       const r = await fetch(u, {cache: 'no-store', headers: tag ? {'If-None-Match': tag} : {}}).catch(() => null);
       if (r) { const d = Date.parse(r.headers.get('Date') || ''); if (d) off = d + 500 - Date.now();
-        if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) { L = got; tag = r.headers.get('ETag') || ''; } } }
+        if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) { L = got; tag = r.headers.get('ETag') || ''; paced(got.pace); } } }
       // what the board no longer lists is out for good: this page needn't hold it out any more
       const listed = new Set(); L.line.forEach((x) => x.b.forEach(([k]) => listed.add(mk(x.p, k))));
       [...marked].forEach((k) => { if (!listed.has(k)) marked.delete(k); });
@@ -3792,9 +3979,22 @@ PLAYER = """
     const fresh = visible().filter((x) => x.b.some(([, at]) => Date.parse(at) >= armed));
     if (!fresh.length) return;
     S = S || session();
-    fresh.forEach((x) => { if (!S.want.has(id(x))) { S.want.add(id(x)); S.auto.set(id(x), Date.now()); } });
+    const added = [];
+    fresh.forEach((x) => { if (!S.want.has(id(x))) { S.want.add(id(x)); S.auto.set(id(x), Date.now()); added.push(id(x)); } });
     if (!N && !opened && able()) { const x = nextUp(); if (x) start(x); }
+    if (added.length) after(() => waits(added), 3000);
   }
+  // A reply Auto took up that hasn't begun three seconds on: why, in the player's log, and in the board's where it isn't
+  // queued behind a reading (2026-11-20: one waited 81 s on the person's phone, and the log had no word of why)
+  let waitsTold = 0;
+  const waits = (ids) => {
+    if (!S || ids.every((i) => S.begun.has(i) || !S.want.has(i) || (N && N.id === i))) return;
+    const cause = writing() ? 'writing' + (boxed() ? ': a box has the keyboard' : composing.size ? ': a composition not ended' : '')
+      : N ? (paused ? 'behind a reading held: ' + (why || '') : 'behind a reading') : opened ? 'a reply opening'
+      : autoPaused() ? 'Auto paused' : !unlocked ? 'no tap yet' : letGo ? 'let go: ' + letGo.why : 'nothing seen';
+    log('waits', cause);
+    if (cause !== 'behind a reading' && waitsTold++ < 6) measure({when: 'arrival-held', why: cause, hidden: hidden(), path: location.pathname + location.search});
+  };
   // the reply to read next: the first in the line the session asked for (Play, a row, Auto as it landed), by its keys;
   // the one being read comes again only for parts that landed in it since it began
   const nextUp = () => { if (!S) return null;
@@ -3984,8 +4184,11 @@ PLAYER = """
     sound(player).then(() => { unlocked = true; playerFree = true; if (letGo && letGo.why !== 'paused') letGo = null; changed(); }).catch(() => {}); };
   const reading = (s) => playing && !paused && N && N.blocks[N.j] === s;
   // a play() the phone refused: held where it is, the pill or the bar saying tap to resume, never a silent pause
+  let refusals = 0;
   const refused = (what, cause) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
-    unlocked = false; playerFree = false; log(what, cause, false); humSync(); save(); changed(); };
+    unlocked = false; playerFree = false; log(what, cause, false);
+    if (refusals++ < 4) measure({when: 'refused', what, cause, hidden: hidden(), path: location.pathname + location.search});
+    humSync(); save(); changed(); };
   const sayK = (j, parts, from) => {
     let n = from;
     const s = N.blocks[j], generation = soundGeneration, mine = () => generation === soundGeneration && reading(s);
@@ -4003,7 +4206,9 @@ PLAYER = """
         if (err && err.name === 'NotAllowedError' && mine()) { N.piece = n - 1; return refused('play', 'a clip'); }
         if (mine() && now && now.at === n - 1) clipFailed(j, parts, n - 1, 'error ' + ((err && err.name) || 'play')); });
     };
-    player.onended = next;
+    // at a clip's end, unless it was asked a moment ago: a page's ▷ that took the voice holds it at the next part
+    player.onended = () => { if (Date.now() - pageAsked < 4000) return next();
+      pageTook().then((took) => { if (!mine()) return; next(); if (took) hold(true, 'person'); }); };
     player.onerror = () => { const err = player.error;
       if (!err || err.code === 1 || !mine()) return;   // 1: stopped on purpose, nothing failed
       clipFailed(j, parts, Math.max(0, n - 1), 'error ' + err.code + (err.message ? ' ' + err.message : '')); };
@@ -4199,6 +4404,18 @@ PLAYER = """
     else if (talk && talk.paused) talk.resume(); else begin(N.j, N.piece);
     changed();
   }
+  // A project page's own ▷ (R173) took the voice: the reading here holds where it is, as the person's own pause, and
+  // their ▷ here takes it up from there. The page tells the board; this asks every 2 s while it reads, and at each
+  // clip's end (a phone stops a background tab's timers, never its clips).
+  // as a reading starts or goes on again, what pages have taken so far is the line: only a take after it holds it
+  function pageWatch() { const on = playing && !paused; if (on === pageOn) return; pageOn = on; pageSeen = null;
+    if (on) pageTook(); }
+  function pageTook() { pageAsked = Date.now();
+    return fetch('/read-aloud/count', {cache: 'no-store'}).then((r) => r.ok ? r.text() : '').then((t) => {
+      const n = parseInt(t, 10); if (!Number.isFinite(n)) return false;
+      const took = pageSeen !== null && n > pageSeen; pageSeen = n; return took; }).catch(() => false); }
+  window.setInterval(() => { if (!(playing && !paused) || pageSeen === null) return;
+    pageTook().then((took) => { if (took && playing && !paused) hold(true, 'person'); }); }, 2000);
   // the tap that resumes: the reading it held goes on, then what landed meanwhile, if the stop began under two hours ago;
   // past that Auto is armed from now, and what came waits in the line for Play
   function takeUp() {
@@ -4302,9 +4519,14 @@ PLAYER = """
     if (N && N.kokoro) warm();
     quietSoon();
   };
+  // A composition is held only in a box that hasn't been let go: an update the phone sends after the box lost its focus
+  // (Send blurs it mid-dictation) gets the grace alone, or nothing would end it until the box was used again
+  const letBe = new WeakSet();
   const writingChanged = (ev) => {
     if (!isBox(ev.target)) return;
-    if (ev.type === 'compositionstart' || ev.type === 'compositionupdate' || ev.isComposing) composing.add(ev.target);
+    if (ev.type === 'focusin') letBe.delete(ev.target);
+    if (ev.type === 'focusout') letBe.add(ev.target);
+    if ((ev.type === 'compositionstart' || ev.type === 'compositionupdate' || ev.isComposing) && !letBe.has(ev.target)) composing.add(ev.target);
     if (ev.type === 'compositionend' || ev.type === 'focusout') composing.delete(ev.target);
     writingUntil = Date.now() + 2200; dictating();
   };
@@ -4403,9 +4625,12 @@ PLAYER = """
   const PICON = @ICONS@;
   const HEAD = "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'>"
     + "<path d='M4 14v-2a8 8 0 0 1 16 0v2'/><rect x='3' y='14' width='5' height='6' rx='2'/><rect x='16' y='14' width='5' height='6' rx='2'/><path class='cpaudiooff' d='m3 3 18 18'/></svg>";
-  // the follow switch: the mark a map uses for "keep me on it", its centre filled while it is on
+  // the follow switch: lines of text with a play mark on the one being read, which is lit while the page follows it,
+  // and struck through while it doesn't (as the headphones are in Text only)
+  // (the crosshair it had is ⌖'s, pointing at a thing to change, R174)
   const FOLLOW = (where) => "<button type='button' class='cpfollow " + where + "' aria-pressed='false'><svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' aria-hidden='true'>"
-    + "<circle cx='12' cy='12' r='6.5'/><path d='M12 2v3.5m0 13V22M2 12h3.5m13 0H22'/><circle class='cpfollowon' cx='12' cy='12' r='2.8' fill='currentColor' stroke='none'/></svg></button>";
+    + "<rect class='cpfollowon' x='8' y='8.6' width='14.6' height='6.8' rx='3.4' fill='currentColor' fill-opacity='.28' stroke='none'/>"
+    + "<path d='M4 5.5h16M10.5 12h9M4 18.5h16'/><path d='M3.2 9.2v5.6l4.4-2.8z' fill='currentColor' stroke='none'/><path class='cpfollowoff' d='m3 3 18 18'/></svg></button>";
   const bar = document.createElement('div'); bar.id = 'cplayer'; bar.className = 'cplayer cpidle'; bar.hidden = true;
   bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'>" + FOLLOW('cpfollowidle') + "<button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay'></span></button></div>"
     + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'></span></button>"
@@ -4660,7 +4885,8 @@ PLAYER = """
   let ndh = 0;
   const FIELD = "input:not([type=hidden]), textarea, select, button, [contenteditable='true'], [contenteditable='']";
   const fieldUnder = (el) => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return false;
-    return [...document.querySelectorAll(FIELD)].some((f) => { if (bar.contains(f) || f.closest('#gc')) return false;
+    // the thumb button (R175) is no field: it makes room for the pill itself
+    return [...document.querySelectorAll(FIELD)].some((f) => { if (bar.contains(f) || f.closest('#gc, #thumb')) return false;
       const q = f.getBoundingClientRect(); return q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; }); };
   const placed = () => { gcDraw(); drawFollow();
     const v = window.visualViewport, foot = v ? v.offsetTop + v.height : innerHeight;
@@ -4724,7 +4950,7 @@ PLAYER = """
   on(document, 'focusin', () => { reseat(); setTimeout(reseat, 450); setTimeout(reseat, 900); });   // the page pans late
   if (window.visualViewport) on(window.visualViewport, 'resize', reseat);
   // what is shown changed: the player, and the chat on screen (where it is in that chat, and, as a part starts, there)
-  function changed() { if (N && N.kokoro && !N.silent) warm(); draw(); if (view) view.mark(); }
+  function changed() { if (N && N.kokoro && !N.silent) warm(); draw(); if (view) view.mark(); pageWatch(); }
   // Whose voice: the project of the page open, else the one being heard, else every project's (the colony's); its name
   // is a picker, so several projects' voices can be set while there. The projects are read off the page's own menu.
   const listed = () => { const out = new Map();
@@ -4788,7 +5014,8 @@ PLAYER = """
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview,
-    setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false); },
+    setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
+      fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
     setVoice(name, v, key) {
       const belongs = (r) => key === undefined ? (r.projectName || r.name) === name : String(r.p) === String(key);
       Object.entries(L.projects).forEach(([p, x]) => { if (key === undefined ? x.name === name : String(p) === String(key)) x.voice = v; });
@@ -4815,23 +5042,9 @@ PLAYER = """
       N = {id: v.key + '|' + secs[0].t, p: String(v.key), t: secs[0].t, name: v.name, href: v.href, kvoice: v.kvoice, kokoro: v.kokoro,
         blocks: secs.map((x) => ({k: x.k, at: x.at, text: x.text})), j: 0, piece: 0, tapped: true, seat: 'chat'};
       via = ''; begin(0, 0); },
-    // a chat's seen: its project's parts still in the line, whether anything will read one, and marking them seen
-    unheard(p) { const m = new Map(); visible().forEach((x) => { if (x.p === String(p)) x.b.forEach(([k, at]) => m.set(k, {t: x.t, at})); }); return m; },
-    quiet: () => theirStop() || !(aloud() && able() && !paused),
-    willRead(p, k, at, t) { p = String(p);
-      if (N && N.p === p && N.blocks.some((b) => b.k === k)) return true;               // being read
-      if (!theirStop()) {                                                                     // (in their own stop, what they see is read)
-        if (S && S.want.has(p + '|' + t)) return true;                                    // waiting to be, in this session
-        if (aloud() && armed && Date.parse(at) >= armed && !(stopAt && Date.now() - stopAt >= LONG)) return true; }   // Auto's, as it landed
-      return (held.get(mk(p, k)) || 0) > Date.now(); },                                            // another device's Auto's
-    async seen(p, ks) { p = String(p); const name = (L.projects[p] || {}).name, ats = P.unheard(p);
-      ks.forEach((k) => marked.add(mk(p, k))); changed();
-      const got = await send('seen', {[p]: ks}, 'chat'), took = new Set(((got && got.marked) || {})[p] || []);
-      ks.forEach((k) => { if (!took.has(k)) { marked.delete(mk(p, k)); held.set(mk(p, k), Date.now() + 10000); } });
-      legacy(name, [...took], [...took].map((k) => (ats.get(k) || {}).at));
-      changed(); },
     // what the player holds, for a look from outside (the board's own checks)
     state: () => ({reading: N && {id: N.id, j: N.j, piece: N.piece, k: (N.blocks[N.j] || {}).k}, playing, paused, why, letGo: letGo && letGo.why,
+      want: S ? [...S.want] : [],
       document: N && N.document ? {title: N.name, sections: N.sections, pending: N.pending} : null,
       able: able(), resting: !!resting, silence: !hum.paused, sent, clip: now && now.parts[now.at], waiting: visible().length, story: story.slice()}),
   };
@@ -4966,7 +5179,9 @@ PLAYER = """
     gta.value = ''; gfile.value = ''; chosen(); anchor = null; cc = []; glist.hidden = true; keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
     const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys}, dest))}).catch(() => null);
     if (r && r.ok && reTo === re) { reTo = null; reDraw(); }
-    if (r && r.ok) { gsaid.textContent = 'Sent to ' + who; after(() => { if (gsaid.textContent === 'Sent to ' + who) gsaid.textContent = ''; }, 4000); return; }
+    // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself
+    const told = r && r.status === 202 ? 'Waiting to go in to ' + who + ': it goes in by itself' : 'Sent to ' + who;
+    if (r && r.ok) { gsaid.textContent = told; after(() => { if (gsaid.textContent === told) gsaid.textContent = ''; }, 4000); return; }
     // not sent: the words come back, still for that project, its copies with it (none went)
     gta.value = text + (gta.value.trim() ? '\\n\\n' + gta.value : ''); anchor = Object.assign({}, t, {chosen: true}); cc = also; keepDraft(); grow(); placed();
     if (fs.length) { try { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
@@ -4980,7 +5195,7 @@ PLAYER = """
   // board's log: Auto, the line, whether it can play and what last stopped it, and the pauses with their causes
   const state = (when) => ({when, aloud: aloud(), mode: mode(), line: L.total, waiting: visible().length, able: able(), letGo: letGo && letGo.why,
     stop: lastStop, armed: armed ? new Date(armed).toISOString().slice(0, 19) : '', reading: N && N.name, playing, paused, why, resting: !!resting, silence: !hum.paused,
-    story: story.slice(-10), path: location.pathname + location.search});
+    story: story.slice(), path: location.pathname + location.search});
   after(() => { told = logged; measure(state('player-state')); }, 6000);
   function report() { if (logged <= told) return; told = logged;
     try { navigator.sendBeacon('/chat/measure', new URLSearchParams({m: JSON.stringify(state('player-story'))})); } catch (e) {} }
@@ -5179,8 +5394,12 @@ document.addEventListener('submit', async (ev) => {
     // the Inbox shows one card and holds it still, so the next comes here: left to itself the answered card stayed, its
     // question gone and its head and foot left (the person's screenshot, 2026-11-13)
     const stack = f.closest('#inbox');
-    if (stack) { const next = await fetch('/inbox/feed', {cache: 'no-store'}).then((x) => x.ok ? x.text() : null).catch(() => null);
-      if (next && next.includes("class='card incard")) { stack.innerHTML = next; rule.remove(); scrollTo(0, 0); }
+    // at the same place in the stack (R172): the next card now stands there
+    if (stack) { const at = (stack.querySelector('.incount') || {dataset: {}}).dataset.at, q = at && at !== '1' ? '?at=' + at : '';
+      const next = await fetch('/inbox/feed' + q, {cache: 'no-store'}).then((x) => x.ok ? x.text() : null).catch(() => null);
+      if (next && next.includes("class='card incard")) { stack.innerHTML = next; rule.remove(); scrollTo(0, 0);
+        const now = (next.match(/data-at='(\\d+)'/) || [, '1'])[1];           // past the end, the last: the address says so
+        if (q) history.replaceState(history.state, '', now === '1' ? '/inbox' : '/inbox?at=' + now); }
       else if (window.colonyNav) colonyNav.go('/inbox'); else location.href = '/inbox'; }
     return; }
   rule.remove();
@@ -5321,6 +5540,15 @@ CHAT_WAIT = 20               # seconds the person's message waits for a console 
 NOT_READY = "Not sent: its console is still starting, so there is nowhere to type it yet. Send this again in a moment."
 
 
+def sent_on(src, text, copied=(), words=""):
+    """What follows a message of the person's going into its console, at once or after waiting (R180): what it waited
+    on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does."""
+    answer_asks(src, "in the console")
+    append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
+    for root in copied:
+        add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words, author="person")
+
+
 def stopped(root):
     """Why nothing could be sent, where the project's agent isn't running: in its last words, where it ended in an error."""
     end = console.died(console.session_name(root))
@@ -5385,6 +5613,31 @@ def live_addresses(page, key=None):
                 part = "".join(got) + e(raw[at:])
         out.append(part)
     return "".join(out)
+
+
+def apps_sheet(reg):
+    """The thumb button's Apps sheet (R175): every project's live addresses, those colony serves for it (which its
+    Library heads), each opening as a card's link does, through the opener (looked at as it is tapped, R162); in a tab
+    of its own, so the board stays where it was."""
+    from . import opener, serving
+    tiles = []
+    for key, root in enumerate(projects(reg)):
+        live, called, whose = serving.served(root), serving.names(root), name_of(root)
+        light, dark = PALETTE.get(colour(root) or "green")
+        for url, local in live:
+            port = urllib.parse.urlsplit(url).port
+            # the person's own name for it, else the one its project gave, else the project's (the person, Nov 20: two
+            # of one project's apps were told apart only by their ports); under a name that isn't the project's, whose
+            own, theirs = called.get(local, ("", ""))
+            shown = theirs or own or whose
+            under = whose if shown != whose else f":{port}" if len(live) > 1 else ""
+            tiles.append(f"<a class='app' href='{e(opener.address(root, url))}'{opener.NEW_TAB} style='--tc:{light};--tcd:{dark}'"
+                         f" data-p='{key}' data-port='{local}' data-own='{e(own or whose)}' data-theirs='{e(theirs)}'>"
+                         f"<span class='appicon' aria-hidden='true'>{e(shown[:1].upper())}</span>"
+                         f"<span class='appname'>{e(shown)}</span>"
+                         + (f"<span class='appport'>{e(under)}</span>" if under else "") + "</a>")
+    return (f"<div class='apps'>{''.join(tiles)}</div>" if tiles else
+            "<p class='muted'>No project serves an app yet. One a project's agent serves with <code>colony serve</code> shows here.</p>")
 
 
 def live_paths(page, key, root):
@@ -5968,7 +6221,7 @@ def line(plist, dev="", arm=""):
                 info[p] = {"name": name_of(root), "href": f"{project_url(root)}&view=chat", "voice": voice_of(p, root)[0], "n": len(mine)}
                 items += mine.values()
     items.sort(key=lambda x: x["e"])
-    return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info,
+    return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "pace": reading_pace(),
             "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
 
 
@@ -6074,6 +6327,20 @@ REPLY = re.compile(r'\(Replying to: "(.*?)"\)\n')
 SHOWN, MORE, MOST = 20, 40, 400
 
 
+POINTED = "⌖ Pointed at"         # read_aloud.POINTED: where a ⌖ message's guide to the thing begins
+
+
+def context_used(held, window=None):
+    """A reply's context as its turn ended, in a few characters beside its time ("115k context"); the whole count on
+    hover. Nothing where its program recorded none."""
+    if not held:
+        return ""
+    from .tokens import short
+    n, w = held[0], held[1] or window
+    of = f" of a {w:,} window" if w else ""
+    return f"<span class='ctx' title='In context as this turn ended: {n:,} tokens{of}'>{short(n)} context</span>"
+
+
 def chat_feed(key, root, shown=SHOWN):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -6087,14 +6354,23 @@ def chat_feed(key, root, shown=SHOWN):
                    f"data-n='{min(MOST, shown + MORE)}'>Show earlier</button></div>")
     turns = turns[-shown:]
     letters = mail_by_turn(root, turns)
+    # what each turn left in context, as its own program counted it (R176): arithmetic on the transcript, nothing spent;
+    # Claude Code writes no window there, its status line gives this session's
+    held = chat.turn_contexts(turns, chat.contexts(s["provider"], s["path"])) if s else {}
+    told = context.read(context.file(root, "context-usage.json")) if s else {}
+    window = told.get("window") if s and told.get("id") and told.get("id") == s.get("id") else None
     for i, t in enumerate(turns):
         k = f"{e(t['at'])}"
         if t["from"] == "you":                          # with the pictures it sent, as pictures
             shots = chat_attachments(key, root, t['text'])
             to = REPLY.match(t["text"])
             said = t["text"][to.end():] if to else t["text"]
+            # sent with ⌖: their words, and what they pointed at folded under them
+            said, _, guide = said.partition("\n\n" + POINTED)
+            fold = (f"<details class='pointed'><summary>⌖ What you pointed at</summary>{e(POINTED + guide)}</details>"
+                    if guide else "")
             out.append(f"<div class='msg you'>" + (f"<div class='re'>↩ {e(to.group(1))}</div>" if to else "")
-                       + f"{live_addresses(e(said), key)}{shots}{said_at(t['at'])}</div>")
+                       + f"{live_addresses(e(said), key)}{fold}{shots}{said_at(t['at'])}</div>")
         elif t["from"] == "queued":                      # sent mid-turn, not yet taken up
             out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>{live_addresses(e(t['text']), key)}</div>")
         elif t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over ("):
@@ -6140,9 +6416,15 @@ def chat_feed(key, root, shown=SHOWN):
                        f"<button class='reply' data-t='{k}' aria-label='Reply to this'>{ICONS['reply']}</button>"
                        # ▷ alone: it holds the reply as it is read and goes on where it stopped; Auto is the line's (R123)
                        f"<button class='listen' data-t='{k}' aria-label='Read this reply aloud'>{ICONS['play']}</button>"
-                       f"{said_at(t.get('last') or t['at'])}</div>")
+                       f"{context_used(held.get(i), window)}{said_at(t.get('last') or t['at'])}</div>")
     if not turns:
         out.append("<p class='muted'>No conversation yet: what you send here starts one.</p>")
+    # what the person sent that its console hasn't taken yet: each with why, going in by itself, in order (R180)
+    from . import outbox
+    for w in outbox.waiting(root):
+        out.append(f"<div class='msg you waiting' data-k='w{e(w['id'])}' data-w='{e(w['id'])}'>"
+                   f"{live_addresses(e(w.get('words') or w['text']), key)}<div class='waitwhy'>Waiting to go in: {e(w['why'])}"
+                   f"</div><button type='button' class='quiet wback'>Take back</button></div>")
     # what it is doing now: at work, or a choice in its console, answered here
     name = console.session_name(root)
     snap = console.snapshot(root, lines=4)
@@ -6294,7 +6576,25 @@ def _voices():
     except (OSError, ValueError):
         v = {}
     from . import voice
-    return {"voice": v.get("voice") or voice.DEFAULT, "pins": v.get("pins") or {}}
+    return {"voice": v.get("voice") or voice.DEFAULT, "pins": v.get("pins") or {},
+            **({"pace": v["pace"]} if v.get("pace") in PACES else {})}
+
+
+PACES = (1, 1.25, 1.5, 1.75)          # the reading speeds the player offers (each plays a quarter faster than it says)
+
+
+def reading_pace(r=None):
+    """The person's reading speed, kept by the board so that every place it reads in uses it: the player on each of their
+    devices, and the ▷ on the pages projects show them (the person, Nov 19: a page read in the voice but not the speed).
+    None: not set yet, so a device's own stands. With r, set it (one of PACES)."""
+    v = _voices()
+    if r is not None:
+        if r not in PACES:
+            raise ValueError(r)
+        v["pace"] = r
+        home().mkdir(parents=True, exist_ok=True)
+        (home() / "voice.json").write_text(json.dumps(v, indent=1))
+    return v.get("pace")
 
 
 def voice_of(key, root):
@@ -6416,6 +6716,13 @@ CHAT = """
     const back = gone.map((p) => p.text).filter(Boolean).join('\\n\\n');
     if (back) { ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); }
     held.hidden = false; held.textContent = 'Not delivered: it never reached the conversation. It is back in the box: send it again.'; };
+  // Take back, on a message waiting to go in (R180): out of the line, into the box, ahead of anything typed since
+  box.addEventListener('click', async (ev) => { const b = ev.target.closest('.wback'); if (!b) return;
+    const m = b.closest('.msg.waiting'); b.disabled = true;
+    const r = await fetch('/chat/unsend', {method: 'POST', body: new URLSearchParams({p: key, id: m.dataset.w})}).catch(() => null);
+    if (r && r.ok) { const back = await r.text(); m.remove(); ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); held.hidden = true; }
+    else { held.hidden = false; held.textContent = r ? await r.text() : 'Not taken back: the board could not be reached.'; }
+    refresh(); });
   const file = form.querySelector('input[type=file]'), chip = form.querySelector('.attached');
   const chosen = () => { const fs = [...file.files]; chip.hidden = !fs.length;
     chip.innerHTML = ''; if (!fs.length) return;
@@ -6590,6 +6897,8 @@ CHAT = """
     ta.blur();                                       // sent: the keyboard goes down, the conversation in view
     pending.push(mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); toEnd();
     const r = await fetch('/chat/send', {method: 'POST', body}).catch(() => null);
+    // waiting to go in (R180): the conversation shows it as the board keeps it, with why, until its console takes it
+    if (r && r.status === 202) { answering(''); pending = pending.filter((p) => p !== mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); return refresh(); }
     if (r && r.ok) { answering(''); mine.sent = Date.now(); return setTimeout(refresh, 600); }
     // not sent: it comes back to the box, ahead of anything typed since, its files with it
     pending = pending.filter((p) => p !== mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep();
@@ -6631,7 +6940,8 @@ CHAT = """
   // Follow in chat: the part being heard is marked, and as each starts it is brought into view below the bar, where
   // the person has follow on and the box is not being typed in
   const readingFollow = window.colonyReadingFollow;
-  const scrollReading = (fn) => readingFollow ? readingFollow.programmatic(fn) : fn();
+  let handScroll = false, handFrom = 0, awayTimer = 0;      // a scroll by hand, below; the reading's own is not one
+  const scrollReading = (fn) => { handScroll = false; clearTimeout(awayTimer); return readingFollow ? readingFollow.programmatic(fn) : fn(); };
   const focus = (k, go) => { if (!box.isConnected) return;
     const follow = P.following();
     box.querySelectorAll('.say.reading').forEach((x) => { if (!follow || x.dataset.k !== k) x.classList.remove('reading'); });
@@ -6651,21 +6961,37 @@ CHAT = """
   // browser's own highlight, which changes nothing on the page, so no redraw of the chat undoes it. It is found by its
   // letters and digits in the part as the page draws it (code left out, as plain() reads it), on from where the last
   // was found; not found, the part's start is what the page turns to.
-  const lit = window.CSS && CSS.highlights && window.Highlight ? CSS.highlights : null;
-  // One mark, kept: its range is swapped, and the chat's area is repainted as it moves. Safari on the iPhone left the
-  // sentence before still marked as the next one was (the person, 2026-10-28: "Sometimes the text highlight doesnt
-  // un-highlight when the next sentence starts highlighting"): WebKit doesn't always repaint what a highlight leaves
-  // (its bugs 266250, 307491), so a transparent outline on the box changes, which repaints it and changes nothing seen
-  // (in three steps: two moves in one frame, flipped back and forth, would leave it as it was and nothing repainted).
-  const shone = lit ? new Highlight() : null;
-  let shook = 0;
-  const shine = (r) => { if (!lit) return;
-    const was = shone.size ? [...shone][0] : null;
-    if (was && r && ['startContainer', 'startOffset', 'endContainer', 'endOffset'].every((x) => was[x] === r[x])) return;  // as it was
-    if (!was && !r) return;
-    shone.clear(); if (r) shone.add(r);
-    if (r && lit.get('cpread') !== shone) lit.set('cpread', shone);
-    shook = (shook + 1) % 3; box.style.outline = shook ? `${shook}px solid transparent` : ''; };
+  // The sentence's mark: a soft glow over each of its lines, faded in as each sentence begins and out as it ends (the
+  // person, Nov 19: a soft glow in place of a block), in the tint the browser's highlight had. Drawn in two layers of the
+  // page's own, never in the chat, so no redraw of the chat undoes it, and Safari has nothing left painted to forget
+  // (it kept a highlight's old sentence marked: its bugs 266250, 307491). Each layer is see-through by its own opacity.
+  const glows = [0, 1].map(() => { const g = document.createElement('div'); g.className = 'cpglow'; g.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(g); return g; });
+  let lit = 0, shone = null;
+  const same = (a, b) => a && b && ['startContainer', 'startOffset', 'endContainer', 'endOffset'].every((x) => a[x] === b[x]);
+  const lines = (r) => { const out = [];          // one box a line: a range gives a box for each piece of each line
+    [...r.getClientRects()].filter((q) => q.width > 1 && q.height > 1).forEach((q) => {
+      const l = out.find((x) => Math.abs(x.top - q.top) < 3 || (q.top < x.bottom - 3 && q.bottom > x.top + 3));
+      if (l) { l.left = Math.min(l.left, q.left); l.right = Math.max(l.right, q.right); l.top = Math.min(l.top, q.top); l.bottom = Math.max(l.bottom, q.bottom); }
+      else out.push({left: q.left, right: q.right, top: q.top, bottom: q.bottom}); });
+    return out; };
+  const place = (g, r) => { g.range = r; g.textContent = '';
+    if (r) lines(r).forEach((q) => { const d = document.createElement('i');
+      d.style.cssText = `left:${q.left + scrollX - 3}px;top:${q.top + scrollY - 1}px;width:${q.right - q.left + 6}px;height:${q.bottom - q.top + 2}px`;
+      g.appendChild(d); }); };
+  const shine = (r) => {
+    if (same(shone, r) || (!shone && !r)) return;          // as it was
+    const was = glows[lit]; shone = r || null;
+    was.classList.remove('on');                            // the one before fades out
+    if (!r) return;
+    lit = 1 - lit; const g = glows[lit];
+    place(g, r); g.classList.remove('on'); void g.offsetWidth; g.classList.add('on'); };
+  // the page drawn again at another size: the glow goes where its sentence went, without fading again
+  const replace = () => { if (shone && shone.startContainer.isConnected) place(glows[lit], shone); };
+  window.addEventListener('resize', replace);
+  if (window.ResizeObserver) new ResizeObserver(replace).observe(box);
+  const leftChat = () => { glows.forEach((g) => g.remove()); };
+  window.addEventListener('colony-leave', leftChat, {once: true});
   const letters = new WeakMap();
   const lettersOf = (el) => { let x = letters.get(el); if (x && x.len === el.textContent.length) return x;
     const map = [], keep = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT,
@@ -6689,10 +7015,12 @@ CHAT = """
     const r = document.createRange(); r.setStart(x.map[a][0], x.map[a][1]); r.setEnd(en, eo + 1 + tail2);
     return [el, r]; };
   const viewTop = () => { const nav = document.querySelector('nav'); return nav && getComputedStyle(nav).position === 'sticky' ? nav.getBoundingClientRect().bottom : 0; };
+  // the lowest a sentence shows clear: above the box, the player's bar and the phone's thumb button, by a margin, so the
+  // page turns before a line reaches them (the person, Nov 19: the last line before a turn sat behind the player)
   const viewBottom = () => { const v = window.visualViewport; let b = v ? v.height : innerHeight;
-    [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar')].forEach((el) => {
+    [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar'), document.querySelector('#thumb .thumbbtn')].forEach((el) => {
       if (el && !el.hidden && el.offsetHeight) { const r = el.getBoundingClientRect(); if (r.top > 0 && r.top < b) b = r.top; } });
-    return b; };
+    return b - 12; };
   const trace = (k, said) => { clearTimeout(turning);
     followed = k && said && P.following() ? {k, said} : null;
     if (!followed || !box.isConnected) { shine(null); return; }
@@ -6707,7 +7035,29 @@ CHAT = """
     if (Math.max(...rs.map((q) => q.bottom)) <= viewBottom()) return;  // all of it shows
     const by = Math.min(...rs.map((q) => q.top)) - viewTop() - 12;
     if (by > 0) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };
-  const relight = () => { if (!followed || !lit) return; const [, r] = find(followed.k, followed.said, true); if (r) shine(r); };
+  const relight = () => { if (!followed) return; const [, r] = find(followed.k, followed.said, true); if (r) shine(r); else replace(); };
+  // Scrolled away by hand while a sentence is heard: the page stops following, and the switch says so (the person,
+  // Nov 19: it still showed on while the page stayed where they had gone, so going back took two taps, off and on); one
+  // tap goes back to the sentence and follows again. Away is back up the page by more than a line, where following
+  // would only carry them down again (the person, Nov 19: scrolled up, it held on and took them to the next line), or
+  // down to where the sentence is out of sight; a scroll down that leaves it in sight goes the way the reading goes.
+  // Not by a timer: still, they may be reading what they scrolled to. A scroll the reading made is not theirs.
+  const handMoved = (ev) => { const t = ev.target;
+    if (!ev.isTrusted || (t && t.closest && t.closest('#cplayer, #thumb, .thumbsheet, #voicesheet, input, textarea, select, [contenteditable]'))) return;
+    if (!handScroll) handFrom = scrollY;
+    handScroll = true; };
+  window.addEventListener('touchmove', handMoved, {passive: true});
+  window.addEventListener('wheel', handMoved, {passive: true});
+  window.addEventListener('keydown', (ev) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(ev.key)) handMoved(ev); });
+  const lookedAway = () => { const was = handScroll; handScroll = false;
+    if (!was || !followed || !P.following() || !box.isConnected) return;
+    const s = P.of(view.name, view.key); if (!s || !s.playing || s.paused) return;
+    const what = shone && shone.startContainer.isConnected ? shone : box.querySelector(`.say[data-k="${CSS.escape(followed.k)}"]`);
+    if (!what) return;
+    const top = viewTop(), bottom = viewBottom() + 12, back = scrollY < handFrom - 24;
+    if (!back && [...what.getClientRects()].some((q) => q.bottom > top && q.top < bottom)) return;      // on, and in sight
+    followed = null; shine(null); P.setFollow(false, back ? 'scrolled back' : 'scrolled away'); };
+  window.addEventListener('scroll', () => { if (!handScroll) return; clearTimeout(awayTimer); awayTimer = setTimeout(lookedAway, 350); }, {passive: true});
   sheet.querySelector('.shut').addEventListener('click', () => { sheet.hidden = true; });
   document.addEventListener('click', (ev) => { if (!sheet.hidden && !ev.target.closest('#voicesheet, button.vset')) sheet.hidden = true; });
   // its speed, remembered on this device
@@ -6727,26 +7077,6 @@ CHAT = """
     else if (d.colony && !picker.value) kvoice = d.voice; });         // the colony's changed, and this one follows it
   if (picker) picker.addEventListener('change', () => { P.preview(picker.value || picker.dataset.voice, (picker.selectedOptions[0] || {}).textContent);
     keepVoice({voice: picker.value}); });
-  // Seen (R123): a reply shown here for three seconds, to its last part, counts as heard everywhere; but only where
-  // nothing will read it, Auto off or held, and the reply neither being read nor waiting to be (in Audio + text a part
-  // shown ahead of the voice is never seen). One another device's Auto will read, the board holds for that one. This
-  // replaces the rule that counted a chat's new replies heard as it showed them with Auto off.
-  const SEEN = 3000, shownSince = new Map();
-  setInterval(() => {
-    if (!box.isConnected) return;
-    // (the line's sheet open over the chat hides it: what is behind the shade isn't being read)
-    const covered = document.documentElement.classList.contains('media-open') || !!document.querySelector('#cplayer .cpsheet:not([hidden])');
-    const waiting = document.visibilityState === 'visible' && P.quiet() && !covered ? P.unheard(key) : new Map();
-    if (!waiting.size) { shownSince.clear(); return; }
-    const top = viewTop(), bottom = viewBottom(), t0 = Date.now(), turns = new Map(), last = new Map();
-    waiting.forEach((w, k) => { if (!turns.has(w.t)) turns.set(w.t, []); turns.get(w.t).push(k); });
-    box.querySelectorAll('.say[data-k]').forEach((el) => { if (!turns.has(el.dataset.t)) return; last.set(el.dataset.t, el);
-      const r = el.getBoundingClientRect(), shows = Math.min(r.bottom, bottom) - Math.max(r.top, top) >= Math.min(r.height, 60);
-      if (!shows) shownSince.delete(el.dataset.k); else if (!shownSince.has(el.dataset.k)) shownSince.set(el.dataset.k, t0); });
-    turns.forEach((ks, t) => { const el = last.get(t), from = el && shownSince.get(el.dataset.k);
-      if (!from || t0 - from < SEEN || ks.some((k) => P.willRead(key, k, waiting.get(k).at, t))) return;
-      shownSince.delete(el.dataset.k); P.seen(key, ks); });
-  }, 1000);
   // what lands here asks the player to look at the line at once, so a reply is read as it lands
   new MutationObserver(() => { mark(); relight(); P.poke(); }).observe(box, {childList: true});
   // What waits in its queue, sent mid-turn: Send now, or Edit and reorder, taken back out of the queue meanwhile so
@@ -7676,6 +8006,8 @@ def page_with_send(key, root, path, data):
     script = ("<script>window.colony={send:function(d){return fetch(" + json.dumps(url) + ",{method:'POST',"
               "headers:{'Content-Type':'text/plain'},body:typeof d==='string'?d:JSON.stringify(d)}).then(function(r){"
               "return r.ok}).catch(function(){return false})}};</script>").encode()
+    from . import read_aloud
+    script += read_aloud.tag(root).encode()                # and the ▷ that reads it in the project's voice (R173)
     m = re.search(rb"<head[^>]*>", data, re.I)
     return data[:m.end()] + script + data[m.end():] if m else script + data
 
@@ -8430,6 +8762,11 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
                "<input type='hidden' name='research' value='off'> Research flag <span class='muted'>(as an item its agent "
                "flagged for research starts, it is told to look in the library and research what it lacks)</span></label>"
                if root else "")
+            + (f"<label><input type='checkbox' name='dev_bar' value='on'{'' if own.get('dev_bar') == 'off' else ' checked'}>"
+               "<input type='hidden' name='dev_bar' value='off'> Point and say <span class='muted'>(colony's bar over the "
+               "apps it serves while they are built, and ⌖ on its pages; off: its apps are reached straight"
+               + ("" if registry()["settings"].get("dev_bar", True) is not False else "; off in Settings for every project")
+               + ")</span></label>" if root else "")
             + (auto_balance_fields(root) + tier_fields(root) + turbo_fields(root) if root else "") + f"<button>Save</button></form>")
 
 
@@ -9318,11 +9655,11 @@ def card_link(p, given="", *words):
     return None
 
 
-def opens_line(p, given="", *words):
+def opens_line(p, given="", *words, decision=False):
     """What a card will open, said back to its agent as it writes one (R170): at that one moment, so a deeper page can
-    be given, never as a standing rule."""
+    be given, never as a standing rule. A decision falls back on no address of the project's (moment_html)."""
     from . import serving
-    got, live = card_link(p, given, *words), [u for u, _ in serving.served(p)]
+    got, live = card_link(p, given, *words), [] if decision else [u for u, _ in serving.served(p)]
     deeper = ("if what to look at is a page deeper in, give it with --open URL (or the title of the Showcase entry or "
               "Library link)")
     what = (got[1] if got[0] == "url" else f"“{got[1]['title']}” on its board") if got else None
@@ -9401,10 +9738,13 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         return (f"<div class='ready'><div><span class='muted'>Ready for your OK:</span> {check_html(it['what'], pid, p, seen)}</div>"
                 + (f"<div><span class='muted'>To check:</span> {check_html(it['check'], pid, p, seen)}</div>" if it.get("check") else "")
                 + own(card_link(p, it.get("open"), it.get("check"), it.get("what")))
-                + f"<form class='verdict' method='post' action='/approve'>{hidden}<input type='hidden' name='item' value='{e(it['id'])}'>"
-                f"<button>Approve</button><span class='back'><input name='text' placeholder='or say what is wrong'>"
-                f"<button class='quiet' name='verdict' value='not-yet' title='Not approved: back to its agent, with what you wrote'>"
-                "Send back</button></span></form></div>")      # the box and Send back stay together when the row wraps
+                # the note goes with either answer (the person approves with a word to add, too): the box above both,
+                # its words naming neither, where "or say what is wrong" beside Send back read as for sending back alone
+                + f"<form class='verdict signoff' method='post' action='/approve'>{hidden}<input type='hidden' name='item' value='{e(it['id'])}'>"
+                f"<input name='text' placeholder='Add a note (optional), then either'><span class='both'>"
+                f"<button title='Approved: done, with your note if you wrote one'>Approve</button>"
+                f"<button class='quiet' name='verdict' value='not-yet' title='Not approved: back to its agent, with your note'>"
+                "Send back</button></span></form></div>")
     to_verify = "".join(ready_row(it) for it in verify)
     if w['kind'] == 'checkpoint':
         from . import lead
@@ -9423,8 +9763,10 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
     elif w["kind"] == "gate":
         g = w["gate"]
         folded = not g.get("points")                 # its own answer folds away, and clearing it waits inside
+        # a decision opens what it was given or names, and nothing else: one naming nothing has nothing to look at, and
+        # the project's addresses in its place read as a link that didn't work (2026-11-20, on a when-to-start question)
         link = own(card_link(p, g.get("open"), g.get("question"), g.get("why"), g.get("told"), g.get("default"),
-                             *(g.get("options") or ())), live=True)
+                             *(g.get("options") or ())))
         rows.append(f"<div class='{need}'>{who('gate' + (' on ' + e(g['item']) if g.get('item') else ''))}{link}"
                     + gate_body(p, pid, g, back, number=number, fold=fold and not bare, bare=bare,
                                 tail=f"<div class='needfoot'>{clear_form(hidden, keys, 'Clear without an answer')}</div>" if folded else "")
@@ -10455,6 +10797,12 @@ def settings_page(reg):
         + (f"<label><input type='checkbox' name='dev_mode' value='on'{check('dev_mode')}> Dev mode "
            f"<span class='muted'>(every project tells colony where colony's shape got in its way, with the details; "
            f"the reports wait for colony's next turn)</span></label>" if colony_project() else "")
+        + f"<label><input type='checkbox' name='read_aloud' value='on'{check('read_aloud')}> Read aloud "
+        f"<span class='muted'>(the play buttons and the player, on the board and on the pages projects show you; off, "
+        f"nothing is read aloud)</span></label>"
+        + f"<label><input type='checkbox' name='dev_bar' value='on'{check('dev_bar')}> Point and say "
+        f"<span class='muted'>(⌖ on the pages projects show you and over the apps they serve while they are built: tap "
+        f"a thing, say what to change, and its agent gets both; shown to you alone)</span></label>"
         + f"<label><input type='checkbox' name='auto_update' value='on'{check('auto_update')}> Keep Claude Code and Codex updated "
         f"<span class='muted'>(daily; a console moves to the new version once it sits idle, in the same conversation)</span></label>"
         + (f"<label><input type='checkbox' name='autostart' value='on'{' checked' if autostart.on() else ''}> Start with the machine "
@@ -10637,6 +10985,20 @@ def status_payload(reg, plist):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _refusal(self, src):
+        """Why a message to src was not sent, as the person is told it: (status, words)."""
+        if not console.live(src):                      # not a draft in the way: its agent isn't there
+            return 503, stopped(src)
+        where = console.session_name(src)              # what is in the way, so a leftover (a command left typed) shows
+        if console.asking(where):                      # a choice its program can't put away: answered there first
+            return 409, "Not sent: it is asking you something in its console. Answer it above, then send this again."
+        left = console.draft(where)
+        if left is None:                               # no box to type into yet: its program is still starting
+            return 503, NOT_READY
+        if not left.strip():                           # nothing in the way that can be named: its box would not take it
+            return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
+        return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
+
     def log_message(self, *a):
         pass
 
@@ -10681,6 +11043,60 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
+
+    def _point_send(self):
+        """The person's words from the board's own box, framed by an app's ⌖ (R174): sent from the board's origin, so
+        theirs, with what they pointed at as the app's page described it."""
+        from . import read_aloud
+        form = urllib.parse.parse_qs(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 64 * 1024))
+                                     .decode("utf-8", "replace"))
+        words, named = (form.get("words") or [""])[0].strip(), (form.get("n") or [""])[0]
+        plist = projects(registry())
+        root = next((r for r in plist if r.name == named), None)
+        if root is None or not bar_on(root):
+            return self._send(404, b"No such project")
+        # to the project chosen in the box: the page's own unless the person picked another
+        dst = next((r for r in plist if r.name == ((form.get("to") or [""])[0] or named)), None)
+        if dst is None:
+            return self._send(404, b"No such project")
+        if not words:
+            return self._send(400, b"nothing to send")
+        try:
+            what = json.loads((form.get("what") or ["{}"])[0])
+        except ValueError:
+            what = {}
+        words, address = words[:4000], (form.get("from") or [""])[0]
+        # their message in its Chat, as Chat's own box sends one (the person, Nov 19: what they point at and say is the
+        # next thing they want the agent to have); where its console can't take it now, a note, so nothing is lost
+        text = read_aloud.message(what, words, address)
+        try:
+            sent = console.paste_into(console.ensure(dst, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
+        except Exception:
+            sent = False
+        if sent:
+            answer_asks(dst, "in the console")
+            append(dst, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
+            self.send_response(204)
+            self.end_headers()
+            return
+        add_note(dst, None, read_aloud.note(what, words, address), author="person")
+        return self._send(202, b"Kept as a note: its console could not take a message just now")
+
+    def end_headers(self):
+        """Board pages are framed by the board alone (any site could frame them, and a tap there would be the
+        person's); a response that says its own policy (a page file's sandbox, the ⌖ box) keeps it, and a file that is
+        no page is left as it was."""
+        if self.__dict__.pop("_page", False) and not self.__dict__.pop("_policy", False):
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+        self.__dict__.pop("_policy", None)
+        super().end_headers()
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "content-security-policy":
+            self._policy = True
+        elif keyword.lower() == "content-type" and str(value).startswith("text/html"):
+            self._page = True                   # a page: a file of another kind (a PDF to the phone's viewer) is left be
+        super().send_header(keyword, value)
 
     def _from_this_page(self):
         """Same-origin: a request posted from another website carries that site's Origin and is refused.
@@ -10909,7 +11325,8 @@ class Handler(BaseHTTPRequestHandler):
             pid = min(max(int((q.get("p") or ["0"])[0]), 0), max(len(plist) - 1, 0))
         except ValueError:
             pid = 0
-        project_pages = {"/", "/item", "/open", "/pin/open", "/pin/edit", "/pins/add", "/showcase/open", "/progress/artifact"}
+        project_pages = {"/", "/item", "/open", "/pin/open", "/pin/edit", "/pins/add", "/showcase/open", "/progress/artifact",
+                         "/read-aloud.js", "/point"}
         if url.path in project_pages and "n" in q:
             named = q["n"][0]
             pid = next((i for i, r in enumerate(plist) if r.name == named), next(
@@ -10974,6 +11391,48 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, pin_browse(plist[pid], (q.get("dir") or [""])[0]).encode())
         if url.path == "/open":                       # every file link the person taps on the board (opener.py)
             return self._open(reg, plist, q)
+        if url.path == "/read-aloud/took":            # a page's ▷ took the voice: the board's player holds (R173)
+            PAGE_TOOK[0] += 1
+            return self._send(200, b"")
+        if url.path == "/read-aloud/pace":            # a page's ▷ set the speed: the board keeps it for every place it reads
+            try:                                      # (a GET, as took is: a page's origin can't post; the four speeds alone)
+                reading_pace(float((q.get("r") or [""])[0]))
+            except ValueError:
+                return self._send(400, b"no such speed")
+            return self._send(200, b"")
+        if url.path == "/read-aloud/count":
+            return self._send(200, str(PAGE_TOOK[0]).encode())
+        if url.path == "/apps":                       # the thumb button's Apps sheet (R175)
+            return self._send(200, apps_sheet(reg).encode())
+        if url.path == "/read-aloud.js":              # the ▷ on a project's page, read in its voice (R173, read_aloud.py)
+            if "n" not in q or not plist:
+                return self._send(404, b"No such project")
+            from . import read_aloud, tailscale
+            home = "home" in q                        # the board's own pages: ⌖ alone, from the thumb button (R175)
+            read, point = voice_on(reg) and not home, bar_on(plist[pid])
+            near = tailscale.url(443).rstrip("/") if point and "relay" in q else ""   # an app's box is the board's own
+            body = (read_aloud.script(pid, plist[pid], read, point, near, home) if read or point
+                    else "/* Read aloud and Point and say are off in Settings. */").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")          # a voice chosen since is the one it reads in
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        if url.path == "/point":                      # the box an app's ⌖ opens, framed by that project's apps (R174)
+            if "n" not in q or not plist or not bar_on(plist[pid]):
+                return self._send(404, b"No such project")
+            from . import read_aloud, serving
+            body = read_aloud.box(plist[pid]).encode()
+            apps = " ".join(url.rstrip("/") for url, _ in serving.served(plist[pid]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", f"frame-ancestors {apps or chr(39) + 'none' + chr(39)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
         if url.path == "/showcase/open":              # an entry's older address: the opener takes it, the entry kept
             from . import opener
             x = showcase.get(plist[pid], (q.get("id") or [""])[0]) if plist else None
@@ -11171,7 +11630,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, needs_page(reg).encode())
         if url.path in ("/inbox", "/inbox/feed"):                # what waits on the person, one at a time (R160)
             from . import inbox
-            return self._send(200, (inbox.page(reg) if url.path == "/inbox" else inbox.html(reg)).encode())
+            at = urllib.parse.parse_qs(url.query).get("at", [""])[0]   # a place in the stack the person moved to (R172)
+            return self._send(200, (inbox.page(reg, at) if url.path == "/inbox" else inbox.html(reg, at)).encode())
         if url.path in ("/reports", "/reports/feed"):            # status reports (R150)
             from . import reports
             return self._send(200, (reports.page(reg) if url.path == "/reports" else reports.feed_html(reg)).encode())
@@ -11235,6 +11695,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(413, b"that file is too large (25 MB at most)")
         if urllib.parse.urlparse(self.path).path == "/pin/upload":
             return self._upload()
+        if urllib.parse.urlparse(self.path).path == "/point/send":    # the person's words from an app's ⌖ box (R174)
+            return self._point_send()
         body_text = ""
         self._uploads = []
         if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
@@ -11535,6 +11997,11 @@ class Handler(BaseHTTPRequestHandler):
             set_setting("messaging", form.get("messaging", "off"))
             set_setting("trust", form.get("trust", "off"))
             set_setting("auto_update", form.get("auto_update", "off"))
+            set_setting("read_aloud", form.get("read_aloud", "off"))
+            was = reg["settings"].get("dev_bar", True) is not False
+            set_setting("dev_bar", form.get("dev_bar", "off"))
+            if was != (form.get("dev_bar", "off") == "on"):
+                rebar(self.server.server_address[1])
             if colony_project() and (form.get("dev_mode") == "on") != bool(reg["settings"].get("dev_mode")):
                 set_setting("dev_mode", form.get("dev_mode", "off"))   # shown only there; rewires only on a change
             from . import autostart
@@ -11590,10 +12057,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/project-settings":
             root = projects(reg)[int(form.get("p", "0"))]
+            was = bar_on(root)
             try:
                 project_settings(root, {k: form.get(k, "") for k in PROJECT_KEYS})
             except KeyError:
                 return self._send(400, b'Invalid project setting')
+            if bar_on(root) != was:
+                rebar(self.server.server_address[1])
             from . import bench
             own = bench.plan(root)
             for t in bench.TIERS:
@@ -11728,6 +12198,11 @@ class Handler(BaseHTTPRequestHandler):
             except (StopIteration, ValueError):
                 pass                                   # decided already, or not a choice it offers
             return self._redirect("/needs-you")        # where lessons wait on the person
+        if path == "/chat/pace":                         # the player's speed, chosen on one of the person's devices
+            try:
+                return self._send(200, json.dumps({"pace": reading_pace(float(values.get("r", [""])[0]))}).encode())
+            except ValueError:
+                return self._send(400, b"no such speed")
         if path == "/chat/voice":                        # a project's voice chosen (or Default), or the colony's own
             key, chosen = values.get("p", ["0"])[0], values.get("voice", [""])[0]
             try:
@@ -11762,7 +12237,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200 if n else 410, json.dumps({"back": n}).encode())
         if path == "/chat/measure":                      # where the box landed on the person's phone, typing
             # the player's report carries its last pauses and let-goes, with their causes: room for them
-            line = f"{now()} {values.get('m', [''])[0][:1500]} {self.headers.get('User-Agent', '')[:60]}\n"
+            line = f"{now()} {values.get('m', [''])[0][:3000]} {self.headers.get('User-Agent', '')[:60]}\n"
             with open(home() / "chat-measure.log", "a") as fh:
                 fh.write(line)
             self.send_response(204)
@@ -11788,6 +12263,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/chat/unsend":                       # a message waiting to go in, taken back into the person's box
+            from . import outbox
+            try:
+                row = outbox.take(projects(reg)[int(form.get("p", ""))], form.get("id", ""))
+            except (ValueError, IndexError):
+                return self._send(404, b"No such project")
+            return self._send(200, (row.get("words") or row["text"]).encode()) if row else \
+                self._send(409, b"Not taken back: it is going in now.")
+        if path == "/apps/name":                         # the person's own name for an app, in the Apps sheet
+            from . import serving
+            try:
+                root = projects(reg)[int(form.get("p", ""))]
+                ok = serving.rename(root, int(form.get("port", "")), form.get("name", ""))
+            except (ValueError, IndexError):
+                ok = False
+            return self._send(204 if ok else 404, b"" if ok else b"no such app")
         if path == "/chat/send":                         # what the person sends in Chat: into the console, as Message does
             key, text = values.get("p", ["0"])[0], values.get("text", [""])[0].strip()
             # a whole nest: every project of it on the board gets the words as the person's note (a file, kept with the first)
@@ -11817,23 +12308,29 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if copied:
                 text = copies_line([name_of(r) for r in copied]) + "\n" + words
+            from . import outbox
+            if text and outbox.waiting(src):              # sent before it and still waiting: it goes behind them (R180)
+                outbox.put(src, text, "it goes in after what you sent before it.", copied, words)   # the monitor's next look
+                return self._send(202, b"Waiting to go in, after what you sent before it.")
             # a console still coming up is waited for: 204 only once the message has left its box
             sent = not text or console.paste_into(console.ensure(src, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
             if sent and text:
-                answer_asks(src, "in the console")
-                append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
-                for root in copied:
-                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(dst)) + "\n" + words, author="person")
-            if not sent and not console.live(src):        # not a draft in the way: its agent isn't there
-                return self._send(503, stopped(src).encode())
-            if not sent:                                  # what is in the way, so a leftover (a command left typed) shows
-                where = console.session_name(src)
-                if console.asking(where):                 # a choice its program can't put away: answered there first
-                    return self._send(409, "Not sent: it is asking you something in its console. Answer it above, then send this again.".encode())
-                left = console.draft(where)
-                if left is None:                          # no box to type into yet: its program is still starting
-                    return self._send(503, NOT_READY.encode())
-                return self._send(409, b"Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again.")
+                sent_on(src, text, copied, words)
+            if not sent:                                  # each refusal in the board's log, with what the console showed
+                said = self._refusal(src)
+                # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in
+                # order, once its console takes it (the person, Nov 20: refused, a message had to be sent again by hand)
+                there = console.live(src)
+                try:
+                    with open(home() / "chat-measure.log", "a") as fh:
+                        fh.write(f"{now()} " + json.dumps({"when": "send-refused", "to": name_of(src), "status": said[0],
+                                 "said": said[1], "waits": there, "screen": console.snapshot(src, lines=6)["lines"]}) + "\n")
+                except Exception:                         # a log line never stands in the way of the answer
+                    pass
+                if there:
+                    row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words)
+                    return self._send(202, ("Waiting to go in: " + row["why"]).encode())
+                return self._send(said[0], said[1].encode())
             self.send_response(204 if sent else 409)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -12147,8 +12644,11 @@ class Handler(BaseHTTPRequestHandler):
             # either way it leaves the person's list now: "not yet" is back with the agent until it says ready again
             # What the person typed is theirs; a bare verdict is colony's receipt of the click.
             if form.get("verdict") == "not-yet":
+                theirs = set_mark(root, iid, "~") == "?"
                 add_note(root, {"item": iid}, f"Not yet, on {iid}" + (f": {text}" if text else ".")
-                         + " When it's ready again, say so with colony ready.", author='person' if text else 'colony')
+                         + (f" {iid} is back at [~] in your plan: it is yours again, off their list until" if theirs else
+                            " It is off their list until") + " you say it's ready again with colony ready.",
+                         author='person' if text else 'colony')
             else:
                 add_note(root, {"item": iid}, f"The person approved {iid}" + (f": {text}" if text else ".") + " Mark it done.",
                          author='person' if text else 'colony')
@@ -12203,6 +12703,10 @@ CSS = """
   --line:#2f3238; --accent:#7fb5a2; --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b; } }
 * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); display:flex; min-height:100vh;
   font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
+/* A phone zooms in on a box typed into whose words are under 16px, and stays zoomed after (the person had to pinch
+   out by hand, Nov 19): on a touch screen every box is 16px at least. */
+@media (pointer: coarse) { input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea {
+  font-size:max(16px, 1em) !important } }
 nav { width:220px; flex:none; border-right:1px solid var(--line); padding:16px 10px; background:var(--card) }
 /* where the menu is a column (a desktop, a phone turned sideways), the player and the message box keep to the page beside it */
 @media (min-width: 701px) { body .cplayer, body .gc { left:220px } }
@@ -12446,8 +12950,14 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
 .chat details.ran li { overflow-wrap:anywhere }
 .chat details.ran li.note { list-style:none; margin:6px 0 2px -22px; font:14.5px/1.45 var(--sans, system-ui, sans-serif); color:var(--ink) }
 .chat .msg.you.pending { opacity:.6 } .chat .msg.you.pending::after { content:' · queued'; font-size:12px; color:var(--muted) }
+.chat .msg.you.waiting { opacity:.75; border-style:dashed } .chat .msg.you.waiting .waitwhy { margin-top:6px; font-size:12px; color:var(--muted) }
+.chat .msg.you.waiting .wback { margin-top:6px; font-size:13px; padding:4px 10px; min-height:0 }
 .chat .turnacts { display:flex; gap:4px; margin-top:-4px } .chat .turnacts button { display:inline-flex; align-items:center; justify-content:center } .chat .turnacts button[hidden] { display:none } .chat .stamp { font-size:10.5px; color:var(--muted); opacity:.8; white-space:nowrap }
-.chat .turnacts .stamp { margin-left:auto; align-self:center; padding-right:4px } .chat .msg.you .stamp { display:block; text-align:right; margin-top:2px }
+.chat .turnacts .stamp { margin-left:auto; align-self:center; padding-right:4px }
+.chat .msg.you details.pointed { margin-top:6px; font-size:13px; color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere }
+.chat .msg.you details.pointed summary { cursor:pointer; list-style:none } .chat .msg.you details.pointed summary::-webkit-details-marker { display:none }
+.chat .turnacts .ctx { margin-left:auto; align-self:center; padding-right:10px; font-size:10.5px; color:var(--muted); opacity:.8; white-space:nowrap }
+.chat .turnacts .ctx + .stamp { margin-left:0 } .chat .msg.you .stamp { display:block; text-align:right; margin-top:2px }
 /* The player: over every page while something is being read or waits to be taken up, above the box and the tabs */
 .cplayer { position:fixed; left:0; right:0; bottom:0; z-index:45; padding:0 10px 8px; pointer-events:none }
 .cplayer[hidden], .cppanel[hidden] { display:none }
@@ -12495,7 +13005,7 @@ body .chat { padding-bottom:calc(12px + var(--room, 0px)) }
 main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--room, 0px) + 8px) }
 .cptransport { display:flex; align-items:center; gap:6px }.cpcontrols { flex:1; min-width:0 }.cplayer.cpidle .cptransport { justify-content:flex-end }.cplayer.cpidle .cpcontrols { flex:0 1 auto }
 .cpfollow { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; cursor:pointer; color:var(--muted) }
-.cpfollow[aria-pressed=true] { color:var(--accent) } .cpfollow[aria-pressed=false] .cpfollowon { display:none }
+.cpfollow[aria-pressed=true] { color:var(--accent) } .cpfollow[aria-pressed=false] .cpfollowon, .cpfollow[aria-pressed=true] .cpfollowoff { display:none }
 .cpfollowidle { pointer-events:auto; width:40px; height:40px; min-height:40px; margin-right:6px; border-radius:50%; border:1px solid var(--line); background:var(--card); box-shadow:0 3px 12px rgba(0,0,0,.16) }
 .cpbar button.cpfollow { color:var(--muted) } .cpbar button.cpfollow[aria-pressed=true] { color:var(--accent) }
 /* At rest, the pill (R123): headphones and how many replies wait; Auto on and able to play, a ring and "Auto · 5"; Auto
@@ -12504,6 +13014,8 @@ main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--
 .cpautohold { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:52px; margin:12px 0 0; padding:10px 16px; border:0; border-radius:14px; background:var(--accent); color:var(--card); font-size:16px; font-weight:700; cursor:pointer }
 .cpautohold[hidden] { display:none }.cpautohold svg { width:18px; height:18px }
 .cplayer.cpidle .cpbar { display:none }
+/* idle, the row is its two buttons: a tap beside them reaches the page (and the thumb button, R175) */
+.cplayer.cpidle .cptransport { pointer-events:none }
 .cpminirow { transition:opacity .15s } .cplayer.cpaside .cpminirow { opacity:0 } .cplayer.cpaside .cppill, .cplayer.cpaside .cpfollowidle { pointer-events:none }
 .cppill { display:inline-flex; align-items:center; gap:8px; width:auto; height:40px; min-height:40px; padding:0 14px; border-radius:999px;
   border:1px solid var(--line); background:var(--card); color:var(--ink); font-size:14px; font-weight:600; white-space:nowrap;
@@ -12580,9 +13092,14 @@ body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh
 .cpseg button.on { background:var(--card); color:var(--ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.15) }
 .cpmodesay { margin:6px 2px 10px; font-size:13px; color:var(--muted) } .cpset .cpline { margin:10px 0 }
 .cpheard .cprows { max-height:60dvh }
-/* the sentence being heard, in Audio + text: a soft mark of the browser's own, in the page's colour, light or dark */
-::highlight(cpread) { background-color:color-mix(in srgb, var(--accent) 24%, transparent) }
-@media (prefers-color-scheme: dark) { ::highlight(cpread) { background-color:color-mix(in srgb, var(--accent) 34%, transparent) } }
+/* the sentence being heard, in Audio + text: a soft glow in the page's colour, light or dark (the chat's shine) */
+/* see-through by itself: the layer's own opacity, never a blend (Safari on the iPhone drew a blend's colour solid over
+   the words, Nov 19); its lines are drawn whole within it, so where two glows meet they are no stronger */
+.cpglow { position:absolute; left:0; top:0; width:0; height:0; z-index:1; pointer-events:none; opacity:0; transition:opacity .45s ease-out }
+.cpglow.on { opacity:.24; transition:opacity .3s ease-in }
+.cpglow i { position:absolute; border-radius:7px; background:var(--accent); box-shadow:0 0 9px 4px var(--accent) }
+@media (prefers-color-scheme: dark) { .cpglow.on { opacity:.34 } }
+@media print { .cpglow { display:none } }
 table.tokens { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums }
 table.tokens th { text-align:right; font-weight:600; color:var(--muted); font-size:12.5px; padding:2px 6px } table.tokens th:first-child { text-align:left }
 table.tokens td { text-align:right; padding:3px 6px; white-space:nowrap } table.tokens td:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere }
@@ -12861,7 +13378,7 @@ ul.events { list-style:none; padding:0; margin:0 } ul.events li { margin:5px 0 }
 form.clear { margin:0; flex:none } form.clear button { padding:2px 10px; font-size:12px }
 /* clearing sits at the foot, at the far left: never first under a thumb, never beside the answer's own button */
 .needfoot { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:6px }
-.ready { padding:6px 0; border-top:1px dashed var(--line) } .ready:first-child { border-top:0 } form.verdict { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px } form.verdict .back { display:flex; gap:8px; flex:1 1 260px; min-width:0 } form.verdict .back button { white-space:nowrap } form.verdict input { flex:1 1 140px; min-width:0; font:inherit; padding:5px 8px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
+.ready { padding:6px 0; border-top:1px dashed var(--line) } .ready:first-child { border-top:0 } form.verdict { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px } form.verdict .back { display:flex; gap:8px; flex:1 1 260px; min-width:0 } form.verdict .back button { white-space:nowrap } form.verdict.signoff { flex-direction:column; align-items:stretch } form.verdict.signoff input { flex:none; width:100%; box-sizing:border-box; padding:8px 10px } form.verdict.signoff .both { display:flex; gap:8px; flex-wrap:wrap } form.verdict input { flex:1 1 140px; min-width:0; font:inherit; padding:5px 8px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
 .num { display:inline-block; min-width:1.7em; padding:0 6px; margin-right:2px; border-radius:999px; text-align:center;
   font-weight:700; font-size:13px; background:var(--flag-bg); color:var(--flag) }
 .need.settled { color:var(--muted) } .need.settled .num { background:var(--sunk); color:var(--muted) }
@@ -13027,7 +13544,7 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .navfoot a.reportsbtn.new { color:var(--accent); font-weight:600 }
 .rtaps button.choice b { display:block } .rtaps .rpro, .rtaps .rcon, .rtaps .rstands { display:block; font-size:13px; margin-top:2px }
 .rtaps .rpro { color:var(--accent) } .rtaps .rcon { color:var(--flag) } .rtaps .rstands { color:var(--muted); font-style:italic }
-.incount { margin:0 0 8px; font-size:14px } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
+.incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
 .inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
 /* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */
 .inhead .inplay { position:absolute; right:-6px; top:-8px; width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
@@ -13045,4 +13562,40 @@ p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a {
 .infoot form { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 } .infoot label { display:flex; align-items:center; gap:6px; font-size:14px; color:var(--muted) }
 .infoot input[type=date] { font:inherit; font-size:15px; padding:6px 8px; min-width:9.5em; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink) }
 .inaside { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); font-size:14px }
+/* The phone's thumb button (R175) and its Apps sheet */
+.thumb { position:fixed; right:12px; bottom:8px; z-index:44; display:flex; flex-direction:column; align-items:flex-end; gap:10px;
+  transition:transform .2s ease, opacity .2s ease }
+.thumb.open { z-index:48 } .thumb.away { opacity:0; pointer-events:none } .thumb.tucked:not(.open) { transform:translateX(46px); opacity:.85 }
+.thumb button { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
+.thumbbtn { width:44px; height:44px; min-height:44px; padding:0; border-radius:50%; border:1px solid var(--line); background:var(--card);
+  color:var(--accent); box-shadow:0 3px 12px rgba(0,0,0,.16); display:flex; align-items:center; justify-content:center; cursor:pointer }
+.thumbbtn span { display:flex } .thumb.open .thumbbtn { background:var(--accent); color:var(--card); border-color:transparent }
+.thumbshut, .thumb.open .thumbrest { display:none !important } .thumb.open .thumbshut { display:flex !important }
+.thumbfan { display:flex; flex-direction:column; gap:10px } .thumbfan[hidden] { display:none }
+.thumbgo { display:flex; flex-direction:row-reverse; align-items:center; gap:8px; padding:0; border:0; background:none; color:var(--ink); cursor:pointer; font:inherit }
+.thumbdot { width:44px; height:44px; flex:none; border-radius:50%; border:1px solid var(--line); background:var(--card); color:var(--accent);
+  box-shadow:0 3px 12px rgba(0,0,0,.16); display:flex; align-items:center; justify-content:center }
+.thumbsay { padding:7px 12px; border-radius:10px; background:var(--card); box-shadow:0 3px 12px rgba(0,0,0,.16); font-size:15px; font-weight:600 }
+.thumbshade { position:fixed; inset:0; z-index:47; background:rgba(0,0,0,.28); -webkit-backdrop-filter:blur(2px); backdrop-filter:blur(2px) }
+.thumbsheet { position:fixed; left:0; right:0; bottom:0; z-index:48; max-height:72vh; overflow:auto; background:var(--card); color:var(--ink);
+  border-radius:18px 18px 0 0; padding:4px 16px calc(22px + env(safe-area-inset-bottom)); box-shadow:0 -6px 24px rgba(0,0,0,.2) }
+.thumbshade[hidden], .thumbsheet[hidden] { display:none }
+.thumbgrab { display:block; position:relative; width:64px; height:24px; min-height:24px; margin:0 auto 4px; padding:0; border:0; background:none; cursor:pointer }
+.thumbgrab::after { content:''; position:absolute; left:12px; right:12px; top:10px; height:4px; border-radius:2px; background:var(--line) }
+.thumbhead { font-weight:700; color:var(--muted); margin:0 0 14px; display:flex; align-items:center; justify-content:space-between }
+.thumbname { font-weight:400; font-size:14px; padding:4px 8px; min-height:0 }
+.appnames { display:flex; flex-direction:column; gap:10px } .appnames .muted { margin:0 0 4px; font-size:13px }
+.appnamerow { display:flex; align-items:center; gap:12px } .appnamerow .appicon { width:40px; height:40px; border-radius:12px; flex:none; font-size:18px }
+.appnamerow input { flex:1; min-width:0; font-size:16px } .appnamerow .appport { margin:0; flex:none; max-width:30% }
+.apps { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:18px 8px }
+.app { display:flex; flex-direction:column; align-items:center; gap:6px; min-width:0; color:var(--ink); text-decoration:none }
+.appicon { width:56px; height:56px; border-radius:16px; background:var(--tc); color:#fff; display:flex; align-items:center; justify-content:center;
+  font-size:24px; font-weight:700 }
+.appname { max-width:100%; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .appport { margin-top:-5px; font-size:12px; color:var(--muted) }
+@media (prefers-color-scheme: dark) { .appicon { background:var(--tcd); color:#15161a } }
+body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering .thumb, body:has(.qeditor) .thumb { display:none }
+@media (max-width: 700px) {
+  main:not(:has(.composer))::after { height:calc(var(--room, 0px) + var(--thumbup, 0px) + 8px) }
+  body .chat { padding-bottom:calc(12px + var(--room, 0px) + var(--thumbup, 0px)) } }
+@media (min-width: 701px) { .thumb, .thumbsheet, .thumbshade { display:none !important } }
 """

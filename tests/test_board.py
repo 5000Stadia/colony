@@ -814,6 +814,11 @@ class ServingTest(BoardBase):
         p = patch.object(serving, "_taken", return_value=False)
         p.start()
         self.addCleanup(p.stop)
+        from colony import relay                          # the relay, a process of its own, is not started by a test
+        for name in ("ensure", "stop"):
+            p = patch.object(relay, name, return_value=None)
+            p.start()
+            self.addCleanup(p.stop)
         self.certs = True
 
     def test_each_project_that_serves_gets_an_https_port_of_its_own_kept_and_let_go_with_it(self):
@@ -1870,7 +1875,10 @@ class ChatTest(BoardBase):
         if not node:
             self.skipTest("no node here to parse it")
         with tempfile.TemporaryDirectory() as d:
-            for name, script in (("player.js", board.player_js()), ("answers.js", board.ANSWERS)):
+            # Chat's and the thumb button's too: one escape lost in an edit stopped all of Chat (2026-11-20, caught
+            # only by a browser test, which the suite skips)
+            for name, script in (("player.js", board.player_js()), ("answers.js", board.ANSWERS), ("chat.js", board.CHAT),
+                                 ("thumb.js", board.THUMB.replace("@AIM@", '""'))):
                 f = Path(d) / name
                 f.write_text(script)
                 r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
@@ -1984,13 +1992,11 @@ class ChatTest(BoardBase):
             pasted.assert_called_once_with("s", "Ship it", answer=True, wait=board.CHAT_WAIT)   # a console coming up waited for
         with patch.object(board.console, "ensure", return_value="s"), patch.object(board.console, "paste_into", return_value=False), \
                 patch.object(board.console, "live", return_value=True), patch.object(board.console, "draft", return_value="/subagents"):
-            with self.assertRaises(urllib.error.HTTPError) as held:
-                urllib.request.urlopen(urllib.request.Request(f"http://{host}/chat/send", data=b"p=0&text=x",
-                                                              headers={"Host": host, "Origin": f"http://{host}"}))
-            self.assertEqual(held.exception.code, 409, "a draft in the console: nothing typed over it")
-            reason = held.exception.read().decode()
-            self.assertIn('unsent draft', reason)
-            self.assertIn('Console', reason)
+            held = urllib.request.urlopen(urllib.request.Request(f"http://{host}/chat/send", data=b"p=0&text=x",
+                                                                 headers={"Host": host, "Origin": f"http://{host}"}))
+            self.assertEqual(held.status, 202, "a command typed in the console: nothing typed over it, and it waits (R180)")
+            reason = held.read().decode()
+            self.assertIn('a command is typed in its console', reason)
             self.assertNotIn('/subagents', reason, 'the reason must not echo a private draft')
             self.assertIn("'“' + left + '” is'", board.CHAT)
 
@@ -5824,6 +5830,40 @@ class ReadyTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_the_plan_says_waiting_on_the_person_exactly_when_their_list_holds_it(self):
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        self.assertIn("- [~] R2 water log", plan.read_text())
+        run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
+                                        text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
+        # said ready while still marked in progress: the mark follows, so the person's list has it
+        out = run("ready", "R2", "You can log each watering.")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("- [?] R2 water log", plan.read_text())
+        self.assertIn("from [~] to [?]", out.stdout)
+        self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["verify:R2"])
+        # an item not on the plan: refused, and nothing recorded that no one would see
+        out = run("ready", "R99", "Something else.")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("isn't on your plan", out.stderr)
+        self.assertNotIn("R99", board.ready_notes(self.root))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        post = lambda **f: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/approve", data=urllib.parse.urlencode(f).encode()))
+        try:
+            # Not yet: off their list, and the plan no longer says it waits on them
+            post(p=0, item="R2", verdict="not-yet", text="the dates are wrong")
+            self.assertEqual(board.waiting_items(self.root), [])
+            self.assertIn("- [~] R2 water log", plan.read_text())
+            self.assertIn("back at [~] in your plan", board.notes(self.root)[-1]["text"])
+            self.assertEqual(run("ready", "R2", "The dates read as you asked.").returncode, 0)
+            self.assertIn("- [?] R2 water log", plan.read_text())
+            self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["verify:R2"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 class RemoveTest(BoardBase):
     def test_any_project_can_come_off_the_board_or_be_deleted_into_the_trash(self):
@@ -8248,7 +8288,8 @@ class InboxTest(HoursBase):
         with self.clock(12):
             self.assertEqual(self.order(), ["Email or SMS?", "Open on Sundays?", "Weekly or daily?"])
             page = self.top()
-            self.assertIn("<b>1 of 3</b> · then 2 more · <a href='/needs-you'>See all</a>", page)
+            self.assertIn("<option value='1' selected>1 of 3 · plants</option>", page)
+            self.assertIn("<a class='inall' href='/needs-you'>See all</a>", page)
             self.assertIn("<div class='card incard'>", page)             # no colour chosen: the board's own
             board.project_settings(self.root, {"color": "plum"})        # a card wears its project's colour, as its page does
             self.assertIn("<div class='card incard' style='--pc:#6b3f78;--pcd:#c79ad6'>", self.top())
@@ -8264,9 +8305,63 @@ class InboxTest(HoursBase):
             status, after = self.post(port, "/answer", p=0, gate=first["id"], text="Email", back="/inbox")
             self.assertEqual(status, 200)
             self.assertIn("<h1>Inbox</h1>", after, "an answer leads back to the stack")
-            self.assertIn("<b>1 of 2</b>", after)
+            self.assertIn("<option value='1' selected>1 of 2 · ", after)
             self.assertIn("<b>Open on Sundays?</b>", after, "and the next is on top")
             self.assertIn("One at a time", board.needs_page(board.registry()), "the list leads back to it")
+
+    def test_the_stack_can_be_flipped_back_and_on_or_to_a_card_by_its_place_and_opens_on_the_top(self):
+        """R172: the order stays the stack's; the person moves through it, one place at a time or straight to one."""
+        from colony import inbox
+        shop = Path(self.tmp.name) / "shop"
+        shop.mkdir()
+        board.track(shop)
+        with self.clock(9):
+            board.add_gate(self.root, "Email or SMS?")
+        with self.clock(10):
+            second = board.add_gate(shop, "Open on Sundays?")
+        with self.clock(11):
+            board.add_gate(self.root, "Weekly or daily?")
+        with self.clock(12):
+            top = self.top()
+            self.assertIn("<b>Email or SMS?</b>", top, "it opens on the top card, as before")
+            self.assertIn("<span class='instep off' aria-hidden='true'>‹</span>", top, "nothing before the top")
+            self.assertIn("<a class='instep' href='/inbox?at=2' aria-label='Next card'>›</a>", top)
+            self.assertIn("<option value='2'>2 of 3 · shop</option>", top, "every card in the picker, by place and project")
+            middle = inbox.html(board.registry(), "2")
+            self.assertIn("<b>Open on Sundays?</b>", middle)
+            self.assertNotIn("Email or SMS?", middle.split("<select")[0] + middle.split("</select>")[1])
+            self.assertIn("<option value='2' selected>2 of 3 · shop</option>", middle)
+            self.assertIn("<a class='instep' href='/inbox' aria-label='Previous card'>‹</a>", middle, "back to the top")
+            self.assertIn("<a class='instep' href='/inbox?at=3' aria-label='Next card'>›</a>", middle)
+            self.assertIn("name='back' value='/inbox?at=2'", middle, "what is done here comes back here")
+            last = inbox.html(board.registry(), "9")
+            self.assertIn("<b>Weekly or daily?</b>", last, "past the end, the last")
+            self.assertIn("<span class='instep off' aria-hidden='true'>›</span>", last)
+            self.assertIn("<b>Email or SMS?</b>", inbox.html(board.registry(), "nonsense"), "anything else, the top")
+            self.assertEqual(self.order(), ["Email or SMS?", "Open on Sundays?", "Weekly or daily?"], "the order is untouched")
+            port = self.server()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/inbox?at=3") as r:
+                self.assertIn("<b>Weekly or daily?</b>", r.read().decode(), "a place is in the address")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/inbox/feed?at=2") as r:
+                self.assertIn("<b>Open on Sundays?</b>", r.read().decode(), "and the next after an answer comes from it")
+            pid = {x["group"][0]["gate"]["question"]: x["pid"] for x in inbox.stack(board.registry())}
+            status, after = self.post(port, "/inbox/last", p=pid["Open on Sundays?"], key="gate:" + second["id"],
+                                      back="/inbox?at=2")
+            self.assertEqual(status, 200)
+            self.assertIn("<option value='2' selected>2 of 3 · plants</option>", after, "skipped: the same place")
+            self.assertIn("<b>Weekly or daily?</b>", after, "where the next card now stands")
+            weekly = [g for g in board.gates(self.root) if g["question"] == "Weekly or daily?"][0]
+            status, after = self.post(port, "/answer", p=pid["Weekly or daily?"], gate=weekly["id"], text="weekly",
+                                      back="/inbox?at=2")
+            self.assertEqual(status, 200)
+            self.assertIn("<option value='2' selected>2 of 2 · shop</option>", after, "answered: the same place")
+            self.assertIn("<b>Open on Sundays?</b>", after, "the skipped one, come round behind")
+            self.assertIn("<b>Email or SMS?</b>", self.top(), "and the top is still the top")
+            status, after = self.post(port, "/inbox/later", p=pid["Open on Sundays?"], key="gate:" + second["id"],
+                                      until="tomorrow", back="/inbox?at=2")
+            self.assertEqual(status, 200)
+            self.assertIn("<b>1 of 1</b>", after, "hidden from the last place: the last there is")
+            self.assertIn("<b>Email or SMS?</b>", after)
 
     def test_not_now_sends_it_to_the_bottom_and_later_takes_it_off_every_list_until_its_day(self):
         from colony import inbox
@@ -8375,8 +8470,10 @@ class InboxTest(HoursBase):
                 self.assertIn("href='https://plants.example/remind/new'", cards[1], "the link its agent gave, over its words'")
                 self.assertIn(">Open it →</a>", cards[1])
                 self.assertIn("href='https://plants.example/mock'", cards[2], "a decision opens the address it names")
-                self.assertIn(site, cards[3], "one naming none, the live site")
-                for card in cards:
+                self.assertNotIn("class='go'", cards[3], "a decision naming nothing has nothing to look at: no link")
+                self.assertNotIn("live site", board.opens_line(self.root, "", "Keep a week's history?", decision=True))
+                self.assertIn("no link to open", board.opens_line(self.root, "", "Keep a week's history?", decision=True))
+                for card in cards[:3]:
                     self.assertEqual(card.count("class='go'"), 1, "one link: its own, or else the live site")
                 live.append("https://box.example.ts.net:8445/")
                 self.assertIn("&view=library'>Open its links →</a>", inbox.card(inbox.stack(board.registry())[0]),
@@ -8446,7 +8543,10 @@ class InboxTest(HoursBase):
             self.assertIn(">notes/screens/home-390.png</a>", second, "and its path opens")
             page = self.top()
             self.assertEqual(page.count(">https://plants.example/log</a>"), 1, "one already a link is not made one twice")
-            self.assertIn("<b>1 of 2</b>", page)
+            self.assertIn("<option value='1' selected>1 of 2 · plants</option>", page)
+            self.assertIn("<input name='text' placeholder='Add a note (optional), then either'><span class='both'>", page,
+                          "a note goes with either answer: the box above both, naming neither")
+            self.assertNotIn("what is wrong", page)
             self.assertIn("ready for your OK · waiting 3 hours", page)
             self.assertIn("<a href='https://plants.example/log' target='_blank' rel='noopener'>https://plants.example/log</a>", page)
             self.assertIn(">notes/screens/</a>", page, "the folder opens, written from the project")
@@ -8575,6 +8675,82 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_touch_screen_no_box_is_small_enough_for_the_phone_to_zoom_in_on(self):
+        # the person's phone zoomed in as they typed (a box at 15px) and stayed zoomed, so they pinched out by hand
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const base = process.argv[1], small = [];
+  for (const touch of [true, false]) {
+    const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: touch, hasTouch: touch})).newPage();
+    for (const path of ['/inbox', '/needs-you', '/?p=0', '/settings']) {
+      await page.goto(base + path);
+      const got = await page.evaluate(() => [...document.querySelectorAll('input, select, textarea')]
+        .filter((el) => !['hidden', 'checkbox', 'radio', 'range', 'file', 'submit', 'button'].includes(el.type))
+        .map((el) => [el.name || el.className, parseFloat(getComputedStyle(el).fontSize)]));
+      if (!got.length) throw new Error('no box to look at on ' + path);
+      if (touch) small.push(...got.filter((x) => x[1] < 16).map((x) => path + ' ' + x.join(' ')));
+      else if (!got.some((x) => x[1] < 16)) throw new Error('a desktop keeps the page\'s own size: ' + path);
+    }
+  }
+  if (small.length) throw new Error('under 16px on a touch screen: ' + small.join('; '));
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_stack_flips_by_its_arrows_and_its_picker_and_an_answer_keeps_the_place(self):
+        # R172: the person's ask (Chat, 2026-11-19; my reading in roadmap/R172.md): back and forward through the Inbox,
+        # or straight to a card by its number, with the stack still opening on its top card
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 360, height: 740}})).newPage();
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const base = process.argv[1], asked = async () => (await page.locator('.incard .inhead .muted').textContent());
+  const at = () => new URL(page.url()).search;
+  await page.goto(base + '/inbox');
+  const nav = await page.locator('.innav').boundingBox();
+  assert(nav.x + nav.width <= 360 && nav.height < 60, 'the line fits a phone, on one row: ' + JSON.stringify(nav));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scroll');
+  const next = page.locator("a.instep[aria-label='Next card']"), step = await next.boundingBox();
+  assert(step.width >= 40 && step.height >= 40, 'a thumb can hit it: ' + JSON.stringify(step));
+  assert(await page.locator('.innav .instep.off').count() === 1, 'nothing before the top');
+  assert((await page.locator('.incard .need b').first().textContent()).includes('Open on Sundays?'), 'it opens on the top card');
+  await next.click();
+  await page.waitForURL(/at=2/);
+  assert((await page.locator('.incard .need b').first().textContent()).includes('Email or'), 'the second card');
+  await page.locator("a.instep[aria-label='Previous card']").click();
+  await page.waitForURL((u) => u.search === '');
+  assert((await page.locator('.incard .need b').first().textContent()).includes('Open on Sundays?'), 'back to the top');
+  await page.selectOption('.inpick select', '3');
+  await page.waitForURL(/at=3/);
+  assert((await asked()).startsWith('ready for your OK'), 'the picker goes straight to the third: ' + await asked());
+  await page.selectOption('.inpick select', '2');
+  await page.waitForURL(/at=2/);
+  await page.locator('.incard .gatechoices button.choice').first().click();
+  await page.waitForFunction(() => document.querySelector('.incard .inhead .muted').textContent.startsWith('ready for your OK'), null, {timeout: 4000})
+    .catch(() => { throw new Error('answered: the next card, at the same place'); });
+  assert(at() === '?at=2', 'the address keeps the place: ' + page.url());
+  assert(await page.locator('.inpick select').inputValue() === '2', 'and so does the picker');
+  assert((await page.locator('.inpick select option').count()) === 2, 'of the stack as it now stands');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        with self.clock(8):
+            board.add_gate(self.root, "Open on Sundays?", options=["Yes", "No"])
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_a_narrow_card_keeps_its_play_button_beside_the_name_and_its_attach_at_the_left(self):
         # on a phone the play button fell to a line of its own under the head, and the reply's + floated mid-row
         script = r"""
@@ -8669,10 +8845,9 @@ const {chromium} = require('/opt/colony-test-playwright');
       S: {want: ['0|TN', '0|T2', '0|T3'], play: ['0|T3'], auto: [['0|TN', ago], ['0|T2', ago]], begun: ['0|TN']}})); } catch (e) {} });
   const page = await context.newPage();
   await page.goto(process.argv[1] + '/inbox');
-  const old = '2020-01-01T00:00:00Z';
-  const will = await page.evaluate((at) => [window.colonyPlayer.willRead('0', 'k2', at, 'T2'), window.colonyPlayer.willRead('0', 'k3', at, 'T3')], old);
-  assert(will[0] === false, 'what Auto took up before the stop is no longer its to read');
-  assert(will[1] === true, 'what Play asked for still is');
+  const want = (await page.evaluate(() => window.colonyPlayer.state())).want;
+  assert(!want.includes('0|T2'), 'what Auto took up before the stop is no longer its to read: ' + want);
+  assert(want.includes('0|T3'), 'what Play asked for still is: ' + want);
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -8682,47 +8857,379 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
-    def test_in_the_person_s_own_stop_a_reply_shown_on_screen_is_no_longer_kept_for_auto(self):
-        # g55a5c5c3: what landed during their pause was kept for the resume, and read aloud after they had answered it
+    def test_a_reply_shown_on_screen_stays_in_the_line_until_it_is_heard_skipped_or_cleared(self):
+        # g55a5c5c3's rule taken back (the person, Nov 19): replies they came upon on screen, and wanted to hear, left
+        # the line; now only hearing, skipping or clearing takes one out
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
   const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
-  const base = process.argv[1], landed = new Date().toISOString();
-  const open = async (extra) => { const context = await browser.newContext({viewport: {width: 390, height: 844}});
-    await context.addInitScript((more) => { try { localStorage.setItem('aloud', '1'); localStorage.setItem('alive', String(Date.now()));
-      if (!localStorage.getItem('armed')) localStorage.setItem('armed', String(Date.now() - 600e3));
-      Object.entries(more).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (e) {} }, extra);
-    const page = await context.newPage(); await page.goto(base + '/inbox'); return page; };
-  const will = (page, p, k, t) => page.evaluate(([p, k, at, t]) => window.colonyPlayer.willRead(p, k, at, t), [p, k, landed, t]);
-  // Auto on and nothing stopping it: what lands is Auto's to read, so seeing it marks nothing
-  const on = await open({});
-  assert(await will(on, '0', 'k2', 'T2') === true, 'Auto on: what lands is kept for it');
-  const line = (await on.evaluate(() => fetch('/chat/line').then((r) => r.json()))).line;
-  assert(line.length, 'the check needs a reply in the line');
-  // Auto paused by the person: what they have on screen is read
-  const off = await open({autopaused: 'true'});
-  assert(await will(off, '0', 'k2', 'T2') === false, 'Auto paused by them: not kept');
-  assert(await off.evaluate(() => window.colonyPlayer.quiet()) === true, 'and the chat looks at what shows');
-  // a reading left held and not taken up: what waits behind it isn't kept either; the reading itself is
-  const x = line[0], id = x.p + '|' + x.t, now = Date.now();
-  const held = await open({linenow: JSON.stringify({saved: now, sounding: false,
-    N: {id, p: x.p, t: x.t, name: 'shop', blocks: x.b.map(([k, at]) => ({k, at, text: 'Held.'})), j: 0, piece: 0, seat: 'auto'},
-    S: {want: [id, x.p + '|T2'], play: [], auto: [[id, now], [x.p + '|T2', now]], begun: [id]}})});
-  assert((await held.evaluate(() => window.colonyPlayer.state())).reading, 'the reading is here, held');
-  assert(await will(held, x.p, 'k2', 'T2') === false, 'behind a reading left held: not kept');
-  assert(await will(held, x.p, x.b[0][0], x.t) === true, 'the reading itself is');
-  assert(await held.evaluate(() => window.colonyPlayer.quiet()) === true, 'and the chat looks at what shows');
+  const [base, k] = process.argv.slice(1);
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  // Auto paused by the person: their own stop, where the rule counted what showed as read
+  await context.addInitScript(() => { try { localStorage.setItem('aloud', '1'); localStorage.setItem('alive', String(Date.now()));
+    localStorage.setItem('armed', String(Date.now() - 600e3)); localStorage.setItem('autopaused', 'true'); } catch (e) {} });
+  const page = await context.newPage();
+  await page.goto(base + '/?p=0&view=chat');
+  await page.locator(`.say[data-k="${k}"]`).waitFor({timeout: 5000});
+  const inLine = () => page.evaluate((k) => fetch('/chat/line').then((r) => r.json()).then((j) => j.line.some((x) => x.b.some(([kk]) => kk === k))), k);
+  assert(await inLine(), 'the reply waits in the line');
+  await page.waitForTimeout(5500);                     // past the three seconds that once counted it seen
+  assert(await page.locator(`.say[data-k="${k}"]`).isVisible(), 'it was on screen all along');
+  assert(await inLine(), 'and it still waits to be heard');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
         self.two_cards()
         board.line_since()
         at = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() + 2))      # a reply in the line, just landed
-        board.append(self.root, 'line.jsonl', {'k': f's{at}-0', 't': at, 'at': at, 'text': 'The water log is built.\n\nOpen it and add a day.'})
+        k = f's{at}-0'
+        board.append(self.root, 'line.jsonl', {'k': k, 't': at, 'at': at, 'text': 'The water log is built.\n\nOpen it and add a day.'})
+        feed = f"<div class='say' data-t='{at}' data-k='{k}' data-at='{at}'><p>The water log is built.</p><p>Open it and add a day.</p></div>"
+        port = self.server()
+        with patch.object(board, 'chat_feed', return_value=feed):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', k], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        heard = self.root / '.board' / 'heard.jsonl'
+        self.assertNotIn('"seen"', heard.read_text() if heard.exists() else '', 'nothing marked seen')
+
+
+class ReadAloudTest(HoursBase):
+    """R173: a play button on every project page, reading it in the project's voice: the board's own page files carry
+    it, and a project's own site carries it with one line."""
+
+    server = DailyPageTest.server
+    PAGE = ("<!doctype html><html><head><title>Garage</title></head><body><nav>Home · Jobs</nav><main>"
+            "<h1>The garage</h1><p>Russ Delgado's Frontier is delinquent. Tap Tried to reach them, then Save.</p>"
+            + "<p>" + "After the third try the owner is asked about disposal, and the tries show on the job. " * 5 + "</p>"
+            "</main></body></html>")
+
+    def get(self, port, path):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}") as r:
+                return r.status, r.headers.get("Content-Type", ""), r.read().decode()
+        except urllib.error.HTTPError as err:
+            return err.code, "", err.read().decode()
+
+    def test_the_script_is_served_in_the_projects_voice_and_colour_and_its_page_files_carry_it(self):
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE)
+        board.choose_voice(0, self.root, "bf_emma")
+        board.project_settings(self.root, {"color": "plum"})
+        port = self.server()
+        status, kind, js = self.get(port, "/read-aloud.js?n=plants")
+        self.assertEqual(status, 200)
+        self.assertTrue(kind.startswith("text/javascript"), kind)
+        self.assertIn('const VOICE = "bf_emma"', js, "in the voice the project has")
+        self.assertIn('FILL = "#6b3f78"', js, "in its colour")
+        self.assertIn('NAME = "plants"', js)
+        self.assertNotRegex(js, r"@[A-Z]+@", "nothing left unfilled")
+        self.assertEqual(self.get(port, "/read-aloud.js?n=nobody")[0], 404)
+        self.assertEqual(self.get(port, "/read-aloud.js")[0], 404, "no project, no button")
+        status, _, page = self.get(port, "/open?n=plants&f=notes/story.html")
+        self.assertEqual(status, 200)
+        self.assertIn('<script src="/read-aloud.js?n=plants" defer></script>', page, "a page file carries it by itself")
+        self.assertLess(page.index("window.colony={send:"), page.index("/read-aloud.js"), "beside its colony.send")
+        board.choose_voice(0, self.root, "")
+        self.assertNotIn('"bf_emma"', self.get(port, "/read-aloud.js?n=plants")[2], "a voice changed since is the one")
+        self.assertIn("name='read_aloud' value='on' checked", board.settings_page(board.registry()), "on unless turned off")
+        self.assertNotIn("window.colonyNoVoice = true;", board.render(board.registry(), 0))
+        self.assertIn("const READ = true, POINT = true, BOARD = \"\"", js, "a page file reads and points; its box is its own")
+        board.set_setting("read_aloud", "off")                  # the person who doesn't care for the voice
+        self.assertIn("const READ = false, POINT = true", self.get(port, "/read-aloud.js?n=plants")[2],
+                      "no ▷ on the pages: ⌖ alone")
+        board.set_setting("dev_bar", "off")
+        self.assertEqual(self.get(port, "/read-aloud.js?n=plants")[2], "/* Read aloud and Point and say are off in Settings. */",
+                         "both off: nothing on the pages")
+        board.set_setting("dev_bar", "on")
+        page = board.render(board.registry(), 0)
+        self.assertIn(board.NO_VOICE, page, "and none of the board's play buttons or its player")
+        self.assertIn("window.colonyNoVoice = true;", page, "nor Auto, whatever the phone kept")
+        board.set_setting("read_aloud", "on")
+        self.assertIn("const VOICE", self.get(port, "/read-aloud.js?n=plants")[2])
+        before = int(self.get(port, "/read-aloud/count")[2])
+        self.assertEqual(self.get(port, "/read-aloud/took")[0], 200)
+        self.assertEqual(int(self.get(port, "/read-aloud/count")[2]), before + 1, "a page's ▷ taking the voice is counted")
+
+    two_cards = InboxTest.two_cards
+
+    def test_the_reading_speed_is_the_boards_to_keep_for_every_place_it_reads(self):
+        port = self.server()
+        self.assertIsNone(board.reading_pace(), "none yet: a device's own stands")
+        self.assertIn("let rate = PACES.includes(1) ? 1 : 1;", self.get(port, "/read-aloud.js?n=plants")[2])
+        self.assertEqual(self.get(port, "/read-aloud/pace?r=1.5")[0], 200, "a page's ▷ sets it")
+        self.assertEqual(board.reading_pace(), 1.5)
+        self.assertIn("let rate = PACES.includes(1.5) ? 1.5 : 1;", self.get(port, "/read-aloud.js?n=plants")[2], "and reads at it")
+        self.assertEqual(self.get(port, "/read-aloud/pace?r=9")[0], 400, "the four speeds alone")
+        self.assertEqual(self.get(port, "/read-aloud/pace")[0], 400)
+        self.assertEqual(board.reading_pace(), 1.5)
+        board.choose_voice(0, self.root, "bf_emma")
+        self.assertEqual(board.reading_pace(), 1.5, "a voice chosen keeps the speed")
+        self.assertEqual(board.line(board.projects(board.registry()))["pace"], 1.5, "the line carries it to the player")
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/chat/pace", data=b"r=1.25", method="POST",
+                                     headers={"Origin": f"http://127.0.0.1:{port}"})
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(json.loads(r.read())["pace"], 1.25, "the player's choice, on any device")
+        self.assertEqual(board.reading_pace(), 1.25)
+        from colony import relay
+        self.assertEqual(relay.OWN["/__colony/read-aloud/pace"], "/read-aloud/pace", "an app's bar sets it through the relay")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_pages_play_button_holds_the_boards_reading_where_it_is_for_the_person_to_take_up_there(self):
+        # the person, Nov 19: the page's ▷ played over the board's player; it should hold it, to carry on from there
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  const base = process.argv[1];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const n = 240000, wav = Buffer.alloc(44 + n, 0x80);          // half a minute of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  await context.route('**/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
+  const board = await context.newPage();
+  await board.goto(base + '/inbox');
+  await board.locator('.incard .inhead button.inplay').click();
+  await board.waitForFunction(() => { const s = window.colonyPlayer.state(); return s.reading && s.playing && !s.paused; }, null, {timeout: 8000});
+  const reading = (await board.evaluate(() => window.colonyPlayer.state())).reading.id;
+  const page = await context.newPage();
+  await page.goto(base + '/open?n=plants&f=notes/story.html');
+  await page.locator('button[aria-label^="Bring the bar back"]').click();          // it starts tucked
+  await page.locator('button[aria-label^="Read this page aloud"]').click();
+  await board.waitForFunction(() => window.colonyPlayer.state().paused, null, {timeout: 6000})
+    .catch(() => { throw new Error('the board\'s reading held within six seconds of the page\'s ▷'); });
+  const held = await board.evaluate(() => window.colonyPlayer.state());
+  assert(held.reading && held.reading.id === reading, 'held where it was: ' + JSON.stringify(held.reading));
+  await board.evaluate(() => window.colonyPlayer.hold(false));
+  await board.waitForFunction(() => { const s = window.colonyPlayer.state(); return s.playing && !s.paused; }, null, {timeout: 4000});
+  assert((await board.evaluate(() => window.colonyPlayer.state())).reading.id === reading, 'taken up from there');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE)
+        self.two_cards()
+        patcher = patch.object(voice, "ready", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         port = self.server()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_bar_moves_and_tucks_reads_at_the_persons_speed_and_points_on_one_tap(self):
+        # the person, Nov 19: it covered an app's own tabs; a page read in the voice but not the speed; ⌖ took two taps
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const [base, site] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const n = 4000, wav = Buffer.alloc(44 + n, 0x80);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  await context.addInitScript(() => {
+    // Safari's way with a tap whose hover shows something: no click comes. Taken from the page's own elements here (not
+    // the bar's), so one tap has to do without it.
+    window.addEventListener('click', (e) => { if (e.isTrusted && !e.composedPath().some((x) => x && x.shadowRoot)) e.stopImmediatePropagation(); }, true);
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { window.lastAudio = this; (window.rates = window.rates || []).push(this.playbackRate); return play.call(this); };
+  });
+  await context.route(base + '/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
+  const page = await context.newPage(), cdp = await context.newCDPSession(page);
+  const drag = async (x0, y0, x1, y1) => {
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: x0, y: y0}]});
+    for (let k = 1; k <= 10; k++)
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: x0 + (x1 - x0) * k / 10, y: y0 + (y1 - y0) * k / 10}]});
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    await page.waitForTimeout(400);
+  };
+  const b = page.locator('button[aria-label^="Read this page aloud"]'), tab = page.locator('button[aria-label^="Bring the bar back"]');
+  const mid = (q) => [q.x + q.width / 2, q.y + q.height / 2];
+  // a page starts with the bar tucked, as a tab at the bottom right, the page's own buttons uncovered
+  await page.goto(site + '/story'); await tab.waitFor({timeout: 5000});
+  let q = await tab.boundingBox();
+  const [W, H] = await page.evaluate(() => [innerWidth, innerHeight]);       // the page's own (this one has no viewport tag)
+  assert(Math.abs(q.x + q.width - W) < 2 && q.y > H - 120 && !(await b.isVisible()), 'it starts tucked at the bottom right: ' + JSON.stringify([q, W, H]));
+  await tab.tap(); await page.waitForTimeout(400); q = await b.boundingBox();
+  assert(q && q.x + q.width <= W - 8 && q.y > H / 2, 'a tap brings it out: ' + JSON.stringify(q));
+  // dragged to the left, a third of the way down: it keeps to the left side, where it was let go
+  await drag(...mid(q), 120, 300); q = await b.boundingBox();
+  assert(Math.abs(q.x - 16) < 3 && q.y > 240 && q.y < 320, 'moved to the left side, where it was let go: ' + JSON.stringify(q));
+  assert((await b.getAttribute('aria-pressed')) !== 'true' && !(await page.evaluate(() => window.rates)), 'a drag plays nothing');
+  // the next page: tucked again, at that side and height, and out there at a tap
+  await page.reload(); await tab.waitFor(); await page.waitForTimeout(200);
+  const at = await tab.boundingBox();
+  assert(Math.abs(at.x) < 2 && Math.abs(at.y - q.y) < 16, 'the next page starts tucked, at the side and height it was left at: ' + JSON.stringify([q, at]));
+  await tab.tap(); await page.waitForTimeout(400);
+  const kept = await b.boundingBox();
+  assert(Math.abs(kept.x - q.x) < 2 && Math.abs(kept.y - q.y) < 2, 'and comes out there: ' + JSON.stringify([q, kept]));
+  // pushed past the edge: tucked there as a small tab with a grip, no ▷ showing; slid along the edge it stays a tab;
+  // a tap on it brings the bar back, playing nothing
+  await drag(...mid(kept), 1, kept.y + 26); q = await tab.boundingBox();
+  assert(q && Math.abs(q.x) < 2 && q.width <= 28, 'tucked at the left edge as a tab: ' + JSON.stringify(q));
+  assert(!(await b.isVisible()), 'no ▷ showing');
+  await drag(...mid(q), 14, 520); q = await tab.boundingBox();
+  assert(q && Math.abs(q.x) < 2 && q.y > 470 && q.y < 540, 'slid down its edge, still a tab: ' + JSON.stringify(q));
+  await tab.tap(); await page.waitForTimeout(400); q = await b.boundingBox();
+  assert(q && Math.abs(q.x - 16) < 3, 'a tap on the tab brings it back: ' + JSON.stringify(q));
+  assert((await b.getAttribute('aria-pressed')) !== 'true' && !(await page.evaluate(() => window.rates)), 'and plays nothing');
+  // read at the person's speed, kept by the board; its own button goes to the next speed, at once, and the board keeps it
+  await b.tap();
+  await page.waitForFunction(() => window.rates && window.rates.length, null, {timeout: 5000});
+  assert((await page.evaluate(() => window.rates[0])) === 1.75, "at the board's 1.5×, which plays a quarter faster: " + await page.evaluate(() => window.rates));
+  const speed = page.locator('button[aria-label^="Reading speed"]');
+  assert((await speed.textContent()) === '1.5×', 'the speed shows on its player: ' + await speed.textContent());
+  await speed.tap();
+  assert((await speed.textContent()) === '1.75×', 'a tap goes to the next speed');
+  assert((await page.evaluate(() => window.lastAudio.playbackRate)) === 2, 'at once, on what is playing');
+  await page.locator('button[aria-label^="Stop and hide"]').tap();
+  // the board's own player takes up the speed set there, as it looks at the line
+  const boardPage = await context.newPage();
+  await boardPage.goto(base + '/inbox');
+  await boardPage.waitForFunction(() => localStorage.getItem('pace') === '1.75', null, {timeout: 8000})
+    .catch(() => { throw new Error("the board's player took up the page's speed"); });
+  await boardPage.close();
+  // ⌖ on a page file: one tap on a thing opens its box, with no click from the page; a tap on another points again
+  const file = await context.newPage();
+  await file.goto(base + '/open?n=plants&f=notes/story.html');
+  await file.locator('button[aria-label^="Bring the bar back"]').tap();
+  await file.locator('button.aim').tap();
+  await file.locator('main h1').tap();
+  await file.locator('.box.open textarea').waitFor({timeout: 3000}).catch(() => { throw new Error('one tap opens the box'); });
+  assert((await file.locator('.box .what').textContent()).includes('The garage'), 'about the thing tapped: ' + await file.locator('.box .what').textContent());
+  await file.locator('.box textarea').fill('bigger');
+  await file.locator('main p').first().tap();
+  assert((await file.locator('.box .what').textContent()).includes('Russ Delgado'), 'a tap outside the box points again: ' + await file.locator('.box .what').textContent());
+  assert((await file.locator('.box textarea').inputValue()) === 'bigger', 'and the box keeps the words');
+  await file.locator('.box button.send').tap();
+  await file.locator('.box.open').waitFor({state: 'detached', timeout: 5000}).catch(() => { throw new Error('sent: the box closes'); });
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE)
+        board.reading_pace(1.5)
+        patcher = patch.object(voice, "ready", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        port = self.server()
+        body = self.PAGE.replace("<title>", f'<script src="http://127.0.0.1:{port}/read-aloud.js?n=plants" defer></script><title>').encode()
+
+        class Site(BaseHTTPRequestHandler):           # a project's own server, on a port of its own
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', f'http://127.0.0.1:{site.server_address[1]}'],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(board.reading_pace(), 1.75, "the board keeps the speed the page's button chose")
+        self.assertTrue(any("bigger" in n["text"] for n in board.notes(self.root)), "the words reached the agent")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_button_sits_at_the_bottom_right_and_reads_the_page_in_the_projects_voice(self):
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  const [base, site] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const n = 4000, wav = Buffer.alloc(44 + n, 0x80);          // half a second of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  for (const [where, from] of [['a page file the board serves', base + '/open?n=plants&f=notes/story.html'], ['a project\'s own site', site + '/story']]) {
+    const page = await context.newPage(), asked = [];
+    await page.route(base + '/voice?**', (route) => { const u = new URL(route.request().url());
+      if (!u.searchParams.get('pre')) asked.push(u.searchParams); route.fulfill({status: 200, contentType: 'audio/wav', body: wav}); });
+    await page.goto(from);
+    const b = page.locator('button[aria-label^="Read this page aloud"]'), tab = page.locator('button[aria-label^="Bring the bar back"]');
+    await tab.waitFor({timeout: 5000}).catch(() => { throw new Error(where + ': no bar'); });
+    await tab.click();                                                     // it starts tucked
+    await b.waitFor({timeout: 5000}).catch(() => { throw new Error(where + ': no button'); });
+    await page.waitForTimeout(400);                                        // out of its slide
+    const box = await b.boundingBox();
+    assert(box.width >= 44 && box.height >= 44, where + ': a thumb can hit it: ' + JSON.stringify(box));
+    assert(box.x > 390 / 2 && box.x + box.width <= 390 - 8 && box.y > 844 / 2 && box.y + box.height <= 844 - 8,
+      where + ': at the bottom right, inside the screen: ' + JSON.stringify(box));
+    assert((await b.getAttribute('aria-label')) === 'Read this page aloud in plants’s voice', where + ': ' + await b.getAttribute('aria-label'));
+    await b.click();
+    for (let k = 0; k < 50 && !asked.length; k++) await page.waitForTimeout(100);
+    assert(asked.length, where + ': the board was asked for its voice');
+    assert(asked[0].get('v') === 'bf_emma', where + ': in the project\'s voice: ' + asked[0].get('v'));
+    assert(asked[0].get('t').startsWith('The garage. Russ Delgado'), where + ': the page from the top of its main part: ' + asked[0].get('t'));
+    assert(!asked[0].get('t').includes('Home'), where + ': its menu left out');
+    assert((await b.getAttribute('aria-pressed')) === 'true', where + ': playing');
+    const next = page.locator('button[aria-label="Next part"]'), back = page.locator('button[aria-label="Back a part"]');
+    assert(await next.isVisible() && await back.isVisible(), where + ': the player beside it while it reads');
+    await b.click();
+    assert((await b.getAttribute('aria-pressed')) === 'false', where + ': a second tap holds it');
+    assert(await next.isVisible(), where + ': held, the player stays');
+    await page.locator('button[aria-label^="Stop and hide"]').click();
+    await page.waitForTimeout(400);
+    let q = await tab.boundingBox();
+    assert(q && Math.abs(q.x + q.width - 390) < 2 && q.width <= 28, where + ': ✕ tucks it to the edge as a small tab: ' + JSON.stringify(q));
+    assert(!(await b.isVisible()) && !(await next.isVisible()), where + ': ▷ and the player with it, none of them showing');
+    await tab.click();                                                     // a tap on the tab
+    await page.waitForTimeout(400); q = await b.boundingBox();
+    assert(q.x + q.width <= 390 - 8 && q.x > 390 / 2, where + ': brings it back: ' + JSON.stringify(q));
+    assert((await b.getAttribute('aria-pressed')) === 'false', where + ': and plays nothing');
+    // ✕ while it reads: silent at once, and nothing more is asked for (the person closed it mid-play and it went on)
+    await page.goto(from); await tab.click(); await b.click();
+    for (let k = 0; k < 50 && asked.length < 2; k++) await page.waitForTimeout(100);
+    await page.locator('button[aria-label^="Stop and hide"]').click();
+    const then = asked.length; await page.waitForTimeout(1500);
+    assert(asked.length === then, where + ': ✕ mid-play asks for nothing more: ' + then + ' then ' + asked.length);
+    await page.close();
+  }
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE)
+        board.choose_voice(0, self.root, "bf_emma")
+        patcher = patch.object(voice, "ready", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        port = self.server()
+        line = f'<script src="http://127.0.0.1:{port}/read-aloud.js?n=plants" defer></script>'
+        body = self.PAGE.replace("<title>", line + "<title>").encode()
+
+        class Site(BaseHTTPRequestHandler):           # a project's own server, on a port of its own
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', f'http://127.0.0.1:{site.server_address[1]}'],
+                                capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
@@ -9627,8 +10134,12 @@ class TellProjectsTest(BoardBase):
                 patch.object(console, "live", return_value=True), patch.object(console, "asking", return_value=False), \
                 patch.object(console, "draft", return_value="half"):
             status, _ = self.post("/chat/send", p=k["Plants"], text="Second thoughts.", cc=k["Ledger"])
-        self.assertEqual(status, 409)
+        self.assertEqual(status, 202, "it waits to go in (R180)")
         self.assertEqual(len(self.person_notes(ledger)), 1, "not sent: no copy goes either")
+        from colony import outbox
+        [row] = outbox.waiting(plants)
+        self.assertEqual(self.post("/chat/unsend", p=k["Plants"], id=row["id"]), (200, "Second thoughts."), "taken back")
+        self.assertEqual(len(self.person_notes(ledger)), 1, "taken back: its copy never goes")
         with patch.object(console, "ensure", return_value="t"), patch.object(console, "paste_into", return_value=True) as paste:
             self.assertEqual(self.post("/chat/send", p=k["Plants"], text="Just you.")[0], 204)
             self.assertEqual(self.post("/chat/send", p=k["Plants"], text="Still just you.", cc="")[0], 204)
@@ -9822,7 +10333,7 @@ class PlayerWritingTest(unittest.TestCase):
         result = subprocess.run([node, str(ROOT / "tests" / "player_writing.js")],
                                 input=board.player_js(), text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("PASS "), 224, result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 228, result.stdout)
 
 
 class DocumentAudioTest(BoardBase):
@@ -10461,23 +10972,21 @@ class LineTest(BoardBase):
         self.assertNotIn("bridge()", js)
         self.assertNotIn("player.loop = true", js)
         self.assertIn("restStop('the phone stopped the silence')", js)
-        # seen: three seconds to a reply's last part, only where nothing will read it
-        self.assertIn("const SEEN = 3000", chat)
-        self.assertIn("const waiting = document.visibilityState === 'visible' && P.quiet() && !covered ? P.unheard(key) : new Map();", chat,
-                      "and not while the line's sheet covers the chat")
-        self.assertIn("ks.some((k) => P.willRead(key, k, waiting.get(k).at, t))", chat)
+        # nothing leaves the line for having been on screen: only heard, skipped or cleared (the person, Nov 19: they
+        # came upon replies they wanted to hear, and the chat took them out)
+        self.assertNotIn("P.seen(", chat)
+        self.assertNotIn("seen(p, ks)", js)
         # Audio + text: each sentence about to be heard in view, never scrolled back up, and marked softly
         self.assertIn("if (c >= LEAD + had / all * (d - LEAD)) i = m;", js)
         self.assertIn("if (by > 0) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };", chat)
         self.assertIn("if (r) shine(r);", chat)
-        # one mark, its range swapped, and the box repainted as it moves: Safari left the sentence before still marked
-        self.assertIn("shone.clear(); if (r) shone.add(r);", chat)
-        self.assertIn("const [el, r] = find(k, said, false); shine(r); if (!el) return;", chat, "one move, one repaint")
-        self.assertIn("if (r && lit.get('cpread') !== shone) lit.set('cpread', shone);", chat)
-        self.assertIn("shook = (shook + 1) % 3; box.style.outline = shook ? `${shook}px solid transparent` : ''; };", chat)
-        self.assertNotIn("new Highlight(r)", chat, "a fresh Highlight for each sentence is what WebKit left painted")
-        self.assertNotIn("lit.delete('cpread')", chat)
-        self.assertIn("::highlight(cpread)", css)
+        # the mark: a glow in two layers of the page's own, the new one fading in as the one before fades out
+        self.assertIn("was.classList.remove('on');", chat)
+        self.assertIn("place(g, r); g.classList.remove('on'); void g.offsetWidth; g.classList.add('on'); };", chat)
+        self.assertIn("const [el, r] = find(k, said, false); shine(r); if (!el) return;", chat, "one move, one fade")
+        self.assertNotIn("new Highlight(", chat, "no browser highlight: Safari left the sentence before still marked")
+        self.assertIn(".cpglow i { position:absolute; border-radius:7px; background:var(--accent); box-shadow:0 0 9px 4px var(--accent) }", css)
+        self.assertNotIn("mix-blend-mode", css, "no blend: Safari on the iPhone drew its colour solid over the words")
         # what the live trial reads off the phone: each pause and let-go with its cause, and how long the page was hidden
         self.assertIn("navigator.sendBeacon('/chat/measure'", js)
         self.assertIn("restStop('two quiet hours')", js)
@@ -10604,7 +11113,7 @@ class FirstRunTest(BoardBase):
             watcher.join()
         self.assertEqual(sorted(boxes.box("s")["sent"]), sorted(["[colony] You have mail.", person]))
 
-    def test_the_chat_says_a_console_still_starting_has_nowhere_to_type_yet(self):
+    def test_a_message_a_console_still_starting_cant_take_waits_and_says_why(self):
         board.track(self.root)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -10617,10 +11126,32 @@ class FirstRunTest(BoardBase):
                     patch.object(board.console, "draft", return_value=None):
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/chat/send", data=b"p=0&text=hello",
                                              headers={"Host": f"127.0.0.1:{port}"})
-                with self.assertRaises(urllib.error.HTTPError) as err:
-                    urllib.request.urlopen(req)
-            self.assertEqual(err.exception.code, 503)
-            self.assertEqual(err.exception.read().decode(), board.NOT_READY)
+                with urllib.request.urlopen(req) as r:
+                    self.assertEqual((r.status, r.read().decode()), (202, "Waiting to go in: its console isn't showing its box yet."))
+            from colony import outbox
+            feed = board.chat_feed("0", self.root)
+            self.assertIn("<div class='msg you waiting'", feed, "in the conversation, as waiting")
+            self.assertIn(">hello<div class='waitwhy'>Waiting to go in: its console isn&#x27;t showing its box yet.</div>", feed)
+            self.assertIn("class='quiet wback'>Take back</button>", feed)
+            self.assertIn("fetch('/chat/unsend'", board.CHAT)
+            self.assertIn("r.status === 202", board.CHAT, "a wait is not a send: no lost-message timer for it")
+            outbox.take(self.root, outbox.waiting(self.root)[0]["id"])
+            # an empty box that would not take it: said as that, never as a draft in the way, and in the board's log
+            with patch.object(board.console, "ensure", return_value="s"), \
+                    patch.object(board.console, "paste_into", return_value=False), \
+                    patch.object(board.console, "live", return_value=True), \
+                    patch.object(board.console, "asking", return_value=False), \
+                    patch.object(board.console, "draft", return_value=""), \
+                    patch.object(board.console, "snapshot", return_value={"state": "working", "lines": ["Compacting"]}):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/chat/send", data=b"p=0&text=hello",
+                                             headers={"Host": f"127.0.0.1:{port}"})
+                with urllib.request.urlopen(req) as r:
+                    self.assertEqual((r.status, r.read().decode()), (202, "Waiting to go in: its console didn't take it yet. Trying again."))
+            logged = (board.home() / "chat-measure.log").read_text()
+            self.assertIn('"when": "send-refused"', logged)
+            self.assertIn("didn't take the message in time", logged, "the refusal as it was, kept in the log")
+            self.assertIn('"waits": true', logged)
+            self.assertIn("Compacting", logged)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -12768,7 +13299,32 @@ class ReadingFollowTest(BoardBase):
         result = subprocess.run(['node', str(ROOT / 'tests/reading_refocus_browser.js'), base], text=True,
                                 capture_output=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS the sentence being read: no clock, the next sentence, and the switch', result.stdout)
+        self.assertIn('PASS the sentence being read: no clock; scrolled away, it lets go; one tap goes back', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_phone_the_sentence_glows_and_turns_up_before_it_reaches_the_thumb_button_or_the_player(self):
+        # the person, Nov 19: the last line before a turn sat behind the player; and a soft glow, not a block
+        base = self.serve_reading("<div class='msg'><section class='say' data-k='long' data-t='A'>"
+                                  + ''.join(f'<p>Short line number {n} goes on.</p>' for n in range(1, 41))
+                                  + "</section></div><div style='height:1200px'></div>")
+        shots = os.environ.get('COLONY_SHOTS') or tempfile.mkdtemp()
+        for scheme in ('light', 'dark'):
+            result = subprocess.run(['node', str(ROOT / 'tests/reading_glow_browser.js'), base, shots, scheme], text=True,
+                                    capture_output=True, timeout=90)
+            self.assertEqual(result.returncode, 0, scheme + ': ' + result.stdout + result.stderr)
+            self.assertIn('PASS the glow and the bottom margin', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_phone_scrolled_away_follow_lets_go_shows_it_and_one_tap_goes_back(self):
+        # the person, Nov 19: scrolled away, the page stayed there while the switch still showed on, so going back
+        # took two taps, off and on
+        base = self.serve_reading("<div class='msg'><section class='say' data-k='long' data-t='A'>"
+                                  + ''.join(f'<p>Short line number {n} goes on.</p>' for n in range(1, 41))
+                                  + "</section></div><div style='height:1200px'></div>")
+        result = subprocess.run(['node', str(ROOT / 'tests/reading_away_browser.js'), base], text=True,
+                                capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS scrolled away or back: Follow lets go, shows it, and one tap goes back', result.stdout)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_collapsed_auto_pause_keeps_arrivals_until_explicit_resume(self):
@@ -13485,3 +14041,814 @@ class HibernateAnyMessageWakesTest(HibernateBase):
             watcher.mail()
         self.assertEqual(typed, ["[colony] You have an update from Colony."])
         self.assertIn(note["id"], watcher.nudged)
+
+
+class RelayTest(HoursBase):
+    """R174: colony's relay before an app a project serves, and the bar it adds to the person's pages alone. The app is
+    a stand-in; so is the person's login, which Tailscale Serve would name."""
+    server = DailyPageTest.server
+    get = ReadAloudTest.get
+    ME = "me@example.com"
+    PAGE = (b"<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>Jobs</title>"
+            b"</head><body><main><h1 class='title'>The jobs</h1>"
+            b"<p>Two waiting.</p><button id='save'>Save</button></main></body></html>")
+
+    def app(self):
+        """The app: a page, one in chunks, one compressed whatever it is asked, some data, a page with a strict policy,
+        and a socket that upgrades and echoes. What each request asked for is kept."""
+        test, seen = self, []
+        import gzip
+
+        class App(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Accept-Encoding"), self.headers.get("Connection")))
+                if self.path == "/ws":
+                    self.send_response(101)
+                    self.send_header("Upgrade", "websocket")
+                    self.send_header("Connection", "Upgrade")
+                    self.end_headers()
+                    self.wfile.write(b"echo:" + self.rfile.readline())
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                kinds = {"/": ("text/html; charset=utf-8", test.PAGE, {}),
+                         "/strict": ("text/html", test.PAGE, {"Content-Security-Policy": "default-src 'none'; script-src 'nonce-abc' 'strict-dynamic'"}),
+                         "/gz": ("text/html", gzip.compress(test.PAGE), {"Content-Encoding": "gzip"}),
+                         "/data.json": ("application/json", b'{"jobs": 2}', {})}
+                if self.path == "/chunked":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for part in (test.PAGE[:20], test.PAGE[20:70], test.PAGE[70:]):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+                    self.wfile.write(b"0\r\n\r\n")
+                    return
+                if self.path not in kinds:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                kind, data, more = kinds[self.path]
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in more.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), App)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd.server_address[1], seen
+
+    def relay(self, app_port, board_port, origin="https://colony.tail1.ts.net"):
+        """The relay before the app, on a loop of its own: its port."""
+        import asyncio
+        from colony import relay
+        loop, ready = asyncio.new_event_loop(), threading.Event()
+        r, got = relay.Relay(self.ME, board_port, origin), {}
+
+        async def start():
+            srv = await asyncio.start_server(lambda a, b: r.handle(a, b, relay.Route(app_port, "n=plants")), "127.0.0.1", 0)
+            got["port"] = srv.sockets[0].getsockname()[1]
+            ready.set()
+        threading.Thread(target=lambda: (loop.run_until_complete(start()), loop.run_forever()), daemon=True).start()
+        ready.wait(5)
+
+        def end():
+            loop.call_soon_threadsafe(loop.stop)
+            time.sleep(0.1)
+            loop.close()
+        self.addCleanup(end)
+        return got["port"]
+
+    def fetch(self, port, path, who=None, accept="text/html,*/*", encoding="gzip, br"):
+        """A request through the relay as Tailscale Serve would send it: the status line, headers and body as bytes."""
+        head = f"GET {path} HTTP/1.1\r\nHost: colony.tail1.ts.net:8443\r\nAccept: {accept}\r\nAccept-Encoding: {encoding}\r\n"
+        head += (f"Tailscale-User-Login: {who}\r\n" if who else "") + "Connection: keep-alive\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(head.encode())
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+        top, _, rest = data.partition(b"\r\n\r\n")
+        lines = top.decode("latin-1").split("\r\n")
+        return lines[0], {k.strip().lower(): v.strip() for k, _, v in (x.partition(":") for x in lines[1:])}, rest
+
+    def test_the_person_alone_gets_the_bar_and_everything_else_passes_as_it_was(self):
+        from colony import relay, tailscale
+        app, seen = self.app()
+        with patch.object(tailscale, "url", side_effect=lambda https: "https://colony.tail1.ts.net/" if https == 443 else ""):
+            port = self.relay(app, self.server())
+            first, head, page = self.fetch(port, "/", who=self.ME)
+            self.assertTrue(first.endswith("200 OK"), first)
+            tag = re.search(rb'<script src="/__colony/bar.js" defer nonce="([^"]+)"></script>', page)
+            self.assertTrue(tag, page)
+            self.assertTrue(page.startswith(b"<!doctype html><html><head>" + tag.group(0) + b"<meta "), "right after <head>")
+            self.assertEqual(page.replace(tag.group(0), b""), self.PAGE, "and the page otherwise as it was")
+            self.assertNotIn("content-length", head, "its length changed: the page ends with the connection")
+            self.assertEqual((head["cache-control"], head["vary"]), ("private", "Tailscale-User-Login"),
+                             "never kept by a cache for anyone else")
+            self.assertEqual(seen[-1], ("/", "identity", "close"), "the app asked for its page plain, one request a connection")
+            for who in ("other@example.com", None):              # a person a device is shared with; a public visitor
+                first, head, page = self.fetch(port, "/", who=who)
+                self.assertEqual(page, self.PAGE, f"{who}: the page untouched")
+                self.assertEqual(head["content-length"], str(len(self.PAGE)))
+                self.assertEqual(seen[-1][1], "gzip, br", "and the app asked as the visitor asked")
+            self.assertEqual(self.fetch(port, "/data.json", who=self.ME, accept="application/json")[2], b'{"jobs": 2}', "data untouched")
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as s:   # a piece of a page, fetched by the page
+                s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nAccept: text/html\r\nSec-Fetch-Dest: empty\r\n"
+                          b"Tailscale-User-Login: " + self.ME.encode() + b"\r\n\r\n")
+                got = b""
+                while chunk := s.recv(65536):
+                    got += chunk
+            self.assertNotIn(b"__colony", got, "only a page load gets the bar, never a piece a page fetches")
+            import gzip
+            self.assertEqual(gzip.decompress(self.fetch(port, "/gz", who=self.ME)[2]), self.PAGE,
+                             "a page compressed anyway is passed on as it came, not broken")
+            _, _, page = self.fetch(port, "/chunked", who=self.ME)
+            self.assertIn(b'<script src="/__colony/bar.js"', page, "a page in chunks gets it too")
+            self.assertTrue(page.endswith(b"</html>"), "unwrapped from its chunks: " + page[-40:].decode())
+            _, head, page = self.fetch(port, "/strict", who=self.ME)
+            nonce = re.search(rb'nonce="([^"]+)"', page).group(1).decode()
+            self.assertEqual(head["content-security-policy"],
+                             f"default-src 'none'; script-src 'nonce-abc' 'strict-dynamic' 'nonce-{nonce}'; connect-src 'self'; "
+                             "media-src 'self'; frame-src https://colony.tail1.ts.net",
+                             "a strict policy lets the bar's own script, sound and box in, and nothing more")
+            # the bar's script and sound, from the board, for the person alone
+            first, head, js = self.fetch(port, "/__colony/bar.js", who=self.ME, accept="*/*")
+            self.assertIn(b'BOARD = "https://colony.tail1.ts.net"', js, "an app's box is the board's own")
+            self.assertIn(b"const READ = true, POINT = true", js)
+            self.assertIn("404", self.fetch(port, "/__colony/bar.js", who="other@example.com")[0], "no one else gets it")
+            self.assertIn("404", self.fetch(port, "/__colony/notes", who=self.ME)[0], "nor any of the board but the bar's own")
+            # a live connection (a dev server's reload socket) passes through both ways
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+                s.sendall(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          b"Tailscale-User-Login: " + self.ME.encode() + b"\r\n\r\n")
+                got = b""
+                while b"\r\n\r\n" not in got:
+                    got += s.recv(4096)
+                self.assertIn(b"101", got.split(b"\r\n")[0])
+                s.sendall(b"hello\n")
+                echo = got.partition(b"\r\n\r\n")[2]
+                while not echo.endswith(b"\n"):
+                    echo += s.recv(4096)
+                self.assertEqual(echo, b"echo:hello\n")
+        self.assertEqual(relay.place(b"<p>a fragment</p>", b"<s>", True), b"<s><p>a fragment</p>", "no page tags: first")
+        self.assertIsNone(relay.place(b"<!doctype html><html>", b"<s>", False), "more of the page could still say")
+        self.assertEqual(relay.widen("script-src 'self' 'unsafe-inline'", "n", "https://b"), "script-src 'self' 'unsafe-inline'",
+                         "'self' already lets it in; a nonce added would turn the page's own inline scripts off")
+        self.assertEqual(relay.widen("default-src 'self'", "n", "https://b"),
+                         "default-src 'self'; script-src 'self'; connect-src 'self'; media-src 'self'; frame-src 'self' https://b",
+                         "a fallback is given a directive of its own, so widening it widens nothing else")
+
+    def test_the_board_sends_each_served_address_through_the_relay_while_it_runs_and_straight_otherwise(self):
+        from colony import relay, serving, tailscale
+        now = {}
+        with patch.object(tailscale, "status", return_value={"installed": True, "running": True, "name": "colony.tail1.ts.net", "ip": ""}), \
+                patch.object(tailscale, "certs", return_value=True), patch.object(tailscale, "served", side_effect=lambda: dict(now)), \
+                patch.object(tailscale, "serve", side_effect=lambda https, local: now.update({https: local})), \
+                patch.object(serving, "_taken", return_value=False):
+            with patch.object(relay, "ensure", return_value=None):
+                serving.add(self.root, 8766)
+            self.assertEqual(now[8443], 8766)
+            with patch.object(relay, "ensure", return_value={"ports": [8443 + relay.OFFSET]}) as up:
+                serving.restore(8791)
+            up.assert_called_once()
+            self.assertEqual(now[8443], 18443, "through the relay")
+            with patch.object(relay, "ensure", return_value=None):
+                serving.restore(8791)
+            self.assertEqual(now[8443], 8766, "the relay not running: straight to the app")
+            board.set_setting("dev_bar", "off")
+            with patch.object(relay, "ensure") as up, patch.object(relay, "stop", return_value=None) as down:
+                serving.restore(8791)
+            up.assert_not_called()
+            down.assert_called_once()
+            self.assertEqual(now[8443], 8766, "Point and say off: no relay, the apps straight")
+
+    def test_a_project_switched_off_has_its_apps_reached_straight_and_no_aim_on_its_pages(self):
+        """The person, Nov 19: Point and say a choice for each project, on unless they turn it off."""
+        from colony import relay, serving, tailscale
+        other = self.root.parent / "ferns"
+        other.mkdir()
+        board.track(other)
+        now = {}
+        with patch.object(tailscale, "status", return_value={"installed": True, "running": True, "name": "colony.tail1.ts.net", "ip": ""}), \
+                patch.object(tailscale, "certs", return_value=True), patch.object(tailscale, "served", side_effect=lambda: dict(now)), \
+                patch.object(tailscale, "serve", side_effect=lambda https, local: now.update({https: local})), \
+                patch.object(serving, "_taken", return_value=False):
+            with patch.object(relay, "ensure", return_value=None):
+                serving.add(self.root, 8766)
+                serving.add(other, 8767)
+            self.assertEqual((now[8443], now[8444]), (8766, 8767))
+            self.assertTrue(board.bar_on(self.root) and board.bar_on(other), "on unless turned off")
+            board.project_settings(other, {"dev_bar": "off"})
+            self.assertFalse(board.bar_on(other))
+            self.assertTrue(board.bar_on(self.root), "one project's switch is its own")
+            near = {"ports": [8443 + relay.OFFSET, 8444 + relay.OFFSET]}
+            with patch.object(relay, "ensure", return_value=near):
+                serving.restore(8791)
+            self.assertEqual((now[8443], now[8444]), (18443, 8767), "the one switched off: its app straight")
+            board.project_settings(self.root, {"dev_bar": "off"})
+            with patch.object(relay, "ensure") as up, patch.object(relay, "stop", return_value=None) as down:
+                serving.restore(8791)
+            up.assert_not_called()
+            down.assert_called_once()
+            self.assertEqual((now[8443], now[8444]), (8766, 8767), "none on: no relay at all")
+            board.project_settings(other, {"dev_bar": "on"})
+            self.assertNotIn("dev_bar", board.project_settings(other)[1], "on is as colony starts it: nothing kept")
+            with patch.object(relay, "ensure", return_value=near):
+                serving.restore(8791)
+            self.assertEqual((now[8443], now[8444]), (8766, 18444))
+        port = self.server()
+        self.assertIn("const READ = true, POINT = false", self.get(port, "/read-aloud.js?n=plants")[2])
+        self.assertIn("POINT = true", self.get(port, "/read-aloud.js?n=ferns")[2])
+        with self.assertRaises(urllib.error.HTTPError) as no:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/point?n=plants")
+        self.assertEqual(no.exception.code, 404, "no box for a project switched off")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/project/settings?p=0") as r:
+            panel = r.read().decode()
+        self.assertIn("<input type='checkbox' name='dev_bar' value='on'><input type='hidden' name='dev_bar' value='off'> Point and say", panel)
+
+    def test_the_box_is_the_boards_own_framed_by_the_projects_apps_and_its_note_is_the_persons(self):
+        from colony import serving
+        port = self.server()
+        with patch.object(serving, "served", return_value=[("https://colony.tail1.ts.net:8443/", 8766)]):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/point?n=plants") as r:
+                self.assertEqual(r.headers["Content-Security-Policy"], "frame-ancestors https://colony.tail1.ts.net:8443")
+                self.assertIn("What to change", r.read().decode())
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0") as r:
+            self.assertEqual(r.headers["Content-Security-Policy"], "frame-ancestors 'self'", "board pages: framed by the board alone")
+        what = {"page": "https://colony.tail1.ts.net:8443/jobs", "selector": "main > h1.title", "role": "h1", "name": "",
+                "text": "The jobs", "under": "", "html": "<h1 class='title'>The jobs</h1>", "box": [16, 40, 358, 36], "screen": [390, 844]}
+        form = urllib.parse.urlencode({"n": "plants", "words": "make it blue", "what": json.dumps(what),
+                                       "from": "https://colony.tail1.ts.net:8443"}).encode()
+        with self.assertRaises(urllib.error.HTTPError) as no:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/point/send", data=form,
+                                                          headers={"Origin": "https://colony.tail1.ts.net:8443"}))
+        self.assertEqual(no.exception.code, 403, "posted by the app's own page: refused")
+        post = lambda form: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/point/send", data=form,
+                                                                          headers={"Origin": f"http://127.0.0.1:{port}"}))
+        typed = []
+        with patch.object(board.console, "ensure", side_effect=lambda root, **kw: Path(root).name), \
+                patch.object(board.console, "paste_into", side_effect=lambda n, m, **kw: typed.append((n, m)) or True):
+            with post(form) as r:
+                self.assertEqual(r.status, 204)
+            [(where, said)] = typed
+            self.assertEqual(where, "plants", "into the page's own project's console: its Chat, as the person's message")
+            self.assertTrue(said.startswith("make it blue\n\n⌖ Pointed at on https://colony.tail1.ts.net:8443/jobs, as the page "
+                                            "described it (a guide to finding it, not my words): The jobs\n- selector: main > h1.title"), said)
+            self.assertEqual([n for n in board.notes(self.root) if "make it blue" in n["text"]], [], "a message, not a note")
+            from colony import chat, context
+            with patch.object(context, "session", return_value={"provider": "claude", "path": str(self.root / "t.jsonl")}), \
+                    patch.object(chat, "events", return_value=[("you", said, "2026-11-19T21:00:00Z")]):
+                feed = board.chat_feed("0", self.root)
+            self.assertIn("<div class='msg you'>make it blue<details class='pointed'><summary>⌖ What you pointed at</summary>⌖ Pointed at on", feed,
+                          "in Chat: their words, what they pointed at folded under them")
+            other = self.root.parent / "ferns"
+            other.mkdir(exist_ok=True)
+            board.track(other)
+            with post(urllib.parse.urlencode({"n": "plants", "to": "ferns", "words": "and the ferns too", "what": json.dumps(what)}).encode()) as r:
+                self.assertEqual(r.status, 204)
+            self.assertEqual(typed[-1][0], "ferns", "to the project chosen in the box")
+            with self.assertRaises(urllib.error.HTTPError) as no:
+                post(urllib.parse.urlencode({"n": "plants", "to": "nowhere", "words": "x", "what": "{}"}).encode())
+            self.assertEqual(no.exception.code, 404)
+        with patch.object(board.console, "ensure", return_value="s"), patch.object(board.console, "paste_into", return_value=False):
+            with post(form) as r:
+                self.assertEqual(r.status, 202, "its console couldn't take it: kept as a note")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/point?n=plants") as r:
+            page = r.read().decode()
+        self.assertIn("<option value='plants' selected>plants</option>", page, "the page's own project first chosen")
+        self.assertIn("<option value='ferns'>ferns</option>", page)
+        note = [n for n in board.notes(self.root) if "make it blue" in n["text"]][-1]
+        self.assertEqual(note["author"], "person")
+        self.assertTrue(note["text"].startswith("The person pointed at a thing on https://colony.tail1.ts.net:8443/jobs and wrote:\nmake it blue"))
+        self.assertIn("- selector: main > h1.title", note["text"])
+        self.assertIn("- at 16, 40, 358, 36 (left, top, width, height) on a 390×844 screen", note["text"])
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_a_tap_on_aim_then_on_a_thing_and_a_few_words_reach_the_agent_with_it(self):
+        from colony import serving, tailscale
+        app, _ = self.app()
+        board_port = self.server()
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE.decode())
+        with patch.object(tailscale, "url", side_effect=lambda https: f"http://127.0.0.1:{board_port}/"):
+            port = self.relay(app, board_port, origin=f"http://127.0.0.1:{board_port}")
+            with patch.object(serving, "served", return_value=[(f"http://127.0.0.1:{port}/", app)]):
+                script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [app, board, me] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true,
+                                                extraHTTPHeaders: {'Tailscale-User-Login': me}})).newPage();
+  let clicked = 0;
+  await page.goto(app + '/');
+  await page.evaluate(() => document.querySelector('#save').addEventListener('click', () => { window.saved = (window.saved || 0) + 1; }));
+  const aim = page.locator('button.aim');
+  await page.locator('button[aria-label^="Bring the bar back"]').tap({timeout: 5000});      // it starts tucked
+  await aim.waitFor({timeout: 5000});
+  const box = await aim.boundingBox();
+  assert(box.x + box.width <= 390 && box.width >= 44, 'the aim sits on the screen, thumb-sized: ' + JSON.stringify(box));
+  await aim.tap();
+  assert(await page.locator('.hint').isVisible(), 'it says what to do');
+  await page.locator('#save').tap();
+  assert(!(await page.evaluate(() => window.saved)), "the app's own button is held while pointing");
+  const frame = page.frameLocator('.box iframe');
+  await frame.locator('textarea').waitFor({timeout: 5000});
+  await frame.locator('.what').filter({hasText: 'Save'}).waitFor({timeout: 5000});
+  await frame.locator('textarea').fill('make it blue');
+  assert(await frame.locator('select[name=to]').inputValue() === 'plants', 'to the page\'s own project, unless another is chosen');
+  await frame.locator('button.send').tap();
+  await page.locator('.box.open').waitFor({state: 'detached', timeout: 5000})
+    .catch(() => { throw new Error('sent: the box closes'); });
+  await page.locator('#save').tap();
+  assert(await page.evaluate(() => window.saved) === 1, 'and the app is the app again');
+  // a page file: its box is in the page, and what is sent goes by the page's own address
+  const file = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  await file.goto(board + '/open?n=plants&f=notes/story.html');
+  await file.locator('button[aria-label^="Bring the bar back"]').tap();
+  await file.locator('button.aim').tap();
+  await file.locator('h1.title').tap();
+  await file.locator('.box textarea').fill('bigger');
+  await file.locator('.box button.send').tap();
+  await file.locator('.box.open').waitFor({state: 'detached', timeout: 5000})
+    .catch(() => { throw new Error('sent from the page file: its box closes'); });
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+                typed = []
+                with patch.object(board.console, "ensure", side_effect=lambda root, **kw: Path(root).name), \
+                        patch.object(board.console, "paste_into", side_effect=lambda n, m, **kw: typed.append((n, m)) or True):
+                    result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', f'http://127.0.0.1:{board_port}', self.ME],
+                                            capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        texts = [n["text"] for n in board.notes(self.root)]
+        mine = [m for n, m in typed if "make it blue" in m]
+        self.assertTrue(mine and mine[-1].startswith(f"make it blue\n\n⌖ Pointed at on http://127.0.0.1:{port}/,"), typed)
+        self.assertEqual([n for n, m in typed if "make it blue" in m], ["plants"], "into its Chat, as the person's message")
+        self.assertIn("#save", mine[-1])
+        page_note = [t for t in texts if "bigger" in t]
+        self.assertTrue(page_note and page_note[-1].startswith("From your page notes/story.html"), texts)
+        self.assertIn("h1.title", page_note[-1])
+
+
+class ThumbTest(HoursBase):
+    """R175: the phone's thumb button on the board, its Apps sheet of every project's live addresses, and ⌖ on the
+    board's own pages, whose note goes to colony's agent."""
+    server = DailyPageTest.server
+    get = ReadAloudTest.get
+
+    def served(self, other):
+        """Two projects serving three addresses on this machine's tailnet name, and one serving none."""
+        from colony import serving
+        rows = {"plants": [("https://colony.tail1.ts.net:8443/", 8766), ("https://colony.tail1.ts.net:8444/", 8767)],
+                "ferns": [("https://colony.tail1.ts.net:8445/", 8768)]}
+        return patch.object(serving, "served", side_effect=lambda root: rows.get(Path(root).name, []))
+
+    def ferns(self):
+        other = self.root.parent / "ferns"
+        other.mkdir()
+        board.track(other)
+        board.project_settings(other, {"color": "plum"})
+        (self.root.parent / "moss").mkdir()
+        board.track(self.root.parent / "moss")
+        return other
+
+    def test_the_apps_sheet_lists_every_served_address_of_every_project_through_the_opener_and_nothing_else(self):
+        from colony import serving
+        self.ferns()
+        with self.served(None), patch.object(serving, "_name", "colony.tail1.ts.net"):
+            got = board.apps_sheet(board.registry())
+        links = re.findall(r"<a class='app' href='([^']+)' target='_blank' rel='noopener'", got)
+        self.assertEqual(len(links), 3, got)
+        for port in (8443, 8444, 8445):
+            self.assertEqual(sum(f"u=https%3A%2F%2Fcolony.tail1.ts.net%3A{port}%2F" in x for x in links), 1, links)
+        self.assertTrue(all(x.startswith("/open?n=") for x in links), "each through the opener")
+        self.assertEqual([re.search(r"n=(\w+)", html.unescape(x)).group(1) for x in links], ["plants", "plants", "ferns"])
+        self.assertNotIn("moss", got, "a project that serves nothing has no tile")
+        self.assertEqual(got.count("class='appport'"), 2, "a port named only where a project serves several")
+        self.assertIn("--tc:#", got)
+        with patch.object(serving, "served", return_value=[]):
+            self.assertIn("No project serves an app yet", board.apps_sheet(board.registry()))
+
+    def test_an_app_has_the_name_its_project_gave_and_the_person_may_rename_it_for_their_eyes(self):
+        from colony import serving
+        serving._save({str(self.root.resolve()): [{"port": 8766, "https": 8443, "name": "Studio"}, {"port": 8767, "https": 8444}]})
+        sheet = lambda: board.apps_sheet(board.registry())
+        def post(at, path, **form):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{at}{path}",
+                                                                   data=urllib.parse.urlencode(form).encode())) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as err:
+                return err.code, err.read().decode()
+        self.post = post
+        with patch.object(serving.tailscale, "url", side_effect=lambda h: f"https://colony.tail1.ts.net:{h}/"):
+            got = sheet()
+            self.assertIn(">S</span><span class='appname'>Studio</span><span class='appport'>plants</span>", got,
+                          "named by its project, and whose it is under it")
+            self.assertIn("<span class='appname'>plants</span><span class='appport'>:8444</span>", got, "unnamed: as before")
+            port = self.server()
+            self.assertEqual(self.post(port, "/apps/name", p="0", port="8766", name="  My   shop ")[0], 204)
+            got = sheet()
+            self.assertIn(">M</span><span class='appname'>My shop</span><span class='appport'>plants</span>", got, "theirs wins")
+            self.assertIn("data-own='Studio' data-theirs='My shop'", got, "Rename shows the project's under theirs")
+            with patch.object(serving, "ready", return_value=None), patch.object(serving.tailscale, "served", return_value={}), \
+                    patch.object(serving.tailscale, "serve", return_value=""):
+                serving.add(self.root, 8766, name="Studio 2")              # served again, renamed by its project
+                serving.add(self.root, 8767)
+            self.assertEqual(serving.names(self.root), {8766: ("Studio 2", "My shop"), 8767: ("", "")},
+                             "the person's name outlasts the project's serving it again")
+            self.assertEqual(self.post(port, "/apps/name", p="0", port="8766", name="")[0], 204)
+            self.assertIn("<span class='appname'>Studio 2</span>", sheet(), "emptied: the project's again")
+            self.assertEqual(self.post(port, "/apps/name", p="0", port="9999", name="x")[0], 404)
+            self.assertEqual(self.post(port, "/apps/name", p="7", port="8766", name="x")[0], 404)
+        js = self.get(self.server(), "/inbox")[2]
+        self.assertIn("class='thumbname quiet' hidden>Rename</button>", js)
+        self.assertIn("fetch('/apps/name'", js)
+
+    def test_every_page_carries_the_button_with_aim_only_where_colony_is_a_project_here(self):
+        port = self.server()
+        page = self.get(port, "/inbox")[2]
+        self.assertIn("const AIM = \"\";", page, "colony not a project here: Apps alone")
+        with patch.object(board, "colony_project", return_value=self.root):
+            page = self.get(port, "/?p=0")[2]
+            self.assertIn('const AIM = "/read-aloud.js?n=plants&home=1";', page)
+            board.project_settings(self.root, {"dev_bar": "off"})
+            self.assertIn("const AIM = \"\";", self.get(port, "/?p=0")[2], "its Point and say off: no ⌖")
+            board.project_settings(self.root, {"dev_bar": "on"})
+            board.set_setting("dev_mode", "off")
+            self.assertIn("const AIM = \"\";", self.get(port, "/?p=0")[2], "dev mode off: pointing at the board is a developer's")
+            board.set_setting("dev_mode", "on")
+            self.assertIn('const AIM = "/read-aloud.js?n=plants&home=1";', self.get(port, "/?p=0")[2])
+            board.project_settings(self.root, {"dev_bar": "off"})
+        self.assertIn("are off", self.get(port, "/read-aloud.js?n=plants&home=1")[2], "the project's switch off: nothing")
+        board.project_settings(self.root, {"dev_bar": "on"})
+        js = self.get(port, "/read-aloud.js?n=plants&home=1")[2]
+        self.assertIn("const HOME = true;", js)
+        self.assertIn("const READ = false, POINT = true", js, "no reading on the board's own pages: its player reads there")
+        self.assertIn("const HOME = false;", self.get(port, "/read-aloud.js?n=plants")[2])
+        status, kind, body = self.get(port, "/apps")
+        self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_button_keeps_clear_fans_out_opens_the_apps_tucks_and_points_at_the_board(self):
+        from colony import serving
+        self.ferns()
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?"})
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base, shots] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  const apart = (a, b) => !a || !b || a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  const thumb = page.locator('#thumb .thumbbtn');
+  for (const path of ['/inbox', '/?p=0', '/?p=0&view=chat']) {
+    await page.goto(base + path);
+    await thumb.waitFor({timeout: 5000});
+    await page.waitForTimeout(300);
+    const me = await thumb.boundingBox();
+    assert(me.width >= 44 && me.x >= 0 && me.y + me.height <= 844, path + ': on the screen, thumb-sized: ' + JSON.stringify(me));
+    // at the right edge, where lines end: at the left it hid the start of a chat's Needs you
+    assert(me.x + me.width >= 390 - 16 && me.x > 300, path + ': at the right edge: ' + JSON.stringify(me));
+    if (path.endsWith('chat')) assert(await page.locator('.chat details.needs > summary').isVisible(), 'the chat has a Needs you to keep clear of');
+    for (const s of ['#composer', '#composer button', '.tabs', '#cplayer .cppill', '#cplayer .cpfollowidle', '.chat details.needs'])
+      for (const el of await page.locator(s).all())
+        // (the pill steps aside, unseen, for a field or button under it)
+        if (await el.isVisible() && !(await el.evaluate((x) => !!x.closest('.cpaside'))))
+          assert(apart(me, await el.boundingBox()), path + ': clear of ' + s + ' ' + JSON.stringify([me, await el.boundingBox()]));
+  }
+  await page.screenshot({path: shots + '/rest.png'});
+  // opened, it is clear of the button, which rises above it
+  await page.locator('.chat details.needs > summary').tap();
+  await page.waitForTimeout(300);
+  assert(apart(await thumb.boundingBox(), await page.locator('.chat details.needs').boundingBox()), 'clear of Needs you opened');
+  await page.screenshot({path: shots + '/needs-open.png'});
+  await page.locator('.chat details.needs > summary').tap();
+  await page.waitForTimeout(300);
+  await thumb.tap();
+  const go = page.locator('#thumb .thumbgo');
+  assert(await go.count() === 2 && await go.nth(0).isVisible(), 'it fans out');
+  assert((await go.allTextContents()).join('|') === 'Point at a thing|Apps', 'labelled: ' + (await go.allTextContents()));
+  await page.screenshot({path: shots + '/fan.png'});
+  await go.filter({hasText: 'Apps'}).tap();
+  const sheet = page.locator('.thumbsheet');
+  await sheet.locator('a.app').first().waitFor({timeout: 5000});
+  assert(await sheet.locator('a.app').count() === 3, 'every served address');
+  assert((await sheet.locator('a.app').first().getAttribute('href')).startsWith('/open?n=plants&u='), 'through the opener');
+  await page.screenshot({path: shots + '/apps.png'});
+  // Rename: the person's own name for an app, over the one its project gave (the person, Nov 20)
+  await sheet.locator('.thumbname').tap();
+  const names = sheet.locator('.appnames input');
+  assert(await names.count() === 3, 'a name for each app');
+  assert(await names.first().getAttribute('placeholder') === 'plants', 'its project\'s name shows in it, empty');
+  await names.first().fill('My shop');
+  await page.screenshot({path: shots + '/rename.png'});
+  await sheet.locator('.thumbname').tap();
+  await sheet.locator('a.app .appname', {hasText: 'My shop'}).waitFor({timeout: 5000}).catch(() => { throw new Error('Done: shown by its new name'); });
+  assert(await sheet.locator('.thumbname').textContent() === 'Rename' && !(await sheet.locator('.appnames').count()), 'back to the apps');
+  await page.screenshot({path: shots + '/renamed.png'});
+  await page.locator('.thumbshade').tap({position: {x: 200, y: 80}});
+  assert(!(await sheet.isVisible()), 'the shade closes it');
+  await page.evaluate(() => { document.querySelector('main').style.minHeight = '3000px'; });
+  await page.mouse.move(200, 400); await page.mouse.wheel(0, 120);                 // the person's own scroll
+  await page.waitForTimeout(250);
+  assert(await page.locator('#thumb.tucked').count() === 1, 'tucked while scrolling');
+  await page.screenshot({path: shots + '/tucked.png'});
+  await page.locator('#thumb:not(.tucked)').waitFor({timeout: 3000}).catch(() => { throw new Error('back when scrolling stops'); });
+  // ⌖ on the board's own page: its note goes to colony's agent
+  await thumb.tap();
+  await go.filter({hasText: 'Point at a thing'}).tap();
+  await page.locator('.hint').waitFor({timeout: 5000});
+  await page.locator('#composer textarea').tap();
+  await page.locator('.box textarea').fill('make it calmer');
+  const to = page.locator('.box .to select');
+  assert(await to.inputValue() === 'plants', 'colony\'s own, first: ' + await to.inputValue());
+  assert((await to.locator('option').allTextContents()).includes('ferns'), 'every project to choose from');
+  await to.selectOption('ferns');
+  await page.screenshot({path: shots + '/aim.png'});
+  await page.locator('.box button.send').tap();
+  await page.locator('.box.open').waitFor({state: 'detached', timeout: 5000}).catch(() => { throw new Error('sent: the box closes'); });
+  // a desktop has no thumb button
+  const wide = await (await browser.newContext({viewport: {width: 1200, height: 900}})).newPage();
+  await wide.goto(base + '/inbox');
+  assert(!(await wide.locator('#thumb').isVisible()), 'phone width only');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = os.environ.get("COLONY_SHOTS") or tempfile.mkdtemp()
+        serving._save({str(self.root.resolve()): [{"port": 8766, "https": 8443}, {"port": 8767, "https": 8444}]})
+        with self.served(None), patch.object(serving, "_name", "colony.tail1.ts.net"), \
+                patch.object(board, "colony_project", return_value=self.root):
+            typed = []
+            with patch.object(board.console, "ensure", side_effect=lambda root, **kw: Path(root).name), \
+                    patch.object(board.console, "paste_into", side_effect=lambda n, m, **kw: typed.append((n, m)) or True):
+                result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        [(where, said)] = [(n, m) for n, m in typed if "make it calmer" in m]
+        self.assertEqual(where, "ferns", "to the project chosen")
+        self.assertTrue(said.startswith(f"make it calmer\n\n⌖ Pointed at on http://127.0.0.1:{port}/?n=plants&view=chat,"), said)
+        self.assertIn("textarea", said)
+        self.assertEqual(serving.names(self.root)[8766], ("", "My shop"))
+
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_a_message_waiting_to_go_in_says_why_and_take_back_puts_it_in_the_box(self):
+        from colony import outbox
+        outbox.put(self.root, "Ship the export today", "its console is asking you something. Answer that, and this goes in.")
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base, shots] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  const log = [];
+  page.on('console', (m) => log.push('console: ' + m.text())); page.on('pageerror', (e) => log.push('error: ' + e.message));
+  page.on('response', (r) => { if (r.url().includes('/chat/unsend')) log.push('unsend: ' + r.status()); });
+  await page.goto(base + '/?p=0&view=chat');
+  const w = page.locator('.chat .msg.waiting');
+  await w.waitFor({timeout: 5000});
+  assert((await w.innerText()).includes('Waiting to go in: its console is asking you something'), 'says why: ' + await w.innerText());
+  await page.screenshot({path: shots + '/waiting.png'});
+  await w.locator('.wback').tap();
+  await page.waitForFunction(() => document.querySelector('#composer textarea, .chat form textarea').value.includes('Ship the export today'), null, {timeout: 5000})
+    .catch(() => { throw new Error('back in the box: ' + log.join(' | ')); });
+  await page.waitForTimeout(1800);
+  assert(await page.locator('.chat .msg.waiting').count() === 0, 'no longer waiting, after a refresh too');
+  await page.screenshot({path: shots + '/taken-back.png'});
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = os.environ.get("COLONY_SHOTS") or tempfile.mkdtemp()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outbox.waiting(self.root), [], "taken out of the line, so it never goes")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_at_a_long_chats_end_the_last_replys_row_is_clear_of_the_button(self):
+        # at the right edge it stands above the player's pill, a button higher than the room the chat's end kept for
+        # the player: the last reply's time and context, at the right of its row, were left under it
+        rows = []
+        for i in range(12):
+            rows.append({"type": "user", "timestamp": f"2026-10-24T10:{i:02d}:00.000Z", "message": {"role": "user", "content": f"Question {i}?"}})
+            rows.append({"type": "assistant", "timestamp": f"2026-10-24T10:{i:02d}:30.000Z", "message": {
+                "role": "assistant", "content": [{"type": "text", "text": f"Answer {i}, long enough to take a line or two of the chat on a phone."}],
+                "usage": ContextLineTest.usage(40_000 + i * 1000)}})
+        ContextLineTest.session(self, "claude", rows)
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?"})
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base, shots] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const apart = (a, b) => !a || !b || a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  for (const needs of [true, false]) {
+    const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+    await page.goto(base + '/?p=0&view=chat');
+    await page.locator('.turnacts .ctx').last().waitFor({timeout: 8000});
+    if (!needs) await page.evaluate(() => document.querySelector('.chat details.needs').remove());
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(1600);                                            // tucked while it scrolled, and back
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(400);
+    const me = await page.locator('#thumb .thumbbtn').boundingBox(), last = page.locator('.turnacts').last();
+    assert(me && me.x > 300, needs + ': at the right edge: ' + JSON.stringify(me));
+    for (const s of ['.ctx', '.stamp', 'button'])
+      for (const el of await last.locator(s).all())
+        assert(apart(me, await el.boundingBox()), needs + ': the last row\'s ' + s + ' clear of it: ' + JSON.stringify([me, await el.boundingBox()]));
+    await page.screenshot({path: shots + '/long-end-' + (needs ? 'needs' : 'plain') + '.png'});
+  }
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = os.environ.get("COLONY_SHOTS") or tempfile.mkdtemp()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_left_alone_the_button_stays_put(self):
+        # the person, Nov 19: idle, it hid off the edge and came back about once a second
+        rows = []
+        for i in range(12):
+            rows.append({"type": "user", "timestamp": f"2026-10-24T10:{i:02d}:00.000Z", "message": {"role": "user", "content": f"Question {i}?"}})
+            rows.append({"type": "assistant", "timestamp": f"2026-10-24T10:{i:02d}:30.000Z", "message": {
+                "role": "assistant", "content": [{"type": "text", "text": f"Answer {i}, long enough to take a line or two of the chat on a phone."}],
+                "usage": ContextLineTest.usage(40_000 + i * 1000)}})
+        ContextLineTest.session(self, "claude", rows)
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?"})
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base] = process.argv.slice(1);
+  const problems = [];
+  for (const [where, path] of [['overview', '/?p=0'], ['chat', '/?p=0&view=chat']])
+    for (const needs of [true, false])
+      for (const end of [false, true]) {
+        const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+        await page.goto(base + path); await page.waitForTimeout(1500);
+        if (!needs) await page.evaluate(() => document.querySelectorAll('.chat details.needs, details.needs').forEach((x) => x.remove()));
+        if (end) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForTimeout(2000);                                       // settled after its own scroll
+        await page.evaluate(() => { window.seen = [];
+          const t = document.getElementById('thumb'), root = document.documentElement;
+          addEventListener('scroll', () => seen.push('scroll y=' + Math.round(scrollY) + ' h=' + root.scrollHeight), {passive: true});
+          new MutationObserver(() => seen.push('thumb ' + t.className)).observe(t, {attributes: true, attributeFilter: ['class']});
+          const room = () => '--thumbup ' + root.style.getPropertyValue('--thumbup') + ' --room ' + root.style.getPropertyValue('--room');
+          let was = room();                                                    // a change of the room kept, not the same set again
+          new MutationObserver(() => { const now = room(); if (now !== was) seen.push(now); was = now; })
+            .observe(root, {attributes: true, attributeFilter: ['style']});
+          const pill = document.querySelector('#cplayer');
+          if (pill) new MutationObserver(() => seen.push('player ' + (pill.querySelector('.cppill') || {}).className + ' ' + pill.className))
+            .observe(pill, {attributes: true, subtree: true, attributeFilter: ['class']}); });
+        await page.waitForTimeout(3000);
+        await page.evaluate(() => { scrollBy(0, -40);                         // a scroll the page makes, not the person's
+          for (let k = 0; k < 5; k++) dispatchEvent(new Event('scroll')); });   // and scroll events that move nothing
+        await page.waitForTimeout(3000);
+        const seen = (await page.evaluate(() => window.seen)).filter((x) => !x.startsWith('scroll'));
+        if (seen.length) problems.push(where + (needs ? ' with Needs you' : '') + (end ? ' at its end' : ' at its top') + ': ' + JSON.stringify(seen.slice(0, 12)) + (seen.length > 12 ? ' … ' + seen.length : ''));
+        await page.context().close();
+      }
+  await browser.close();
+  if (problems.length) { console.error('left alone, it moved:\n' + problems.join('\n')); process.exit(1); }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+class ContextLineTest(HoursBase):
+    """R176: under each of the agent's replies in Chat, what its turn left in context, as its own program counted it:
+    arithmetic on the transcript, nothing spent, small in the row its copy, reply and play buttons are already in."""
+    server = DailyPageTest.server
+
+    def session(self, provider, rows, sid="s1"):
+        from colony import context
+        path = Path(self.tmp.name) / f"{provider}.jsonl"
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        mark = context.file(self.root, "context-session.json")
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"provider": provider, "id": sid, "path": str(path)}))
+        return context.session(self.root)
+
+    @staticmethod
+    def usage(used):
+        return {"input_tokens": 3, "cache_read_input_tokens": used - 1003, "cache_creation_input_tokens": 600, "output_tokens": 400}
+
+    def claude(self, day="2026-11-19"):
+        said = lambda t, text, used, **more: {"type": "assistant", "timestamp": f"{day}T{t}.000Z", **more, "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text}], "usage": self.usage(used)}}
+        asked = lambda t, text: {"type": "user", "timestamp": f"{day}T{t}.000Z", "message": {"role": "user", "content": text}}
+        return self.session("claude", [
+            asked("10:00:00", "How is the export?"),
+            said("10:00:05", "Looking.", 41_000),
+            said("10:00:09", "A helper's own words.", 900_000, isSidechain=True),     # a helper's request: not this conversation's
+            said("10:00:20", "It is fine: the dates were in the wrong zone, and the totals now match the bank's.", 42_310),
+            asked("10:05:00", "Ship it"),
+            said("10:05:30", "Shipped, and the board restarted.", 57_900)])
+
+    def rows(self, feed):
+        return re.findall(r"<div class='turnacts'>.*?</div>", feed)
+
+    def test_each_reply_shows_its_turns_last_count_the_same_as_the_status_lines_and_colonys_own(self):
+        from colony import context
+        s = self.claude()
+        first, second = self.rows(board.chat_feed("0", self.root))
+        self.assertIn("<span class='ctx' title='In context as this turn ended: 42,310 tokens'>42k context</span>", first,
+                      "the turn's last request, not its first, and never a helper's")
+        self.assertIn(">58k context</span><span class='stamp'", second, "beside the reply's time, in the row already there")
+        self.assertIn("<button class='listen'", second)
+        # the console's own count: Claude Code hands its status line the same request's usage
+        context.usage(self.root, {"session_id": "s1", "context_window": {
+            "current_usage": self.usage(57_900), "context_window_size": 1_000_000}})
+        self.assertEqual(context.read(context.file(self.root, "context-usage.json"))["tokens"], 57_900)
+        self.assertEqual(context.transcript(s)["tokens"], 57_900, "and colony's own reading of the conversation")
+        self.assertIn("title='In context as this turn ended: 57,900 tokens of a 1,000,000 window'>58k context",
+                      board.chat_feed("0", self.root), "the window where the status line gave it")
+        self.session("claude", [], sid="s2")
+        self.assertNotIn("class='ctx'", board.chat_feed("0", self.root), "nothing recorded: nothing shown")
+
+    def test_a_codex_conversation_shows_its_own_token_count_with_its_window(self):
+        from colony import context
+        t = lambda s: f"2026-11-19T10:00:{s:02d}.000Z"
+        count = lambda s, n: {"timestamp": t(s), "type": "event_msg", "payload": {"type": "token_count", "info": {
+            "last_token_usage": {"input_tokens": n - 500, "output_tokens": 500, "total_tokens": n}, "model_context_window": 258_400}}}
+        s = self.session("codex", [
+            {"timestamp": t(0), "type": "session_meta", "payload": {"cwd": str(self.root)}},
+            {"timestamp": t(1), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "How is the export?"}]}},
+            count(5, 30_500),
+            {"timestamp": t(6), "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "It is fine."}]}},
+            count(7, 31_200),
+            {"timestamp": t(8), "type": "event_msg", "payload": {"type": "token_count", "info": None, "rate_limits": {}}}])
+        self.assertEqual(s["provider"], "codex")
+        [row] = self.rows(board.chat_feed("0", self.root))
+        self.assertIn("title='In context as this turn ended: 31,200 tokens of a 258,400 window'>31k context", row,
+                      "a usage-limit reading alone is no request")
+        self.assertEqual(context.transcript(s)["tokens"], 31_200, "colony's own reading of it")
+
+    def test_turns_take_the_requests_between_their_starts(self):
+        from colony import chat
+        turns = [{"at": "2026-11-19T10:00:00Z"}, {"at": "2026-11-19T10:05:00Z"}, {"at": "q2"}]
+        marks = [("2026-11-19T09:59:00Z", 5, None), ("2026-11-19T10:01:00Z", 10, None), ("2026-11-19T10:04:00Z", 12, None),
+                 ("2026-11-19T10:06:00Z", 20, 99)]
+        self.assertEqual(chat.turn_contexts(turns, marks), {0: (12, None), 1: (20, 99)},
+                         "one before the first turn shown belongs to an earlier one; a queued turn has had none")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_figure_keeps_each_replys_row_to_one_line(self):
+        self.claude(day="2026-10-24")                          # another day: the longest time a row shows
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base, shots] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  for (const width of [320, 390]) {
+    const page = await (await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true})).newPage();
+    await page.goto(base + '/?p=0&view=chat');
+    await page.locator('.turnacts .ctx').last().waitFor({timeout: 8000});
+    const rows = await page.locator('.turnacts').evaluateAll((rs) => rs.map((r) => {
+      const box = r.getBoundingClientRect(), b = r.querySelector('button').getBoundingClientRect();
+      const c = r.querySelector('.ctx').getBoundingClientRect(), s = r.querySelector('.stamp').getBoundingClientRect();
+      return {h: box.height, b: b.height, top: [b.top, c.top, s.top], right: box.right, ends: [c.right, s.right],
+              gap: s.left - c.right, text: r.querySelector('.ctx').textContent + ' ' + r.querySelector('.stamp').textContent};
+    }));
+    // the same rows without the figure: what one line of them was before it
+    const bare = await page.locator('.turnacts').evaluateAll((rs) => rs.map((r) => { const c = r.querySelector('.ctx'); c.style.display = 'none'; const h = r.getBoundingClientRect().height; c.style.display = ''; return h; }));
+    assert(rows.length === 2, width + ': two replies ' + JSON.stringify(rows));
+    rows.forEach((r, i) => {
+      assert(r.h <= bare[i] + 0.5 && Math.abs(r.top[1] - r.top[2]) < 1, width + ': one line, as before: ' + JSON.stringify([r, bare[i]]));
+      assert(r.gap >= 4 && Math.max(...r.ends) <= r.right + 0.5 && Math.max(...r.ends) <= width, width + ': clear of the time, on the screen: ' + JSON.stringify(r));
+    });
+    assert(rows[1].text.startsWith('58k context Oct 24'), width + ': ' + rows[1].text);
+    await page.locator('.turnacts').last().scrollIntoViewIfNeeded();
+    await page.screenshot({path: shots + '/chat-' + width + '.png'});
+  }
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = os.environ.get("COLONY_SHOTS") or tempfile.mkdtemp()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

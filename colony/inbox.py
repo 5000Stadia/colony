@@ -305,18 +305,50 @@ def card(x, back="/inbox"):
     return f"<div class='card incard'{tint}>{head}{extra}{body}{foot}</div>"
 
 
-def html(reg):
-    """The Inbox's own part of its page: the count, the top card, and what is set aside."""
+def place(text):
+    """A place in the stack from the address (?at=3), counted from 1; anything else is the top."""
+    try:
+        return max(1, int(text or 1))
+    except ValueError:
+        return 1
+
+
+def where(at):
+    """The address of a place in the stack: the top is the Inbox itself."""
+    return "/inbox" if at <= 1 else f"/inbox?at={at}"
+
+
+def steps(entries, at):
+    """The count line, and the way through the stack (R172): ‹ and › one place back and on, greyed at the ends, and the
+    count itself a picker of every card by its place and project. The order is the stack's; only where you stand moves."""
+    e, n = board.e, len(entries)
+    if n == 1:
+        return "<p class='incount' data-at='1'><b>1 of 1</b> · <a href='/needs-you'>See all</a></p>"
+
+    def arrow(to, label, glyph):
+        if 1 <= to <= n:
+            return f"<a class='instep' href='{where(to)}' aria-label='{label}'>{glyph}</a>"
+        return f"<span class='instep off' aria-hidden='true'>{glyph}</span>"
+    options = "".join(f"<option value='{k}'{' selected' if k == at else ''}>{k} of {n} · {e(board.name_of(x['root']))}</option>"
+                      for k, x in enumerate(entries, 1))
+    return (f"<div class='incount innav' data-at='{at}'>{arrow(at - 1, 'Previous card', '‹')}"
+            f"<form method='get' action='/inbox' class='inpick'><select name='at' aria-label='Go to a card'>{options}</select>"
+            f"<noscript><button class='quiet'>Go</button></noscript></form>"
+            f"{arrow(at + 1, 'Next card', '›')}<a class='inall' href='/needs-you'>See all</a></div>")
+
+
+def html(reg, at=1):
+    """The Inbox's own part of its page: the count and the way through the stack, the card at that place (the top unless
+    the person moved), and what is set aside."""
     e = board.e
     entries = stack(reg)
     aside = set_aside(reg)
     own = board.own_rows()
     out = [board.notices_html("/inbox")]
     if entries:
-        n = len(entries)
-        out.append(f"<p class='incount'><b>1 of {n}</b>" + (f" · then {n - 1} more" if n > 1 else "")
-                   + " · <a href='/needs-you'>See all</a></p>")
-        out.append(card(entries[0]))
+        at = min(place(at), len(entries))             # past the end (the last ones answered): the last
+        out.append(steps(entries, at))
+        out.append(card(entries[at - 1], where(at)))
     else:
         out.append("<p class='muted'>Nothing is waiting on you.</p>")
     if own:
@@ -351,8 +383,18 @@ PLAY = """
 """.replace("@ICON@", board.json.dumps({k: board.ICONS[k] for k in ("play", "pause", "load")}))
 
 
-def page(reg):
+# The picker goes to the card chosen as it is chosen; without script, its Go button does.
+PICK = """
+(() => { const box = document.getElementById('inbox'); if (!box) return;
+  box.addEventListener('change', (ev) => { const s = ev.target.closest('.inpick select'); if (!s) return;
+    const to = s.value === '1' ? '/inbox' : '/inbox?at=' + s.value;
+    if (window.colonyNav) colonyNav.go(to); else location.href = to; });
+})();
+"""
+
+
+def page(reg, at=1):
     return board.shell(reg, board.NEEDS_PAGE,
-                       f"<h1>Inbox</h1><div id='inbox'>{html(reg)}</div>"
+                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at)}</div>"
                        f"<script>{board.KEEP_CURRENT}if (!document.querySelector('.incard')) "
-                       f"keepCurrent(document.getElementById('inbox'), '/inbox/feed');{PLAY}</script>")
+                       f"keepCurrent(document.getElementById('inbox'), '/inbox/feed');{PLAY}{PICK}</script>")

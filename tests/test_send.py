@@ -146,6 +146,20 @@ class ScrolledClaudeInputBox(ClaudeInputBox):
                 + '\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n')
 
 
+class OverflowClaudeInputBox(ScrolledClaudeInputBox):
+    """Claude Code 2.1.329's box when a draft is taller than it (a 48-column console 16 rows high, seen 2026-11-20):
+    the rule over it counts the rows scrolled away, and the `❯` row is one of them."""
+    ROWS = 3
+
+    def screen(self, name):
+        rows = textwrap.wrap(self.text, width=44) if self.text else ['']
+        if len(rows) <= self.ROWS:
+            return super().screen(name)
+        hidden = len(rows) - self.ROWS
+        return ('Previous reply.\n' + f'─── ↑ {hidden} more ' + '─' * (38 - len(str(hidden))) + '\n  '
+                + '\n  '.join(rows[-self.ROWS:]) + '\n' + '─' * 48 + '\n  ⏵⏵ bypass permissions on\n')
+
+
 class SendTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -305,6 +319,31 @@ class SendTest(unittest.TestCase):
         self.assertEqual(box.accepted, ['And a second thought.', self.LONG])
         self.assertEqual(box.text, '')
 
+    def test_a_draft_scrolled_past_the_top_of_its_box_is_read_as_the_box_and_sent(self):
+        # Claude Code 2.1.329 counts the rows scrolled away in the rule over the box, its ❯ row among them
+        # (2026-11-20: read as no box, the person's message was typed and never given its Enter)
+        box = OverflowClaudeInputBox()
+        box.text = self.LONG
+        shown = box.provider.draft(box.screen('box'))
+        self.assertTrue(shown and console._input_normal(self.LONG).endswith(console._input_normal(shown)), shown)
+        self.assertNotIn('bypass', shown)
+        self.assertEqual(box.provider.classify(box.screen('box')), 'idle')
+        box.text = ''
+        with box.on():
+            self.assertTrue(console.type_into('box', self.LONG, _purpose='person'))
+        self.assertEqual(box.accepted, [self.LONG])
+        self.assertEqual(box.enters, 1)
+
+    def test_a_message_left_scrolled_in_its_box_never_blocks_the_next(self):
+        box = OverflowClaudeInputBox(swallow=100)
+        with box.on():
+            self.assertFalse(console.type_into('box', self.LONG, _purpose='person'))
+        self.assertEqual(box.text, self.LONG)
+        box.swallow = 0
+        with box.on():
+            self.assertTrue(console.type_into('box', 'And a second thought.', _purpose='person'))
+        self.assertEqual(box.accepted, ['And a second thought.'])
+
     def test_claude_unnumbered_menus_below_rules_still_block_owned_sends(self):
         rule = '─' * 48
         for suffix in ('', '\n' + rule):
@@ -318,3 +357,111 @@ class SendTest(unittest.TestCase):
                 with box.on(), patch.object(console, 'screen', return_value=screen):
                     self.assertFalse(console._sent('box', box.text))
                 self.assertEqual(box.enters, 0)
+
+
+class OutboxTest(unittest.TestCase):
+    """The person's messages a console didn't take (R180, their idea, 2026-11-20): each waits, in the order sent, and
+    goes in by itself once its console takes it; a draft typed at the console and left there goes first."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = patch.dict(os.environ, COLONY_BOARD_HOME=str(Path(self.tmp.name) / 'board'))
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = Path(self.tmp.name) / 'plants'
+        (self.root / '.board').mkdir(parents=True)
+        self.went = []
+
+    def on(self, box, at=1000.0):
+        from colony import board, hibernate, outbox
+        stack = box.on()
+        self.clock = [at]
+        for target, name, value in [(console, 'session_name', lambda root: 'box'),
+                                    (hibernate, 'asleep', lambda root: False),
+                                    (board, 'sent_on', lambda root, text, cc=(), words='': self.went.append(text)),
+                                    (outbox.time, 'time', lambda: self.clock[0])]:
+            stack.enter_context(patch.object(target, name, side_effect=value))
+        return stack
+
+    def test_what_waits_goes_in_by_itself_in_the_order_sent_once_its_console_takes_it(self):
+        from colony import outbox
+        box = InputBox()
+        for words in ('First.', 'Second.', 'Third.'):
+            outbox.put(self.root, words, 'its console is asking you something.')
+        box.choice = True                                      # a choice on screen: nothing typed into it
+        with self.on(box):
+            self.assertEqual(outbox.deliver(self.root), [])
+        self.assertEqual(box.typed, [])
+        self.assertIn('asking you something', outbox.waiting(self.root)[0]['why'])
+        box.choice = False
+        with self.on(box):
+            self.assertEqual([r['text'] for r in outbox.deliver(self.root)], ['First.', 'Second.', 'Third.'])
+        self.assertEqual(box.accepted, ['First.', 'Second.', 'Third.'], 'each once, in order')
+        self.assertEqual(self.went, ['First.', 'Second.', 'Third.'])
+        self.assertEqual(outbox.waiting(self.root), [])
+        self.assertFalse((self.root / '.board' / 'outbox.json').exists())
+
+    def test_a_draft_left_at_the_console_is_sent_first_once_it_has_stayed_the_same_a_minute(self):
+        from colony import outbox
+        box = InputBox(compressed=False)
+        box.text = 'a thought typed at the console'
+        outbox.put(self.root, 'From Chat.', 'something is typed in its console.')
+        with self.on(box, at=1000.0):
+            outbox.deliver(self.root)
+            self.assertIn('Left as it is for a minute', outbox.waiting(self.root)[0]['why'])
+            self.clock[0] = 1030.0
+            outbox.deliver(self.root)
+            self.assertEqual(box.enters, 0, 'not yet: it may still be being typed')
+            box.text += ', and more'                           # typed into since: its minute starts again
+            outbox.deliver(self.root)
+            self.clock[0] = 1065.0
+            outbox.deliver(self.root)
+            self.assertEqual(box.enters, 0)
+            self.clock[0] = 1091.0
+            outbox.deliver(self.root)
+            self.assertEqual(box.accepted, ['a thought typed at the console, and more'], 'sent with an Enter')
+            outbox.deliver(self.root)
+        self.assertEqual(box.accepted, ['a thought typed at the console, and more', 'From Chat.'], 'then what waited')
+        self.assertEqual(self.went, ['From Chat.'], 'the draft was never the person\'s Chat message')
+
+    def test_a_command_typed_at_the_console_is_never_sent_for_them(self):
+        from colony import outbox
+        box = InputBox(compressed=False)
+        box.text = '/compact'
+        outbox.put(self.root, 'From Chat.', '')
+        with self.on(box, at=1000.0):
+            outbox.deliver(self.root)
+            self.clock[0] = 5000.0
+            outbox.deliver(self.root)
+        self.assertEqual((box.enters, box.accepted), (0, []))
+        self.assertIn('a command is typed in its console', outbox.waiting(self.root)[0]['why'])
+
+    def test_one_taken_back_never_goes_and_one_going_in_cannot_be_taken(self):
+        from colony import outbox
+        box = InputBox()
+        first = outbox.put(self.root, 'Never mind.', '')
+        second = outbox.put(self.root, 'This one.', '')
+        self.assertEqual(outbox.take(self.root, first['id'])['text'], 'Never mind.')
+        self.assertIsNone(outbox.take(self.root, first['id']))
+        outbox._mark(self.root, second['id'], going=True)
+        self.assertIsNone(outbox.take(self.root, second['id']), 'going in now: not taken')
+        outbox._mark(self.root, second['id'], going=None)
+        with self.on(box):
+            outbox.deliver(self.root)
+        self.assertEqual(box.accepted, ['This one.'])
+
+    def test_colonys_own_typing_left_in_the_box_is_typed_again_never_sent_as_a_draft(self):
+        # the message it typed and whose Enter didn't take: cleared and typed again by the next try, never counted
+        # as a draft of the person's, so never given a second Enter of its own (it would go twice)
+        from colony import outbox
+        box = ScrolledClaudeInputBox(swallow=4)
+        outbox.put(self.root, 'From Chat.', '')
+        with self.on(box, at=1000.0):
+            outbox.deliver(self.root)
+            self.assertEqual(box.text, 'From Chat.')
+            self.assertIn("didn't take it yet", outbox.waiting(self.root)[0]['why'])
+            self.clock[0] = 2000.0
+            box.swallow = 0
+            outbox.deliver(self.root)
+        self.assertEqual(box.accepted, ['From Chat.'], 'once')
+        self.assertEqual(self.went, ['From Chat.'])

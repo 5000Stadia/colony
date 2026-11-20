@@ -1104,6 +1104,32 @@ def paste_into(name, text, answer=False, wait=0):
             return False
 
 
+def typed_by_colony(name, left):
+    """Whether what is in the box is a line colony typed there and left unsent (its next send clears or sends it),
+    rather than someone's typing at the console."""
+    record = _pending_input(name)
+    return bool(record and record.get('state') == 'unsent' and _input_matches(record, left))
+
+
+def send_left(name, seen):
+    """Enter on a draft typed at the console itself and left there while the person's messages wait behind it (the
+    person, 2026-11-20: whatever sits in the console is sent, then what waits goes in): only the same draft `seen`
+    was taken of, never a command (/, !, #), never over a choice, and never colony's own leftover. True once sent."""
+    with _typing(name, wait=0) as mine:
+        if not mine or not running(name) or asking(name):
+            return False
+        left = draft(name)
+        if not left or _input_normal(left) != seen or left.lstrip()[:1] in "/!#" or typed_by_colony(name, left):
+            return False
+        unscroll(name)
+        subprocess.run(["tmux", "send-keys", "-t", name, "Enter"], check=True)
+        for _ in range(8):
+            time.sleep(0.25)
+            if draft(name) == "":
+                return True
+        return False
+
+
 def queue(name, action, msgs=()):
     """PROVIDER: queue_keys. Messages sent mid-turn wait in the program's own queue: "now" sends them at once, "back"
     takes them back into its box (none is sent meanwhile; refused over the person's own draft), "put" clears the box

@@ -31,7 +31,7 @@ const assert = require('node:assert/strict');
     u.onstart(); u.onboundary({charIndex:u.text.indexOf(text)});
   },sentence(n));
   const geometry=()=>page.evaluate(()=>{
-    const r=[...(CSS.highlights.get('cpread')||[])][0], rects=r?[...r.getClientRects()]:[];
+    const g=document.querySelector('.cpglow.on'), r=g&&g.range, rects=r?[...r.getClientRects()]:[];
     const nav=document.querySelector('nav'), under=nav&&getComputedStyle(nav).position==='sticky'?nav.getBoundingClientRect().bottom:0;
     let bottom=visualViewport?visualViewport.height:innerHeight;
     [document.getElementById('composer'),document.getElementById('gc'),document.querySelector('#cplayer:not(.cpidle) .cpbar')].forEach(el=>{
@@ -60,22 +60,21 @@ const assert = require('node:assert/strict');
     const initial=await geometry();
     assert.equal(initial.text,sentence(12),'initial speech boundary highlights a deep sentence');
     assert(initial.top>=initial.wanted-4&&initial.bottom<=initial.visibleBottom,'initial sentence is visible: '+JSON.stringify(initial));
-    // Scrolled away while one sentence is still being heard: nothing brings the page back by a clock.
+    // Scrolled by hand to where the sentence heard is out of sight: Follow lets go and the switch shows it; nothing
+    // brings the page back, by a clock or by the next sentence, and one tap on the switch does.
+    const following=()=>page.evaluate(()=>colonyPlayer.following());
     const away=async direction=>{await page.mouse.move(180,300);await page.mouse.wheel(0,direction*100000);await page.waitForTimeout(150);
-      await page.touchscreen.tap(320,300);return (await geometry()).y;};
-    let y=await away(-1);await page.clock.fastForward(6000);await page.waitForTimeout(100);
-    let held=await geometry();
-    assert.equal(held.text,sentence(12));assert(Math.abs(held.y-y)<2,'the page stays where the person scrolled while the same sentence is heard');
-    assert(held.top>held.visibleBottom,'fixture scrolled above the current sentence');
-    // The next sentence, with the switch on, is brought into view at once: no wait after the touch.
-    await advance(13);await page.waitForTimeout(450);held=await geometry();
-    assert.equal(held.text,sentence(13));
-    assert(held.top>=held.wanted-4&&held.bottom<=held.visibleBottom,'the next sentence is in view after scrolling up: '+JSON.stringify(held));
-    // Scrolled on past it, a sentence that is not below the view moves nothing; the switch tapped off and on shows it.
-    y=await away(1);await advance(14);await page.waitForTimeout(150);held=await geometry();
-    assert.equal(held.text,sentence(14),'the highlight tracks the current sentence');assert(Math.abs(held.y-y)<2);
-    await page.locator('.cpbar .cpfollow').click();assert.equal(await page.evaluate(()=>colonyPlayer.following()),false);
-    await page.locator('.cpbar .cpfollow').click();await check(14,'The switch turned on in its chat');
+      await page.clock.runFor(600);await page.waitForTimeout(100);return (await geometry()).y;};
+    let y=await away(-1);
+    assert.equal(await following(),false,'scrolled up away from it, it lets go');
+    await page.clock.fastForward(6000);await advance(13);await page.waitForTimeout(450);let held=await geometry();
+    assert(Math.abs(held.y-y)<2,'the page stays where the person scrolled, through the next sentence: '+JSON.stringify(held));
+    await page.locator('.cpbar .cpfollow').click();await check(13,'One tap after scrolling up');
+    // The same scrolled down past it.
+    y=await away(1);
+    assert.equal(await following(),false,'scrolled down past it, it lets go');
+    await advance(14);await page.waitForTimeout(150);held=await geometry();assert(Math.abs(held.y-y)<2);
+    await page.locator('.cpbar .cpfollow').click();await check(14,'One tap after scrolling down');
     // Left by hand while it reads: off, and playback going on leaves the person there.
     await manual();assert.equal(await page.evaluate(()=>colonyPlayer.following()),false);
     await advance(17);await page.clock.fastForward(6000);
@@ -86,6 +85,6 @@ const assert = require('node:assert/strict');
     await check(17,'The switch turned on from another page');
     const plain=x=>({...x,state:{...x.state,story:null}});              // the switch itself is noted in the player's log
     assert.deepEqual(plain(await snapshot()),plain(before),'turning it on shows the sentence without changing playback, queue, mode or Auto');
-    assert.deepEqual(errors,[]);console.log('PASS the sentence being read: no clock, the next sentence, and the switch');
+    assert.deepEqual(errors,[]);console.log('PASS the sentence being read: no clock; scrolled away, it lets go; one tap goes back');
   }catch(e){console.error('Page errors:',errors);console.error('Geometry:',await geometry());throw e;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

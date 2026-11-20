@@ -365,11 +365,33 @@ class NativeRemoteTest(unittest.TestCase):
                     transfer(original, self.base / 'attached', tid)
                 with db:
                     db.execute('UPDATE threads SET attached_thread_parent_id=NULL WHERE id=?', (unrelated,))
+            # Codex 0.171 keeps a session's model-facing aliases by its root thread: they go with the conversation,
+            # and a conversation whose session lies outside its family stays local
+            aliased = db.execute("SELECT 1 FROM sqlite_master WHERE name='session_model_ids'").fetchone()
+            if aliased:
+                with db:
+                    db.executemany("INSERT INTO session_model_ids VALUES (?,'colony-test','key',0,'{}')",
+                                   [(tid,), (unrelated,)])
+                aliases = list(db.execute('SELECT * FROM session_model_ids WHERE session_id=? ORDER BY kind,ordinal',
+                                          (tid,)))
+                first, rest = path.read_bytes().split(b'\n', 1)
+                meta = json.loads(first)
+                self.assertEqual(meta['payload'].get('session_id'), tid, 'a root session is its own thread')
+                meta['payload']['session_id'] = unrelated
+                path.write_bytes(json.dumps(meta).encode() + b'\n' + rest)
+                try:
+                    with self.assertRaisesRegex(TransferError, 'session outside'):
+                        transfer(original, self.base / 'shared-session', tid)
+                finally:
+                    path.write_bytes(first + b'\n' + rest)
         history = path.read_bytes()
         destination = self.base / 'transferred'
         remote.prepare_home(root, destination, self.source)
         transfer(original, destination, tid)
         transfer(original, destination, tid)          # retry is a no-op, never copies an older source again
+        if aliased:
+            with closing(sqlite3.connect(destination / 'state_5.sqlite')) as db:
+                self.assertEqual(list(db.execute('SELECT * FROM session_model_ids ORDER BY kind,ordinal')), aliases)
         # Source history is temporarily unavailable; the new runtime must be independent.
         parked = original / 'sessions-parked'
         (original / 'sessions').rename(parked)

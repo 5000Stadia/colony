@@ -117,6 +117,11 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R145 Send is type and Enter
 - [x] R150 Status reports
 - [x] R151 Playback steps part by part
+- [x] R174 A bar of colony's over every app in development: point at a thing, say what to change, and its agent gets both; the page play button rides in it — the person adopted it Nov 19, for their eyes alone, never on a finished product (related: R173, R175)
+- [x] R175 The phone's thumb button: one round button for what is wanted at hand, and an Apps sheet of every project's live addresses — the person adopted it Nov 19 (related: R174, R170)
+- [x] R176 Context used under each reply, where it costs nothing — the person's yes on conditions, Nov 19
+- [x] R180 A message its console doesn't take waits in Chat with why, and goes in by itself in order; a draft left at the console goes first — the person's idea, Nov 20 (related: R145, R31)
+- [x] R181 Each app a project serves has a name of its own, which the person may change in the Apps sheet for their eyes — the person's ask, Nov 20 (related: R175)
 
 ## M3 — The monitor: acting for the person
 
@@ -231,7 +236,7 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R146 Knowing whether colony's changes helped — a warning system read from what colony already records: outcomes, friction and cost kept apart, labels with evidence, a frozen ruler, exposure marked; shaped with colony-codex; builds after Friday's reset (related: R131, R144)
 - [x] R147 Research in a locked room — one standard way any agent or helper researches the open web: prompt in, text out, a profile per provider, an OS sandbox that sees only its workspace, every call logged, output screened before an agent with tools reads it; Q Branch its first user; builds after Friday's reset (related: R75, R131)
 - [x] R148 Dev mode: projects report where colony's shape gets in their way
-- [~] R171 History kept by section, with a one-line ledger — each project's conversations cut at their compactions, each section stored whole in colony's home and titled in one line by a light model; `colony history` lists, opens and searches it, named after each compaction; done items show created, started and finished (related: R144, R146)
+- [~] R171 History kept by section, with a one-line ledger — each project's conversations cut at their compactions, each section stored whole in colony's home and titled in one line by a light model; `colony history` lists, opens and searches it, named after each compaction; done items show created, started and finished (related: R144, R146); on hold: built, tested and live, and a fresh agent with history and git answered all of a blind six-question test; check 4, that quiet projects' conversations outlast Claude Code's 30-day cleanup, waits on its wake (Wed Dec 2)
 
 - [x] R137 Waiting costs nothing
 - [x] R138 A helper never wakes its lead just to say it is still waiting
@@ -256,9 +261,14 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R163 A message to one project can be copied to others, or sent to a whole nest: Cc beside To in the message box, and each nest with two or more projects on the board as a row in the To list; every copy's first line says who else has the same words, so no agent passes them on; several ticked in Tell projects carry the same line (related: R152, R112, R93)
 - [x] R164 Each Inbox card can be read aloud: a play button on the card sends its words to the board's player, in the project's own voice; a second tap holds it, and the Inbox stays where it is
 - [x] R170 One link to open on every card waiting on the person — the link its agent gave, else the address or board entry its words name, else the project's live address; the project's Library is its link board, its live addresses there by themselves; a deeper page asked for in the reply of `colony ready` and `colony gate`, never as a standing rule (related: R160, R162)
+- [x] R172 Flip through the Inbox: back and forward, or straight to a card by its number
+- [x] R173 A play button on every project page: one tap reads the page in the project's voice (related: R164, R172)
 
 ## M6 — Later
 
+- [ ] R177 A hairline usage meter per provider, always in view, as an option — the person's design, Nov 19; waits for them
+- [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
+- [ ] R179 Connections with keys out of the agents' reach, before the first mail or task connector — a project's report, Nov 19; proposed, waits for the person (related: R174)
 - [ ] R118 Programs reached other than through tmux
 - [x] R24 When "the project is the memory" stops holding
 - [ ] R79 When a real project runs with two agents

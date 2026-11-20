@@ -93,7 +93,7 @@ def _claude_keep(e):
     """PROVIDER: what of a Claude Code transcript entry claude_events and background read: the person's and agent's
     words, each tool's name, id and short arguments, the start of its result (a helper "Async agent launched"),
     queued and attached messages, and the flags they check. Not its request records, file snapshots, pictures, tool
-    output or hidden thinking (only "updates" thinking is shown)."""
+    output or hidden thinking (only "updates" thinking is shown); of its usage, only the total it carried."""
     kind = e.get("type")
     if kind not in ("user", "assistant", "queue-operation", "attachment") and not e.get("isCompactSummary"):
         return None
@@ -125,11 +125,17 @@ def _claude_keep(e):
         content = kept
     if "message" in e:
         out["message"] = {"content": content}
+    if kind == "assistant" and isinstance(use := (e.get("message") or {}).get("usage"), dict):
+        out["used"] = sum(use.get(k) or 0 for k in CONTEXT_PARTS)      # what the request carried: contexts() reads it
     return out
 
 
+# what a Claude request's usage counts toward its context, as colony's context reading and the status line add it
+CONTEXT_PARTS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
 CODEX_READ = {"message", "custom_tool_call", "function_call", "custom_tool_call_output", "function_call_output",
-              "agent_message", "item_completed"}
+              "agent_message", "item_completed", "token_count"}
 
 
 def _codex_results(out):
@@ -172,8 +178,8 @@ def _codex_call(p):
 
 def _codex_keep(e):
     """PROVIDER: what of a Codex rollout entry codex_events and codex_background read: a compaction, the messages,
-    tool calls and their results, helpers' reports and finished commands (without their output). Not its reasoning,
-    token counts or the rest."""
+    tool calls and their results, helpers' reports and finished commands (without their output), and each request's
+    total tokens and window. Not its reasoning or the rest."""
     p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
     if e.get("type") == "compacted":
         return {"type": "compacted", "timestamp": e.get("timestamp", "")}
@@ -196,6 +202,12 @@ def _codex_keep(e):
         text = "\n".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict))
         sender = re.search(r"Sender: (\S+)", text)
         p = dict(type=p["type"], reported="FINAL_ANSWER" in text, sender=sender[1] if sender else "")
+    elif p["type"] == "token_count":
+        info = p.get("info") if isinstance(p.get("info"), dict) else {}
+        used = (info.get("last_token_usage") or {}).get("total_tokens")
+        if not isinstance(used, int):
+            return None                                  # a usage-limit reading only: no request in it
+        p = dict(type="token_count", used=used, window=info.get("model_context_window"))
     elif p["type"] == "item_completed":
         item = p.get("item") or {}
         p = {"type": p["type"], "started_at_ms": p.get("started_at_ms"), "item": {
@@ -314,6 +326,45 @@ def codex_events(path):
                 out.append(("step", p["step"], at))
         elif kind == "agent_message" and p["reported"]:
             out.append(("step", f"helper {p['sender']} reported", at))
+    return out
+
+
+def claude_contexts(path):
+    """PROVIDER: what each of the agent's own requests carried in context, from Claude Code's transcript: [(at,
+    tokens, window)], oldest first; it writes no window (None)."""
+    return [(e.get("timestamp", ""), e["used"], None) for e in _tail(path, _claude_keep)
+            if "used" in e and e["used"] and not e.get("isSidechain") and not e.get("isMeta")]
+
+
+def codex_contexts(path):
+    """PROVIDER: the same from a Codex rollout's token counts, each with the model's window."""
+    return [(e.get("timestamp", ""), p["used"], p.get("window")) for e in _tail(path, _codex_keep)
+            if (p := e.get("payload") or {}).get("type") == "token_count" and p["used"]]
+
+
+def contexts(provider_key, path):
+    """What each request carried in context, as its own program recorded it (Provider.contexts): arithmetic on the
+    transcript, nothing spent; none from a program colony doesn't know."""
+    from . import providers
+    if not path or not Path(path).exists() or provider_key not in providers.PROVIDERS:
+        return []
+    return providers.PROVIDERS[provider_key].contexts(path)
+
+
+def turn_contexts(turns, marks):
+    """Each turn's context as it ended: the last request it made, by the times of the turns around it ({index:
+    (tokens, window)}). A turn not yet given a time (queued) ends where the next timed one starts."""
+    starts = [t["at"] if t["at"] and not t["at"].startswith("q") else None for t in turns]
+    out, m = {}, 0
+    for i, start in enumerate(starts):
+        end = next((s for s in starts[i + 1:] if s), None)
+        last = None
+        while m < len(marks) and (end is None or marks[m][0] < end):
+            if start is None or marks[m][0] >= start:
+                last = marks[m]
+            m += 1
+        if last:
+            out[i] = last[1:]
     return out
 
 

@@ -37,8 +37,8 @@ waits on them for, its roadmap, and their words to one project or many at once.
     colony bench [card MODEL | discover | fetch | key]   benchmark cards; discover asks each program its models;
                                     fetch pulls Artificial Analysis' free list (scores, cost per task, prices); key reads the key from stdin
     colony models [set TIER MODEL EFFORT | reset TIER]  this project's helper tiers (routine, step-up, chores, rote)
-    colony turbo [--nothing]        each program's pace this week, and what turbo is doing about it; --nothing (a
-                                    project's agent): nothing worth doing, so no more from turbo until its roadmap changes
+    colony turbo                    each program's pace this week, and what turbo is doing about it
+    colony turbo --nothing          a project's answer to turbo's note: nothing worth doing; turbo waits for its roadmap to change
 
 Run a project's commands from inside its folder.
 """
@@ -674,7 +674,7 @@ def cmd_gate(a):
                        f"Gate {gid} is owned by {root.name}; keep work affected by it stopped.", author='colony', quiet=True)
     continuation.tick(root, forced_hold='blocking decision')
     print(f"gate {gid} is waiting on the person; do not proceed on it until the answer arrives as a note.{skipped} "
-          + board.opens_line(root, link, a.question, a.why, a.told, a.default, *a.option))
+          + board.opens_line(root, link, a.question, a.why, a.told, a.default, *a.option, decision=True))
     return 0
 
 
@@ -1819,8 +1819,15 @@ def cmd_ready(a):
     except ValueError as err:
         print(err, file=sys.stderr)
         return 2
-    board.mark_ready(root, a.item, a.what, a.check or "", link)
-    print(f"{a.item}: the person will see it ready for their OK. " + board.opens_line(root, link, a.check, a.what))
+    from . import lead
+    if not lead.group(root) and a.item not in board.items(board.roadmap(root)):
+        print(f"{a.item} isn't on your plan, so nothing would reach the person: their list holds what the plan marks [?]. "
+              "Put it on the plan, then say it's ready.", file=sys.stderr)
+        return 2
+    was = board.mark_ready(root, a.item, a.what, a.check or "", link)
+    print(f"{a.item}: the person will see it ready for their OK"
+          + (f"; its mark in your plan went from [{was}] to [?]" if was not in (None, "?") else "") + ". "
+          + board.opens_line(root, link, a.check, a.what))
     left = _uncommitted(root)
     if left:
         print(f"Colony's check: {len(left)} tracked file{'s' * (len(left) != 1)} not committed ({', '.join(left[:5])}"
@@ -1844,18 +1851,21 @@ def cmd_serve(a):
         print(f"{name}: https off for {what}" if serving.remove(root, a.port)
               else f"{name} wasn't served over https" + (f" for port {a.port}" if a.port else ""))
         return 0
+    called = serving.names(root)
+    shown = lambda port: "".join(f"  ({w}: {n})" for w, n in zip(("its name", "the person calls it"), called.get(port, ("", ""))) if n)
     if a.port is None:
         rows = serving.served(root)
-        print("\n".join(f"{url}  ->  http://127.0.0.1:{port}/" for url, port in rows)
+        print("\n".join(f"{url}  ->  http://127.0.0.1:{port}/{shown(port)}" for url, port in rows)
               or f"{name} isn't served over https (colony serve PORT)")
         return 0
     try:
-        url = serving.add(root, a.port, start=a.start)
+        url = serving.add(root, a.port, start=a.start, name=a.name)
     except ValueError as err:
         raise SystemExit(f"colony serve: {err}")
     cmd = next((r.get("start") for r in serving.records().get(str(Path(root).resolve()), []) if r["port"] == a.port), None)
-    others = [f"{u}  ->  http://127.0.0.1:{p}/" for u, p in serving.served(root) if p != a.port]
-    print(f"{url}  ->  http://127.0.0.1:{a.port}/\nBind 127.0.0.1 only, and take your external origin (links, redirects, "
+    called = serving.names(root)
+    others = [f"{u}  ->  http://127.0.0.1:{p}/{shown(p)}" for u, p in serving.served(root) if p != a.port]
+    print(f"{url}  ->  http://127.0.0.1:{a.port}/{shown(a.port)}\nBind 127.0.0.1 only, and take your external origin (links, redirects, "
           "Origin checks) from this URL. It's reached only from the person's own devices, kept across restarts, and ends "
           f"with colony serve --off {a.port} or when the project leaves the board. Each port you serve has an address of "
           "its own."
@@ -1863,6 +1873,8 @@ def cmd_serve(a):
              f"\nGive colony the command that starts it, run from your folder: colony serve {a.port} --start 'COMMAND'. "
              "When the person taps a link to it and nothing answers (after a restart of the machine, say), colony runs "
              "it and sends them on, with no turn of yours; without one they are told it is down.")
+          + ("" if called.get(a.port, ("", ""))[0] or not others else
+             f"\nIt serves more than one app: name each for the person's Apps sheet, colony serve {a.port} --name 'NAME'.")
           + (f"\nAlso served for {name}:\n" + "\n".join(others) if others else ""))
     return 0
 
@@ -2280,6 +2292,8 @@ def main(argv=None):
     p.add_argument("--off", action="store_true", help="stop serving it (with PORT, that port only; alone, all the project serves)")
     p.add_argument("--start", metavar="COMMAND", help="the command that starts what listens on PORT, run from the project's folder "
                    "when a link to it is tapped and nothing answers ('' forgets it)")
+    p.add_argument("--name", help="what the person's Apps sheet calls this app (default: the project's name; '' forgets it); "
+                   "the person may rename it there for their own eyes")
     p.add_argument("--project", help="the project (default: the one this runs in)")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("reboot", help="restart the machine once every project has parked its work (an hour at most)")

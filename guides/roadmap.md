@@ -12,7 +12,9 @@ serves is a gap in the path.
 ## Its format
 
 Milestones `## M1 — name`, items `- [ ] R1 text`; `[~]` in progress, `[x]` done, `[?]` only for what the person asked
-to sign off, then `colony ready R4 "what's ready" --check "how to see it"`. Work outside the milestone's purpose goes
+to sign off: `colony ready R4 "what's ready" --check "how to see it"` marks it and puts it on their list, and their
+Not yet takes it back to `[~]`. Only what is on their list waits on them (an item at `[?]`, a gate): a hold for their
+word written only into an item's line reaches no one, so make it a gate. Work outside the milestone's purpose goes
 under `## Later`.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and

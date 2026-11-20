@@ -28,9 +28,14 @@ SCHEMAS = {
     'state_5.sqlite': {'73bcf64ead533cff2e73e7049212d9793453a5830580295769669c55956b0d47',
                        'a6126d481c89aab968eba6359f8d7ffd25c6adbf320987385b5faa140147e138',
                        # Codex 0.165: threads.attached_thread_parent_id (checked in transfer: kept within the family)
-                       '0402f5d3275ab834eb11d7d88d8704b9a56fbdca58b97c14cc9acbc54f2fc9a9'},
+                       '0402f5d3275ab834eb11d7d88d8704b9a56fbdca58b97c14cc9acbc54f2fc9a9',
+                       # Codex 0.171: thread listing indexes, and session_model_ids, the aliases a session's root and
+                       # workers show the model, keyed by session_id (the root thread's id; copied with the family)
+                       '2f7cc3776eb9d273a2f1289c4a7f97641b2df4411862ea4bc1238e2d449ab6e0'},
     'thread_history_1.sqlite': {'a06ad45b4139c3e11664bb3930a0b9e2214fd623233f8bf5c13e1767d37c7f60',
-                                'd47238276e8338970768f8cfb307922075d6d2e2caae1c3c5b0ed031f1f1cdb5'},
+                                'd47238276e8338970768f8cfb307922075d6d2e2caae1c3c5b0ed031f1f1cdb5',
+                                # Codex 0.171: indexes only, on thread_realtime_items (copied by thread_id)
+                                '73eda4e525763a70d17e61ccc7cf23d3a62695d14777e3fb4ddcad6ccb274790'},
 }
 
 
@@ -158,6 +163,7 @@ def transfer(source, destination, tid):
         elif root['archived']:
             raise TransferError('Source conversation is already archived')
         destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+        aliased = any(kind == 'table' and table == 'session_model_ids' for kind, table, _ in databases['state_5.sqlite'][1])
         for r in rows:
             path = Path(r['rollout_path'])
             try:
@@ -175,6 +181,9 @@ def transfer(source, destination, tid):
                 raise TransferError('History does not match its indexed conversation')
             if meta.get('forked_from_id') or meta.get('forked_from'):
                 raise TransferError('Forked history needs native transfer support; conversation kept local')
+            # Model-facing aliases belong to the session (its root thread): one outside the family stays behind.
+            if aliased and meta.get('session_id', r['id']) not in ids:
+                raise TransferError('Conversation shares a session outside its family; conversation kept local')
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -197,6 +206,8 @@ def transfer(source, destination, tid):
                         selected = list(connection.execute(f'SELECT * FROM "{table}"'))
                     elif table == 'threads':
                         selected = list(connection.execute(f'SELECT * FROM threads WHERE id IN ({marks})', sorted(ids)))
+                    elif table == 'session_model_ids':
+                        selected = list(connection.execute(f'SELECT * FROM "{table}" WHERE session_id IN ({marks})', sorted(ids)))
                     elif 'thread_id' in columns:
                         selected = list(connection.execute(f'SELECT * FROM "{table}" WHERE thread_id IN ({marks})', sorted(ids)))
                     elif table == 'thread_spawn_edges':

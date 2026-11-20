@@ -476,6 +476,11 @@ class Watcher:
             return
         from . import audit, vision, continuation, recovery, repair
         console.expire_inputs()                     # retract only proven stale system input, never the person's draft
+        try:
+            from . import outbox
+            outbox.tick()                           # the person's messages a console didn't take, tried again in order (R180)
+        except Exception:
+            pass
         repair.tick()                               # optional native repair host
         self.signin()
         vision.observe_all()

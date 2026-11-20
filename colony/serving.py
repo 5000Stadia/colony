@@ -28,7 +28,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import board, tailscale
+from . import board, relay, tailscale
 
 EVERY = 300                  # seconds between looks while the board runs: a 10 ms question to tailscaled
 WAIT = 60                    # seconds a site started on a tap has to answer (one took 16)
@@ -98,11 +98,11 @@ def ensure_board(port):
     return tailscale.url(443)
 
 
-def add(root, port, start=None):
+def add(root, port, start=None, name=None):
     """Serve one of a project's local ports over HTTPS, at an address of its own (the same one again for a port it
     serves already). start: the command that starts what listens there, run from the project's folder when a link to
-    it is tapped and nothing answers (kept when not said again; "" forgets it). Its URL; ValueError with what stands
-    in the way, a port another project serves among it."""
+    it is tapped and nothing answers; name: what the person's Apps sheet calls it (each kept when not said again; ""
+    forgets it). Its URL; ValueError with what stands in the way, a port another project serves among it."""
     why = ready()
     if why:
         raise ValueError(why)
@@ -121,7 +121,9 @@ def add(root, port, start=None):
         raise ValueError(f"tailscale serve: {err}")
     was = next((r for r in rows.get(key, []) if r["port"] == port), {})
     cmd = was.get("start", "") if start is None else start.strip()
-    rows[key] = [r for r in rows.get(key, []) if r["port"] != port] + [{"port": port, "https": https, **({"start": cmd} if cmd else {})}]
+    called = was.get("name", "") if name is None else " ".join(name.split())[:40]
+    kept = {"start": cmd, "name": called, "theirs": was.get("theirs", "")}    # the person's own name for it stays
+    rows[key] = [r for r in rows.get(key, []) if r["port"] != port] + [{"port": port, "https": https, **{k: v for k, v in kept.items() if v}}]
     _save(rows)
     return tailscale.url(https)
 
@@ -146,6 +148,28 @@ def remove(root, port=None):
 def served(root):
     """What a project serves: [(its https address, the local port), ...]."""
     return [(tailscale.url(r["https"]), r["port"]) for r in records().get(str(Path(root).resolve()), [])]
+
+
+def names(root):
+    """What each app a project serves is called: {local port: (the project's name for it, the person's)}, "" where
+    none was given."""
+    return {r["port"]: (r.get("name", ""), r.get("theirs", "")) for r in records().get(str(Path(root).resolve()), [])}
+
+
+def rename(root, port, theirs):
+    """The person's own name for one of a project's apps, for their eyes alone ("" goes back to the project's).
+    Whether it serves that port."""
+    rows, key = records(), str(Path(root).resolve())
+    row = next((r for r in rows.get(key, []) if r["port"] == int(port)), None)
+    if row is None:
+        return False
+    theirs = " ".join(str(theirs).split())[:40]
+    if theirs:
+        row["theirs"] = theirs
+    else:
+        row.pop("theirs", None)
+    _save(rows)
+    return True
 
 
 def of(root):
@@ -249,13 +273,17 @@ def restore(port):
     ensure_board(port)
     on = {str(Path(p).resolve()) for p in board.projects()}
     now = tailscale.served()
-    for key, rs in list(records().items()):
-        if key not in on:
-            remove(key)
-            continue
-        for r in rs:
-            if now.get(r["https"]) != r["port"]:
-                tailscale.serve(r["https"], r["port"])
+    for key in [k for k in records() if k not in on]:
+        remove(key)
+    rows = [(key, r) for key, rs in records().items() for r in rs]
+    # through colony's relay, which puts its bar over each app for the person alone (R174), while it runs; else straight,
+    # as for a project whose bar is switched off
+    bar = {key for key, _ in rows if board.bar_on(Path(key))}
+    near = (relay.ensure() if bar else relay.stop()) if rows else None
+    for key, r in rows:
+        want = relay.target(r, near if key in bar else None)
+        if now.get(r["https"]) != want:
+            tailscale.serve(r["https"], want)
 
 
 def keep(port):

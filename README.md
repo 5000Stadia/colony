@@ -79,13 +79,35 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   send goes into its console; sent while it works, it shows faded as queued until the agent takes it up. Claude Code
   holds it in its queue, with **Send now** and **Edit or reorder**. Codex takes it into the running turn, or, behind
   a `!` shell command, as soon as that ends. It reads
-  the session's own transcript, so it costs nothing, and the Console tab is a tap away. Under each reply, copy and
-  play: play reads everything since your message aloud (Auto-speak reads each new reply as it arrives), at the
+  the session's own transcript, so it costs nothing, and the Console tab is a tap away. Under each reply, copy, reply
+  and play, and beside its time how much context the turn left in use ("58k context"), as the agent's own program
+  counted it, read from the same transcript: play reads everything since your message aloud (Auto-speak reads each new reply as it arrives), at the
   speed you pick. ⏭ steps to the next part of a reply (the prose between its runs of commands), and past the last
   to the next reply; ⏮ restarts a part, or early in one goes back a part, across replies too; the phone's lock
   screen does the same. Settings → Reading aloud (or `colony voice --setup`) installs Kokoro, a natural voice made on this machine (about 500 MB, free,
   nothing leaves it), with money, dates, times and units said as a person would ("$100" as "100 dollars");
-  without it, the phone's own voice reads.
+  without it, the phone's own voice reads. A web page a project made, opened from the board, has colony's bar at its
+  bottom right, tucked as a small tab until you tap it, so it covers nothing of the page; out, its round **▷** reads the page in the project's voice at your reading speed, with ⏮ ⏭ beside it, a speed button
+  (the board keeps your speed, so a change there holds everywhere) and ✕. Drag the bar anywhere: let go, it keeps to
+  the nearer side; push it past an edge, or tap ✕, and it tucks there as a small grip tab, which a tap brings back (drag the tab along the
+  edge to move it).
+  Each page starts tucked, at the side and height you last left it on that site. Settings →
+  Read aloud, off, takes every play button and the player away, on the board and on those pages. Beside the ▷, **⌖**
+  points: tap it, tap any thing on the page (once; a tap on another thing while the box is open points there instead,
+  keeping your words), say what to change ("make it blue"), and your words go into the project's
+  Chat as your message (**To:** another project if you choose), with exactly what you pointed at folded under them; a
+  console that can't take a message just then gets them as a note. The same bar sits over the apps projects serve through colony while they are
+  built: colony's relay stands between Tailscale and each app and adds it to the pages it passes to you alone (by your
+  tailnet login), everything else as it was; an app's box is the board's own, so nothing on the page can write in your
+  name. Settings → Point and say turns it off, and the apps are reached straight; each project's Settings has the
+  same switch for its own apps and pages. On a phone, a round **•••** at the board's bottom right fans out **Apps**, a
+  sheet of every project's live addresses (each started when tapped, if it isn't answering), and, in Dev mode where
+  colony is itself a project on the board, **⌖** to point at a thing on the board for colony's own agent. It keeps
+  clear of the message box, the player and a chat's Needs you, and tucks to the edge while you scroll. The player's Follow switch shows
+  lines of text with the one being read marked: lit while the page follows the reading, struck through while it
+  doesn't. Following, the sentence being heard glows softly, and the page turns before it reaches the player. Scroll back up,
+  or on past it, and Follow lets go, its switch struck through; one tap goes back to the sentence and follows again. A reply
+  stays in the line until it is heard, skipped or cleared, wherever you have seen it.
   The attachment **+** opens photos or files on the first tap while typing, keeping the draft and selection.
   Sending checks that the native input cleared before reporting success. Long pasted-message previews on
   Codex and Claude are recognized and retried safely; unrelated drafts, choices and unreadable input are held.
@@ -131,8 +153,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   board entry its words name, else the project's live site. **▷** on the card reads it aloud in its project's voice. Answer, and the
   next appears. The order is built in: an item with a
   deadline leads from the day before it, the nearest first; then whatever has waited longest. **Skip for now** sends an
-  item to the bottom of the stack; **Hide until** takes it off every list until the day you pick. **See all** opens the
-  whole list, project by project. Colony's own notices
+  item to the bottom of the stack; **Hide until** takes it off every list until the day you pick. **‹ ›** step back
+  and on through the stack, and the count above the card ("2 of 5") picks any card by its place; it still opens on
+  the top card, and what you do on a card keeps you at its place. **See all** opens the whole list, project by project. Colony's own notices
   (a project closed, a console that keeps freezing, a folder followed where it moved) sit above it, each with
   Dismiss, for a week at most.
 - **Message**, at the top of every project: type or paste into its console as if you were there,

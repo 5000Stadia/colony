@@ -528,6 +528,11 @@ class Provider:
         """The session's conversation as plain text, for Select on a phone (None: tmux's own scrollback)."""
         return None
 
+    def contexts(self, path):
+        """What each of the agent's requests carried in context, from its transcript: [(at, tokens, window or
+        None)], oldest first; Chat shows a turn's last under its reply."""
+        return []
+
     def background(self, path):
         """What the agent left running in the background, and how each ended, from its transcript: [{id, kind,
         what, at, state, ended, exit}], state running until its end is read; Chat's task list."""
@@ -1614,6 +1619,10 @@ class ClaudeCode(Provider):
         from . import chat
         return chat.claude_events(path)
 
+    def contexts(self, path):
+        from . import chat
+        return chat.claude_contexts(path)
+
     def elapsed(self, screen):
         """The timer on its live spinner line: "✶ Flowing… (3m 12s · ↓ 1.7k tokens)" gives "3m 12s"."""
         import re
@@ -1627,12 +1636,17 @@ class ClaudeCode(Provider):
 
     @staticmethod
     def _box(lines):
-        """The line its typing box starts on (`❯` just under a rule), or None while a choice has taken its place."""
+        """The line its typing box starts on (`❯` just under a rule), or None while a choice has taken its place.
+        A draft taller than the box scrolls inside it (a narrow console, the person's phone attached): the rule over
+        it then counts the rows above ("─── ↑ 10 more ───", Claude Code 2.1.329), the `❯` row among them, and the box
+        starts on the row under that rule (2026-11-20: unseen, the box read as a console still starting, colony
+        pressed no Enter on the person's message it had typed there, and every send after it was refused)."""
         import re
         # a rule is a line of ─ (Claude Code may label it with the session's name: "──── Holo-emitter ─")
         rule = lambda l: bool(re.match(r"^\s*[─━]{4,}", l)) and l.count("─") + l.count("━") >= len(l.strip()) / 2
         return next((i for i in range(len(lines) - 1, 0, -1)
-                     if re.match(r"^\s*❯(?!\s*\d+\.)", lines[i]) and rule(lines[i - 1])), None)
+                     if re.match(r"^\s*❯(?!\s*\d+\.)", lines[i]) and rule(lines[i - 1])
+                     or re.match(r"^\s*[─━]{2,}\s*↑\s*\d+\s+more\s*[─━]{4,}", lines[i - 1]) and lines[i].strip()), None)
 
     def draft(self, screen):
         """What is typed in its box and not yet sent, read off a screen captured with its styles (tmux -e); ""
@@ -1645,8 +1659,8 @@ class ClaudeCode(Provider):
             return None
         out = []
         for l in lines[box:]:
-            if out and re.match(r"^\s*[─━]{4,}", plain(l)):
-                break                                                    # the rule under the box
+            if out and re.match(r"^\s*[─━]{3,}", plain(l)):
+                break                                                    # the rule under the box ("─── ↓ 3 more ─" too)
             out.append(plain(re.sub(r"\x1b\[2m.*?(\x1b\[(0|22)?m|$)", "", l)))
         return "\n".join(out).strip().lstrip("❯").strip()
 
@@ -2650,6 +2664,10 @@ class Codex(Provider):
     def events(self, path):
         from . import chat
         return chat.codex_events(path)
+
+    def contexts(self, path):
+        from . import chat
+        return chat.codex_contexts(path)
 
     def helpers(self, root, now=None):
         """Its helpers at work: Codex lists none under its box (its picker keeps finished ones too), so they come from
