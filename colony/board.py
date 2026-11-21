@@ -8908,7 +8908,8 @@ def add_project_page(reg, tab="new", error=""):
     g = reg["settings"]
     safety = ("<label>How much may its agent do without asking? <select name='permissions'>" + "".join(
         f"<option value='{k}'{' selected' if k == g['permissions'] else ''}>{label}</option>" for k, label in PERMISSION_LABELS)
-        + "</select> <span class='muted'>(all but the dangerous: Claude Code's auto mode or Codex's automatic review "
+        + "</select> <span class='muted'>(allow everything: it acts without asking, and colony accepts the program's own "
+          "warning about that for you. All but the dangerous: Claude Code's auto mode or Codex's automatic review "
           "decides what's risky and asks you only for that)</span></label>")
     choices = ("<label>What is it? <span class='muted'>(optional: a line or two its agent starts from)</span>"
                "<textarea name='what' rows='2' placeholder='what you want it to become'></textarea></label>" + safety +

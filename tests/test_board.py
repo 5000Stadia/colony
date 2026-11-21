@@ -2764,6 +2764,11 @@ class GlanceTest(BoardBase):
         self.assertEqual(claude.classify("✻ Reading files… (esc to interrupt)"), "working")
         self.assertEqual(claude.classify("Do you want to make this edit?\n❯ 1. Yes"), "needs you")
         self.assertEqual(claude.classify("│ > │"), "idle")
+        warning = ("  WARNING: Claude Code running in Bypass Permissions mode\n  By proceeding, you accept all responsibility "
+                   "for actions taken while running in Bypass Permissions mode.\n  https://code.claude.com/docs/en/security\n"
+                   "  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel\n")
+        self.assertEqual(claude.classify(warning), "needs you", "its unnumbered start-up question is a question")
+        self.assertEqual(providers.starting(claude, warning), ["Down", "Enter"], "and the watcher's answer is its yes")
         self.assertEqual(claude.classify("✻ Calculating… (thinking with high effort)\n❯\n⏵⏵ bypass permissions on · esc…"),
                          "working", "a phone-width window cuts the status line; the spinner still says working")
         self.assertEqual(claude.classify("✻ Worked for 3s · done 10:58 PM\n❯ "), "idle")
@@ -3433,6 +3438,10 @@ class GlanceTest(BoardBase):
         rule = "─" * 40
         box = lambda inside: f"● Done.\n{rule}\n\x1b[39m❯\u00a0{inside}\n{rule}\n  ⏵⏵ auto mode on"
         self.assertEqual(claude.draft(box("\x1b[2mTry \"write a test for <filepath>\"\x1b[0m")), "", "a fresh session's hint")
+        self.assertEqual(claude.draft("─" * 40 + "\n\x1b[39m❯\xa0\x1b[7mT\x1b[0;2mry \"write a test for <filepath>\"\x1b[0m\n" + "─" * 40),
+                         "", "its first letter under the cursor's block, the rest dim (2.1.330)")
+        self.assertEqual(claude.draft(box("he\x1b[7ml\x1b[0mlo \x1b[38;2;153;153;153mgrey\x1b[39m")), "hello grey",
+                         "the cursor inside a draft, and a colour's numbers, are neither")
         self.assertEqual(claude.draft(box("")), "")
         self.assertEqual(claude.draft(box("If we can have an elegant way")), "If we can have an elegant way")
         self.assertIsNone(claude.draft("Do you want to make this edit?\n❯ 1. Yes\n  2. No"), "no box, no draft")

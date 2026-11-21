@@ -1584,7 +1584,10 @@ class ClaudeCode(Provider):
         # A choice takes the typing box's place. While the box is there, "Do you want…" above it is the agent's
         # own prose, a question for the person to answer by typing, so only what's below the box counts.
         low = "\n".join(lines[box + 1:] if box is not None else lines).lower()
-        if any(k in low for k in ("do you want", "trust this folder", "yes, proceed", "enter to select")) \
+        # (since late 2026 its start-up questions come unnumbered, "❯ No, exit / Yes, I accept", under "Enter to
+        # confirm": read as idle, a new machine's first console sat on its permission-mode warning unanswered)
+        if any(k in low for k in ("do you want", "trust this folder", "yes, proceed", "enter to select",
+                                  "enter to confirm")) \
                 or re.search(r"^\s*❯ \d+\.", low, re.M):
             return "needs you"
         return "idle"
@@ -1667,8 +1670,34 @@ class ClaudeCode(Provider):
         for l in lines[box:]:
             if out and re.match(r"^\s*[─━]{3,}", plain(l)):
                 break                                                    # the rule under the box ("─── ↓ 3 more ─" too)
-            out.append(plain(re.sub(r"\x1b\[2m.*?(\x1b\[(0|22)?m|$)", "", l)))
+            out.append(self._typed(l))
         return "\n".join(out).strip().lstrip("❯").strip()
+
+    @staticmethod
+    def _typed(line):
+        """A styled line's text without what is dim: the greyed hint, not typed. The hint's first letter can sit under
+        the cursor's block (reverse video, then "0;2" for the rest: Claude Code 2.1.330), so a block of one character
+        just before dim text goes with it; read as a draft, it held a new project's first note back for good."""
+        import re
+        parts, dim, block, at = [], False, False, 0
+        for m in re.finditer(r"\x1b\[([0-9;]*)m", line):
+            parts.append((line[at:m.start()], dim, block))
+            at, codes, k = m.end(), [int(c or 0) for c in m.group(1).split(";")], 0
+            while k < len(codes):
+                c = codes[k]
+                if c in (38, 48, 58):                                    # a colour's own numbers are not styles
+                    k += 4 if codes[k + 1:k + 2] == [2] else 2
+                elif c == 0:
+                    dim = block = False
+                elif c in (2, 22):
+                    dim = c == 2
+                elif c in (7, 27):
+                    block = c == 7
+                k += 1
+        parts.append((line[at:], dim, block))
+        parts = [x for x in parts if x[0]]
+        return "".join(text for k, (text, dim, block) in enumerate(parts)
+                       if not dim and not (block and len(text) == 1 and k + 1 < len(parts) and parts[k + 1][1]))
 
     def activity(self, screen):
         """What the session is doing, as Claude Code shows it: its spinner line ("✻ Waiting for 4 background

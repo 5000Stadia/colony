@@ -88,6 +88,15 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R4 Every part as a claim tested against a single agent
 - [x] R5 The guide
 - [x] R154 What the person hears: an item's shape, not each nail — done Nov 21: the reminder at an item's start, sent only where the person wasn't just talking with the project, raised the starts told in full from 15% (5 of 33) to 41% (9 of 22); Chat folds working notes with the work, and the person is shown about a quarter of the words per step. Starts in conversation stay at about 17%, by the person's choice (related: R144, R96, R140)
+- [x] R24 When "the project is the memory" stops holding
+- [x] R80 Un-pinned 2026-10-08 by the monitor on the person's word
+- [x] R84 Projects free in their own folder by default
+- [x] R86 Say how an item will be checked, and reopen what you produced before calling it done
+- [x] R88 A vision aligned with the person's good, not only the task
+- [x] R92 The vision's depth fits the project's scale
+- [x] R26 A fresh reader for finished work about to leave the person's hands
+- [x] R27 A non-code goal end to end
+- [x] R29 Whether long-form work needs more than one agent
 
 ## M2 — The board: every project on one page
 
@@ -122,6 +131,14 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R176 Context used under each reply, where it costs nothing — the person's yes on conditions, Nov 19
 - [x] R180 A message its console doesn't take waits in Chat with why, and goes in by itself in order; a draft left at the console goes first — the person's idea, Nov 20 (related: R145, R31)
 - [x] R181 Each app a project serves has a name of its own, which the person may change in the Apps sheet for their eyes — the person's ask, Nov 20 (related: R175)
+- [x] R91 Closing a project safely
+- [x] R94 The board from anywhere, safely, through Tailscale
+- [x] R95 The board, phone first, from a review of the person's own board
+- [x] R96 Chat beside each console, and a board that keeps up with the person's day
+- [x] R108 A floating player for reading aloud, over every page of the board
+- [x] R109 Tokens spent, on colony's Overview
+- [x] R110 The player reads every project in turn, each named, each in its own voice
+- [x] R112 A message box over every page, tied to a project
 
 ## M3 — The monitor: acting for the person
 
@@ -131,6 +148,11 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R16 Scouting
 - [x] R17 A console survives a memory kill and comes back to its conversation
 - [x] R152 Tell projects, then the steward retired
+- [x] R82 Active hours
+- [x] R87 A frozen console is restarted by itself
+- [x] R90 A quieter monitor
+- [x] R93 Nests and the steward
+- [x] R111 Digests for the steward
 
 ## M4 — Colony on its own board
 
@@ -154,7 +176,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 - [x] R35 Ready to publish
 - [x] R102 A colony showcase
-- [~] R125 A fresh install reaches a working board — a short recheck on Claude remains (related: R130, R152)
+- [x] R125 A fresh install reaches a working board
 - [x] R126 Overview, Roadmap, Library and Showcase
 - [x] R128 Pictures, PDFs and tables in Chat open full screen
 - [x] R129 What the person asked colony-codex directly during Claude's pause
@@ -164,6 +186,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R166 Setup without an interview: what a new board's person still has to choose stays on the front page until set or skipped, and colony offers what it can find out itself (their answer to gate g83cf4403; related: R125, R165, R152)
 - [x] R167 Active hours removed: nothing is held by the clock; the Inbox carries what needs the person at any hour (their decision, gate gc82fee43; undoes R82)
 - [x] R168 Week limits for the whole colony, per program, with a project's own in its place: past a program's limit no project starts new work on that program, and each carries on with the other (their answers to gates gfb778909 and gca2f5233)
+- [x] R89 The showcase
 
 ## M7 — Codex as a full option: from install to a project's agent
 
@@ -184,6 +207,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R115 The person's standing rules have one home for every seat and program, kept with their words, why an…
 - [x] R116 Provider shapes, from one source
 - [x] R117 Codex's missing analogues from the audit
+- [x] R85 Codex keeps app access across its own updates
 
 ## M8 — Models chosen from evidence
 
@@ -211,6 +235,8 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R72 Auto keeps consultants and the step-up helper at the shared Intelligence Index ceiling at all seven…
 - [x] R73 Restoration skips repeating a carry-over whose ID is already present in the native compaction summa…
 - [x] R153 Model data from Artificial Analysis's new free list: only the models colony weighs, no page reading
+- [x] R81 Turbo
+- [x] R83 Turbo's end returns each project to its usual posture
 - [~] R169 Two subscriptions as one pool — models scaled across Claude and Codex by return, helpers handed to the other program where that pays, never a live conversation (related: R168, R69); the person's conversations run on Fable while its week has room (Nov 21); on hold: built and live, its checks wait on helpers reaching Codex once its week has room and on the live week to about Nov 28, each on a wake
 - [~] R182 Each week used to the full by its reset — as a reset nears, every project with queued work is turned up, the next items started early, so the week ends all but used and work carries on across it; the person's ask, Nov 20 (related: R169, R81); on hold: built and live, its live check waits on Claude's reset Fri Nov 27 (and Codex's, Thu Nov 26, if its turbo is on), on a wake
 - [ ] R183 New work placed on the program with more room — every build, a project's own Codex runs too, by each week's forecast; the projects' hand-set program rules retire once it's live; waits for the person (related: R169, R182)
@@ -272,30 +298,4 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
 - [ ] R179 Connections with keys out of the agents' reach, before the first mail or task connector — a project's report, Nov 19; proposed, waits for the person (related: R174)
 - [ ] R118 Programs reached other than through tmux
-- [x] R24 When "the project is the memory" stops holding
 - [ ] R79 When a real project runs with two agents
-- [x] R81 Turbo
-- [x] R82 Active hours
-- [x] R80 Un-pinned 2026-10-08 by the monitor on the person's word
-- [x] R83 Turbo's end returns each project to its usual posture
-- [x] R84 Projects free in their own folder by default
-- [x] R85 Codex keeps app access across its own updates
-- [x] R86 Say how an item will be checked, and reopen what you produced before calling it done
-- [x] R87 A frozen console is restarted by itself
-- [x] R88 A vision aligned with the person's good, not only the task
-- [x] R89 The showcase
-- [x] R90 A quieter monitor
-- [x] R91 Closing a project safely
-- [x] R92 The vision's depth fits the project's scale
-- [x] R93 Nests and the steward
-- [x] R94 The board from anywhere, safely, through Tailscale
-- [x] R95 The board, phone first, from a review of the person's own board
-- [x] R96 Chat beside each console, and a board that keeps up with the person's day
-- [x] R108 A floating player for reading aloud, over every page of the board
-- [x] R109 Tokens spent, on colony's Overview
-- [x] R110 The player reads every project in turn, each named, each in its own voice
-- [x] R111 Digests for the steward
-- [x] R112 A message box over every page, tied to a project
-- [x] R26 A fresh reader for finished work about to leave the person's hands
-- [x] R27 A non-code goal end to end
-- [x] R29 Whether long-form work needs more than one agent

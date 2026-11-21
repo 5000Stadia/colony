@@ -78,7 +78,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   out; a background command shows once it finishes), and a choice on its screen as buttons. What you
   send goes into its console; sent while it works, it shows faded as queued until the agent takes it up. Claude Code
   holds it in its queue, with **Send now** and **Edit or reorder**. Codex takes it into the running turn, or, behind
-  a `!` shell command, as soon as that ends. It reads
+  a `!` shell command, as soon as that ends. A message its console can't take at that moment (a choice on its
+  screen, something left in its box) waits at the end of the conversation with why and a Take back button, and goes
+  in by itself, first sent first. It reads
   the session's own transcript, so it costs nothing, and the Console tab is a tap away. Under each reply, copy, reply
   and play, and beside its time how much context the turn left in use ("58k context"), as the agent's own program
   counted it, read from the same transcript: play reads everything since your message aloud (Auto-speak reads each new reply as it arrives), at the
@@ -101,7 +103,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   tailnet login), everything else as it was; an app's box is the board's own, so nothing on the page can write in your
   name. Settings → Point and say turns it off, and the apps are reached straight; each project's Settings has the
   same switch for its own apps and pages. On a phone, a round **•••** at the board's bottom right fans out **Apps**, a
-  sheet of every project's live addresses (each started when tapped, if it isn't answering), and, in Dev mode where
+  sheet of every project's live addresses (each started when tapped, if it isn't answering; each app under a name of
+  its own, the project's or the one you give it with Rename), and, in Dev mode where
   colony is itself a project on the board, **⌖** to point at a thing on the board for colony's own agent. It keeps
   clear of the message box, the player and a chat's Needs you, and tucks to the edge while you scroll. The player's Follow switch shows
   lines of text with the one being read marked: lit while the page follows the reading, struck through while it
@@ -142,6 +145,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Large documents are read in small chunks. Auto waits during document playback and
   resumes afterward, respecting pause and Auto Off. Document playback uses the current page session;
   the interrupted Chat reply remains saved. The player's **History** shows recent replies played, read or skipped.
+  Under the project's name, the player's second line opens with the day and time of the message being read.
 - **The front page:** every project, those waiting on you first, each with its line (working, idle, what it's on),
   its measures, and what it needs of you right under it, answered there with a tap or a reply.
 - **Waiting on you:** decisions a project put to you (gates, each with tap answers, **Choose for me** where
@@ -379,6 +383,8 @@ A project that runs a site of its own (a demo, a live app) gets an address besid
 PORT`. A link to it on the board is looked at when you tap it: if the site is up you are sent straight on, and if it
 is down (after the machine restarted, say) colony starts it with the command the project gave (`colony serve PORT
 --start 'COMMAND'`) and sends you on when it answers. No agent is involved. If it can't be opened, a page says why.
+A link that leaves the board's own address opens apart from it, so the board stays where you were (a phone's
+home-screen app has no way back otherwise).
 
 ### Leads and completed versions
 
