@@ -294,7 +294,7 @@ def picks(root):
     for role in ("main", "routine"):
         if (selection.pin_of(root, role) or {}).get("model"):
             continue                                            # the person's pin is theirs, turbo or not
-        every = selection.open_to(role, bench.standings())      # spare in the program's week is not in a model's own
+        every = selection.open_to(role, bench.standings(), spare=True)   # a model's own week, asked of it
         ceiling = max((x["score"] for x in intelligence.pairs(every)), default=None)
         entries = [x for x in every if x["model"] not in state["rejected"] and (not ask_first or x["model"] in state["approved"])]
         ident = selection.key(family, role, selection.scope(root))
@@ -524,6 +524,10 @@ def visit(state, rec, root, key, now, paused):
     opts = options(root)
     if mine.get("boost") and not opts["turbo_models"]:
         release(state, [root], lambda: mine.update(boost={}))      # unticked: they go, by the idle reload
+    from . import selection
+    gone = [r for r, v in (mine.get("boost") or {}).items() if not selection.opened(r, v["model"], spare=True)]
+    if gone:    # a model's own week ran out of room: back to the usual model, for the rest of the episode
+        release(state, [root], lambda: [mine["boost"].pop(r) for r in gone])
     want = {} if str(root) in paused else wanted(root, opts)
     boost = want.get("models") and "boost" not in mine
     wake = ((want.get("deeper") or want.get("research")) and due(mine.get("noted"), now, rec["resets_at"])

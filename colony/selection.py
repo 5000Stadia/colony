@@ -107,16 +107,28 @@ def concrete(family, value):
     return dict(value, model=model, effort=effort)
 
 
-def open_to(role, entries):
+def open_to(role, entries, spare=False):
     """The evidence a role may choose from. A model with a week of its own, smaller than its program's (Fable inside
     Claude's), goes to the roles at the top of the scale only: priced in dollars it is the best buy at almost every
     level, so it would spread over everyday work and run out in days (Nov 13-16: in 3.4 days, 60% of Fable's week
-    went to main agents' everyday turns). Everyone else picks from the rest, with the ceiling theirs."""
+    went to main agents' everyday turns). Everyone else picks from the rest, with the ceiling theirs.
+    In a spare stretch (turbo's, while its program's week runs behind) the main agent may have it too, while that
+    model's own week also has room after the top roles' share: spare in a program's week is not in a model's own, so
+    the model's is asked (Nov 21: at 12% of its week Fable had spent 0.1%, and the person wants every model used by
+    its reset)."""
     from . import usage
     if role in TOP:
         return entries
     scarce = {m for k in providers.PROVIDERS for m in usage.scarce(k)}
+    if spare and role == 'main' and scarce:
+        from . import conversing
+        scarce = {m for m in scarce if not conversing.room(model=m)}
     return [e for e in entries if e['model'] not in scarce]
+
+
+def opened(role, model, spare=False):
+    """Whether a role may have a model now (open_to, for one)."""
+    return bool(open_to(role, [{'model': model}], spare))
 
 
 def recommendations(state):
@@ -298,7 +310,7 @@ def auto(family, role, root=None):
     up = turbo.pick(root, family, role) if root else None
     from . import usage
     if (up and up['model'] not in state['rejected'] and pair(up) not in state['blocked'].get(ident, [])
-            and up['model'] not in usage.spent(family) and (role in TOP or up['model'] not in usage.scarce(family))):
+            and up['model'] not in usage.spent(family) and opened(role, up['model'], spare=True)):
         chosen = concrete(family, up) or chosen          # turbo's stronger pick, latched for its episode
     return dict(chosen, own=False, why=chosen.get('why') or 'Benchmark recommendation')
 

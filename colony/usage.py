@@ -453,16 +453,42 @@ def scarce(key):
     return {m: label for m, label in providers.available(providers.PROVIDERS[key]) if any(matches(n, m, label) for n in names)}
 
 
+def held(key, model, label=""):
+    """What a model's own week held, in dollars at API prices, as measured the last time it ran out; None before."""
+    seen = [v for n, v in (own_weeks().get(key) or {}).items() if v.get("dollars") and matches(n, model, label)]
+    return max(seen, key=lambda v: v.get("last", 0))["dollars"] if seen else None
+
+
+def _week_spend(key, name, clock):
+    """What a program's models a limit named have spent since the program's week began (their own week turns over
+    with it), in dollars at API prices; None without a reading of that week."""
+    from . import pool, providers, tokens
+    try:
+        _, resets = pool.week(key)
+        if not resets or resets <= clock:
+            return None
+        ids = [m for m, label in providers.available(providers.PROVIDERS[key]) if matches(name, m, label)]
+        ids = [m for m in ids if not any(o != m and o in m for o in ids)]    # an id inside another counts once
+        return sum(tokens.dollars(key, resets - pool.WEEK, clock, model=m) for m in ids) or None
+    except Exception:
+        return None
+
+
 def mark_spent(key, name, until, clock):
     """Keep a model's own limit as spent, until it lifts; True where that changed what is spent. The model is kept
-    as one with a week of its own (scarce) from then on."""
+    as one with a week of its own (scarce) from then on, and as it runs out, what its week held: what it spent
+    since the week began (each later run-out sharpens the estimate)."""
+    store = spent_store()
+    mine = {n: v for n, v in (store.get(key) or {}).items() if clock < v["until"]}
     own = own_weeks()
     seen = own.setdefault(key, {}).setdefault(name.lower(), {"first": clock})
     seen["last"] = clock
+    if name.lower() not in mine:
+        spend = _week_spend(key, name, clock)
+        if spend:
+            seen["dollars"] = round(spend, 2)
     folder().mkdir(parents=True, exist_ok=True)
     (folder() / "own-weeks.json").write_text(json.dumps(own))
-    store = spent_store()
-    mine = {n: v for n, v in (store.get(key) or {}).items() if clock < v["until"]}
     before = {n: v["until"] for n, v in mine.items()}
     known = mine.get(name.lower(), {}).get("until", 0)     # seen again without a time it can read: not sooner
     mine[name.lower()] = {"until": until or max(known, clock + SPENT_UNSAID), "at": clock}

@@ -727,6 +727,9 @@ def ready(name, wait=0):
         time.sleep(0.25)
 
 
+PERSON_WAIT = 30         # seconds the person's message waits for the box: the watcher's model switch at its slowest
+
+
 @contextmanager
 def _typing(name, wait=10):
     """One message typed into a session at a time, across the board's threads and colony's own commands: two typed
@@ -1034,7 +1037,9 @@ def type_into(name, text, wait=0, *, _purpose='system'):
     wait = _woken(name, wait, person=_purpose == 'person')
     if not running(name) or ready(name, wait) is None or asking(name):   # a choice on screen is the person's: colony's word waits
         return False
-    with _typing(name) as mine:
+    if _purpose == 'person':
+        _conversing(name)
+    with _typing(name, PERSON_WAIT if _purpose == 'person' else 10) as mine:
         before = _make_way(name) if mine else None
         if before is None:
             return False
@@ -1066,6 +1071,17 @@ def _woken(name, wait, person=False):
     return max(wait, hibernate.WAKE_WAIT) if person and hibernate.woke_recently(name) else wait
 
 
+def _conversing(name):
+    """The person's own words, about to go in: their conversation runs on the top model while its week has room
+    (conversing.py). Every path of theirs comes through here (paste_into, and type_into on their behalf); nothing
+    there ever stops the message."""
+    try:
+        from . import conversing
+        conversing.delivering(name)
+    except Exception:
+        pass
+
+
 def held(name):
     """Whether this session is the console of a project the person paused: colony types nothing of its own there."""
     from . import board
@@ -1089,7 +1105,8 @@ def paste_into(name, text, answer=False, wait=0):
         return type_into(name, text, _purpose='person')
     if ready(name) is None:
         return False
-    with _typing(name) as mine:
+    _conversing(name)
+    with _typing(name, PERSON_WAIT) as mine:
         if (_make_way(name) if mine else None) is None:
             return False
         unscroll(name)

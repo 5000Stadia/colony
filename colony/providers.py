@@ -444,6 +444,12 @@ class Provider:
         """The keys that pick the option of choice() matching `text` (`colony choose`, the buttons, start-up)."""
         return None
 
+    def session_model(self, name, label):
+        """Put its running console on the model named `label` for this session only, the person's own default left
+        as it is (conversing.py): True once it runs on it. Called with its box empty and no choice on screen, under
+        console._typing. False: it can't, or didn't."""
+        return False
+
     def activity(self, screen):
         """What it's doing now, off its screen: {"line": the current activity or None, "agents": [{"name", "detail",
         "current"}]}, the project's status."""
@@ -1743,6 +1749,85 @@ class ClaudeCode(Provider):
         if hit is None:
             return None
         return (["Down"] * (hit - here) if hit > here else ["Up"] * (here - hit)) + ["Enter"]
+
+    PICKER = "s to use this session only"         # its /model picker's footer: `s` sets the model for the session alone
+
+    def session_model(self, name, label, polls=25):
+        """PROVIDER: its /model picker, by its `s` (this session only). `/model <name>` typed whole would save the model
+        as the person's default in its settings, so it is never typed; nor is a digit or Enter in the picker (Enter
+        saves the default too). Arrows to the row whose name is `label`, `s`, and Enter only on its "Switch model?"
+        question (asked while the conversation is cached for the current model). Anything unexpected: Escape, False."""
+        import re
+        import subprocess
+        import time
+        from . import console
+
+        def look(done):
+            for _ in range(polls):
+                time.sleep(0.2)
+                found = done(console.screen(name))
+                if found:
+                    return found
+            return None
+
+        def rows(text):
+            """The picker's numbered rows, from its title to its footer (a numbered list in the conversation above
+            is not it): (name, under the cursor, the current one)."""
+            lines, out = text.splitlines(), []
+            top = max((i for i, l in enumerate(lines) if "Select model" in l), default=None)
+            end = next((i for i, l in enumerate(lines) if self.PICKER in l and top is not None and i > top), None)
+            for l in lines[top:end] if end is not None else []:
+                m = re.match(r"^\s*(❯)?\s*\d+\.\s+(.+?)(?:\s{2,}|\s*$)", l)
+                if m:
+                    out.append((m.group(2).replace("✔", "").strip(), bool(m.group(1)), "✔" in m.group(2)))
+            return out
+
+        def set_to(text):
+            said = re.findall(r"Set model to (.+?) for this session only", text)
+            return bool(said) and said[-1].strip() == label
+
+        def give_up():
+            # Escape again only while the picker or its question is still up: twice on an empty box opens its rewind
+            for _ in range(3):
+                console.press(name, ["Escape"])
+                time.sleep(0.3)
+                if not re.search(rf"{re.escape(self.PICKER)}|Switch model\?", console.screen(name)):
+                    break
+            if console.draft(name) == "/model":                         # its own word left in the box: taken out
+                console.press(name, ["C-u"])
+            return False
+
+        console.unscroll(name)
+        subprocess.run(["tmux", "send-keys", "-t", name, "-l", "/model"], check=True)
+        time.sleep(self.enter_after)
+        console.press(name, ["Enter"])                                  # runs the command: the picker, nothing saved
+        screen = look(lambda s: s if "Select model" in s and self.PICKER in s else None)
+        if not screen:
+            return give_up()
+        listed = rows(screen)
+        hit = [i for i, r in enumerate(listed) if r[0] == label] \
+            or [i for i, r in enumerate(listed) if r[0].startswith(label + " ")]    # a narrow window: one space
+        here = [i for i, r in enumerate(listed) if r[1]]
+        if len(hit) != 1 or len(here) != 1:
+            return give_up()
+        if listed[hit[0]][2]:                                           # it runs on it already
+            console.press(name, ["Escape"])
+            return True
+        steps = hit[0] - here[0]
+        console.press(name, ["Down"] * steps if steps > 0 else ["Up"] * -steps)
+        at = lambda s: [i for i, r in enumerate(rows(s)) if r[1]] if self.PICKER in s else []
+        if not look(lambda s: at(s) == hit):                            # the cursor on its row, before `s`
+            return give_up()
+        console.press(name, ["s"])
+        asked = look(lambda s: "set" if set_to(s) and self.PICKER not in s and "Switch model?" not in s
+                     else "ask" if "Switch model?" in s else None)
+        if asked == "ask":
+            screen = console.screen(name)
+            if not re.search(rf"❯\s*1\.\s*Yes, switch to {re.escape(label)}\s*$", screen, re.M):
+                return give_up()
+            console.press(name, ["Enter"])                              # its question's Yes, not the picker's Enter
+            asked = look(lambda s: "set" if set_to(s) and "Switch model?" not in s else None)
+        return asked == "set" or give_up()
 
 class Codex(Provider):
     """OpenAI's Codex CLI: AGENTS.md and lifecycle hooks (Codex 0.154).

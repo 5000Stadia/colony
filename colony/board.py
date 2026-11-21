@@ -3782,6 +3782,16 @@ PLAYER = """
     if (window.colonyPlayer) window.colonyPlayer.placed();
   };
   O.add.call(window, 'popstate', (ev) => { if (ev.state && ev.state.colony) go(location.href, {push: false, y: ev.state.y}); });
+  // A link that leaves the board's own address (a project's site on a port of its own, anywhere else) opens apart from
+  // the board, which stays where it was: in the phone's home-screen app it replaced the board with no way back but
+  // closing the app (Nov 21, a card's link to a project's site). Set as it is tapped, so every link is covered.
+  O.add.call(window, 'click', (ev) => {
+    const a = ev.target.closest && ev.target.closest('a[href]');
+    if (!a || a.hasAttribute('target') || a.hasAttribute('download')) return;
+    let u; try { u = new URL(a.href, location.href); } catch (e) { return; }
+    if (!/^https?:$/.test(u.protocol) || u.origin === location.origin) return;
+    a.target = '_blank'; a.rel = ((a.rel || '') + ' noopener').trim();
+  }, true);
   // While something is being read, a link or a form on the board changes the page in place, so the voice goes on
   O.add.call(window, 'click', (ev) => {
     if (ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || !busy()) return;
@@ -4633,7 +4643,7 @@ PLAYER = """
     + "<path d='M4 5.5h16M10.5 12h9M4 18.5h16'/><path d='M3.2 9.2v5.6l4.4-2.8z' fill='currentColor' stroke='none'/><path class='cpfollowoff' d='m3 3 18 18'/></svg></button>";
   const bar = document.createElement('div'); bar.id = 'cplayer'; bar.className = 'cplayer cpidle'; bar.hidden = true;
   bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'>" + FOLLOW('cpfollowidle') + "<button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay'></span></button></div>"
-    + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'></span></button>"
+    + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'><small class='cpwhen'></small><span class='cpwords1'></span></span></button>"
     + "<button type='button' class='cpbefore' aria-label='Back a part'>" + PICON.back + "</button>"
     + "<button type='button' class='cphold'></button><button type='button' class='cpnext' aria-label='Next part'>" + PICON.skip + "</button></div></div></div>"
     + "<div class='cpshade' hidden></div><div class='cpsheet' role='dialog' aria-label='The unheard line' hidden><button type='button' class='cpgrab' aria-label='Close'></button>"
@@ -4660,6 +4670,10 @@ PLAYER = """
   const when = (at) => { const d = new Date(at); if (isNaN(d)) return '';
     const clock = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
     return d.toDateString() === new Date().toDateString() ? clock : d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ', ' + clock; };
+  // a message's day and time, small, on the bar's second line: its weekday within the week, else its date
+  const day = (at) => { const d = new Date(at); if (isNaN(d)) return '';
+    const clock = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+    return (Date.now() - d < 6 * 86400e3 ? d.toLocaleDateString([], {weekday: 'short'}) : d.toLocaleDateString([], {month: 'short', day: 'numeric'})) + ' ' + clock; };
   // the chips filter what the line shows and what Play plays, never what Auto reads: Auto is every project's
   let chipName = get('linechip') || '';
   const chipOf = (xs) => { const p = Object.keys(L.projects).find((k) => L.projects[k].name === chipName); return p && xs.some((x) => x.p === p) ? p : ''; };
@@ -4738,7 +4752,8 @@ PLAYER = """
       $('.cpname').textContent = (N.name || '') + place() + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
       bar.classList.toggle('cppaused', !playing || paused); bar.classList.toggle('cpheld', !!letGo);
       const section = N.document && N.sections.find((x) => N.j >= x.start && N.j < x.end);
-      $('.cpprev').textContent = N.document ? (N.pending ? 'Loading document…' : section ? section.title : '') : first(s.text, 12);
+      $('.cpwords1').textContent = N.document ? (N.pending ? 'Loading document…' : section ? section.title : '') : first(s.text, 12);
+      $('.cpwhen').textContent = N.document ? '' : day(s.at || N.t);      // when the message was written (the person, Nov 21)
       $('.cpnext').setAttribute('aria-label', N.document ? 'Next section' : 'Next part');
       $('.cpbefore').setAttribute('aria-label', N.document ? 'Back a section' : 'Back a part');
       const st = playing && !paused ? (loading ? 'load' : 'pause') : 'play';
@@ -13043,6 +13058,7 @@ body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh
 .cpbar .cpwhat { flex:1; min-width:0; width:auto; height:auto; display:flex; flex-direction:column; align-items:stretch; justify-content:center;
   padding:2px 6px; line-height:1.25; text-align:left; color:inherit; font:inherit }
 .cpwhat b { font-size:12px; color:var(--accent); font-weight:600 } .cpwhat b::after { content:' ▾'; opacity:.7 }
+.cpwhen { font-size:11px; margin-right:6px; font-variant-numeric:tabular-nums } .cpwhen:empty { display:none }
 .cppaused .cpprev { opacity:.55 } .cplayer.cpheld .cpwhat b { color:var(--flag) }
 .cpline { display:flex; align-items:center; gap:10px; margin:0; font-size:14px } .cpline select { flex:1; min-width:0 } .cpprev { font-size:13.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 /* The line (R123): a sheet from the foot of the page over a shade. Chips filter it (never Auto), a row starts there and

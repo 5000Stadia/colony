@@ -87,7 +87,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R3 Review only where the person declared risk
 - [x] R4 Every part as a claim tested against a single agent
 - [x] R5 The guide
-- [~] R154 What the person hears: an item's shape, not each nail — on hold: built and in use; what is left is a count that needs more items started than there are yet (wake Sat Nov 14, 9 AM). The day's watch (Nov 11) found the person shown about a quarter of the words per step of work, and notes reading as notes, but the one item started that day did not open with its shape. Not done: next, the same count over every project's items started since Nov 10 (wake Nov 14). Built: the roadmap and asking guides say what Chat carries (an item starting, something to weigh, an item done, each sized) and what a line between steps is; the idle wake asks for an item's shape as it starts; Chat folds working notes with the work, and reading aloud leaves them out. (related: R144, R96, R140)
+- [x] R154 What the person hears: an item's shape, not each nail — done Nov 21: the reminder at an item's start, sent only where the person wasn't just talking with the project, raised the starts told in full from 15% (5 of 33) to 41% (9 of 22); Chat folds working notes with the work, and the person is shown about a quarter of the words per step. Starts in conversation stay at about 17%, by the person's choice (related: R144, R96, R140)
 
 ## M2 — The board: every project on one page
 
@@ -211,7 +211,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R72 Auto keeps consultants and the step-up helper at the shared Intelligence Index ceiling at all seven…
 - [x] R73 Restoration skips repeating a carry-over whose ID is already present in the native compaction summa…
 - [x] R153 Model data from Artificial Analysis's new free list: only the models colony weighs, no page reading
-- [~] R169 Two subscriptions as one pool — models scaled across Claude and Codex by return, helpers handed to the other program where that pays, never a live conversation (related: R168, R69); on hold: built and live, its checks wait on helpers reaching Codex once its week has room and on the live week to about Nov 28, each on a wake
+- [~] R169 Two subscriptions as one pool — models scaled across Claude and Codex by return, helpers handed to the other program where that pays, never a live conversation (related: R168, R69); the person's conversations run on Fable while its week has room (Nov 21); on hold: built and live, its checks wait on helpers reaching Codex once its week has room and on the live week to about Nov 28, each on a wake
 - [~] R182 Each week used to the full by its reset — as a reset nears, every project with queued work is turned up, the next items started early, so the week ends all but used and work carries on across it; the person's ask, Nov 20 (related: R169, R81); on hold: built and live, its live check waits on Claude's reset Fri Nov 27 (and Codex's, Thu Nov 26, if its turbo is on), on a wake
 - [ ] R183 New work placed on the program with more room — every build, a project's own Codex runs too, by each week's forecast; the projects' hand-set program rules retire once it's live; waits for the person (related: R169, R182)
 

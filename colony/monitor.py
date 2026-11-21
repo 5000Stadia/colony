@@ -4,7 +4,8 @@ It reads every project's screen and keeps the board's order; delivers mail and t
 agent once; keeps the safe and week pauses, winding projects down at a usage limit and waking them at the reset;
 runs turbo; answers a new session's start-up questions and, where the person allows it, its permission prompts;
 recovers work a network drop or a frozen console stopped; refreshes context; reloads a console onto a switched
-program, a new version or changed settings at its first safe moment; makes status reports and reads warning signs on
+program, a new version or changed settings at its first safe moment; keeps the person's conversation on the top
+model while its week has room (conversing.py); makes status reports and reads warning signs on
 the person's schedule; updates the programs and the model data once a day; and audits a connection an agent added.
 What the person should hear of its own work it tells them in a notice on the board (board.notice).
 
@@ -538,6 +539,11 @@ class Watcher:
         self.models()
         self.usage()                                # the safe pause, its waking at the reset, and turbo
         self.current()                              # a switch or an update reaches its consoles
+        try:
+            from . import conversing
+            conversing.tick()                       # the person's conversation on the top model, back once quiet
+        except Exception:
+            pass
         self.mail()
         recovery.tick_all()                         # work a network drop stopped, once the network is back
         audit.kick()                                # a connection an agent added is audited

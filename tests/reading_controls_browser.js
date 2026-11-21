@@ -16,7 +16,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     if(!sessionStorage.getItem('controlsStarted')){
       sessionStorage.setItem('controlsStarted','1');const time=Date.now();
       localStorage.setItem('linenow',JSON.stringify({N:{id:'0|A',p:'0',t:'A',name:'plants',href:'/fixture/reading-chat',kokoro:false,
-        blocks:[{k:'part1',text:'First part. Another sentence.'}],j:0,piece:0,seat:'auto'},
+        blocks:[{k:'part1',at:'2026-10-29T17:52:00Z',text:'First part. Another sentence.'}],j:0,piece:0,seat:'auto'},
         S:{want:['0|A'],play:[],auto:[['0|A',time]],begun:['0|A']},sounding:true,saved:time}));
     }
   });
@@ -35,6 +35,15 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.goto(base+'/fixture/reading-chat');await page.waitForFunction(()=>colonyPlayer.state().playing);
     // The switch: a button of its own in the bar, on to begin with. No wait to set, no Return beside it.
     assert.equal(await on(),true);assert.equal(await pressed(),'true');
+    // The bar's second line opens with the message's day and time, small, before its first words.
+    assert.match(await page.locator('.cpbar .cpwhen').textContent(),/^Thu \d{1,2}:52\s?[AP]M$/);
+    assert.equal(await page.locator('.cpbar .cpwords1').textContent(),'First part. Another sentence.');
+    // A link to another address (a project's own site) opens apart; the board stays where it was.
+    await page.context().route('https://away.invalid:8445/**',r=>r.fulfill({contentType:'text/html',body:'<p>away</p>'}));
+    const here=page.url();await page.evaluate(()=>{const a=document.createElement('a');a.id='away';a.href='https://away.invalid:8445/you/';a.textContent='away';document.querySelector('main').prepend(a);});
+    const [away]=await Promise.all([page.waitForEvent('popup'),page.locator('#away').click()]);
+    assert.equal(page.url(),here);assert.equal(await page.locator('#away').getAttribute('target'),'_blank');await away.close();
+    await page.evaluate(()=>document.getElementById('away').remove());
     const box=await page.locator('.cpbar .cpfollow').boundingBox();assert(box.width>=40&&box.height>=40);
     assert.equal(await page.locator('.cppill button').count(),0,'no button nested in the pill');
     assert.equal(await page.locator('.cpgrace').count(),0);assert.equal(await page.locator('.cpreturn').count(),0);await shot('follow-on');

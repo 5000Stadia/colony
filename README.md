@@ -252,6 +252,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   that shows every other model they score, in grey. When one model's own limit runs out while its program
   still has room (Claude Code: "You've hit your Fable limit"), Auto picks the best of the rest until that
   limit resets: stopped consoles reload into their conversation on it and carry on, and come back after.
+  The project agent you're talking with runs on Fable for that conversation while Fable's week has room, and
+  goes back to its usual model 20 minutes after you go quiet; consultants and the step-up helper keep first
+  claim on that week.
 - **Turbo:** when a program's weekly usage runs more than 5 points behind pace (from day 2, aiming for 99%
   the hour before the reset), its projects with queued work are turned up, each as it ticks: stronger
   models, going deeper on its agreed work, research on a topic you type. Alongside the work, never instead
@@ -262,7 +265,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   In a week's last day it aims for the week used all but entirely by the reset: judged by the last three
   hours' rate, it stays on to the reset while that would leave room, idle projects hear every hour and start
   their next approved items early (where their own rules allow), and no new work is woken while the week
-  would run out well before the reset.
+  would run out well before the reset. A model with a smaller week of its own (Fable) is among a main
+  agent's stronger models only while that week also has room after the consultants' and step-up helper's
+  share; once it runs out of room, the agent goes back to its usual model for the rest of that turbo.
   `colony turbo` shows each program's pace; Settings turns it off per program. When turbo ends (caught up,
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the

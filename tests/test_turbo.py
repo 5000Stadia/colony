@@ -776,6 +776,42 @@ class StrongerModelsTest(TurboBase):
         console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
         self.assertIsNone(console.stale(self.root))
 
+    def test_a_model_with_its_own_week_goes_to_the_main_agent_only_while_that_week_has_room(self):
+        # Nov 21: 12% into its week Fable had spent 0.1% of it; the person wants every model used up by its reset
+        from colony import conversing
+        fable = "claude-fable-5-2"
+        models, levels = ["claude-opus-5-5", "claude-sonnet-5-5", fable], ["low", "medium", "high", "xhigh", "max"]
+        self.patch(bench, "lineup", lambda: [("claude", m, m, levels) for m in models])
+        self.patch(providers, "available", lambda p: [(m, m) for m in models] if providers.key(p) == "claude" else [])
+        self.patch(bench, "standings", lambda rows=None: [      # the repository's records predate Fable 5.2
+            {"model": m, "pair": {"model": m, "effort": e, "family": "claude", "score": sc, "cost": c, "version": "v5"}}
+            for m, e, sc, c in ((fable, "max", 64.6, 26.5), (fable, "high", 61.0, 11.0), (fable, "low", 53.9, 3.1),
+                                ("claude-opus-5-5", "max", 59.1, 10.0), ("claude-opus-5-5", "xhigh", 57.4, 6.0),
+                                ("claude-opus-5-5", "medium", 48.2, 2.5), ("claude-sonnet-5-5", "high", 50.0, 2.0),
+                                ("claude-sonnet-5-5", "low", 40.0, 0.8))])
+        self.patch(usage, "scarce", lambda key: {fable: "Fable 5.2"} if key == "claude" else {})
+        room = {"left": True}
+        self.patch(conversing, "room", lambda now=None, model=None: room["left"] and model == fable)
+        selection.reconcile()
+        bench.write_helpers(self.root)
+        self.assertNotEqual(self.seats()["main"]["model"], fable, "outside turbo it is the top roles' only")
+        console._started(self.name, console.fingerprint(self.root))
+        turbo.tick(self.now)
+        up = self.seats()
+        self.assertEqual(up["main"]["model"], fable, "spare in both weeks: the main agent's turbo pick")
+        self.assertNotEqual(up["routine"]["model"], fable, "routine work never has it")
+        console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
+        room["left"] = False
+        self.assertNotEqual(self.seats()["main"]["model"], fable, "its room gone: at once")
+        self.read_at(self.now + 60)
+        turbo.tick(self.now + 60)
+        self.assertTrue(console.stale(self.root), "back by the idle reload")
+        room["left"] = True
+        self.read_at(self.now + 120)
+        turbo.tick(self.now + 120)
+        self.assertNotEqual(self.seats()["main"]["model"], fable, "and not again this episode: no reload back and forth")
+        self.assertEqual(self.seats()["routine"], up["routine"], "turbo's other picks stay")
+
     def test_unticked_mid_turbo_they_go_by_the_idle_reload_and_dont_come_back_that_episode(self):
         turbo.tick(self.now)
         console._started(self.name, console.fingerprint(self.root))
