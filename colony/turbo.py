@@ -2,6 +2,10 @@
 
 From day 2 of its window a program should have used its elapsed share of the week, aiming for 99% by the hour
 before the reset. More than 5 points behind turns turbo on for that program's projects; catching up turns it off.
+In a week's last stretch, its final day, it is judged by what its recent rate is on course to use by the reset, the
+room it accepts leaving unused shrinking with the time left (running out then costs only the minutes left): turbo
+stays on to the reset, idle projects hear hourly and start their next approved items early, and no new work is woken
+while the week would run out well before the reset. At the reset what they started carries on as ordinary work.
 Each project ticks what turbo means for it (stronger models, going deeper on its queued work, research on a topic
 the person typed), and only projects with queued work, or research ticked, are turned up.
 
@@ -32,6 +36,9 @@ FROM = 2 * DAY           # no judgement before day 2 of the window
 STALE = 12 * HOUR        # an older reading isn't trusted: turbo stays off (Claude's refreshes only while a console runs,
                          # so overnight it ages; an old reading only understates use, and the safe pause still guards)
 FRESH = 15 * 60          # a turbo the watcher hasn't kept this long stands down
+STRETCH = DAY            # a week's last stretch: its aim rises toward 100% at the reset, judged by its recent rate
+RECENT = 3 * HOUR        # the rate a last stretch's forecast runs at: the last three hours'
+GUARD = 15 * 60          # a last stretch wakes no new work where the week would run out this long before its reset
 RAISE = 2                # positions toward Intelligence for a project that ticks stronger models
 NUDGE = "[colony] You have an update from Colony."              # the watcher's own words for a colony note
 
@@ -46,19 +53,52 @@ def expected(resets_at, now, length=WEEK):
     return min(TARGET, TARGET * elapsed / (length - HOUR))
 
 
-def pace(reading, now, on=False):
+def margin(left):
+    """Points of a week left unused at its reset that a last stretch accepts, from the time left: running out costs
+    only the time left, so it falls from 2.5 points a day out to a tenth of a point in the last hour."""
+    return min(2.5, max(0.1, 2.5 * left / DAY))
+
+
+def rate(key, now):
+    """A program's use over the last three hours, in points of its week per hour: colony's token ledger (whole hours,
+    and this one so far) against what its week holds. None without an estimate of that."""
+    from . import pool, tokens
+    try:
+        held = pool.holds(key, now)
+        if not held:
+            return None
+        since = (int(now) // HOUR) * HOUR - RECENT
+        return 100 * tokens.dollars(key, since, now) / held / ((now - since) / HOUR)
+    except Exception:
+        return None
+
+
+def pace(reading, now, on=False, per_hour=None):
     """A program's pace from its latest reading ({at, windows}): its weekly use against what it would have used by
-    now, and whether turbo is on. More than 5 points behind turns it on; on, it stays on until use catches up."""
+    now, and whether turbo is on. More than 5 points behind turns it on; on, it stays on until use catches up.
+
+    In its last stretch (its final day), with its recent rate per hour, it is judged instead by what it is on course
+    to use by the reset: turbo turns on where that leaves more than the margin unused, and stays on to the reset; it
+    holds (wakes no new work) while the week would run out more than 15 minutes before the reset."""
     w = ((reading or {}).get("windows") or {}).get("weekly") or {}
     used, resets = w.get("used"), w.get("resets_at")
-    out = dict(on=False, used=used, expected=None, resets_at=resets)
+    out = dict(on=False, used=used, expected=None, resets_at=resets, stretch=False, hold=False)
     if used is None or not resets or not reading.get("at"):
         return dict(out, why="no weekly usage reading")
     if now - reading["at"] > STALE:
         return dict(out, why=f"no usage reading in the last {STALE // HOUR} hours")
     exp = expected(resets, now)
     if exp is None:
-        return dict(out, why="its week has just turned over" if now >= resets else "before day 2 of its week")
+        return dict(out, why=TURNED_WHY if now >= resets else "before day 2 of its week")
+    left = resets - now
+    if left <= STRETCH and per_hour is not None:
+        course = used + per_hour * left / HOUR
+        over = used + per_hour * max(0, left - GUARD) / HOUR >= 100
+        out = dict(out, expected=exp, stretch=True, forecast=round(course, 1), hold=False)
+        if course < 100 - margin(left) or (on and used < 100):
+            return dict(out, on=True, hold=over, why="it would run out before its reset" if over
+                        else "its last stretch, with room left")
+        return dict(out, why=f"on course for {min(course, 100):.0f}% by its reset")
     on = used < exp - BEHIND or (bool(on) and used < exp)
     ahead = used - exp
     return dict(out, on=on, expected=exp, why="behind pace" if on else f"{ahead:.0f} points ahead of pace" if ahead >= BEHIND
@@ -66,8 +106,10 @@ def pace(reading, now, on=False):
 
 
 def due(last, now, resets_at):
-    """Whether a turned-up project is due its note: at once, then daily; every 6 hours in the final two days."""
-    return not last or now - last >= (6 * HOUR if resets_at - now <= 2 * DAY else DAY)
+    """Whether a turned-up project is due its note: at once, then daily; every 6 hours in the final two days, and every
+    hour in the last stretch, where an idle hour is room the week loses."""
+    left = resets_at - now
+    return not last or now - last >= (HOUR if left <= STRETCH else 6 * HOUR if left <= 2 * DAY else DAY)
 
 
 def raised(balance):
@@ -76,8 +118,9 @@ def raised(balance):
     return max(0, position(balance) - RAISE)
 
 
-def note(label, resets_at, deeper=False, research=""):
-    """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work."""
+def note(label, resets_at, deeper=False, research="", stretch=False):
+    """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work. In a
+    week's last stretch, also: start the next approved items now, where the project's rules allow."""
     parts = [f"{label} has spare capacity this week, until it resets {usage.when(resets_at)}. Finish or continue your "
              "current item first: what follows comes alongside it or after it, never instead of it, and changes no "
              "item's scope."]
@@ -85,6 +128,11 @@ def note(label, resets_at, deeper=False, research=""):
         parts.append("Go deeper on your queued work within its agreed scope: prepare upcoming items, tests, reviews, "
                      "prior-art passes, parallel helpers on separate files, each committing only its own paths. Nothing "
                      "outside the agreed scope; Later still waits for the person.")
+    if deeper and stretch:
+        parts.append("This is the week's last stretch, and what it leaves unused at the reset is lost: start your next "
+                     "approved items now rather than after the reset, side by side, each in its own worktree, where "
+                     "this project's rules allow (a project kept to one item at a time stays so). What you start "
+                     "carries on as ordinary work after the reset.")
     if research:
         from .supports import NOTICE
         parts.append(f"Research the person asked for here: {research}. Give it to a read-only helper (it searches and "
@@ -171,6 +219,11 @@ CALM = ("Turbo is over: {why}. Turbo spent usage that would otherwise go unused 
         "posture: its current item at its agreed depth, no preparation, prior-art passes, research or extra helpers "
         "taken on because usage was going unused. Let helpers already running finish, finish what is half-done rather "
         "than dropping it, and keep what turbo produced where it serves agreed items. This supersedes turbo's note.")
+TURNED = ("Turbo is over: {label}'s week has turned over, with a new week's usage from now. Items you started during "
+          "the last stretch are ordinary work now: carry each on at its agreed depth. Preparation, prior-art passes, "
+          "research and extra helpers taken on only because usage was going unused stop here; let running helpers "
+          "finish. This supersedes turbo's note.")
+TURNED_WHY = "its week has just turned over"
 
 
 def withdraw(root, nid, why):
@@ -436,7 +489,7 @@ def tick(now=None):
         rec = state.get(key) or {}
         p = (dict(on=False, why="turned off in Settings") if not s["turbo_by"].get(key, True)
              else dict(on=False, why="its program is off in Settings or not installed") if not providers.usable(prov)
-             else pace(usage.reading(key), now, rec.get("on")))
+             else pace(usage.reading(key), now, rec.get("on"), rate(key, now)))
         if not p["on"]:
             if rec.get("on"):
                 try:
@@ -474,7 +527,7 @@ def visit(state, rec, root, key, now, paused):
     want = {} if str(root) in paused else wanted(root, opts)
     boost = want.get("models") and "boost" not in mine
     wake = ((want.get("deeper") or want.get("research")) and due(mine.get("noted"), now, rec["resets_at"])
-            and not said_nothing(root))
+            and not said_nothing(root) and not rec.get("hold"))
     pending = unheard(root, mine.get("note"))
     advice_now = bool(want) and advice_due(root, key, now)
     if not (boost or wake or pending or advice_now):
@@ -505,7 +558,8 @@ def visit(state, rec, root, key, now, paused):
     if ((pending and not mine.get("woke")) or (wake and not pending)) and ready(root, snap) and settled(root):
         if not pending:
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
-                                                want.get("research", "")), author="colony", quiet=True, kind="turbo")
+                                                want.get("research", ""), rec.get("stretch")),
+                               author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))
         # a draft that appeared just now keeps it for the next free moment (once woken, never again), or its next turn
@@ -516,16 +570,20 @@ def visit(state, rec, root, key, now, paused):
 def end(state, key, off):
     """Turbo ends for a program: stronger models leave through the idle reload, a note that never reached its project is
     let go, and a project that heard one is told, quietly, to return to its usual posture: it hears on its next turn,
-    which after a safe pause is its waking at the reset. Research advice already asked for lands as it would."""
-    mine = {Path(r): m for r, m in ((state.get(key) or {}).get("projects") or {}).items()}
+    which after a safe pause is its waking at the reset. Research advice already asked for lands as it would. Where the
+    week it ran in has turned over, it is told instead that what it started carries on as ordinary work."""
+    was = state.get(key) or {}
+    turned = bool(was.get("resets_at")) and was["resets_at"] <= off.get("at", time.time())
+    mine = {Path(r): m for r, m in (was.get("projects") or {}).items()}
     release(state, [r for r, m in mine.items() if m.get("boost")], lambda: state.update({key: off}))
     for r, m in mine.items():
         try:
             if m.get("note") and r.exists() and unheard(r, m["note"]):
                 withdraw(r, m["note"], "turbo ended")
             elif m.get("note") and r.exists() and heard(r, m["note"]):
-                board.add_note(r, None, CALM.format(why=off.get("why") or "its program caught up"),
-                               author="colony", quiet=True, kind="turbo-end")
+                text = (TURNED.format(label=providers.get(key).label) if turned
+                        else CALM.format(why=off.get("why") or "its program caught up"))
+                board.add_note(r, None, text, author="colony", quiet=True, kind="turbo-end")
         except Exception as err:
             trouble(err)
     return [(key, "off")]
@@ -570,10 +628,15 @@ def line(key, now=None, named=True):
     rec = load().get(key) or {}
     if rec.get("down") or (rec and now - rec.get("at", 0) > FRESH):
         return f"{head}turbo isn't running ({rec.get('down') or 'the watcher that runs it has stopped'})"
-    p = pace(usage.reading(key), now, rec.get("on"))
+    p = pace(usage.reading(key), now, rec.get("on"), rate(key, now))
     if p["expected"] is None:
         used = f"{p['used']:g}% of its week used; " if p["used"] is not None and p["why"].startswith("before") else ""
         return f"{head}{used}turbo off ({p['why']})"
+    if p.get("forecast") is not None:
+        return (f"{head}{p['used']:g}% of its week used, on course for {min(p['forecast'], 100):.0f}% by its reset: "
+                + ((f"turbo on for its last stretch" + (", waking no new work: it would run out early" if p["hold"] else "")
+                    + f", until it resets {usage.when(p['resets_at'])}") if p["on"]
+                   else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})"))
     return (f"{head}{p['used']:g}% of its week used, {p['expected']:.0f}% expected by now: "
             + (f"turbo on until it resets {usage.when(p['resets_at'])}" if p["on"]
                else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})"))

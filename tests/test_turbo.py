@@ -92,6 +92,42 @@ class PaceTest(unittest.TestCase):
         self.assertTrue(turbo.due(self.now - 6 * HOUR, self.now, near), "every six hours in the final two days")
         self.assertFalse(turbo.due(self.now - 6 * HOUR, self.now, near + HOUR), "two days and an hour out: still daily")
 
+    def test_a_last_stretch_aims_toward_100_percent_at_the_reset_by_its_recent_rate(self):
+        self.assertEqual(turbo.margin(DAY), 2.5)
+        self.assertAlmostEqual(turbo.margin(HOUR), 2.5 / 24)
+        self.assertEqual(turbo.margin(60), 0.1, "never quite nothing: readings are whole points")
+        hour_left = reading(95, 7 - 1 / 24, self.now)
+        self.assertFalse(turbo.pace(hour_left, self.now)["on"], "the old band: 95% an hour out is within 5 of 99")
+        p = turbo.pace(hour_left, self.now, per_hour=1)
+        self.assertTrue(p["on"], "on course for 96% by the reset: 4 points the week would lose")
+        self.assertEqual((p["forecast"], p["hold"], p["stretch"]), (96, False, True))
+        self.assertTrue(turbo.pace(reading(99, 7 - 10 / 1440, self.now), self.now, per_hour=3)["on"],
+                        "ten minutes out at 99%: half a point still to use")
+        five_left = lambda used: reading(used, 7 - 5 / 24, self.now)
+        off = turbo.pace(five_left(97), self.now, per_hour=0.6)
+        self.assertFalse(off["on"], "on course for 100%: nothing to add")
+        self.assertEqual(off["why"], "on course for 100% by its reset")
+        on = turbo.pace(five_left(97), self.now, on=True, per_hour=0.6)
+        self.assertTrue(on["on"] and not on["hold"], "once on in the last stretch, on to the reset")
+        fast = turbo.pace(five_left(90), self.now, on=True, per_hour=4)
+        self.assertTrue(fast["on"] and fast["hold"], "it would run out hours early: on, but waking no new work")
+        self.assertEqual(fast["why"], "it would run out before its reset")
+        edge = turbo.pace(reading(99, 7 - 20 / 1440, self.now), self.now, on=True, per_hour=6)
+        self.assertFalse(edge["hold"], "running out within the last 15 minutes is the aim, not a risk")
+        self.assertNotIn("forecast", turbo.pace(five_left(90), self.now, per_hour=None), "no rate: the band as before")
+        self.assertNotIn("forecast", turbo.pace(reading(50, 5, self.now), self.now, per_hour=1), "two days out: the band")
+
+    def test_in_the_last_stretch_an_idle_project_hears_every_hour(self):
+        resets = self.now + 20 * HOUR
+        self.assertFalse(turbo.due(self.now - 50 * 60, self.now, resets))
+        self.assertTrue(turbo.due(self.now - HOUR, self.now, resets))
+        text = turbo.note("Claude Code", resets, deeper=True, stretch=True)
+        for words in ("last stretch", "start your next approved items now", "each in its own worktree",
+                      "a project kept to one item at a time stays so", "carries on as ordinary work after the reset"):
+            self.assertIn(words, text)
+        self.assertNotIn("last stretch", turbo.note("Claude Code", resets, deeper=False, research="x", stretch=True),
+                         "a project that ticked only research starts no items")
+
     def test_stronger_models_raise_the_balance_two_positions_never_past_intelligence(self):
         self.assertEqual([turbo.raised(b) for b in range(7)], [0, 0, 0, 1, 2, 3, 4])
         self.assertEqual(turbo.raised("3"), 1)
@@ -245,7 +281,32 @@ class TurboTest(TurboBase):
         with patch("time.time", return_value=self.now + 180):
             usage.check()
         [back] = [x for x in board.open_notes(self.root) if x.get("kind") == "resume"]
-        self.assertIn("usual posture: turbo is over", back["text"])
+        self.assertIn("turbo is over, and its note says how to go on", back["text"])
+
+    def test_a_last_stretch_runs_to_the_reset_and_what_it_started_carries_on(self):
+        self.resets = self.now + 10 * HOUR
+        self.read_at(self.now, used=90)
+        self.patch(turbo, "rate", lambda key, now: 0.5)                       # on course for 95%
+        self.assertEqual(turbo.tick(self.now)[0], ("claude", "on"))
+        [n] = self.turbo_notes()
+        self.assertIn("start your next approved items now", n["text"])
+        board.delivered(self.root, [n])
+        self.read_at(self.now + HOUR, used=92)
+        turbo.tick(self.now + HOUR)
+        self.assertEqual(len(self.turbo_notes()), 2, "an hour on, idle again: told again")
+        board.delivered(self.root, self.turbo_notes())
+        self.patch(turbo, "rate", lambda key, now: 10)                        # it would run out hours early
+        self.read_at(self.now + 2 * HOUR, used=93)
+        turbo.tick(self.now + 2 * HOUR)
+        self.assertEqual(len(self.turbo_notes()), 2, "holding: no new work woken")
+        self.assertTrue(turbo.load()["claude"]["on"], "but turbo stays on: what runs, runs")
+        self.patch(turbo, "rate", lambda key, now: 1)
+        self.read_at(self.resets + 60, used=99)
+        self.assertEqual(turbo.tick(self.resets + 60), [("claude", "off")])
+        [end] = [x for x in board.open_notes(self.root) if x.get("kind") == "turbo-end"]
+        self.assertIn("week has turned over", end["text"])
+        self.assertIn("carry each on at its agreed depth", end["text"])
+        self.assertNotIn("usual posture", end["text"], "at a reset the usage isn't gone: a new week begins")
 
     def test_a_note_still_waiting_is_let_go_once_the_person_is_needed_or_its_console_stops(self):
         started = []

@@ -79,6 +79,20 @@ class PoolTest(unittest.TestCase):
         self.assertLess(pool.pressure("codex", self.now), 0.5)
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
 
+    def test_a_weeks_last_minutes_with_room_left_are_nearly_free_and_used(self):
+        # Nov 20: Claude's week 99% used, a minute from its reset; Codex's 81% used with nearly six days to go
+        self.holds = {"claude": 3139.5, "codex": 1412.5}
+        self.weeks = {"claude": (99, self.now + 70), "codex": (81, self.now + 5.76 * 86400)}
+        self.assertLess(pool.pressure("claude", self.now), 0.05)
+        self.assertGreater(pool.pressure("codex", self.now), 3)
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        self.weeks = {"claude": (60, self.now + 2 * 3600), "codex": (50, self.now + 3.5 * 86400)}
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude",
+                         "two hours left and 40% unused: what's left goes before the reset")
+        self.weeks = {"claude": (50, self.now + 3.5 * 86400), "codex": (85, self.now + 3600)}
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex",
+                         "the other week's last hour, with room it would lose")
+
     def test_the_agents_start_of_the_helper_is_caught_and_the_brief_runs_there(self):
         payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_input": {
             "subagent_type": "colony-routine", "description": "Build the export", "prompt": "Build the CSV export."}}

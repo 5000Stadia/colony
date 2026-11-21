@@ -259,9 +259,14 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   agent with nothing worth doing says so (`colony turbo --nothing`) and isn't woken again until its roadmap
   changes. Once a day, with consulting on, the program's strongest model also writes each such project a
   short research advice, apart from its agent: a report in its `research/` folder, with a quiet note.
+  In a week's last day it aims for the week used all but entirely by the reset: judged by the last three
+  hours' rate, it stays on to the reset while that would leave room, idle projects hear every hour and start
+  their next approved items early (where their own rules allow), and no new work is woken while the week
+  would run out well before the reset.
   `colony turbo` shows each program's pace; Settings turns it off per program. When turbo ends (caught up,
-  at the limit, or the week turns over), each project it reached gets a note returning it to its usual
-  posture, and raised models go back at the next idle moment.
+  or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
+  turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
+  next idle moment.
 - **Connections:** outside services your projects reach (an eBay account, a mailbox), each an MCP server colony
   starts on this machine, with no gateway or outside account in between, and only in the projects you give it
   (Settings › Connections). Its keys stay in a file only you can read, typed into Settings, never into a chat. A

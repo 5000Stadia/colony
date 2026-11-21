@@ -320,7 +320,7 @@ SETTING_HELP = {
     "remote_by": "each program's default for new projects, as claude=on,codex=on (a project can turn its own off)",
     "repair_provider": "one optional native repair connection for this Colony installation, independent of project cards (codex, or off)",
     "safe_pause_session": "% of a 5-hour session window at which projects wind down until it resets; never later than safe_pause (off: as safe_pause)",
-    "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, its projects with queued work are turned up as each one ticks",
+    "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
     "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
@@ -10784,7 +10784,7 @@ def settings_page(reg):
                   for k, p in pv.PROVIDERS.items() if pv.usable(p) and p.app)
         + "".join(f"<label><input type='checkbox' name='turbo_{k}' value='on'"
                   f"{' checked' if s['turbo_by'].get(k, True) else ''}> Turbo for {e(p.label)} "
-                  "<span class='muted'>(when its weekly use runs behind pace, its projects with queued work are "
+                  "<span class='muted'>(when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are "
                   "turned up as each ticks in its own Settings)</span></label>"
                   for k, p in pv.PROVIDERS.items() if pv.usable(p))
         + f"<label>New projects go in <input name='new_root' value='{e(reg['new_root'])}'></label>") + save + (

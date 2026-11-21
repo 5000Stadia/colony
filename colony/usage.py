@@ -332,7 +332,7 @@ def check():
             calm = any(n.get("kind") == "turbo-end" and not n["delivered_at"] for n in board.open_notes(p))
             if previous.get("active", True):              # it was at work when the pause came: it carries on
                 board.add_note(p, None, f"Safe pause over: {why}. Carry on where you stopped" + (
-                    ", at this project's usual posture: turbo is over (its note says how)." if calm else "."),
+                    "; turbo is over, and its note says how to go on." if calm else "."),
                     author="colony", kind="resume")
             changed.append((p, "resumed"))
     if now != was:

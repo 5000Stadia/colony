@@ -5,8 +5,9 @@ Both subscriptions are paid either way, so what a task costs is the share of its
 dollars: a pair's price per task (Artificial Analysis, at API prices) over what a whole week of that program holds at
 the same prices. What a week holds is measured here, from every session's tokens since the week began (tokens.py)
 against the percent of it used: on Nov 17 Claude's held about $3,000 of work and Codex's about $680, so Codex, far
-cheaper per task in dollars, was not the cheaper by its week. A week running ahead of its pace weighs dearer, one
-behind cheaper, so both are used nearly whole by their resets, and neither runs out early.
+cheaper per task in dollars, was not the cheaper by its week. A week that would run out before its reset weighs
+dearer, one that would leave room unused cheaper (nearly free in its last minutes), so both are used nearly whole by
+their resets, and neither runs out early.
 
 Only work that starts afresh anyway crosses: a helper rebuilds its context whichever program runs it (measured: about
 40% of a build helper's run goes before its first edit, on either), so its program costs no extra handoff. A
@@ -60,14 +61,18 @@ def holds(key, now=None):
 
 
 def pressure(key, now=None):
-    """How far a program's week runs ahead of an even pace to its reset: above 1 ahead (its week weighs dearer), below
-    1 behind. None without a reading."""
+    """How dear a program's week is now: what it would use before its reset, at the rate it has run so far, over the
+    room it has left. Above 1 it runs out early (dearer); below 1 some of it goes unused at the reset (cheaper), down to
+    nearly nothing in its last minutes with room left. Not its use against an even pace: on Nov 20 Claude's week, 99%
+    used a minute from its reset, weighed even by that, and a build went to a Codex week 81% used with six days to go.
+    None without a reading."""
     now = now or time.time()
     used, resets = week(key)
     if used is None or not resets or resets <= now:
         return None
     pace = 100 * min(1, max(0, (now - (resets - WEEK)) / WEEK))
-    return (used + SMOOTH) / (pace + SMOOTH)
+    rate = (used + SMOOTH) / (pace + SMOOTH)        # its rate so far against an even pace
+    return rate * (100 - pace) / max(100 - used, 0.5)
 
 
 def room(root, key):
