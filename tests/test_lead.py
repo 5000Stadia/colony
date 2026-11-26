@@ -69,6 +69,70 @@ class LeadTest(unittest.TestCase):
         lead.git(root, *(() if hooks else ('-c', 'core.hooksPath=/dev/null')), 'commit', '-qm', text)
         return lead.git(root, 'rev-parse', 'HEAD')
 
+    def test_a_handoff_waits_on_the_agents_work_not_on_wiring_colony_rewrote(self):
+        tracked = ['CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.claude/agents/colony-routine.md',
+                   '.board/asks.jsonl']
+        for name in tracked:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text('as committed\n')
+        lead.git(self.root, 'add', '--force', *tracked)
+        self.commit(self.root, 'A project that tracks its wiring and its .board')
+        for name in tracked:
+            (self.root / name).write_text('rewritten by colony\n')
+        self.assertFalse(lead.clean(self.root))
+        self.assertTrue(lead.clean(self.root, wiring_aside=True))
+        lead.pair(self.root, self.helper, actor=self.root)
+        lead.tested(self.root, 'HEAD', 'fixture passed', actor=self.root)    # nor does recording what was tested
+        (self.root / 'file.txt').write_text('work in flight\n')
+        self.assertFalse(lead.clean(self.root, wiring_aside=True))
+        with self.assertRaises(ValueError):
+            lead.tested(self.root, 'HEAD', 'fixture passed', actor=self.root)
+        (self.root / 'file.txt').write_text('original\n')
+        lead.tested(self.root, 'HEAD', 'fixture passed', actor=self.root)
+        # the lead's own item hands back past the wiring too (Nov 24: a moved lead's finished item could not)
+        lead.start_item(self.root, 'R2', actor=self.root)
+        self.assertEqual(lead.handback(self.root, 'R2', actor=self.root)['state'], 'handback')
+
+    def test_a_project_whose_lead_moved_is_written_to_and_nested_through_its_new_lead(self):
+        # Nov 24: after a switch to a Codex lead, mail to the project waited unseen with the outgoing lead, and the
+        # new lead read that its project was in no nest
+        from colony import mail, nest
+        board.set_setting('messaging', True)
+        nest.join(self.root, 'Plots')
+        nest.join(self.other, 'Plots')
+        lead.pair(self.root, self.helper, actor=self.root)
+        self.assertEqual(mail.send('garden', 'Before the switch.')['to'], 'garden', 'mail follows only a moved lead')
+        lead.switch(self.root, self.helper)
+        lead.finish_handoff(self.root, lead.info(self.root)['generation'])
+        sent = mail.send('garden', 'The water log is ready to join.')
+        self.assertEqual(sent['to'], 'garden-codex')
+        self.assertEqual([m['text'] for m in mail.inbox(self.helper)], ['The water log is ready to join.'])
+        self.assertEqual(mail.send('garden-other', 'To a member by its own name.')['to'], 'garden-other')
+        self.assertEqual(nest.nest_of(self.helper), 'Plots')
+        self.assertEqual(nest.nestmates(self.helper), [self.other.resolve()])
+
+    def test_while_the_lead_moves_mail_reaches_the_incoming_lead_and_the_outgoing_one_commits_its_plan(self):
+        # Nov 24, a lead moving back: the outgoing lead's plan change could not be committed, yet the handoff waited
+        # on a clean tree; and its handover, mailed to the project, came back to itself
+        from colony import mail
+        board.set_setting('messaging', True)
+        lead.pair(self.root, self.helper, actor=self.root)
+        lead.switch(self.root, self.helper)
+        self.assertTrue(any('it has not moved yet' in n['text'] and 'change no plan or assignment until' in n['text']
+                            for n in board.notes(self.helper)), 'the incoming lead is told the switch is pending')
+        self.assertEqual(mail.send('garden', 'To the project while its lead moves.')['to'], 'garden-codex')
+        lead.finish_handoff(self.root, lead.info(self.root)['generation'])
+        with patch.object(board, 'root_of', return_value=self.helper):     # the lead writes to its own project
+            self.assertEqual(mail.send('garden', 'Never back to its sender.')['to'], 'garden')
+        lead.switch(self.helper, self.root)
+        self.assertEqual(mail.send('garden', 'The handover.')['to'], 'garden', 'the incoming lead reads it')
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[~] R2'))
+        self.assertTrue(lead.commit_plan(self.root, 'Plan in flight', actor=self.helper))
+        self.assertTrue(lead.clean(self.root, wiring_aside=True))
+        with self.assertRaisesRegex(ValueError, 'still landing'):
+            lead.assign(self.root, 'R3', self.helper, actor=self.helper)
+
     def pair(self):
         lead.pair(self.root, self.helper, actor=self.root)
         lead.tested(self.root, self.initial, 'fixture passed', actor=self.root)
@@ -338,7 +402,10 @@ class LeadTest(unittest.TestCase):
         [note] = board.notes(self.root)[before:]
         self.assertEqual(note['author'], 'person')
         self.assertTrue(note['quiet'], 'an approval that releases nothing never wakes the lead')
-        self.assertIn('Approved on the board.', note['text'])
+        self.assertIn('Their words: Approved on the board.', note['text'])
+        # colony's own sentence, in a note from the person, says it is colony's: unmarked, it read as their words
+        self.assertIn('(Colony, not the person: no next version was released', note['text'])
+        self.assertNotIn('Stop here', note['text'])
         self.assertIn('canonical plan changed', lead.engage(self.root))
 
     def test_own_approval_and_next_version_do_not_send_two_self_notices(self):
@@ -369,9 +436,9 @@ class LeadTest(unittest.TestCase):
         c = self.completed_candidate()
         plan, head = (self.root / 'ROADMAP.md').read_bytes(), lead.git(self.root, 'rev-parse', 'HEAD')
         real = progress.artifact_identity
-        def meanwhile(artifact):
+        def meanwhile(artifact, root=None):
             lead.update(self.root, lambda g: g.update(generation=g['generation'] + 1))
-            return real(artifact)
+            return real(artifact, root)
         with patch.object(progress, 'artifact_identity', side_effect=meanwhile):
             with self.assertRaisesRegex(ValueError, 'lead changed'):
                 progress.decide(self.root, c['candidate']['id'], 'approve')
@@ -404,6 +471,49 @@ class LeadTest(unittest.TestCase):
                 self.assertEqual(progress.current(self.root)['decision'], 'Fix the wording.')
                 progress.start(self.root, c['id'], source=self.root)
                 c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed')
+
+    def test_a_projects_other_agent_folds_back_into_it_leaving_one_agent(self):
+        # Nov 24: the person asked for each project's per-program copy folded back in, one agent per project (R189)
+        self.pair()
+        lead.assign(self.root, 'R3', self.helper, actor=self.root)
+        with self.assertRaisesRegex(ValueError, 'does not fold'):
+            lead.fold(self.root, self.root, actor=self.root)
+        with self.assertRaises(ValueError):
+            lead.fold(self.root, self.helper, actor=self.helper)                  # the lead folds, no one else
+        self.helper_job('R2')
+        with self.assertRaisesRegex(ValueError, 'R2 in flight'):
+            lead.fold(self.root, self.helper, actor=self.root)
+        lead.update(self.root, lambda g: g['assignments']['R2'].update(state='integrated'))
+        with patch.object(console, 'snapshot', return_value={'state': 'working', 'lines': []}):
+            with self.assertRaisesRegex(ValueError, 'at work'):
+                lead.fold(self.root, self.helper, actor=self.root)
+        notes = len(board.notes(self.root))
+        g = lead.fold(self.root, self.helper, actor=self.root)
+        self.assertEqual(g['members'], [str(self.root.resolve())])
+        self.assertNotIn('R3', g['owners'], "its items are the lead's again")
+        self.assertNotIn(str(self.helper.resolve()), g.get('engagements', {}))
+        self.assertEqual(lead.owner(self.root, 'R3'), self.root.resolve())
+        self.assertNotIn(self.helper, board.projects())
+        self.assertIn(str(self.helper), board.archived_off(), 'on the Archived shelf, to bring back')
+        [note] = board.notes(self.root)[notes:]
+        self.assertIn('folded back into garden', note['text'])
+        self.assertIn('the items it owned are yours: R2, R3', note['text'])
+        self.assertFalse(note.get('quiet'))
+
+    def test_the_leads_own_plan_commit_does_not_come_back_to_it_as_a_changed_plan(self):
+        # Nov 24: each of a lead's colony lead --commit-plan runs came back to it as an engagement catch-up
+        self.pair()
+        lead.engage(self.root)
+        self.assertEqual(lead.engage(self.root), '')
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text() + '\nMy own progress note.\n')
+        lead.commit_plan(self.root, 'Record own progress', actor=self.root)
+        self.assertEqual(lead.engage(self.root), '', 'what it committed itself it knows')
+        path.write_text(path.read_text().replace('A usable garden.', 'A garden with an outside change.'))
+        self.commit(self.root, 'An outside plan change')
+        path.write_text(path.read_text() + '\nAnother note.\n')
+        lead.commit_plan(self.root, 'Record more progress', actor=self.root)
+        self.assertIn('canonical plan changed', lead.engage(self.root), 'a change it never saw still reaches it')
 
     def test_unread_outside_plan_change_is_not_hidden_by_a_following_own_edit(self):
         self.pair()
@@ -960,13 +1070,90 @@ class LeadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no longer current'):
             progress.decide(self.root, 'stale-candidate', 'approve')
         artifact.write_text('Changed after review')
-        with self.assertRaisesRegex(ValueError, 'changed since'):
+        with self.assertRaisesRegex(ValueError, 'changed or moved since'):
             progress.decide(self.root, c['candidate']['id'], 'approve')
         c = progress.ready(self.root, str(artifact), commit, 'all passed')
         progress.decide(self.root, c['candidate']['id'], 'approve')
         self.assertIsNone(progress.current(self.root))
         self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
         self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'accepted')
+
+    def test_a_version_stays_approvable_while_the_rest_of_the_plan_moves_on(self):
+        # Nov 25: every sign-off shown hours before was refused, as its project had gone on planning
+        c = self.completed_candidate()
+        [shown] = progress.waiting(self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('- [ ] R3 Reminders', '- [~] R3 Reminders (risk: precision)'))
+        (self.root / 'roadmap').mkdir(exist_ok=True)
+        (self.root / 'roadmap' / 'R4.md').write_text('# R4\nSharing, planned.\n')
+        self.assertIsNone(progress.stale(self.root, progress.current(self.root)))
+        # still valid, it is left as it was: the same card, under the same key, not announced again
+        self.assertEqual([w['key'] for w in progress.waiting(self.root)], [shown['key']])
+        progress.decide(self.root, c['candidate']['id'], 'approve', text='Yes.')
+        self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'accepted')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+
+    def test_a_version_whose_item_reopened_leaves_the_inbox_and_its_lead_is_asked_once_to_present_it_again(self):
+        # the person, Nov 25: what something has invalidated is not left in their Inbox
+        c = self.completed_candidate()
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[?] R2', '[~] R2'))
+        before = len(board.notes(self.root))
+        with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
+            self.assertEqual(board.waiting_items(self.root), [])
+            self.assertEqual(board.waiting_items(self.root), [])
+        self.assertIn('present it again', progress.hold(self.root, self.root))
+        with self.assertRaisesRegex(ValueError, 'R2 is no longer finished in the plan.*left your Inbox'):
+            progress.decide(self.root, c['candidate']['id'], 'approve')   # from a page opened before it changed
+        notes = board.notes(self.root)[before:]
+        self.assertEqual(len(notes), 1)
+        self.assertIn('Present the version again', notes[0]['text'])
+        self.assertEqual(progress.current(self.root)['state'], 'review')
+        path.write_text(path.read_text().replace('[~] R2', '[?] R2'))
+        c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed')
+        self.assertEqual([w['key'] for w in progress.waiting(self.root)], ['checkpoint:' + c['id'] + ':' + c['candidate']['id']])
+        path.write_text(path.read_text().replace('[?] R2', '[~] R2'))
+        progress.waiting(self.root)
+        self.assertEqual(len(board.notes(self.root)[before:]), 2)        # a new candidate gone stale is told anew
+        path.write_text(path.read_text().replace('[~] R2', '[?] R2'))
+        progress.decide(self.root, c['candidate']['id'], 'changes', text='The log loses entries.')
+        self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'corrections')
+
+    def test_a_version_card_says_what_its_agent_checked_as_done_and_only_what_is_theirs_to_look_at(self):
+        # the person, Nov 25: a card that listed the agent's own definition of done read as checks left to them
+        self.pair()
+        checkpoint = progress.define(self.root, 'M1', 'Water log works', 'Verify each day totals to the litre',
+                                     'Open the log and look at a day', items=['R2'])
+        progress.start(self.root, checkpoint['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[?] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        lead.tested(self.root, commit, 'fixture passed')
+        artifact = self.base / 'deliverable.txt'
+        artifact.write_text('A completed water log')
+        progress.ready(self.root, str(artifact), commit, '12 log tests passed; each day ties to the meter')
+        with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
+            [w] = [w for w in board.waiting_items(self.root) if w['kind'] == 'checkpoint']
+            card = board.moment_html(0, self.root, [w], '/')
+        self.assertIn('checked:</span> 12 log tests passed; each day ties to the meter', card)
+        self.assertIn('For you to look at:</span> Open the log and look at a day', card)
+        self.assertNotIn('Verify each day totals', card, "the agent's own bar, not the person's task")
+
+    def test_a_version_presented_by_a_relative_path_is_found_from_the_board(self):
+        c = self.completed_candidate()
+        artifact = self.root / 'out' / 'log.txt'
+        artifact.parent.mkdir()
+        artifact.write_text('A completed water log')
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            c = progress.ready(self.root, 'out/log.txt', c['candidate']['commit'], 'fixture passed')
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(c['candidate']['artifact'], str(artifact.resolve()))
+        # one presented before this kept its relative name: it resolves against its project, not the board's folder
+        lead.update(self.root, lambda g: g['checkpoints'][0]['candidate'].update(artifact='out/log.txt'))
+        self.assertIsNone(progress.stale(self.root, progress.current(self.root)))
 
     def test_later_and_completed_items_cannot_be_released(self):
         with self.assertRaises(ValueError):

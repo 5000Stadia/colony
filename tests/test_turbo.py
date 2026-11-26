@@ -283,6 +283,27 @@ class TurboTest(TurboBase):
         [back] = [x for x in board.open_notes(self.root) if x.get("kind") == "resume"]
         self.assertIn("turbo is over, and its note says how to go on", back["text"])
 
+    def test_a_week_the_person_resets_once_used_up_turns_its_projects_up_now_hourly(self):
+        # Nov 24: Codex's week was marked for the person's reset and every build went there, but its own projects,
+        # far ahead of pace with two days to go, were not turned up
+        from colony import pool
+        early = {"claude"}
+        self.patch(pool, "early", lambda key, now=None: key in early)
+        self.read_at(self.now, used=85)                                       # 30 points ahead of pace, day 4
+        self.assertEqual(turbo.tick(self.now)[0], ("claude", "on"))
+        self.assertIn("turbo on, its week to be used up for the person's reset", turbo.line("claude", self.now))
+        [n] = self.turbo_notes()
+        self.assertIn("until the person resets it, as soon as it is used up", n["text"])
+        self.assertIn("start your next approved items now", n["text"])
+        board.delivered(self.root, [n])
+        self.read_at(self.now + HOUR, used=87)
+        turbo.tick(self.now + HOUR)
+        self.assertEqual(len(self.turbo_notes()), 2, "an hour on, idle again: told again, three days from its reset")
+        early.clear()                                                         # the person's reset was seen
+        self.resets = self.now + 2 * HOUR + turbo.WEEK                        # a new week begins
+        self.read_at(self.now + 2 * HOUR, used=2)
+        self.assertEqual(turbo.tick(self.now + 2 * HOUR), [("claude", "off")])
+
     def test_a_last_stretch_runs_to_the_reset_and_what_it_started_carries_on(self):
         self.resets = self.now + 10 * HOUR
         self.read_at(self.now, used=90)

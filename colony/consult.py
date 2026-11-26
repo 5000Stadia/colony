@@ -38,6 +38,7 @@ def records(root):
             out[e["id"]] = dict(e, adopted=None)
         elif e["type"] == "adopted" and e["of"] in out:
             out[e["of"]]["adopted"] = e["points"]
+            out[e["of"]]["adopted_by"] = e.get("by_agent")   # why the decision was the agent's, when it was
     # A linked gate is the human decision, including a rejection of every point.
     # Keep legacy adoption records readable, but never let them override its choices.
     # asked again with its points (the person replied on it; a project's report, 2026-11-12), the new gate is the
@@ -55,6 +56,7 @@ def records(root):
             rec["adopted"] = "\n".join(f"{p['id']}: {p['text']}" for p in rec["point_decisions"]
                                         if p["decision"] == "accept") or None
             rec["gate_answer"] = gate["answer"]
+            rec["adopted_by"] = None                       # the gate is the person's decision
     for rec in out.values():
         if rec["round"] == 1:
             rec["checking_round"] = next((c["id"] for c in out.values()
@@ -97,7 +99,15 @@ def gate_points(root, cid, points, item, reframes=None):
                 raise ValueError("A failed or empty consultant answer cannot be a point's source.")
             sources.append(dict(consultant=number, provider=answer["provider"],
                                 model=answer["model"], effort=answer["effort"]))
-        result.append(dict(id=f"P{i}", text=point["text"].strip(), sources=sources))
+        # its own short report (R186): the card is all the person reads before deciding each point
+        said = {k: point[k].strip() for k in ("means", "against", "because") if isinstance(point.get(k), str) and point[k].strip()}
+        if point.get("take") is not None:
+            if point["take"] not in ("accept", "reject"):
+                raise ValueError("A point's take is your own recommendation on it: \"accept\" or \"reject\".")
+            said["take"] = point["take"]
+        if said.get("because") and not said.get("take"):
+            raise ValueError("A point's because says why you would accept or reject it: give its take too.")
+        result.append(dict(id=f"P{i}", text=point["text"].strip(), sources=sources, **said))
     return result
 
 
@@ -124,6 +134,32 @@ def ask(key, text, model, effort, root):
     if p.reports_cost:
         return p.consult(text, model, effort, folder)
     return p.consult(text, model, effort, folder, price=bench.token_price(model))
+
+
+def own_limit(answer):
+    """The model's own limit a failed answer met ("Fable"), where its message names the consultant's model; else None."""
+    from . import usage
+    name = usage.limit_name(answer.get("error") or "")
+    return name if name and usage.matches(name, answer["model"]) else None
+
+
+def past_spent(answer, text, root):
+    """A consultant stopped by its model's own limit (Nov 24: Fable's, with Opus there to ask): that model is kept as
+    spent, so Auto picks again everywhere (usage.mark_spent), and the family's pick now is asked in its place, once.
+    The answer as it stands otherwise."""
+    import time
+    from . import usage
+    name = own_limit(answer)
+    if answered(answer) or not name:
+        return answer
+    clock = time.time()
+    usage.mark_spent(answer["provider"], name, usage.lifts(answer["error"], clock), clock)
+    usage.repick()
+    model, effort, why = pick(answer["provider"])
+    if model == answer["model"]:
+        return answer
+    return dict(ask(answer["provider"], text, model, effort, root), provider=answer["provider"], model=model,
+                effort=effort, why=why, instead_of=dict(model=answer["model"], error=answer["error"]))
 
 
 def consultants():
@@ -174,9 +210,9 @@ def run(root, decision, question, digest, plan=None, rnd=1, pool=None):
     mine = [r for r in records(root) if r["decision"] == decision]
     accepted = next((r for r in mine if r["round"] == 1 and r["adopted"]), None)
     if rnd == 1 and any(r["round"] == 1 for r in mine):
-        raise ValueError(f"{decision} has had its first round; a second runs only after the person accepts a change")
+        raise ValueError(f"{decision} has had its first round; a second runs only after a change from it is accepted")
     if rnd == 2 and not accepted:
-        raise ValueError(f"a second round for {decision} needs the person to have accepted a change from the first")
+        raise ValueError(f"a second round for {decision} runs only once the person, or you under a rule that makes it yours, accepted a change from the first")
     if rnd == 2 and any(r["round"] == 2 for r in mine):
         raise ValueError(f"{decision} has had both its rounds")
     if rnd == 2 and not plan:
@@ -190,6 +226,7 @@ def run(root, decision, question, digest, plan=None, rnd=1, pool=None):
     with (pool or cf.ThreadPoolExecutor)(max_workers=2) as ex:
         futs = [(k, m, e, why, ex.submit(ask, k, text, m, e, root)) for k, m, e, why in who]
         answers = [dict(f.result(), provider=k, model=m, effort=e, why=why) for k, m, e, why, f in futs]
+    answers = [past_spent(a, text, root) for a in answers]
     cost = sum(a.get("cost") or 0 for a in answers)
     rec = {"type": "consult", "id": "c" + secrets.token_hex(4), "at": board.now(), "decision": decision, "round": rnd,
            "question": question.strip(), "answers": answers, "cost": round(cost, 4), "note": note}
@@ -204,8 +241,10 @@ def run(root, decision, question, digest, plan=None, rnd=1, pool=None):
     return rec
 
 
-def adopt(root, cid, points):
-    """Which points the person accepted (in their words or by number): the record that opens a second round."""
+def adopt(root, cid, points, by_agent=None):
+    """Which points were accepted (the person's words, or by number): the record that opens a second round. With
+    by_agent, the agent adopted them itself, and by_agent says what made the decision its own (a standing rule, an
+    answer of the person's); the board shows them as the agent's, never as the person's."""
     rec = next((r for r in records(root) if r["id"] == cid), None)
     if not rec:
         raise KeyError(cid)
@@ -213,8 +252,11 @@ def adopt(root, cid, points):
         raise ValueError(f"Consultation {cid} is linked to gate {rec['gate']}: the person's choices on its points there are "
                          f"its adoption (in conversation: colony gate \"their words\" --answered {rec['gate']} --accept P1 --reject P2).")
     if not points.strip():
-        raise ValueError("Record a change the person accepted.")
-    board.append(root, "consults.jsonl", {"type": "adopted", "of": cid, "at": board.now(), "points": points.strip()})
+        raise ValueError("Record a change that was accepted.")
+    if by_agent is not None and not by_agent.strip():
+        raise ValueError("Say what makes this decision yours (the standing rule or answer that gives it to you).")
+    board.append(root, "consults.jsonl", dict({"type": "adopted", "of": cid, "at": board.now(), "points": points.strip()},
+                                              **({"by_agent": by_agent.strip()} if by_agent else {})))
 
 
 def report(rec):
@@ -226,15 +268,23 @@ def report(rec):
     for n, x in enumerate(rec["answers"], 1):
         cost = f"${x['cost']:.2f}" if x.get("cost") is not None else "cost unknown"
         out += ["", f"## Consultant {n}: {x['model']} at {x['effort']} ({cost}; {x['why']})"]
+        if x.get("instead_of"):
+            out.append(f"(in place of {x['instead_of']['model']}, whose own limit was spent)")
         if answered(x):
             out.append(x["text"])
         else:
             out.append(f"[failed: {x.get('error') or 'no answer'}] No view from this consultant.")
     if rec["round"] == 1:
-        out += ["", "Next: bring the person only the points that would fundamentally change or improve the approach, "
+        out += ["", "Next: if the decision is yours (a standing rule or the person's answer gives it to you), take or "
+                "drop each point yourself and record what you take: colony consult --adopt "
+                f"{rec['id']} \"P1: ...\" --by-agent \"what makes it yours\". If it is the person's, "
+                "bring them only the points that would fundamentally change or improve the approach, "
                 "a few at most, as one gate. Write a JSON list of points with text and consultants (their numbered "
                 "sources above), then link it: colony gate \"...\" --item "
                 f"{rec['decision']} --consult {rec['id']} --points FILE. Rewording, naming and reorganising never count. "
+                "The card is all the person reads before deciding, so each point is its own short report: beside text, "
+                "give means (what it would change, in plain words, with an example), against (what taking it costs or "
+                "risks), take (\"accept\" or \"reject\": what you would do) and because (why). "
                 "The person accepts or rejects each point; the gate records adoption automatically. In conversation, "
                 "use colony gate \"their words\" --answered ID --accept P1 --reject P2, covering every point. "
                 "Only an accepted change opens a second round, to check the revised approach: colony consult "

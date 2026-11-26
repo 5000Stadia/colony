@@ -151,7 +151,9 @@ def _claude(root, name):
 def idle(root, name):
     """At rest with its box on screen and empty: no turn, no choice, nothing typed, nothing at work out of sight."""
     p = providers.of(root)
-    return p.classify(console.screen(name)) == "idle" and console.draft(name) == "" and not console.busy(root, name)
+    from . import work
+    return (p.classify(console.screen(name)) == "idle" and console.draft(name) == ""
+            and not work.of(root, name=name).with_console)
 
 
 def switch(root, name, model, now=None):

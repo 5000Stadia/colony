@@ -284,6 +284,28 @@ class ContextTest(unittest.TestCase):
         context.usage(self.root, dict(session_id='exact-id', context_window=dict(context_window_size=window,
                       current_usage=dict(input_tokens=tokens))))
 
+    def test_a_quiet_conversation_is_refreshed_while_its_cache_still_holds_it(self):
+        def quiet(minutes, tokens):
+            """A Claude conversation at `tokens`, its last call `minutes` ago; whether a tick asks for a carry-over."""
+            self.claude(tokens)
+            stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - minutes * 60))
+            with self.path.open('a') as stream:
+                stream.write(json.dumps(dict(type='assistant', timestamp=stamp, message=dict(
+                    content=[dict(type='text', text='Done.')], stop_reason='end_turn', usage=dict(input_tokens=tokens)))) + '\n')
+            atomic_json(context.file(self.root), {})
+            with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into', return_value=True) as typed:
+                context.tick(self.root)
+            return any('Context carry-over' in c.args[1] for c in typed.call_args_list)
+        self.assertTrue(quiet(52, 130_000))          # 52 minutes of a one-hour cache: refreshed while it holds
+        self.assertEqual(context.read(context.file(self.root))['job']['reason'], 'quiet before its cache runs out')
+        self.assertFalse(quiet(40, 130_000))         # too soon: the conversation may well go on
+        self.assertFalse(quiet(58, 130_000))         # too late for the carry-over and the compaction to read it cached
+        self.assertFalse(quiet(52, 110_000))         # too small to be worth losing any detail for
+        # a program whose cache life colony doesn't know is never refreshed for quiet; the size threshold still is
+        board.save_registry({'projects': [], 'settings': {'provider': 'codex', 'messaging': False}})
+        self.assertIsNone(context.due(self.root, {}, 130_000, 1_000_000, time.time(), 52 * 60))
+        self.assertEqual(context.due(self.root, {}, 700_000, 1_000_000, time.time(), 52 * 60), 'context threshold')
+
     def test_a_closed_topic_waits_for_the_turn_that_closed_it_then_compacts_with_its_line_carried(self):
         self.claude(400_000, stop='tool_use')
         told = context.close_topic(self.root, 'The send box is type and Enter; the person chose it.')
@@ -299,6 +321,16 @@ class ContextTest(unittest.TestCase):
         carry = context.read(context.file(self.root))['job']['carry']
         self.assertIn('- Settled: The send box is type and Enter', carry)
         self.assertIn('- Parked: R150, whether helpers compact too', carry)
+
+    def test_a_closing_line_over_the_shared_room_is_told_how_much_room_is_left(self):
+        self.claude(400_000)
+        context.close_topic(self.root, 'x' * 2_900, parked=True)
+        with self.assertRaises(ValueError) as refused:
+            context.close_topic(self.root, 'The R8 rehearsal settled, and the voice with it.')
+        room = context.CARRY_BUDGET - len((context.read(context.file(self.root))['job']['carry'] + '\n- Settled: ').encode())
+        self.assertIn(f'to {room:,} bytes or fewer (it is 48)', str(refused.exception))
+        self.assertIn('since the last pause hold', str(refused.exception))
+        self.assertIn('next pause', context.close_topic(self.root, 'R8 settled.'), 'a line that fits the room is taken')
 
     def test_a_compaction_run_from_a_subfolder_is_the_projects(self):
         sub = self.root / 'canvas'; (sub / '.git').mkdir(parents=True)          # its own repository, inside
@@ -327,7 +359,9 @@ class ContextTest(unittest.TestCase):
 
     def test_a_small_conversation_has_nothing_to_clear_and_an_empty_line_is_refused(self):
         self.claude(60_000)
-        self.assertIn('nothing to clear', context.close_topic(self.root, 'Settled the voice.'))
+        small = context.close_topic(self.root, 'Settled the voice.')
+        self.assertIn('Nothing cleared, and this line is not kept', small, 'it writes nothing there, and says so')
+        self.assertIn("your own files", small)
         self.assertFalse(context.read(context.file(self.root)).get('job'))
         with self.assertRaises(ValueError):
             context.close_topic(self.root, '  ')
@@ -426,6 +460,73 @@ class ContextTest(unittest.TestCase):
         self.assertTrue(context.carry_reply(self.root, 'codex', payload))
         self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'ready')
         self.assertIn('Do not resend.', context.file(self.root, 'context-carried.md').read_text())
+
+    def test_an_agent_moves_to_another_program_at_a_break_and_takes_its_conversation_there(self):
+        # R189: the project's own agent moves programs, its carry-over and recent exchanges with it, no second project
+        from colony import continuation, pool
+        board.project_settings(self.root, {'provider': 'codex'})
+        self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
+        self.usage(30_000)
+        with patch.object(pool, 'agent_room', return_value='its week is used up'):
+            with self.assertRaisesRegex(ValueError, 'no room for it: its week is used up'):
+                context.move(self.root, 'claude')
+        with self.assertRaisesRegex(ValueError, 'already runs on'):
+            context.move(self.root, 'codex')
+        quiet = (patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True),
+                 patch.object(pool, 'agent_room', return_value=None), patch.object(console, 'reload'),
+                 patch.object(console, 'forget_conversation'), patch.object(board, 'deploy'))
+        for q in quiet:
+            q.start(); self.addCleanup(q.stop)
+        context.move(self.root, 'claude')
+        with self.assertRaisesRegex(ValueError, 'already under way'):
+            context.move(self.root, 'claude')
+        with patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)                                      # not big enough to refresh: moved all the same
+        self.assertIn('Context carry-over', typed.call_args[0][1], 'its agent writes its carry-over first')
+        st = context.read(context.file(self.root))
+        st['job'].update(phase='ready', carry='The invoice page is built; next its print view.', written='now')
+        atomic_json(context.file(self.root), st)
+        # a command it left running in the background would end with the console (Nov 24: a full suite run was cut
+        # off): the move waits for it
+        with patch.object(console, 'busy', return_value='a command it started is still running'), \
+                patch.object(console, 'type_into', return_value=True):
+            context.tick(self.root)
+        self.assertEqual(board.project_settings(self.root)[0]['provider'], 'codex', 'not moved while it still runs')
+        console.reload.assert_not_called()
+        # its new console's box not up yet: the first word is tried again at each tick until it lands (Nov 24: typed
+        # at once, it was lost, and the agent sat at an empty box)
+        with patch.object(console, 'busy', return_value=None), patch.object(console, 'type_into', return_value=False):
+            context.tick(self.root)
+        self.assertEqual(board.project_settings(self.root)[0]['provider'], 'claude')
+        console.forget_conversation.assert_called_once_with(self.root, 'claude')
+        console.reload.assert_called_once_with(self.root)
+        with patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        self.assertIn('now runs on Claude Code', typed.call_args[0][1])
+        with patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        self.assertFalse(any('now runs on' in c[0][1] for c in typed.call_args_list), 'said once')
+        self.assertTrue(context.refreshing(self.root), 'its work holds until the new conversation has its context')
+        # the new conversation: Claude Code's hooks, a transcript of its own
+        claude = Path(self.tmp.name) / '.claude' / 'projects' / 'p' / 'new.jsonl'
+        claude.parent.mkdir(parents=True)
+        claude.write_text(json.dumps(dict(type='user', message=dict(content='[colony] This project now runs on Claude Code.'))) + '\n')
+        start = dict(session_id='new-claude', transcript_path=str(claude), hook_event_name='SessionStart', source='startup',
+                     cwd=str(self.root))
+        self.assertEqual(context.on_prompt(self.root, 'claude', start), '')
+        context._cache.clear()
+        context.tick(self.root)                                          # a new conversation: the move is kept
+        prompt = dict(start, hook_event_name='UserPromptSubmit')
+        prompt.pop('source')
+        text = context.on_prompt(self.root, 'claude', prompt)
+        self.assertIn('moved from Codex to Claude Code', text)
+        self.assertIn('next its print view', text)
+        self.assertIn('Build the invoice page.', text, 'its recent exchanges, word for word')
+        context.delivered(self.root, prompt)
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'emitted')
+        with patch.object(console, 'type_into') as typed:
+            self.assertEqual(context.on_prompt(self.root, 'codex', dict(prompt, session_id='late')), '',
+                             'a late hook from the old program takes nothing')
 
     def test_the_watchers_pass_refreshes_context(self):
         with patch.object(context, 'tick_all') as refresh, patch.object(monitor.Watcher, 'mail'), patch('colony.vision.observe_all'):

@@ -80,6 +80,12 @@ def owned(goal, receipt, tid):
                 and receipt['native_created'] == goal.get('createdAt'))
 
 
+def spent(goal, g):
+    """A finished goal in colony's own words for this project (its objectives open with them): an agent set it for
+    itself, and nothing of the person's is in it."""
+    return goal['status'] == 'complete' and goal.get('objective', '').startswith(f"Colony {g['id']} generation ")
+
+
 def same_goal(first, second, *, state=False):
     if not first or not second:
         return first is None and second is None
@@ -273,6 +279,12 @@ def _reconcile(root, client, tid, *, forced_hold=None):
     if not settle_pending(receipt, tid, goal):
         return finish()
     mine = owned(goal, receipt, tid)
+    if goal and not mine and spent(goal, g):
+        # Nov 25, a project's report: its agent had set colony's goal for itself, in colony's words, so the next version
+        # found it foreign and did not start. Finished, and in words only colony writes, it holds nothing of the person's.
+        confirm(receipt, tid, goal)
+        receipt['scope'] = current_scope if goal['objective'] == desired else None
+        mine = True
     if goal and not mine:
         receipt.update(foreign=True, error='An existing goal belongs to the person; Colony leaves it unchanged.')
         return finish()
@@ -290,7 +302,7 @@ def _reconcile(root, client, tid, *, forced_hold=None):
                    and receipt.get('outcome') == 'confirmed'):
         return finish()
     if mine and goal['status'] == 'complete':
-        receipt['completed_scope'] = receipt.get('scope') or current_scope
+        receipt['completed_scope'] = receipt.get('scope') or (current_scope if goal['objective'] == desired else None)
         receipt['last_status'] = 'complete'
     if reason:
         receipt['hold'] = reason
@@ -514,6 +526,21 @@ def hold(root, reason='context refresh'):
             or bool(receipt.get('native_stopped') and not receipt.get('pending')))
 
 
+def _never_controlled(root, receipt):
+    """A console colony never set a goal on, as it runs without the control socket: nothing of colony's carries it on,
+    and the idle and clean checks that follow are the whole wait (Nov 24: a lead's handoff from one waited for ever).
+    A goal colony set, its socket since gone, may still be live: that one still waits."""
+    if receipt.get('thread') or receipt.get('native_created'):
+        return False
+    try:
+        providers.of(root).goal_client(root, timeout=1).close()
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return False
+    return False
+
+
 def handoff(root):
     g = lead.info(root)
     hand = g.get('handoff')
@@ -524,14 +551,14 @@ def handoff(root):
     if providers.supplies(providers.of(outgoing), 'goal_client'):
         # A stale receipt, absent socket, foreign active goal or uncertain pause
         # is never evidence that the outgoing continuation has stopped.
-        if not receipt.get('native_stopped') or receipt.get('pending'):
+        if (not receipt.get('native_stopped') or receipt.get('pending')) and not _never_controlled(outgoing, receipt):
             return False
     name = console.session_name(outgoing)
     if console.running(name) and (console.snapshot(outgoing, lines=1)['state'] != 'idle'
             or console.drafting(name) or console.attached(name)):
         return False
     workspaces = {board.workdir(outgoing), *lead.workspaces(outgoing)}
-    if any(not lead.clean(workspace) for workspace in workspaces):
+    if any(not lead.clean(workspace, wiring_aside=True) for workspace in workspaces):
         return False
     lead.finish_handoff(root, g['generation'])
     return True

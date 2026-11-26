@@ -153,7 +153,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   (`colony needs-you`; a question mark alone is just talk), choices on its screen, and work ready for your OK.
   **Needs you**, the glowing count first in the top bar, opens the **Inbox**: one item fills the page, with what you
   need to judge it (why it is asked, the item it belongs to, what the project showed for it, a demo's address and its
-  pictures one tap away) and its answers. Each card has one **Open**: the link its agent gave, else the address or
+  pictures one tap away) and its answers. A decision's card is its own short report, written by the agent that asks:
+  the situation behind it, each answer you can tap with what speaks for it (+) and against it (−), and the agent's
+  recommendation with why that one over the others, so you answer from the card without reading Chat. A version
+  ready for your OK says what its agent already checked, as done, and then only what is yours to look at. Each card has one **Open**: the link its agent gave, else the address or
   board entry its words name, else the project's live site. **▷** on the card reads it aloud in its project's voice. Answer, and the
   next appears. The order is built in: an item with a
   deadline leads from the day before it, the nearest first; then whatever has waited longest. **Skip for now** sends an
@@ -169,7 +172,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 - **The roadmap**, kept by the agent in `ROADMAP.md`, drawn as a journey: finished milestones as medals, each open
   one a stop with a ring of its progress, a dot per item and what's being worked on now, and the vision at the end.
   The file stays small: an open item is one line with its 0–3 related items, and its details live in `roadmap/R#.md`.
-  Each item shows when it was created, started and finished, read back from the roadmap's history in git.
+  Each item shows when it was created, started and finished, read back from the roadmap's history in git, and a
+  finished one what it used: its share of each program's week, the agent's and its helpers' (`colony jobs R#`
+  lists each helper's job, its cost and how it turned out).
   A milestone can name its kind (menu, lanes, findings, sections) and is drawn as one; only a sequence implies an
   order. Open a milestone for its items by title, grouped Doing, To come and Done; **Do this next** or **Leave for
   later** reaches the agent in a tap. Shape hints, read by rule from the plan and its history, flag drift (a
@@ -224,7 +229,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   While asleep its Claude or ChatGPT app connection sleeps too; the board can still wake it.
 - **Safe pause:** at 98% of a program's 5-hour or weekly limit (Settings), its projects land what's
   in flight, save their work and tell you where things stand, instead of being cut off mid-task. Colony
-  wakes them at the reset to carry on. **Week limit** (Settings, or a project's own in its place): past the
+  wakes them at the reset to carry on. An agent at work hears it at its next command; a build colony handed to
+  another program pauses in its own conversation and carries on there after the reset. **Past a limit**
+  (Settings): where a program would carry on past its limit on your credits, stop (the default: everything
+  running there is paused just short of it, its work kept) or carry on, using them. **Week limit** (Settings, or a project's own in its place): past the
   share of a program's week you set, no project starts new work on that program; a project that runs on it winds
   down the same way, and the others carry on with the other program.
 - **Reconnect from your phone:** Settings → Agent programs → Sign-in status and reconnect works over
@@ -259,6 +267,15 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   The project agent you're talking with runs on Fable for that conversation while Fable's week has room, and
   goes back to its usual model 20 minutes after you go quiet; consultants and the step-up helper keep first
   claim on that week.
+- **Two subscriptions, one pool:** with Claude Code and Codex both signed in, a build that a Claude project's
+  agent hands to a routine or step-up helper starts on whichever program has more of its week left for the
+  work, never on a less capable model. Room is kept on each week for second opinions until its last day, and then
+  the week is used whole. `colony turbo` and the Usage page say where a new build starts now, and why. A project
+  that set its own model or weekly limit keeps it. The project's own agent changes program only at a break in its
+  work, since a move costs most of its conversation: as it finishes an item, it goes back to the program you chose
+  for it once that week has room, or off a week that would run out before its next item is done; and when a week
+  would stop it mid-item, it moves to a program with room rather than halt. It never moves back onto a week it left
+  before that week resets, and it is told what changed while another program ran the project.
 - **Turbo:** when a program's weekly usage runs more than 5 points behind pace (from day 2, aiming for 99%
   the hour before the reset), its projects with queued work are turned up, each as it ticks: stronger
   models, going deeper on its agreed work, research on a topic you type. Alongside the work, never instead

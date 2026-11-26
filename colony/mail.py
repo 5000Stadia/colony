@@ -40,6 +40,23 @@ def resolve(name):
     raise KeyError(name)
 
 
+def reader(root):
+    """Who reads mail addressed to a project: the project, or, once its lead has moved to another agent sharing its
+    folder (colony track --role lead), that lead, since the others know the project by its own name. On Nov 24 two
+    projects' mail waited unseen in the outgoing lead's inbox. Mail to a member by its own name stays its own. While
+    the lead moves, the incoming one reads it (Nov 24: an outgoing lead's handover to the project came back to it), and
+    a sender's own mail never comes back to it."""
+    from . import lead
+    g = lead.group(root)
+    if not g or str(Path(root).resolve()) != g['canonical']:
+        return root
+    reads = (g.get('handoff') or {}).get('incoming') or g['lead']
+    mine = board.root_of()
+    if reads == g['canonical'] or (mine and str(Path(mine).resolve()) == reads):
+        return root
+    return next((p for p in names() if str(Path(p).resolve()) == reads), root)
+
+
 def shown(name):
     """A sender's name as people and agents read it: mail from colony's retired steward (R152) is stored as from
     "monitor", and still reads as its own."""
@@ -96,8 +113,16 @@ def asks_answer(text, ask=True):
     """A message marked as asking whose own words say no reply is needed doesn't ask: it would wait unanswered at
     every session start, and a reply would tell the sender nothing. Where it also puts a question, the ask stands:
     the words were about one part of it (a project's report: five questions, then a paragraph for information, sent
-    as plain mail and asked again)."""
+    as plain mail and asked again). Read only for mail sent before Nov 23: since then the sender's --ask is kept and
+    the sender warned (`says_no_reply`), since requests put without a question mark read as needing none (a
+    project's report: five points to settle, one ending 'no reply needed on this unless a point is wrong')."""
     return bool(ask) and not (NO_REPLY.search(text or "") and "?" not in (text or ""))
+
+
+def says_no_reply(text):
+    """The words of an asking message say no reply is needed and it puts no question: the sender is told, and the
+    ask is kept as they set it."""
+    return bool(NO_REPLY.search(text or "")) and "?" not in (text or "")
 
 
 def send(to, text, ask=False, re=None, urgent=False, dev=False):
@@ -105,10 +130,11 @@ def send(to, text, ask=False, re=None, urgent=False, dev=False):
     next turn and never wakes it, asleep or idle."""
     if not board.registry()["settings"]["messaging"]:
         raise PermissionError("messaging between projects is off (colony settings messaging on)")
-    dest = resolve(to)
+    dest = reader(resolve(to))
+    to = address(dest)
     src_root, src = sender()
     msg = {"type": "message", "id": "m" + secrets.token_hex(4), "at": board.now(), "from": src, "to": to,
-           "text": text.strip(), "ask": asks_answer(text, ask), "re": re, "urgent": urgent,
+           "text": text.strip(), "ask": bool(ask), "asked": bool(ask), "re": re, "urgent": urgent,
            **({"dev": True, "quiet": True} if dev else {}),
            "delivery": {'status': 'queued', 'reason': '', 'code': '', 'at': board.now()}}
     if src_root and Path(src_root) in names():
@@ -147,7 +173,7 @@ def messages(root):
     out = {}
     for e in board.read(root, FILE):
         if e["type"] == "message":
-            out.setdefault(e["id"], dict(e, delivered_at=None, answer=None, ask=asks_answer(e["text"], e["ask"])))
+            out.setdefault(e["id"], dict(e, delivered_at=None, answer=None, ask=e["ask"] if "asked" in e else asks_answer(e["text"], e["ask"])))
             out[e['id']].setdefault('delivery', {'status': 'queued', 'reason': '', 'code': '', 'at': e['at']})
         elif e["type"] == "delivered" and e["of"] in out:
             out[e["of"]]["delivered_at"] = e["at"]

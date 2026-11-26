@@ -1,0 +1,157 @@
+"""What runs for a project now, in one place (R195). Every notice and step that depends on whether a project is busy
+asks here, so a kind of work none of them knew of is added once. Over Nov 23-24 five worked it out each its own way,
+mostly from the screen, and each missed a kind: a helper handed to another program, a helper's row under the box, a
+pause kept by the project's path.
+
+What runs for it, in parts, each read once and only when asked:
+- turn: its console mid-turn, as its screen shows it
+- behind: what runs inside its console's program and ends with it: helpers on its screen, commands it put in the
+  background, a turn its program runs apart from the screen (PROVIDER: busy(), at_rest(), commands())
+- handed: helpers colony handed to another program for it (hand.py); run apart, they outlive its console, not the
+  machine
+- items: the lead's items another seat still has in flight for it (handover.in_flight)
+And the questions they answer, each a few words, or "":
+- busy: anything at work for it now (turn, behind, handed): no nudge wakes it, the board shows it at work, and the
+  machine's restart, a close or a sleep waits for it
+- with_console: what a restart of its console would cut off (turn, behind): reloads and moves wait for it
+Apart from what runs, held(root): why colony starts nothing of its own there now (the person's pause, a usage limit's).
+"""
+from functools import cached_property
+from pathlib import Path
+
+from . import board, console
+
+
+def held(root):
+    """Why colony starts nothing of its own in the project now, or "": the person paused it, or colony did at a usage
+    limit (kept by the project's path: looked up by its program's name, one held at its week limit was told it could
+    carry on, Nov 24)."""
+    from . import usage
+    if board.paused(root):
+        return "paused by the person"
+    if usage.paused().get(str(Path(root))):
+        return "paused at a usage limit"
+    return ""
+
+
+def _count(n, what):
+    return f"{n} {what}{'s' if n != 1 else ''}"
+
+
+def handed_words(jobs):
+    """Helpers handed to another program, in a few words ("1 helper on Codex"), or ""."""
+    where = sorted({j["program"] for j in jobs})
+    return f"{_count(len(jobs), 'helper')} on {' and '.join(where)}" if jobs else ""
+
+
+def on_screen(snap):
+    """What its screen shows running under the box, in a few words ("1 helper, 2 shells running"), or "": its helpers'
+    rows and its footer's counts. PROVIDER: the footer's words (chat.running)."""
+    from . import chat
+    lines = (snap.get("lines") or []) + [(snap.get("activity") or {}).get("foot") or ""]
+    return chat.running(lines, chat.helpers(snap))
+
+
+def shown(snap):
+    """What runs behind a console as its screen and colony's records show it, in a few words ("2 helpers, 1 shell,
+    1 helper on Codex running"), or "". The board's label and dots read only this, off each snapshot: a look at its
+    processes each poll would cost more than it shows."""
+    said = on_screen(snap)
+    parts = [said[:-len(" running")] if said else "", handed_words(snap.get("handed") or [])]
+    return ", ".join(p for p in parts if p) + " running" if any(parts) else ""
+
+
+class Work:
+    """What runs for one project now. Each part is read the first time it is asked for, cheapest first, so a question
+    answered by the screen looks no further."""
+
+    def __init__(self, root, snap=None, name=None, now=None):
+        self.root, self.name, self.now = Path(root), name or console.session_name(root), now
+        if snap is not None:
+            self.__dict__["snap"] = snap
+
+    @cached_property
+    def live(self):
+        return console.running(self.name)
+
+    @cached_property
+    def snap(self):
+        return console.snapshot(self.root, lines=4, name=self.name)
+
+    @property
+    def turn(self):
+        """Its console mid-turn, as its screen shows it: "mid-turn", or ""."""
+        return "mid-turn" if self.snap.get("state") == "working" else ""
+
+    @cached_property
+    def behind(self):
+        """What runs inside its console's program and ends with it, in a few words, or "": what its screen shows
+        under the box, then what its program says it runs apart from the screen, then its background commands.
+        What can't be read counts as running."""
+        from . import lingering
+        if not self.live:
+            try:                                       # a program whose turns run in a host of their own (Codex)
+                if not board.at_rest(self.root):
+                    return "its program still runs a turn"
+            except Exception:
+                return "its program couldn't say whether anything still runs"
+            return console.busy(self.root, self.name) or ""
+        said = on_screen(self.snap)
+        if said:
+            return said
+        why = console.busy(self.root, self.name)        # PROVIDER: busy(), each program's own reading
+        if why:
+            return why
+        try:
+            cmds = lingering.commands(self.root, self.name)
+        except Exception:
+            return "its background commands couldn't be read"
+        return f"{_count(len(cmds), 'background command')} running" if cmds else ""
+
+    @cached_property
+    def handed(self):
+        """Helpers colony handed to another program for it, in a few words, or ""."""
+        from . import hand, providers
+        jobs = [dict(j, program=providers.get(j["program"]).label) if j.get("program") in providers.PROVIDERS
+                else dict(j, program="another program") for j in hand.running(self.root, self.now)]
+        return handed_words(jobs) + " running" if jobs else ""
+
+    @cached_property
+    def items(self):
+        """The lead's items another seat still has in flight for it: [id]."""
+        from . import handover
+        return handover.in_flight(self.root)
+
+    def _first(self, *parts):
+        return next((w for w in (getattr(self, p) for p in parts) if w), "")
+
+    @property
+    def busy(self):
+        """Anything at work for it now, in a few words, or "": its turn, what runs behind it, its handed helpers."""
+        return self._first("turn", "handed", "behind")
+
+    @property
+    def with_console(self):
+        """What a restart of its console would cut off, or "": its turn and what runs inside its program."""
+        return self._first("turn", "behind")
+
+
+def of(root, snap=None, name=None, now=None):
+    return Work(root, snap, name, now)
+
+
+def apart():
+    """The processes that run for projects' work apart from any console, and all they started: what each program keeps
+    running on purpose (PROVIDER: keeps()), and handed helpers' runs while their jobs are open (named left behind by
+    an ended console, one was two hours into its checks, Nov 24). Never named as leftovers."""
+    from . import hand, providers
+    kept = set()
+    for prog in providers.PROVIDERS.values():
+        try:
+            for pid in prog.keeps():
+                kept.update(console._descendants(pid))
+        except Exception:
+            continue
+    for pid in hand.runners():
+        kept.update(console._descendants(pid))
+    return kept

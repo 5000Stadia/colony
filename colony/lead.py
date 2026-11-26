@@ -127,10 +127,14 @@ def operation_lock(root, kind):
 
 def commit_plan(root, message, *, actor=None, source=None, before_revision=None, expected_revision=None):
     """Record the canonical plan: locally for private projects, otherwise in its own Git commit."""
-    g = require_lead(root, actor)
+    g = require_lead(root, actor, landing=True)
     canonical = Path(g['canonical'])
     commit = None
     files = details(canonical)
+    if source is None and actor is not None and str(Path(actor).resolve()) == g['lead']:
+        # The lead's own edit, from its own command (Nov 24: each one came back to it as a changed plan): it knew
+        # the plan where what it last saw is the plan as last recorded, so all that changed since is what it commits.
+        source, before_revision, expected_revision = actor, last_recorded(canonical), revision(root)
     if board.is_private(canonical):
         plan = (canonical / 'ROADMAP.md').read_bytes()
         recorded_revision = revision_of(plan, files)
@@ -165,6 +169,26 @@ def commit_plan(root, message, *, actor=None, source=None, before_revision=None,
     return commit
 
 
+def last_recorded(canonical):
+    """The plan's revision as last recorded: at HEAD, or a private project's last plan record; None without one."""
+    if board.is_private(canonical):
+        try:
+            last = (Path(canonical) / '.board' / 'plan.jsonl').read_text().splitlines()[-1]
+            return json.loads(last).get('revision')
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def at_head(path):
+        result = subprocess.run(['git', '-C', str(canonical), 'show', 'HEAD:' + path], capture_output=True)
+        return result.stdout if not result.returncode else None
+    plan = at_head('ROADMAP.md')
+    if plan is None:
+        return None
+    names = [n for n in git(canonical, 'ls-tree', '--name-only', 'HEAD', DETAILS + '/', check=False).splitlines()
+             if is_details(n)]
+    return revision_of(plan, {n: at_head(n) or b'' for n in names})
+
+
 def revision(root):
     path = plan_path(root)
     return revision_of(path.read_bytes() if path.exists() else b'', details(root))
@@ -187,11 +211,14 @@ def info_from(data, root):
         generation=0, owners={}, assignments={}, checkpoints=[], goals={}, paused=False)
 
 
-def require_lead(root, actor):
+def require_lead(root, actor, landing=False):
+    """The project's group, where actor is its lead. While the lead moves, nothing is assigned; with landing, the
+    outgoing lead still commits the plan, as it was told to commit its work in flight (Nov 24: a handoff waited on a
+    clean tree its plan change could not reach)."""
     g = info(root)
     if actor is not None and str(Path(actor).resolve()) != g['lead']:
         raise ValueError(f"Only {Path(g['lead']).name}, the lead, changes this project's plan or assignments. Propose the change to them.")
-    if g.get('handoff'):
+    if g.get('handoff') and not landing:
         raise ValueError('The lead handoff is still landing; assignments wait until it finishes.')
     return g
 
@@ -260,6 +287,48 @@ def pair(root, member, *, actor=None):
     return g
 
 
+def fold(root, member, *, actor=None, why=''):
+    """A project's other seat folds back into it (R189): one agent per project. The lead stays; the seat leaves the
+    project, the items it owned are the lead's again, and its card comes off the board onto the Archived shelf, its
+    folder and conversation kept. It waits while the seat has work in flight, its goal runs, or its turn does."""
+    from . import continuation, nest, work
+    root, member = Path(root).resolve(), Path(member).resolve()
+    g = require_lead(root, actor)
+    key = str(member)
+    if key == g['lead']:
+        raise ValueError('The lead does not fold into its own project; move the lead first.')
+    if key not in g['members']:
+        raise ValueError(f'{member.name} is not one of this project\'s agents.')
+    if g.get('handoff'):
+        raise ValueError('Folding waits for the lead handoff to land.')
+    busy = sorted(i for i, a in g['assignments'].items() if a['owner'] == key and a['state'] in continuation.ASSIGNMENT_ACTIVE)
+    if busy:
+        raise ValueError(f'{member.name} still has {", ".join(busy)} in flight: it lands or hands it back first.')
+    goal = (g.get('goals') or {}).get(key) or {}
+    if goal.get('pending') or (goal.get('objective') and not goal.get('foreign') and goal.get('last_status') in (None, 'active')):
+        raise ValueError(f"{member.name}'s goal is still running: it is stopped first.")
+    if work.of(member).busy:
+        raise ValueError(f'{member.name} is at work: it folds once its turn ends with nothing running.')
+
+    owned = sorted(i for i, o in g.get('owners', {}).items() if o == key)
+
+    def drop(g):
+        g['members'].remove(key)
+        for part in ('engagements', 'goals'):
+            g.get(part, {}).pop(key, None)
+        for item in [i for i, o in g.get('owners', {}).items() if o == key]:
+            g['owners'].pop(item)
+    g = update(root, drop, generation=g['generation'])
+    nest.leave(member)
+    board._archived(member, {'at': board.now(), 'why': why or f'folded back into {root.name}: one agent per project'})
+    board.finish_closing(member)
+    notify(g, f'{member.name} has folded back into {root.name}: this project has one agent again, you'
+              + (f', and the items it owned are yours: {", ".join(owned)}' if owned else '')
+              + '. Its folder and conversation are kept. Builds still go to whichever program colony places them on.',
+           quiet=False)
+    return g
+
+
 def owner(root, item):
     g = info(root)
     return Path(g['owners'].get(item) or g['lead'])
@@ -301,9 +370,11 @@ def switch(root, member, *, words=''):
                             at=board.now(), words=words, state='landing')
     g = update(root, change)
     if g.get('handoff'):
-        notify(g, f"The person switches the lead from {Path(g['lead']).name} to {Path(member).name}. "
-                  'Outgoing lead: finish and commit work in flight, and start no new item. '
-                  'The incoming lead waits for that turn to land. The canonical plan and checkpoints stay at '
+        # Nov 24: the incoming lead read this as done, and acted as lead before the switch landed
+        notify(g, f"The person is moving the lead from {Path(g['lead']).name} to {Path(member).name}; it has not "
+                  f"moved yet. {Path(g['lead']).name} leads until colony says the switch has landed: finish and commit "
+                  f"work in flight, and start no new item. {Path(member).name}: change no plan or assignment until "
+                  'that notice comes. The canonical plan and checkpoints stay at '
                   f"{plan_path(root)}. The agent completing an item integrates, tests and delivers it under the shared lock.")
     return g
 
@@ -353,8 +424,19 @@ def git(root, *args, check=True):
     return result.stdout.strip()
 
 
-def clean(root):
-    return not git(root, 'status', '--porcelain', '--untracked-files=no', check=False)
+# What colony's own wiring rewrites in a project's folder, tracked or not (its instructions, hooks and helper definitions,
+# and its .board where a project commits that): a change there is colony's, never an agent's work in flight.
+WIRING = ('CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.claude/agents/colony-*.md', '.codex/hooks.json',
+          '.codex/agents/colony-*.toml', '.board/**')
+
+
+def clean(root, wiring_aside=False):
+    """No tracked change in the workspace; wiring_aside, none but colony's own wiring (WIRING). A lead handoff, a
+    tested integration and a delivery from the live checkout wait only on agents' work: on Nov 24 four projects' leads
+    could not move to Codex, and then one could not record its tested commit, each tree holding only the CLAUDE.md,
+    helper definitions or tracked .board files colony itself had rewritten."""
+    spec = ['--', '.', *(f':(exclude,glob){p}' for p in WIRING)] if wiring_aside else []
+    return not git(root, 'status', '--porcelain', '--untracked-files=no', *spec, check=False)
 
 
 def contains(root, commit, ancestor):
@@ -439,7 +521,7 @@ def tested(root, commit, checks, *, actor=None):
     commit = git(source, 'rev-parse', commit + '^{commit}')
     if commit != git(source, 'rev-parse', 'HEAD'):
         raise ValueError('Record the current completed integration commit, not another branch or revision.')
-    if not checks.strip() or not clean(source):
+    if not checks.strip() or not clean(source, wiring_aside=True):
         raise ValueError('Record the checks and land tracked work before recording the tested integration.')
     def change(g):
         g['integrated'] = commit
@@ -813,7 +895,10 @@ def _engage_member(root, *, mark):
 def handback(root, item, *, actor=None):
     value = sync_item(root, item, actor=actor)
     workspace = Path(value['workspace'])
-    if not clean(workspace):
+    # the lead's own checkout carries wiring colony rewrote (Nov 24: a moved lead's finished item could not be handed
+    # back), as tested and delivery see it; a helper's worktree is the item's alone
+    own = workspace.resolve() == source_of(info(root)).resolve()
+    if not clean(workspace, wiring_aside=own):
         raise ValueError('Commit the finished item before handback.')
     value.update(state='handback', commit=git(workspace, 'rev-parse', 'HEAD', check=False), handed_at=board.now())
     g = update(root, lambda g: g['assignments'].__setitem__(item, value), generation=info(root)['generation'])
@@ -908,7 +993,7 @@ def integrate(root, item, tests, *, actor=None, deploy='', push=False):
             # Delivery runs from the live checkout, so it must hold exactly the tested commit: preserved lead work
             # is kept, never published.
             here, tested_commit = git(source, 'rev-parse', 'HEAD'), info(root)['integrated']
-            if here != tested_commit or not clean(source):
+            if here != tested_commit or not clean(source, wiring_aside=True):
                 raise ValueError(f'Delivery waits: {source} must be exactly the tested commit {tested_commit[:12]} with no '
                                  'uncommitted tracked changes. Land or set aside that work, then integrate again to deliver.')
             result = subprocess.run(shlex.split(deploy), cwd=source, text=True, capture_output=True)

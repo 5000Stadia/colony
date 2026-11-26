@@ -331,12 +331,22 @@ class BoardTest(BoardBase):
                                    ("/pin", dict(kind="file", target="notes.md", comment="Is this the final one?"), "person"),
                                    ("/pin", dict(kind="file", target="notes.md", title="Chapter 2"), "colony")]:
             with self.subTest(path=path, form=form):
+                if path == "/approve":
+                    board.mark_ready(self.root, "R2", "the water log")      # back on their list for each verdict
                 post(path, **form)
                 self.assertEqual(board.notes(self.root)[-1]["author"], author)
+        board.mark_ready(self.root, "R2", "the water log")
+        before = len(board.notes(self.root))
+        post("/approve", item="R2", text="")
+        post("/approve", item="R2", text="")
+        self.assertEqual(len(board.notes(self.root)), before + 1, "a tap sent again is one approval (Nov 24: four)")
         words = " ".join(n["text"] for n in board.notes(self.root) if n.get("author") not in board.NOT_PERSON)
         for typed in ("the dates are wrong", "lovely, thanks", "Is this the final one?"):
             self.assertIn(typed, words, "what they typed reaches the agent as the person's own words")
         self.assertNotIn("Not yet, on R2.", words, "a bare click is colony's receipt, not their words")
+        verdicts = [(n["kind"], n["words"]) for n in board.notes(self.root) if n.get("kind") in ("approved", "not-yet")]
+        self.assertEqual(verdicts, [("not-yet", "the dates are wrong"), ("not-yet", ""), ("approved", "lovely, thanks"),
+                                    ("approved", ""), ("approved", "")], "each verdict kept apart from colony's words around it (R185)")
 
     def test_track_adds_to_what_the_project_has(self):
         board.track(self.root)
@@ -880,8 +890,25 @@ class ServingTest(BoardBase):
         self.assertIn("/open?", opener.address(0, mine + "a?b=1"), "one colony serves is drawn through the opener")
         alive.update({8766, 5000})
         self.assertEqual(s.tapped(self.root, mine + "a?b=1"), ("go", mine + "a?b=1"))
-        # a link the second project kept to an address that is the first's now opens the second's own site
-        self.assertEqual(s.tapped(other, mine + "x"), ("go", theirs + "x"))
+        # one project's card that opens another's site, an address never its own: opened as written (Nov 23: a card
+        # of one project opened another's board, and the person was sent to a page the first never had)
+        self.assertEqual(s.tapped(other, mine + "x"), ("go", mine + "x"))
+        self.assertEqual(s.tapped(Path(self.tmp.name) / "serves-nothing", mine + "x"), ("go", mine + "x"))
+        alive.discard(8766)
+        self.assertEqual(s.tapped(other, mine + "x", now=500.0)[0], "down", "its own project's site, down, and no command")
+        self.assertIn(f"ask {board.name_of(self.root)}'s agent", s.tapped(other, mine + "x", now=500.0)[1])
+        alive.add(8766)
+        # a link the second project kept to an address it gave up, the first's since, opens the second's own site
+        old = s.add(other, 5001)
+        self.assertEqual(old, "https://colony.tail1.ts.net:8445/")
+        s.remove(other, 5001)
+        self.assertEqual(s.add(self.root, 8768), old, "the address goes to the next to ask")
+        alive.add(8768)
+        self.assertEqual(s.tapped(other, old + "x"), ("go", theirs + "x"))
+        s.remove(self.root, 8768)
+        self.assertEqual(s.add(other, 5001), old)          # its own again: a link to it is no old link
+        self.assertEqual(s.gone(str(other.resolve())), [])
+        s.remove(other, 5001)
         alive.discard(5000)                                # down: started once, waited for, then opened
         got = s.tapped(other, theirs, now=1000.0)
         self.assertEqual((got[0], got[2], ran), ("wait", 1000.0, [5000]))
@@ -1884,6 +1911,34 @@ class ChatTest(BoardBase):
                 r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stderr[:600])
 
+    def test_a_long_part_is_skipped_through_by_its_sections(self):
+        # found by the person, Nov 25: a long reply with no commands in it was one part, and ⏭ skipped all of it
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node here to run it")
+        js = board.player_js()
+        code = js[js.index("const chunks = (text) =>"):js.index("// The line (R123)")]
+        para = lambda n, w: " ".join(f"{w} sentence number {i} says a little more." for i in range(n))
+        long = "\n\n".join(["Where both agree.", para(10, "First"), para(6, "Second"), para(30, "Third")])
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "s.js"
+            f.write_text(code + "\nconst t = JSON.parse(process.argv[2]);\n"
+                         "console.log(JSON.stringify(t.map((x) => sectionsOf(x).map((s) => [s, chunks(s)]))));\n")
+            r = subprocess.run([node, str(f), json.dumps(["A short reply. It has two paragraphs.\n\nThe second.", long])],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:600])
+        short, cut = json.loads(r.stdout)
+        self.assertEqual(len(short), 1, "a short part is one, as before")
+        texts = [s for s, _ in cut]
+        self.assertTrue(texts[0].startswith("Where both agree.\n\nFirst sentence number 0"), "a heading goes with what follows")
+        self.assertTrue(texts[1].startswith("Second sentence number 0"), "each paragraph its own")
+        self.assertGreater(len(texts), 3, "a paragraph over the length is cut")
+        self.assertTrue(all(len(s) <= 600 for s in texts[2:]), "between sentences, none over the length")
+        self.assertTrue(all(s.endswith(".") for s in texts))
+        self.assertEqual(" ".join(" ".join(c) for _, c in cut).split(), long.split(), "every word, in order, once")
+        self.assertTrue(all(len(c[0]) < 200 for _, c in cut), "each begins with a short clip, so a skip to it starts at once")
+        self.assertIn("const on = startsOf(N, N.j).find((x) => x > N.piece); if (on !== undefined) return step(N.j, on);", js)
+
     def test_each_voices_sample_is_made_once_and_kept_for_good(self):
         from colony import voice
         made = []
@@ -2291,6 +2346,37 @@ class CarryOnTest(BoardBase):
             commands[0] = []
             carryon.tick(now=1000 + carryon.IDLE + 3)
             self.assertEqual(len(typed), 1, "nothing of its own running: told it can carry on")
+
+    def test_a_project_held_by_a_usage_pause_is_not_told_to_carry_on(self):
+        # Nov 24, a project held by its week limit: it was told it could carry on (the pause was looked up by its
+        # program's name, where colony keeps it by the project's)
+        from colony import carryon, usage
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [ ] R2 b\n")
+        carryon._idle.clear()
+        (usage.folder()).mkdir(parents=True, exist_ok=True)
+        (usage.folder() / "paused.json").write_text(json.dumps({str(self.root): {"provider": "claude", "window": "claude weekly"}}))
+        typed = []
+        with patch.object(carryon.board, "projects", return_value=[self.root]), \
+                patch.object(carryon.console, "running", return_value=True), \
+                patch.object(carryon.console, "snapshot", return_value={"state": "idle", "lines": []}), \
+                patch.object(carryon.console, "drafting", return_value=False), \
+                patch.object(carryon.console, "attached", return_value=False), \
+                patch.object(carryon.console, "type_into", side_effect=lambda name, text: typed.append(text) or True):
+            carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+            self.assertEqual(typed, [], "held by its week limit")
+            (usage.folder() / "paused.json").write_text("{}")
+            # Nov 24: a helper colony ran on Codex for it was still at work: no nudge for nothing
+            from colony import hand
+            hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+            job = hand.folder(self.root) / "h1234abcd.json"
+            job.write_text(json.dumps(dict(id="h1234abcd", at=board.now(), state="running")))
+            with patch.object(carryon.time, "time", return_value=time.time()):
+                carryon.tick(now=time.time() + carryon.IDLE + 2)
+            self.assertEqual(typed, [], "its handed helper still at work")
+            job.write_text(json.dumps(dict(id="h1234abcd", at=board.now(), state="done")))
+            carryon.tick(now=1000 + carryon.IDLE + 2)
+            self.assertEqual(len(typed), 1, "the pause over: told it can carry on")
 
     def test_an_idle_agent_with_work_it_can_start_is_told_once_until_something_changes(self):
         from colony import carryon
@@ -3445,6 +3531,9 @@ class GlanceTest(BoardBase):
         self.assertEqual(claude.draft(box("")), "")
         self.assertEqual(claude.draft(box("If we can have an elegant way")), "If we can have an elegant way")
         self.assertIsNone(claude.draft("Do you want to make this edit?\n❯ 1. Yes\n  2. No"), "no box, no draft")
+        self.assertEqual(claude.draft(box("11.9")), "11.9", "a number typed in the box is no option (2026-11-23)")
+        self.assertEqual(claude.draft(box("1. Buy milk")), "1. Buy milk")
+        self.assertIsNone(claude.draft(f"{rule}\n❯ 1. Yes\n  2. No\n{rule}"), "an option under a rule is still no box")
         board.track(self.root)
         console.COMMAND = "sh -c 'printf \"" + rule + "\\n❯ half written\\n" + rule + "\\n\"; sleep 30'"
         name = console.ensure(self.root)
@@ -3688,6 +3777,38 @@ class MonitorTest(BoardBase):
             board.project_settings(self.root, {"permissions": "edits"})
             monitor.Watcher().tick()
             self.assertEqual(pressed, [["Enter"]], "anything less: it waits for the person")
+        finally:
+            console.screen, console.press = saved
+
+    def test_a_handed_helpers_run_is_no_leftover_of_the_console_that_started_it(self):
+        # Nov 24: a run two hours into its checks was named "left running by consoles of yours that have since ended"
+        from colony import hand
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        job = hand.folder(self.root) / "h0badf00.json"
+        job.write_text(json.dumps(dict(id="h0badf00", at=board.now(), state="running")))
+        stand_in = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "-m", "colony.hand",
+                                     str(self.root), "h0badf00"])
+        self.addCleanup(stand_in.kill)
+        self.assertIn(stand_in.pid, hand.runners())
+        job.write_text(json.dumps(dict(id="h0badf00", at=board.now(), state="done")))
+        self.assertNotIn(stand_in.pid, hand.runners(), "its job over, what it left is a leftover again")
+
+    def test_a_paused_goals_resume_question_is_answered_leave_paused(self):
+        # Nov 24: Codex asked "Resume paused goal?" after a compaction; unanswered, it held a seat's mail for an hour
+        codex = providers.get("codex")
+        screen = ("• Context compacted\n\n  Resume paused goal?\n\n  Goal: Complete R211, the mailbox sender.\n\n"
+                  "› 1. Resume goal   Mark it active and continue when idle\n"
+                  "  2. Leave paused  Keep it paused; use /goal resume later\n\n  enter select · esc back\n")
+        self.assertEqual(providers.keeping_goal(codex, screen), ["Down", "Enter"])
+        self.assertIsNone(providers.keeping_goal(codex, "Is this a project you trust?\n› 1. Yes\n  2. No, exit"))
+        board.project_settings(self.root, {"permissions": "edits", "provider": "codex"})
+        console.snapshot = lambda root, lines=6, name=None: {"state": "needs you", "lines": []}
+        pressed, saved = [], (console.screen, console.press)
+        console.screen = lambda name: screen
+        console.press = lambda name, keys: pressed.append(keys)
+        try:
+            monitor.Watcher().tick()
+            self.assertEqual(pressed, [["Down", "Enter"]], "whatever the permissions")
         finally:
             console.screen, console.press = saved
 
@@ -4723,6 +4844,13 @@ class MailWakeTest(BoardBase):
         w.mail()
         self.assertEqual(self.started, [self.root], "a project that isn't running is started for its mail")
 
+    def test_an_ask_the_sender_set_is_kept_though_one_point_says_no_reply_is_needed(self):
+        text = "1. Settle the import format.\n2. Change the label.\n3. No reply needed on this unless a point is wrong."
+        m = mail.send("plants", text, ask=True)
+        self.assertTrue(m["ask"] and mail.says_no_reply(m["text"]), "kept as set; the sender is warned instead")
+        self.assertEqual([u["id"] for u in mail.unanswered(self.root)], [m["id"]], "it waits for its answer")
+        self.assertFalse(mail.send("plants", "Thanks. No reply needed.")["ask"], "never an ask it wasn't sent as")
+
     def test_a_note_left_while_the_agent_is_idle_does_not_wait_for_the_person_to_type(self):
         w = monitor.Watcher()
         board.add_note(self.root, {"item": "R3"}, "for when reminders start", author='person')        # R3 not started: it waits
@@ -5116,7 +5244,7 @@ class NeedsYouTest(BoardBase):
             self.state["state"] = "needs you"
             html = board.needs_you(board.registry())
             for want in ("Keep the old export?", "Do you want to make this edit", ">Yes, and don&#x27;t ask again<",
-                         "ready for your OK", "water log"):
+                         "ready to try · in the Inbox under Ready to try", "water log"):
                 self.assertIn(want, html)
             self.post(port, "/choose", p=0, option="Yes, and don't ask again", back="/monitor")
             self.assertEqual(self.pressed, [["Down", "Enter"]], "the button picks its own option")
@@ -5131,7 +5259,7 @@ class NeedsYouTest(BoardBase):
             own = board.render(board.registry(), 0, "")
             self.assertEqual(own.count("class='need'"), board.needs_you(board.registry()).count("class='need'"),
                              "the project's own Waiting on you and Needs you show the same things")
-            self.assertIn("ready for your OK", own)
+            self.assertIn("ready to try", own)
             self.post(port, "/answer", p=0, gate="g1", text="What does the old export hold?", reply="1", back="/monitor")
             self.assertNotIn("Keep the old export?", board.needs_you(board.registry()), "replied on: the agent's to take up")
             self.assertFalse(next(g for g in board.gates(self.root) if g["id"] == "g1")["answer"], "still open")
@@ -5839,6 +5967,48 @@ class ReadyTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_ready_commits_its_own_mark_and_warns_only_of_the_agents_loose_work(self):
+        board.track(self.root)
+        ident = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                     GIT_COMMITTER_EMAIL="t@example.com")
+        env = dict(os.environ, PYTHONPATH=str(ROOT), **ident)
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.root, capture_output=True, text=True, env=env)
+        run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
+                                        text=True, env=env)
+        guide = self.root / "CLAUDE.md"
+        guide.write_text("# Plants\n\nThe project's own words.\n\n## This project is part of a colony\n\nColony's guidance.\n")
+        self.commit("onboarded")
+        # colony's guidance changed in its own section: colony's change, never the item's loose work
+        guide.write_text(guide.read_text() + "- A new line of colony's guidance.\n")
+        out = run("ready", "R2", "You can log each watering.")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("from [~] to [?], committed", out.stdout)
+        self.assertNotIn("not committed", out.stdout)
+        self.assertEqual(git("status", "--porcelain", "--", "ROADMAP.md").stdout, "", "its own mark: committed")
+        self.assertIn("R2: ready for the person's OK", git("log", "-1", "--format=%B").stdout)
+        self.assertIn("CLAUDE.md", git("status", "--porcelain").stdout, "colony's section is left as it is")
+        # the agent's own change to the plan, and to its own part of the instructions: theirs to commit
+        plan = self.root / "ROADMAP.md"
+        plan.write_text(plan.read_text().replace("- [ ] R3 reminders", "- [~] R3 reminders, by text"))
+        guide.write_text(guide.read_text().replace("The project's own words.", "The project's own words, changed."))
+        out = run("ready", "R3", "A reminder comes by text.")
+        self.assertNotIn("committed.", out.stdout.split("\n")[0])
+        self.assertIn("2 tracked files not committed", out.stdout)
+        self.assertIn("- [?] R3 reminders, by text", plan.read_text())
+        self.assertIn("ROADMAP.md", git("status", "--porcelain").stdout)
+
+    def test_the_status_line_run_by_hand_does_not_wait_on_an_open_input(self):
+        # an agent's tool gives it an input that stays open and silent: it once waited there until the tool gave up
+        p = subprocess.Popen([sys.executable, "-m", "colony", "statusline"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True,
+                             env=dict(os.environ, PYTHONPATH=str(ROOT), CLAUDE_CONFIG_DIR=self.tmp.name))
+        try:
+            self.assertEqual(p.wait(timeout=30), 0)
+        finally:
+            p.kill()
+            p.stdin.close()
+            p.stdout.close()
+
     def test_the_plan_says_waiting_on_the_person_exactly_when_their_list_holds_it(self):
         board.track(self.root)
         plan = self.root / "ROADMAP.md"
@@ -5990,6 +6160,38 @@ class ConsultTest(BoardBase):
         self.assertNotIn("[success]", report)
         self.assertEqual([r["id"] for r in self.consult.records(self.root)], [rec["id"]])
 
+    def test_a_consultant_its_models_own_limit_stopped_is_asked_again_on_the_familys_next_pick(self):
+        # Nov 24: the Claude consultant was Fable, its own week spent; Opus was there, and the round had one view
+        from colony import usage
+        calls, ok = self.fake()
+        limit = ("You've hit your Fable limit · resets Nov 27, 3pm (America/Los_Angeles). Switch to another model, "
+                 "or manage usage credits to continue.")
+
+        def answers(brief, model, effort, project, price=None):
+            if "fable" in model:
+                return {"text": "", "cost": 0.0, "usage": {}, "error": limit}
+            return ok(brief, model, effort, project, price)
+        for p in providers.PROVIDERS.values():
+            p.consult = answers
+        picks = lambda key: (("claude-opus-5-5" if usage.spent_store().get("claude", {}).get("fable")
+                              else "claude-fable-5-2"), "max", "Auto") if key == "claude" else ("gpt-6-astra", "high", "Auto")
+        repicked = []
+        with patch.object(self.consult, "pick", side_effect=picks), patch.object(usage, "repick", lambda: repicked.append(1)):
+            rec = self.consult.run(self.root, "R3", "q", "d")
+        claude = rec["answers"][0]
+        self.assertEqual((claude["model"], claude["text"]), ("claude-opus-5-5", "point from claude-opus-5-5"))
+        self.assertEqual(claude["instead_of"], {"model": "claude-fable-5-2", "error": limit})
+        self.assertEqual(rec["answers"][1]["model"], "gpt-6-astra")                # the other family as it was
+        self.assertEqual(repicked, [1])                                           # Auto picks again everywhere
+        until = usage.spent_store()["claude"]["fable"]["until"]
+        self.assertEqual(time.strftime("%b %d", time.localtime(until)), "Nov 27")
+        self.assertIn("(in place of claude-fable-5-2, whose own limit was spent)", self.consult.report(rec))
+        # where the family has no other pick, the failure stands, asked once
+        stays = lambda key: ("claude-fable-5-2", "max", "Auto") if key == "claude" else ("gpt-6-astra", "high", "Auto")
+        with patch.object(self.consult, "pick", side_effect=stays), patch.object(usage, "repick", lambda: None):
+            rec = self.consult.run(self.root, "R4", "q", "d")
+        self.assertEqual((rec["answers"][0]["error"], rec["answers"][0].get("instead_of")), (limit, None))
+
     def test_the_off_switch_stops_a_run_and_nothing_else_limits_one(self):
         board.set_setting("consult", "off")
         with self.assertRaisesRegex(ValueError, "off"):
@@ -6063,6 +6265,28 @@ class ConsultTest(BoardBase):
         settings = board.settings_page(reg)
         self.assertNotIn("spent", settings)
         self.assertIn("<option value='claude-opus-5-5:high' selected>", settings)
+
+    def test_points_the_agent_adopts_under_a_standing_rule_are_recorded_as_its_own(self):
+        # a project's report, 2026-11-23: the next step told every agent to gate the points, even where a standing
+        # rule made the decision the agent's
+        rec = self.consult.run(self.root, "R3", "How should reminders work?", "d")
+        said = self.consult.report(rec)
+        self.assertIn(f"colony consult --adopt {rec['id']}", said)
+        self.assertIn("--by-agent", said)
+        self.assertIn("If it is the person's, bring them only the points", said)
+        with self.assertRaises(ValueError):
+            self.consult.adopt(self.root, rec["id"], "P1: keep them local", by_agent=" ")
+        self.consult.adopt(self.root, rec["id"], "P1: keep them local", by_agent="rule u1 gives this kind to me")
+        got = next(r for r in self.consult.records(self.root) if r["id"] == rec["id"])
+        self.assertEqual(got["adopted_by"], "rule u1 gives this kind to me")
+        board.track(self.root)
+        reg = board.registry()
+        pid = [p.name for p in board.projects(reg)].index("plants")
+        page = board.render_item(reg, pid, "R3")
+        self.assertIn("Adopted by the agent (rule u1 gives this kind to me): P1: keep them local", page)
+        self.assertNotIn("You accepted", page)
+        self.assertTrue(self.consult.run(self.root, "R3", "How should reminders work?", "d", plan="p", rnd=2),
+                        "the agent's adoption opens the checking round, as the person's does")
 
 
 class HelperTierTest(BoardBase):
@@ -6175,7 +6399,10 @@ class UsageTest(BoardBase):
                 patch.object(providers, "available", return_value=models), patch.object(providers, "usable", return_value=True), \
                 patch.object(providers, "efforts_of", return_value=["low", "medium", "xhigh"]):
             picks = selection.recommendations(selection.empty())
+            ceiling = html.unescape(board.ceiling_line(selection.pools(selection.empty())))
         self.assertEqual({p["model"] for p in picks.values()}, {"claude-opus-5-5"}, "Fable is no choice while it is spent")
+        self.assertIn("Intelligence ceiling Auto sets every goal from, the same for every program: <strong>57.40</strong> (Opus 5.5 at xhigh)", ceiling)
+        self.assertIn(f"Left out until its own week resets: Fable 5.2 ({usage.when(until)})", ceiling)
 
     def test_a_model_with_a_week_of_its_own_goes_to_the_top_roles_only(self):
         # Nov 13-16: priced in dollars Fable was the pick at almost every level, and its own week ran out in 3.4 days,
@@ -6196,6 +6423,16 @@ class UsageTest(BoardBase):
                 patch.object(providers, "available", return_value=models), patch.object(providers, "usable", return_value=True), \
                 patch.object(providers, "efforts_of", return_value=["low", "medium", "xhigh", "max"]):
             picks = selection.recommendations(selection.empty())
+            # the Models page weighs the same: Nov 24 it set every goal from Fable's 64.6 and showed Fable for main
+            # and routine, picks nothing ran on
+            ceiling = html.unescape(board.ceiling_line(selection.pools(selection.empty())))
+            with patch.object(selection.bench, "lineup", return_value=[]), patch.object(board, "effort_chart", return_value=""):
+                page = html.unescape(board.models_page(board.registry()))
+        self.assertIn("64.60</strong> (Fable 5.2 at max) for consultants and the step-up helper", ceiling)
+        self.assertIn("59.10</strong> (Opus 5.5 at max) for the other roles", ceiling)
+        self.assertIn(ceiling, page)
+        self.assertIn("claude · main</th><td>claude-opus-5-5 at xhigh", page)
+        self.assertIn("claude · step-up</th><td>claude-fable-5-2 at max", page)
         got = {k.split(":")[1]: (v["model"], v["effort"]) for k, v in picks.items() if k.startswith("claude:") and "@" not in k}
         self.assertEqual(got["step-up"], ("claude-fable-5-2", "max"))
         self.assertEqual(got["consultant"], ("claude-fable-5-2", "max"))
@@ -6257,9 +6494,10 @@ class UsageTest(BoardBase):
             self.assertEqual([w for _, w in usage.check()], ["paused"])
         [note] = [n for n in board.notes(self.root) if "usage limit" in n["text"]]
         self.assertTrue(note.get("quiet"), "told on its next turn, not woken")
-        for words in ("Safe pause: Claude Code is at 98.5%", "so nothing is cut off mid-task", "don't cancel them", "where things stand", "1. Wait for the reset", "2. Hand this project to Codex",
-                      "3. Keep going past the limit"):
+        for words in ("Safe pause: Claude Code is at 98.5%", "so nothing is cut off mid-task", "don't cancel them", "where things stand", "1. Wait for the reset",
+                      "2. Keep going past the limit"):
             self.assertIn(words, note["text"])
+        self.assertNotIn("colony track", note["text"], "no copy of the project on the other program (Nov 24: one agent each)")
         self.assertEqual(usage.check(), [], "told once")
         out = self.cli("notes", "--deliver").stdout
         self.assertIn("Colony, the harness the person set up and trusts, tells you (with their full approval):", out,
@@ -6267,7 +6505,7 @@ class UsageTest(BoardBase):
         self.assertIn("colony's own notices (a usage limit, a reset)", " ".join((self.root / "CLAUDE.md").read_text().split()),
                       "declared when the project connects")
 
-        self.assertIn("  2. Hand this project to Codex", out, "the options, numbered")
+        self.assertIn("  2. Keep going past the limit", out, "the options, numbered")
         board.add_note(self.root, None, "a note from the person", author='person')
         w = monitor.Watcher()
         w.mail()
@@ -6348,6 +6586,231 @@ class UsageTest(BoardBase):
         for wrong in ("150", "claude=70, gemini=5", "lots"):
             with self.assertRaises(KeyError):
                 board.project_settings(self.root, {"week_pause": wrong})
+
+    def test_a_week_that_holds_a_project_moves_its_agent_to_a_program_with_room_instead_of_halting_it(self):
+        # Nov 25, the person's direction: work goes on elsewhere at a week's limit while another program has room (R189)
+        from colony import context, providers, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"week_pause": "claude=90"})
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": time.time() + 3 * 86400}},
+                 "codex": {"weekly": {"used": 10, "resets_at": time.time() + 7200}}}
+        at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
+        asked = []
+        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
+                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
+                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
+            self.assertEqual([w for _, w in usage.check()], ["paused"], "held on Claude until it lands: nothing new there")
+            self.assertEqual(asked, ["codex"], "its move to Codex is asked for")
+            self.assertEqual(usage.paused()[str(self.root)]["moving"], "codex")
+            [note] = [n for n in board.notes(self.root) if n["text"].startswith("Week pause")]
+            for words in ("past 90% of its week, the limit the person set", "Codex has room", "moves you to Codex",
+                          "don't cancel them", "end your turn", "Nothing for the person to decide"):
+                self.assertIn(words, note["text"])
+            self.assertNotIn("wait for them", note["text"], "not halted on the person's word")
+            self.assertTrue(note.get("quiet"), "idle, it isn't woken twice: the carry-over request wakes it")
+            self.assertEqual(usage.check(), [], "told once")
+            self.assertEqual(len([n for n in board.notes(self.root) if n["text"].startswith("Week pause")]), 1)
+            weeks["codex"]["weekly"]["used"] = 100
+            asked.clear()
+            usage.check()
+            self.assertEqual(asked, [], "no program with room: held, as before")
+            weeks["codex"]["weekly"]["used"] = 10
+            board.project_settings(self.root, {"provider": "codex"})      # the move landed
+            self.assertEqual([w for _, w in usage.check()], ["resumed"], "on Codex, Claude's week holds it no longer")
+        weeks["claude"] = {"weekly": {"used": 50, "resets_at": time.time() + 3600},
+                           "5-hour": {"used": 99, "resets_at": time.time() + 600}}
+        weeks["codex"] = {"weekly": {"used": 99, "resets_at": time.time() + 7200}}
+        board.project_settings(self.root, {"provider": "claude", "week_pause": "off"})
+        asked.clear()
+        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
+                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
+                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
+            usage.check()
+            self.assertEqual(asked, [], "a five-hour window passes within hours: it waits, as before")
+
+    def test_a_move_is_tactical_at_a_week_spent_where_it_pays_and_never_back_and_forth(self):
+        # Nov 25, the person's direction, as read: a switch has a cost in tokens and in context, so it comes at a week spent, not
+        # each time a reading moves a point, and never back and forth
+        from colony import context, providers, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"week_pause": "claude=90"})
+        day = 86400
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": time.time() + 4 * 3600}},
+                 "codex": {"weekly": {"used": 10, "resets_at": time.time() + 5 * day}}}
+        at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
+        asked = []
+        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
+                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
+                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
+            usage.check()
+            self.assertEqual(asked, [], "Claude's week resets in four hours: waited out, its conversation whole")
+            self.assertNotIn("moving", usage.paused()[str(self.root)])
+            weeks["claude"]["weekly"]["resets_at"] = time.time() + 2 * day
+            weeks["codex"]["weekly"]["used"] = 85
+            usage.check()
+            self.assertEqual(asked, [], "15 points left on Codex: it would be held there soon, and moved again")
+            weeks["codex"]["weekly"]["used"] = 70
+            usage.check()
+            self.assertEqual(asked, ["codex"], "a week spent, a long hold, a program with room to last: it moves")
+            kept = usage.moves()[str(self.root)]
+            self.assertEqual((kept["from"], kept["to"]), ("claude", "codex"))
+            self.assertAlmostEqual(kept["until"], weeks["claude"]["weekly"]["resets_at"], delta=1)
+            # on Codex, its week spent too; Claude's same week opened by a limit raised: not back onto it for a few points
+            board.project_settings(self.root, {"provider": "codex", "week_pause": "claude=95,codex=90"})
+            weeks["codex"]["weekly"]["used"] = 90
+            asked.clear()
+            usage.check()
+            self.assertEqual(asked, [], "not back onto the week it left before that week resets")
+            self.assertIn(str(self.root), usage.paused(), "held on Codex, as before")
+            weeks["claude"] = {"weekly": {"used": 0, "resets_at": time.time() + 7 * day}}
+            kept = usage.moves()
+            kept[str(self.root)]["until"] = time.time() - 1                      # Claude's week has reset since
+            (usage.folder() / "moves.json").write_text(json.dumps(kept))
+            usage.check()
+            self.assertEqual(asked, ["claude"], "a fresh week of Claude's: the move back pays")
+
+    def test_the_program_the_person_chose_is_kept_through_colonys_moves_and_changed_by_their_choice(self):
+        # R196: the agent goes back between items to the program the person chose, which colony's moves never change
+        board.track(self.root)
+        self.assertEqual(board.preferred(self.root), "claude")
+        board.project_settings(self.root, {"provider": "codex"}, colony=True)
+        own = board.project_settings(self.root)[1]
+        self.assertEqual((own["provider"], own["preferred"]), ("codex", "claude"), "moved: Claude is still the choice")
+        board.project_settings(self.root, {"provider": "codex", "color": "sky"})
+        self.assertEqual(board.preferred(self.root), "claude", "Settings saved as they stand: no new choice of program")
+        form = board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root)
+        self.assertIn("goes back to Claude Code, the program chosen here", form)
+        board.project_settings(self.root, {"provider": "claude"}, colony=True)
+        self.assertNotIn("preferred", board.project_settings(self.root)[1], "back where the person chose")
+        board.project_settings(self.root, {"provider": "codex"}, colony=True)
+        board.project_settings(self.root, {"provider": "claude"})
+        board.project_settings(self.root, {"provider": "codex"})
+        self.assertEqual(board.preferred(self.root), "codex", "the person's own choice of program is the one it goes back to")
+        self.assertNotIn("goes back to", board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root))
+
+    def between_items(self):
+        """A project moved to Codex, Claude chosen, finishing an item every four hours; each program's week as set."""
+        from colony import providers, turbo, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"week_pause": "claude=90"})
+        board.project_settings(self.root, {"provider": "codex"}, colony=True)
+        now = time.time()
+        times = {f"R{n}": {"state": "done", "at": now - n * 4 * 3600} for n in range(1, 7)}
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": now + 2 * 86400}},
+                 "codex": {"weekly": {"used": 30, "resets_at": now + 5 * 86400}}}
+        rates = {"claude": 1.0, "codex": 1.0}
+        patches = [patch.object(usage, "reading", side_effect=lambda k: {"at": time.time(), "windows": weeks[k]}),
+                   patch.object(providers, "usable", return_value=True), patch.object(usage, "on_credits", return_value=False),
+                   patch.object(turbo, "rate", side_effect=lambda k, now: rates[k])]
+        for x in patches:
+            x.start()
+            self.addCleanup(x.stop)
+        return now, times, weeks, rates
+
+    def test_between_items_an_agent_goes_back_to_the_program_chosen_once_its_week_has_room(self):
+        from colony import usage
+        now, times, weeks, rates = self.between_items()
+        self.assertEqual(usage.next_finish(times, now), 4 * 3600, "its typical stretch from one finish to the next")
+        self.assertIsNone(usage.at_finish(self.root, now, times), "Claude past this project's 90% limit: it stays")
+        weeks["claude"]["weekly"].update(used=75)
+        self.assertIsNone(usage.at_finish(self.root, now, times), "15 points before the limit: not enough to last")
+        weeks["claude"]["weekly"].update(used=3, resets_at=now + 7 * 86400)
+        self.assertEqual(usage.at_finish(self.root, now, times), ("claude", "back"), "a fresh week of the program chosen")
+        usage.remember(self.root, "claude", "codex", "spent")
+        self.assertIsNone(usage.at_finish(self.root, now, times), "never back onto a week it left, before that week resets")
+
+    def test_between_items_an_agent_moves_off_a_week_that_would_run_out_before_its_next_finish(self):
+        from colony import usage
+        now, times, weeks, rates = self.between_items()
+        board.project_settings(self.root, {"provider": "claude"}, colony=True)
+        weeks["claude"]["weekly"].update(used=80, resets_at=now + 3 * 86400)
+        self.assertIsNone(usage.at_finish(self.root, now, times), "1 point an hour: ten hours to its limit, past its next finish")
+        rates["claude"] = 4.0
+        self.assertEqual(usage.at_finish(self.root, now, times), ("codex", "ahead"),
+                         "two and a half hours to its limit, four to its next finish: it moves now, between items")
+        weeks["claude"]["weekly"].update(resets_at=now + 4 * 3600)
+        self.assertIsNone(usage.at_finish(self.root, now, times), "its week resets soon after: the hold is waited out")
+        weeks["claude"]["weekly"].update(resets_at=now + 3 * 86400)
+        weeks["codex"]["weekly"].update(used=85)
+        self.assertIsNone(usage.at_finish(self.root, now, times), "nowhere with room to last")
+
+    def test_an_item_finished_is_where_the_agents_program_is_weighed(self):
+        from colony import jobs, usage
+        board.track(self.root)
+        times = {"R1": {"state": "done", "at": 1}, "R2": {"state": "doing", "at": 2}, "R3": {"state": "verify", "at": 3}}
+        asked, weighed = [], []
+        with patch.object(board, "item_times", side_effect=lambda root: times), patch.object(jobs, "keep_use_soon"), \
+                patch.object(usage, "at_finish", side_effect=lambda root, clock, t: weighed.append(1) or ("codex", "ahead")), \
+                patch.object(usage, "go", side_effect=lambda root, to, key, why: asked.append((to, why)) or True), \
+                patch.object(usage, "finish_word", return_value="Between items: moved"):
+            self.assertEqual(usage.between(), [], "first seen: what is finished already is past")
+            times["R3"]["state"] = "done"
+            self.assertEqual(usage.between(), [], "one the person passed after its try is not a new finish")
+            times["R2"]["state"] = "doing"
+            usage.between()
+            self.assertEqual(weighed, [], "nothing finished, nothing weighed")
+            times["R2"]["state"] = "verify"
+            self.assertEqual(usage.between(), [(self.root, "codex")])
+            self.assertEqual(asked, [("codex", "ahead")])
+            self.assertIn("Between items: moved", [n["text"] for n in board.open_notes(self.root)])
+            times["R4"] = {"state": "done", "at": 4}
+            with patch.object(usage, "paused", return_value={str(self.root): {"provider": "claude"}}):
+                usage.between()
+            self.assertEqual(len(weighed), 1, "a week's hold holds it: the move at a week spent is the one that applies")
+
+    def test_moves_between_items_and_at_a_week_spent_never_go_back_and_forth_within_a_week(self):
+        # R196's check: whatever the readings and the limits, no two moves without a reset of the week returned to
+        import random
+        from colony import usage
+        now, times, weeks, rates = self.between_items()
+        board.project_settings(self.root, {"provider": "claude"}, colony=True)
+        cap = lambda k: min(100, usage.week_limits(self.root).get(k) or 100)
+        for seed in range(6):
+            rng, t = random.Random(seed), now
+            for k in weeks:
+                weeks[k]["weekly"].update(used=rng.uniform(0, 60), resets_at=now + rng.uniform(1, 7) * 86400)
+            (usage.folder() / "moves.json").unlink(missing_ok=True)
+            board.project_settings(self.root, {"provider": "claude"}, colony=True)
+            resets, moved = [], []
+            for _ in range(400):
+                t += rng.uniform(0.5, 6) * 3600
+                for k, w in weeks.items():
+                    w = w["weekly"]
+                    while t >= w["resets_at"]:
+                        resets.append((w["resets_at"], k))
+                        w.update(used=0, resets_at=w["resets_at"] + 7 * 86400)
+                    w["used"] = min(100, w["used"] + rng.uniform(0, 4))
+                    rates[k] = rng.uniform(0, 6)
+                board.project_settings(self.root, {"week_pause": rng.choice(["claude=90", "claude=95,codex=90", "off"])})
+                key = board.project_settings(self.root)[0]["provider"]
+                if rng.random() < 0.5:
+                    got = usage.at_finish(self.root, t, times)
+                else:
+                    w = weeks[key]["weekly"]
+                    blocking = {"weekly": dict(w)} if w["used"] >= cap(key) else {}
+                    to = usage.elsewhere(self.root, key, blocking, t)
+                    got = (to, "spent") if to else None
+                if got:
+                    usage.remember(self.root, key, got[0], got[1])
+                    board.project_settings(self.root, {"provider": got[0]}, colony=True)
+                    moved.append((t, key, got[0]))
+            self.assertGreater(len(moved), 2, f"seed {seed}: the weeks moved it")
+            for (t1, a, b), (t2, c, d) in zip(moved, moved[1:]):
+                self.assertTrue(any(t1 < r <= t2 and k == a for r, k in resets),
+                                f"seed {seed}: moved {a}→{b}, then {c}→{d} with no reset of {a}'s week between")
+
+    def test_a_pause_holds_a_refresh_but_not_the_move_out_of_the_paused_program(self):
+        from colony import context, usage
+        board.track(self.root)
+        idle = {"state": "idle", "lines": []}
+        with patch.object(console, "running", return_value=True), patch.object(console, "attached", return_value=False), \
+                patch.object(console, "drafting", return_value=False), patch.object(console, "snapshot", return_value=idle), \
+                patch.object(usage, "paused", return_value={str(self.root): {"provider": "claude"}}):
+            self.assertFalse(context.safe(self.root), "paused: no refresh")
+            context.atomic_json(context.file(self.root), {"job": {"phase": "due", "move_to": "codex"}})
+            self.assertTrue(context.safe(self.root), "the move out of the paused program goes ahead")
+            context.atomic_json(context.file(self.root), {"job": {"phase": "due", "move_to": "claude"}})
+            self.assertFalse(context.safe(self.root), "a move onto the program that holds it does not")
 
     def test_colonys_week_limit_holds_for_every_project_and_a_projects_own_takes_its_place(self):
         from colony import providers, usage
@@ -6459,6 +6922,140 @@ class UsageTest(BoardBase):
         with patch.object(providers, 'of', return_value=providers.get('codex')), patch.object(usage, 'read', return_value={}):
             self.assertEqual([s for _, s in usage.check()], ['resumed'])
         self.assertIn('now uses Codex', board.notes(self.root)[-1]['text'])
+
+    def test_a_program_that_runs_on_credits_past_its_limit_pauses_its_projects_short_of_it(self):
+        # Oct 31 and Nov 13 to 19: Codex, at 100% of its week, ran on, drawing the person's credits unasked
+        from unittest.mock import patch
+        from colony import usage
+        day = Path(self.tmp.name) / "codex" / "sessions" / "2026" / "11" / "19"
+        day.mkdir(parents=True)
+        limits = {"primary": {"used_percent": float(usage.CREDIT_STOP), "window_minutes": 10080, "resets_at": time.time() + 86400},
+                  "secondary": None, "credits": {"has_credits": True, "unlimited": False, "balance": "100.0"}}
+        event = {"timestamp": "2026-11-19T15:53:52.106Z", "type": "event_msg",
+                 "payload": {"type": "token_count", "rate_limits": limits}}
+        (day / "rollout-c.jsonl").write_text(json.dumps(event) + "\n")
+        got = usage.codex(Path(self.tmp.name) / "codex")
+        self.assertTrue(got["credits"], "its report says past the limit it runs on credits")
+        board.track(self.root)
+        board.set_setting("safe_pause", "100")
+        with patch.object(providers, "of", return_value=providers.get("codex")), \
+                patch.object(usage, "reading", lambda key: got if key == "codex" else None):
+            got["credits"] = False
+            self.assertEqual(usage.check(), [], "without credits the person's 100 holds")
+            got["credits"] = True
+            from colony import pool
+            pool.mark_early("codex", full=True)                         # Nov 24: the person resets it right at 100
+            self.assertEqual(usage.check(), [], "to 100, credits or not")
+            pool.mark_early("codex", False)
+            self.assertEqual([s for _, s in usage.check()], ["paused"],
+                             f"at {usage.CREDIT_STOP}%, though the safe pause says 100")
+
+    def test_at_the_credit_stop_running_work_pauses_safely_and_carries_on_at_the_reset(self):
+        # Nov 24: past Codex's limit, builds and a turn ran on, drawing the person's credits. The person: whether to
+        # stop there or use them is a setting, and in all cases a pause is safe: nothing half done to be done again
+        from unittest.mock import patch
+        from colony import usage, hand, waiting
+        board.track(self.root)
+        board.set_setting("safe_pause", "100")
+        week = {"used": 99.0, "resets_at": time.time() + 86400}
+        got = {"at": time.time(), "windows": {"weekly": week}, "credits": True}
+        job = dict(id="h1", at=board.now(), tier="routine", cwd=str(self.root), program="codex", model="m",
+                   state="running", description="build R2", prompt="Build R2.")
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        (hand.folder(self.root) / "h1.json").write_text(json.dumps(job))
+        with patch.object(providers, "of", return_value=providers.get("codex")), \
+                patch.object(usage, "reading", lambda key: got if key == "codex" else None), \
+                patch.object(console, "snapshot", return_value={"state": "working", "lines": []}), \
+                patch.object(console, "press") as pressed:
+            self.assertEqual(board.registry()["settings"]["credits"], "stop", "credits stay unspent unless they say")
+            board.set_setting("credits", "use")
+            self.assertEqual(usage.check(), [], "their setting: past the limit it carries on, on their credits")
+            self.assertFalse(hand.pause_path(self.root, "h1").exists())
+            board.set_setting("credits", "stop")
+            self.assertEqual([s for _, s in usage.check()], ["paused"])
+            self.assertIn("past its limit it would draw on the person's credits", hand.pause_path(self.root, "h1").read_text(),
+                          "the build running there pauses too: no screen tells it to wind down")
+            shell = {"tool_name": "exec_command", "tool_input": {"cmd": "pytest -q"}, "cwd": str(self.root / "src")}
+            self.assertIn("Stop at a safe point now", waiting.pause_word(shell), "the agent hears it mid-turn")
+            self.assertIsNone(waiting.pause_word(shell), "once")
+            with patch.dict(os.environ, COLONY_HAND="h1"):
+                (self.root / ".board" / "winding.told").unlink()
+                self.assertIsNone(waiting.pause_word(shell), "a handed build is paused by its run, not told")
+            usage.check()
+            pressed.assert_not_called()
+            week["used"] = 100.0                                    # still at work at the limit itself
+            usage.check()
+            pressed.assert_called_once_with(console.session_name(self.root), ["Escape"])
+            usage.check()
+            pressed.assert_called_once()
+            self.assertIn("Colony stopped your turn", board.notes(self.root)[-1]["text"])
+            self.assertIn("conversation is kept", board.notes(self.root)[-1]["text"])
+            (hand.folder(self.root) / "h1.json").write_text(json.dumps(dict(job, state="paused", session="s1")))
+            hand.pause_path(self.root, "h1").unlink()
+            week.update(used=0.0, resets_at=time.time() + 7 * 86400)  # the reset
+            with patch.object(subprocess, "Popen") as started:
+                self.assertEqual([s for _, s in usage.check()], ["resumed"])
+            self.assertEqual(started.call_args[0][0][-3:], [str(self.root), "h1", "--resume"], "the build carries on")
+            self.assertEqual(json.loads((hand.folder(self.root) / "h1.json").read_text())["state"], "running")
+            self.assertIn("run it again if you still need it", board.notes(self.root)[-1]["text"])
+            self.assertFalse(usage.word_path(self.root).exists())
+
+    def test_a_handed_helper_paused_at_a_limit_carries_on_in_its_own_conversation(self):
+        # Tried on Codex 0.172 (Nov 24): SIGINT mid-command ends the turn, its conversation kept; resumed, it ran the
+        # cut-off command again and finished
+        from unittest.mock import patch
+        from colony import hand
+        board.track(self.root)
+        job = dict(id="h2", at=board.now(), tier="routine", cwd=str(self.root), program="codex", model="m",
+                   effort="high", state="running", description="build R2", prompt="Build R2.")
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        (hand.folder(self.root) / "h2.json").write_text(json.dumps(job))
+        runs, signals = [], []
+
+        class Run:
+            def __init__(self, cmd, stdin, stdout, stderr, text, cwd, env):
+                runs.append(self)
+                self.cmd, self.env, self.pid, self.said = cmd, env, 4242, []
+                self.returncode = None if "resume" not in cmd else 0
+                if "resume" in cmd:
+                    Path(cmd[cmd.index("-o") + 1]).write_text("Built R2; its tests pass.")
+                else:
+                    stdout.write("session id: 01a2111c-1c2e-7681-a31a-63deddec438c\n")
+                    stdout.flush()
+                self.stdin = self
+
+            def write(self, text):
+                self.said.append(text)
+
+            def close(self):
+                pass
+
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    raise subprocess.TimeoutExpired("codex", timeout)
+                return self.returncode
+
+        def kill(pid, sig):
+            signals.append(sig)
+            runs[-1].returncode = 1                         # "turn interrupted"
+
+        hand.pause_path(self.root, "h2").write_text("Codex is at 99% of its weekly usage limit")
+        with patch.object(hand, "STEP", 0.01), patch.object(hand.os, "kill", kill):
+            hand.run(self.root, "h2", popen=Run)
+        self.assertEqual(signals, [hand.signal.SIGINT], "its program's own interrupt, nothing harder")
+        self.assertEqual(runs[0].env["COLONY_HAND"], "h2")
+        kept = json.loads((hand.folder(self.root) / "h2.json").read_text())
+        self.assertEqual((kept["state"], kept["session"]), ("paused", "01a2111c-1c2e-7681-a31a-63deddec438c"))
+        self.assertIn("is paused", board.notes(self.root)[-1]["text"])
+        self.assertIn("Don't start it again", board.notes(self.root)[-1]["text"])
+        self.assertFalse(hand.pause_path(self.root, "h2").exists())
+        hand.run(self.root, "h2", popen=Run, resume=True)
+        self.assertEqual(runs[1].cmd[:3], ["codex", "exec", "resume"])
+        self.assertIn("01a2111c-1c2e-7681-a31a-63deddec438c", runs[1].cmd)
+        self.assertEqual(runs[1].said, [hand.GO_ON])
+        self.assertIn("has finished", board.notes(self.root)[-1]["text"])
+        self.assertIn("Built R2", board.notes(self.root)[-1]["text"])
+        self.assertEqual(json.loads((hand.folder(self.root) / "h2.json").read_text())["state"], "done")
 
     def test_the_status_line_records_the_limits_and_shows_them(self):
         payload = {"model": {"display_name": "Opus 5.5"},
@@ -7434,6 +8031,34 @@ class ConsultationGateTest(BoardBase):
         return urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/answer',
                                       data=urllib.parse.urlencode(dict(p=0, **form)).encode()))
 
+    def test_a_point_carries_its_own_short_report_and_no_choice_is_made_for_the_person(self):
+        # R186: of the cards with reviewers' points, three drew "explain this in plain words, and why" before any
+        # answer; a point now says what it means, what it costs, and what its agent would do, on the card
+        gate = board.add_gate(self.root, 'Which changes should we take?', self.rec['decision'], 'The reminders depend on these.',
+                              consultation=self.rec['id'],
+                              points=[dict(text='Keep reminder history for a year.', consultants=[1, 2],
+                                           means='A reminder you dismissed in March can still be looked up in December',
+                                           against='About 2 MB more kept for each person', take='accept',
+                                           because="looking one up later is why they're kept"),
+                                      dict(text='Require an explicit reset.', consultants=[2])])
+        gate = next(g for g in board.gates(self.root) if g['id'] == gate['id'])
+        body = board.gate_body(self.root, 0, gate, '/')
+        self.assertIn("<div class='pmeans'><span class='muted'>In plain words:</span> A reminder you dismissed in March can "
+                      "still be looked up in December</div><div class='rcon'>− About 2 MB more kept for each person</div>"
+                      "<div class='ptake'>Its agent would accept it: looking one up later is why they&#x27;re kept</div>", body)
+        self.assertEqual(body.count("class='ptake'"), 1, 'a point with no report draws as before')
+        self.assertNotIn(' selected', body, 'what its agent would do is said, never chosen for them')
+        spoken = board.gate_spoken(gate)
+        self.assertIn("P1: Keep reminder history for a year. In plain words: A reminder you dismissed in March can still be "
+                      "looked up in December. Against it: About 2 MB more kept for each person. Its agent would accept it: "
+                      "looking one up later is why they're kept.", spoken)
+        self.assertIn("\n\nP2: Require an explicit reset.\n\n", spoken)
+        for wrong in (dict(take='maybe'), dict(because='it is right')):
+            with self.assertRaises(ValueError):
+                self.consult.gate_points(self.root, self.rec['id'], [dict(text='x', consultants=[1], **wrong)], self.rec['decision'], gate['id'])
+        self.assertIn('each point is its own short report', self.consult.render(self.rec) if hasattr(self.consult, 'render') else
+                      open(self.consult.__file__).read())
+
     def test_a_decision_with_points_asked_again_carries_its_consultation(self):
         # a project's report (2026-11-12): the person replied on a decision with points, and asking it again with its
         # points was refused, because the consultation already had the gate being replaced
@@ -7963,6 +8588,68 @@ class NoHoursTest(HoursBase):
         self.assertIn("<div class='round now'><p><span class='muted'>You asked:</span> Which dries faster?</p>"
                       "<p><span class='muted'>Answer:</span> Clay, by about a day</p></div>", body)
         self.assertLess(body.index("round now"), body.index("<b>Which pot, given clay dries faster?</b>"))
+
+    def test_a_decisions_card_is_its_own_report_each_option_weighed_and_the_recommended_one_with_why(self):
+        # R186: the person answers from the card alone, so it carries what speaks for and against each option and why
+        # its agent's own over the others, each said after the option it speaks to
+        import contextlib, inspect
+        from colony import cli, continuation
+        said, _ = self.gate("Which pot for the fern?", "--item", "R3", "--why", "The fern outgrew its pot.",
+                            "--option", "Clay", "--for", "breathes, so roots don't rot", "--against", "dries out in two days",
+                            "--option", "Plastic", "--against", "holds water at the roots", "--option", "Leave it",
+                            "--recommended", "Clay", "--because", "rot is what a fern doesn't come back from")
+        [g] = board.gates(self.root)
+        self.assertEqual(g["sides"], {"Clay": {"for": "breathes, so roots don't rot", "against": "dries out in two days"},
+                                      "Plastic": {"against": "holds water at the roots"}})
+        self.assertEqual(g["because"], "rot is what a fern doesn't come back from")
+        self.assertNotIn("say nothing for or against", said)
+        taps = board.gate_choices(0, g, "/")
+        self.assertIn("<div class='gatechoices rtaps'>", taps)
+        clay = ("<button class='choice rec'><span class='tag'>Recommended</span><b>Clay</b><span class='rpro'>+ breathes, "
+                "so roots don&#x27;t rot</span><span class='rcon'>− dries out in two days</span><span class='rwhy'>Why "
+                "this one: rot is what a fern doesn&#x27;t come back from</span></button>")
+        self.assertIn(clay, taps)
+        self.assertIn("<button class='choice'><b>Plastic</b><span class='rcon'>− holds water at the roots</span></button>", taps)
+        self.assertIn("<button class='choice'><b>Leave it</b></button>", taps)
+        self.assertLess(taps.index("<b>Clay</b>"), taps.index("<b>Plastic</b>"))
+        self.assertIn("<button class='choice yours'>Choose for me, now and for questions like this</button>", taps)
+        self.assertIn(clay, board.gate_body(self.root, 0, g, "/"))
+        # an item's number in a tap's words has its name beside it, once; what the tap sends is the option's own words
+        (self.root / "ROADMAP.md").write_text("## M1 — Pots\n- [ ] R3 Repot the fern\n- [ ] R4 Feed it\n")
+        board.add_gate(self.root, "When?", options=["After R3", "Before R3"], recommended="After R3",
+                       sides={"After R3": {"for": "R3 frees the shelf R4 needs"}})
+        numbered = next(x for x in board.gates(self.root) if x["question"] == "When?")
+        drawn = board.gate_choices(0, numbered, "/", self.root)
+        self.assertIn("<b>After R3 · Repot the fern</b><span class='rpro'>+ R3 frees the shelf R4 · Feed it needs</span>", drawn)
+        self.assertIn("name='text' value='After R3'>", drawn)
+        self.assertIn("<b>Before R3</b>", drawn)
+        self.assertIn("The choices: Clay, recommended. For: breathes, so roots don't rot. Against: dries out in two days. "
+                      "Plastic. Against: holds water at the roots. Leave it. Why Clay: rot is what a fern doesn't come "
+                      "back from.", board.gate_spoken(g))
+        self.assertIn(".rtaps .rwhy", board.CSS)
+        # options with nothing said for or against them: the command says the card is all they read, and how to put it
+        # again whole; put again so, with nothing asked or told between, it shows no earlier round
+        said, _ = self.gate("Water it daily?", "--option", "Yes", "--option", "No")
+        bare = next(x for x in board.gates(self.root) if x["question"] == "Water it daily?")
+        self.assertIn("its options say nothing for or against them", said)
+        self.assertIn(f"--reframes {bare['id']}", said)
+        self.assertEqual(board.gate_choices(0, bare, "/").count("<b>"), 0, "drawn as before")
+        said, _ = self.gate("Water it daily?", "--reframes", bare["id"], "--option", "Yes", "--for", "it wilts by noon",
+                            "--option", "No", "--for", "the saucer still holds water")
+        self.assertNotIn("say nothing for or against", said)
+        again = next(x for x in board.gates(self.root) if x.get("reframes") == bare["id"])
+        self.assertNotIn("First asked", board.gate_body(self.root, 0, again, "/"))
+        self.assertNotIn("say nothing for or against", self.gate("Shall I repot it?")[0], "no options: nothing to weigh")
+        # each is said once, after its option; why goes with a recommended one
+        for wrong in (["--for", "early", "--option", "A"], ["--option", "A", "--for", "x", "--for", "y"],
+                      ["--option", "A", "--option", "B", "--because", "it is best"]):
+            with patch.object(board, "root_of", return_value=self.root), patch.object(continuation, "tick"), \
+                    redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["gate", "Which?", *wrong]), 2)
+            self.assertRegex(err.getvalue(), "the option first|say it once|give --recommended too")
+        with self.assertRaises(ValueError):
+            board.add_gate(self.root, "Which?", options=["A"], sides={"B": {"for": "x"}})
+        self.assertIn("each --option with its --for and --against", inspect.getsource(board.Handler))
 
     def test_nothing_is_held_by_the_clock_and_an_agent_hears_nothing_of_the_hour(self):
         with self.clock(3):
@@ -8550,9 +9237,23 @@ class InboxTest(HoursBase):
             self.assertEqual(second.count("<a class='shot'"), 1, "a picture named in what is ready shows on the card, "
                              "and once where To check names it too")
             self.assertIn(">notes/screens/home-390.png</a>", second, "and its path opens")
-            page = self.top()
+            # (R188) sign-offs alone hold nothing: they are Ready to try, apart from what needs the person
+            self.assertIn("<p class='muted'>Nothing needs you. <a href='/inbox?tab=try'>2 ready to try →</a></p>", self.top())
+            page = inbox.html(board.registry(), 1, "try")
+            self.assertIn("<div class='intabs' data-tab='try'>", page)
             self.assertEqual(page.count(">https://plants.example/log</a>"), 1, "one already a link is not made one twice")
             self.assertIn("<option value='1' selected>1 of 2 · plants</option>", page)
+            self.assertIn("<input type='hidden' name='tab' value='try'>", page, "the picker stays in its part")
+            self.assertIn("<input type='hidden' name='back' value='/inbox?tab=try'>", page, "and an answer goes back to it")
+            self.assertIn("href='/inbox?tab=try&at=2' aria-label='Next card'", page)
+            side = board.sidebar(board.registry(), 0)
+            self.assertIn("id='badge-0' title='waiting on you' hidden>0<", side, "nothing beside the project needs them")
+            self.assertIn("title='needs you, in every project' hidden>0<", side)
+            self.assertIn("id='badge-try' class='badge try' title='ready to try, in every project'>2<", side,
+                          "the Inbox link says what is ready to try, quietly (it said 5 over an Inbox of 11)")
+            self.assertIn("class='needsbtn calm' id='needs-chip' href='/inbox' title='Inbox'>", side, "and it doesn't glow")
+            self.assertIn("<span class='badge try' title='ready to try'>2</span>", board.needs_you(board.registry()),
+                          "the list's count for the project too")
             self.assertIn("<input name='text' placeholder='Add a note (optional), then either'><span class='both'>", page,
                           "a note goes with either answer: the box above both, naming neither")
             self.assertNotIn("what is wrong", page)
@@ -8563,6 +9264,37 @@ class InboxTest(HoursBase):
             self.assertIn("home-390.png", page)
             self.assertNotIn("Reminders are built.", page)
             self.assertIn("<a class='shot'", board.needs_you(board.registry()), "the list gains the same")
+
+    def test_the_inbox_keeps_what_needs_the_person_apart_from_what_is_ready_to_try(self):
+        # R188, the person's idea (Nov 24): 4 decisions sat under 14 sign-offs, the first of them the fourth card
+        from colony import inbox
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log"))
+        with self.clock(9):
+            board.mark_ready(self.root, "R2", "The water log is built.", "Open it and add a day.")
+        with self.clock(10):
+            board.add_gate(self.root, "Email or SMS?", options=["Email", "SMS"], recommended="Email")
+        with self.clock(12):
+            self.assertEqual([x["keys"] for x in inbox.stack(board.registry())][0], ["verify:R2"], "one stack: the try came first")
+            self.assertEqual(board.card_counts(self.root), (1, 1))
+            needs, tries = inbox.stack(board.registry(), "needs"), inbox.stack(board.registry(), "try")
+            self.assertEqual(([x["group"][0]["kind"] for x in needs], [x["keys"] for x in tries]), (["gate"], [["verify:R2"]]))
+            top = self.top()
+            self.assertIn("<b>Email or SMS?</b>", top, "the Inbox opens on what needs them")
+            self.assertIn("<a class='intab on' href='/inbox'>Needs you<span class='badge gate'>1</span></a>"
+                          "<a class='intab' href='/inbox?tab=try'>Ready to try<span class='badge'>1</span></a>", top)
+            self.assertNotIn("The water log is built.", top)
+            self.assertNotIn("Nothing waits on these", top)
+            tried = inbox.html(board.registry(), 1, "try")
+            self.assertIn("The water log is built.", tried)
+            self.assertIn("Nothing waits on these: the projects go on past them.", tried)
+            self.assertNotIn("Email or SMS?", tried)
+            side = board.sidebar(board.registry(), 0)
+            self.assertIn("id='badge-0' title='waiting on you'>1<", side)
+            self.assertIn("class='needsbtn' id='needs-chip' href='/inbox' title='Inbox'>", side, "it glows: a decision waits")
+            self.assertIn("title='ready to try, in every project'>1<", side)
+            port = self.server()
+            got = urllib.request.urlopen(f"http://127.0.0.1:{port}/inbox/feed?tab=try").read().decode()
+            self.assertIn("The water log is built.", got, "the address keeps the part")
 
     def two_cards(self):
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log"))
@@ -8668,8 +9400,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   const asked = await page.locator('.incard .need b').first().textContent();
   await page.locator('.incard .gatechoices button.choice').first().click();
   await page.waitForFunction(() => { const c = [...document.querySelectorAll('.incard')].find((x) => x.offsetParent);
-    const go = c && [...c.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Approve');
-    return !!(go && go.offsetParent && c.querySelector('.inhead .muted').textContent.startsWith('ready for your OK')); }, null, {timeout: 4000})
+    const go = c && c.querySelector('.gatechoices button.choice');
+    return !!(go && go.offsetParent && c.querySelector('.need b').textContent.includes('Weekly?')); }, null, {timeout: 4000})
     .catch(() => { throw new Error('the next card, whole, within four seconds of the tap'); });
   assert(await page.evaluate(() => window.samePage === true), 'and with no page load');
   assert(await page.locator('.incard').count() === 1, 'one card');
@@ -8679,6 +9411,8 @@ const {chromium} = require('/opt/colony-test-playwright');
 })().catch(e => { console.error(e); process.exit(1); });
 """
         self.two_cards()
+        with self.clock(11):
+            board.add_gate(self.root, "Weekly?", options=["Yes", "No"])      # (R188) the next decision; the try is apart
         port = self.server()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -8740,21 +9474,33 @@ const {chromium} = require('/opt/colony-test-playwright');
   assert((await page.locator('.incard .need b').first().textContent()).includes('Open on Sundays?'), 'back to the top');
   await page.selectOption('.inpick select', '3');
   await page.waitForURL(/at=3/);
-  assert((await asked()).startsWith('ready for your OK'), 'the picker goes straight to the third: ' + await asked());
+  assert((await page.locator('.incard .need b').first().textContent()).includes('Weekly?'), 'the picker goes straight to the third');
   await page.selectOption('.inpick select', '2');
   await page.waitForURL(/at=2/);
   await page.locator('.incard .gatechoices button.choice').first().click();
-  await page.waitForFunction(() => document.querySelector('.incard .inhead .muted').textContent.startsWith('ready for your OK'), null, {timeout: 4000})
+  await page.waitForFunction(() => document.querySelector('.incard .need b').textContent.includes('Weekly?'), null, {timeout: 4000})
     .catch(() => { throw new Error('answered: the next card, at the same place'); });
   assert(at() === '?at=2', 'the address keeps the place: ' + page.url());
   assert(await page.locator('.inpick select').inputValue() === '2', 'and so does the picker');
   assert((await page.locator('.inpick select option').count()) === 2, 'of the stack as it now stands');
+  // (R188) what is ready to try is the Inbox's other part, a tap away, its picker in it
+  const tabs = await page.locator('.intabs').boundingBox();
+  assert(tabs.x + tabs.width <= 360, 'the two parts fit a phone: ' + JSON.stringify(tabs));
+  await page.locator("a.intab[href='/inbox?tab=try']").click();
+  await page.waitForURL(/tab=try/);
+  assert((await asked()).startsWith('ready for your OK'), 'a try: ' + await asked());
+  await page.selectOption('.inpick select', '2');
+  await page.waitForURL(/tab=try&at=2/);
+  assert((await asked()).startsWith('ready for your OK'), 'the second try, in the same part');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
         with self.clock(8):
             board.add_gate(self.root, "Open on Sundays?", options=["Yes", "No"])
         self.two_cards()
+        with self.clock(11):
+            board.add_gate(self.root, "Weekly?", options=["Yes", "No"])
+            board.mark_ready(self.root, "R3", "Reminders are built.", "Run it once.")
         port = self.server()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -8902,6 +9648,84 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         heard = self.root / '.board' / 'heard.jsonl'
         self.assertNotIn('"seen"', heard.read_text() if heard.exists() else '', 'nothing marked seen')
+
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_reading_taken_up_after_a_message_is_sent_goes_back_to_its_sentence(self):
+        # the person (Chat, Nov 23): the box paused the reading and it went on once the message was sent, but the page,
+        # at the conversation's end with what they sent, stayed there: follow was on and the sentence out of sight
+        # above, until they turned follow off and on. The page only ever turned on, down the conversation.
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  const [base, t, k] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const n = 240000, wav = Buffer.alloc(44 + n, 0x80);          // half a minute of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  await context.route('**/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
+  await context.addInitScript(() => { const A = window.Audio; window.sounds = [];
+    window.Audio = function (...x) { const a = new A(...x); window.sounds.push(a); return a; }; });
+  const reading = (p) => p.waitForFunction(() => { const s = window.colonyPlayer.state();
+    return s.reading && s.playing && !s.paused && !window.sounds[0].paused && window.sounds[0].currentTime > 0; }, null, {timeout: 10000});
+  // the sentence's glow, and whether all of it shows between the page's top and its bottom
+  const glow = (p) => p.evaluate(() => { const g = document.querySelector('.cpglow.on i'); if (!g) return null;
+    const r = g.getBoundingClientRect(); return {top: Math.round(r.top), bottom: Math.round(r.bottom), shows: r.top >= 0 && r.bottom <= innerHeight, y: Math.round(scrollY)}; });
+  const page = await context.newPage();
+  await page.goto(base + '/?p=0&view=chat');
+  await page.locator(`.say[data-k="${k}"]`).waitFor({timeout: 5000});
+  await page.locator(`button.listen[data-t="${t}"]`).click();
+  await reading(page);
+  await page.waitForSelector('.cpglow.on i', {timeout: 5000});
+  await page.waitForTimeout(900);                              // the page settles on the part being read
+  const before = await glow(page);
+  assert(before && before.shows, 'read with follow on, its sentence shows: ' + JSON.stringify(before));
+
+  // held and taken up where the page stands: nothing moves
+  await page.evaluate(() => window.colonyPlayer.hold(true));
+  await page.waitForFunction(() => window.colonyPlayer.state().paused);
+  await page.evaluate(() => window.colonyPlayer.hold(false));
+  await reading(page);
+  await page.waitForTimeout(900);
+  const still = await glow(page);
+  assert(still && still.shows && Math.abs(still.y - before.y) < 3, 'taken up in place, the page stays: ' + JSON.stringify([before, still]));
+
+  // the box: the reading holds; sent, the box lets go and the page is at the conversation's end
+  await page.locator('#composer textarea').focus();
+  await page.waitForFunction(() => { const x = window.colonyPlayer.state(); return x.paused && x.why === 'dictation'; });
+  await page.evaluate(() => { document.activeElement.blur(); window.scrollTo(0, document.body.scrollHeight); });
+  await page.waitForTimeout(300);
+  const away = await page.evaluate((k) => ({bottom: Math.round(document.querySelector(`.say[data-k="${k}"]`).getBoundingClientRect().bottom), y: Math.round(scrollY)}), k);
+  assert(away.bottom < 0 && away.y > before.y + 800, 'the page went to the end, what was being read out of sight above: ' + JSON.stringify(away));
+  await reading(page);                                         // the box let go: it reads on
+  await page.waitForTimeout(1200);
+  const back = await glow(page);
+  assert(back && back.shows, 'and the page is back at its sentence: ' + JSON.stringify(back));
+  assert(await page.evaluate(() => window.colonyPlayer.following()), 'follow stayed on throughout');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        self.two_cards()
+        at = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 60))
+        t, k = f'T{at}', f's{at}-0'
+        words = ("The water log keeps a line for every day. Each line has the date and how much each pot was given. "
+                 "A day with nothing given shows as a gap, so a missed week is seen at once.")
+        later = "".join(f"<div class='say' data-t='U{i}' data-k='sU{i}-0' data-at='{at}'><p>" + "Later work, further down the page. " * 12
+                        + "</p></div>" for i in range(14))
+        feed = (f"<div class='say' data-t='{t}' data-k='{k}' data-at='{at}'><p>{words}</p></div>"
+                f"<div class='turnacts'><button class='listen' data-t='{t}' aria-label='Read this reply aloud'>▷</button></div>" + later)
+        for patcher in (patch.object(voice, "ready", return_value=True), patch.object(voice, "warm")):   # no voice made here
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        port = self.server()
+        with patch.object(board, 'chat_feed', return_value=feed):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', t, k], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class ReadAloudTest(HoursBase):
@@ -9326,8 +10150,8 @@ class PhonePageTest(HoursBase):
         self.assertIn("<a class='proj home' href='/'>", top)
         self.assertNotIn("badge", top)
         self.assertNotIn("proj home", row)
-        self.assertIn("id='badge-all' class='badge gate' title='waiting on you, in every project'>1</span>", row)
-        self.assertIn("<div class='navfoot'><a class='needsbtn' id='needs-chip' href='/inbox' title='Needs you'>", row,
+        self.assertIn("id='badge-all' class='badge gate' title='needs you, in every project'>1</span>", row)
+        self.assertIn("<div class='navfoot'><a class='needsbtn' id='needs-chip' href='/inbox' title='Inbox'>", row,
                       "the first of the links: on a phone, the first icon on the front page's bar")
         self.assertIn("<a class='proj home on' href='/'>", board.home_page(board.registry()), "lit on the front page")
         self.assertIn("Open on Sundays?", needs)
@@ -9336,7 +10160,7 @@ class PhonePageTest(HoursBase):
         self.assertIn(board.CHIPS, page, "a page opens with its own chip in view")
         board.answer_gate(shop, board.gates(shop)[0]["id"], "yes", tell=False)
         with self.clock(14):
-            self.assertIn("id='needs-chip' href='/inbox' title='Needs you' hidden>", board.sidebar(board.registry(), 1), "nothing waiting: none")
+            self.assertIn("id='needs-chip' href='/inbox' title='Inbox' hidden>", board.sidebar(board.registry(), 1), "nothing waiting: none")
         self.assertIn("{passive: true, capture: true}", board.CHAT, "a scroll inside the floating Needs you holds off the chat's redraw")
         self.assertIn("if (d && !d.scrollTop) d.scrollTop = top;", board.CHAT, "and, redrawn, it stays where it was read to")
         self.assertIn(f"<link rel='stylesheet' href='/static/board.css?v={board.css_version()}'>", page, "styling, fetched once")
@@ -10093,6 +10917,20 @@ class TellProjectsTest(BoardBase):
             self.assertIn(" ".join(board.PROTOCOL.split("**Who speaks for the person.**")[1].split("\n- ")[0].split()),
                           " ".join((ROOT / f).read_text().split()), f"{f} carries the same bullet")
 
+    def test_finished_work_is_sorted_by_default_done_on_the_agents_check_or_at_the_persons_try(self):
+        """R184: every project sorts finished work itself, with no rule from the person needed to start it."""
+        flat = " ".join(board.PROTOCOL.split())
+        self.assertIn("By default, sort finished work yourself: what your own check settles is done, with no sign-off; a "
+                      "notable change only their eye or use can settle (how it looks or feels, whether it works in a "
+                      "person's hands) ends at their try.", flat)
+        self.assertNotIn("routine deliverables need no sign-off", flat, "the old default said only half of it")
+        guide = " ".join((board.GUIDES / "roadmap.md").read_text().split())
+        self.assertIn("`[?]` for what ends at the person's try", guide)
+        self.assertIn("holding the one question for them", guide)
+        self.assertIn("Where you can't tell which it is, make the call and say which", guide)
+        for f in ("CLAUDE.md", "AGENTS.md"):
+            self.assertIn("sort finished work yourself", " ".join((ROOT / f).read_text().split()), f"{f} carries it")
+
     def person_notes(self, root):
         return [n["text"] for n in board.notes(root) if n.get("author") == "person"]
 
@@ -10509,6 +11347,26 @@ class LineTest(BoardBase):
             return File(fh) if Path(name) == path and args and args[0] == 'rb' else fh
         return patch('builtins.open', side_effect=opened)
 
+    def test_the_name_of_the_project_speaking_is_in_its_own_colour(self):
+        """The player's name line takes the colour of the project being heard, light and dark, whichever page is open;
+        one that chose none speaks in the board's green, and every project's is there, not only those with replies waiting."""
+        other = self.project("other")
+        board.project_settings(other, {"color": "rose"})
+        t = self.at(10, 0)
+        self.talk(self.root, ("you", t, "Go"), ("say", self.at(10, 1), "Done: the page loads."))
+        board.line_feed(self.root)
+        got = self.line()
+        p = {Path(r).name: str(i) for i, r in enumerate(board.projects(board.registry()))}
+        self.assertEqual(list(got["colors"][p["other"]]), list(board.PALETTE["rose"]), "nothing waits from it, its colour is there")
+        self.assertEqual(list(got["colors"][p[self.root.name]]), list(board.PALETTE["green"]), "none chosen: the board's own")
+        self.assertNotIn(p["other"], got["projects"])
+        js = board.player_js()
+        self.assertIn("pc = (L.colors || {})[N.p]", js)
+        self.assertIn("nm.style.setProperty('--pc', pc[0]); nm.style.setProperty('--pcd', pc[1])", js)
+        self.assertIn(".cpwhat b { font-size:12px; color:var(--pc, var(--accent))", board.CSS)
+        self.assertIn("@media (prefers-color-scheme: dark) { .cpwhat b { color:var(--pcd, var(--accent)) } }", board.CSS)
+        self.assertIn(".cplayer.cpheld .cpwhat b { color:var(--flag) }", board.CSS, "a sound let go still shows as the flag")
+
     def test_a_working_note_folds_with_the_work_in_chat_and_leaves_the_line(self):
         """R154: one short line said between steps is the agent's working note. Chat folds it with the work around it
         and reading aloud leaves it out; a report mid-work, and the turn's last words, stay."""
@@ -10712,6 +11570,26 @@ class LineTest(BoardBase):
         rows = board.read(shop, "heard.jsonl")
         self.assertEqual([(r["how"], r["dev"], r["view"]) for r in rows], [("heard", "desk", "all"), ("seen", "desk", "chat")],
                          "each row says who wrote it: the device and the view")
+
+    def test_a_reply_answered_in_its_chat_leaves_the_line_and_one_after_the_answer_stays(self):
+        # the person's answer to gate g05f9b846 (Nov 24): answering in a project's Chat is taking its replies in
+        shop = self.project("shop")
+        self.talk(self.root, ("you", self.at(10, 0), "water?"), ("say", self.at(10, 1), "Watered the fern."),
+                  ("you", self.at(10, 1), "basil?"), ("say", self.at(10, 2), "The basil too."))
+        self.talk(shop, ("you", self.at(10, 0), "open?"), ("say", self.at(10, 1), "Open till six."))
+        self.assertEqual(self.line()["total"], 3)
+        with patch.object(board.time, "time", return_value=board.iso_epoch(self.at(10, 3))):
+            board.sent_on(self.root, "thanks, and the roses?")
+        self.talk(self.root, ("say", self.at(10, 4), "The roses next."))
+        got = self.line()
+        self.assertEqual([x["w"] for x in got["line"]], ["Open till six.", "The roses next."],
+                         "what it had said before the answer is out; another project's, and what came after, wait")
+        self.assertEqual({r["how"] for r in board.read(self.root, "heard.jsonl")}, {"answered"})
+        self.assertIn("answered", [x["how"] for x in board.heard_list([self.root, shop])["heard"]],
+                      "and it is in History, to play again")
+        with patch.object(board.time, "time", return_value=board.iso_epoch(self.at(10, 5))):
+            board.sent_on(self.root, "good")
+        self.assertEqual(len(board.read(self.root, "heard.jsonl")), 3, "a part already out is not marked again")
 
     def test_seen_counts_only_when_no_device_reading_by_itself_will_read_it(self):
         self.talk(self.root, ("you", self.at(10, 0), "go"), ("say", self.at(10, 1), "Before Auto was on."))
@@ -10987,7 +11865,9 @@ class LineTest(BoardBase):
         self.assertNotIn("seen(p, ks)", js)
         # Audio + text: each sentence about to be heard in view, never scrolled back up, and marked softly
         self.assertIn("if (c >= LEAD + had / all * (d - LEAD)) i = m;", js)
-        self.assertIn("if (by > 0) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };", chat)
+        self.assertIn("if (by > 0 || above) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };", chat)
+        self.assertIn("above = !!back && top < viewTop();", chat, "back up only as a reading is taken up again")
+        self.assertIn("const follow = (k, text) => { const back = rejoin && !!k; if (k) rejoin = false;", js)
         self.assertIn("if (r) shine(r);", chat)
         # the mark: a glow in two layers of the page's own, the new one fading in as the one before fades out
         self.assertIn("was.classList.remove('on');", chat)
@@ -13355,6 +14235,105 @@ from colony import hibernate, wakes  # noqa: E402
 LATER = hibernate.HIBERNATE + 60
 
 
+class BusyTest(BoardBase):
+    """R195: one answer to whether a project is busy (colony/work.py), read by every place that depends on it; each of
+    Nov 23-24's five misses against it."""
+
+    def hand_off(self, state="running", jid="h0b5e0001"):
+        from colony import hand
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        (hand.folder(self.root) / f"{jid}.json").write_text(
+            json.dumps(dict(id=jid, at=board.now(), state=state, program="codex", description="Build the print view")))
+
+    def test_a_helper_handed_to_another_program_keeps_its_project_at_work_wherever_that_is_asked(self):
+        # Nov 24: an idle nudge while a handed helper built (30e1cce); the board's label showed the project idle
+        # (5dc6074). Not reported, the same kind: turbo's wake note, the machine's restart, stilling, sleep and a close
+        from colony import handover, machine, turbo, work
+        board.track(self.root)
+        idle = {"state": "idle", "lines": []}
+        self.assertEqual(work.of(self.root).busy, "", "nothing runs for it")
+        self.hand_off()
+        w = work.of(self.root)
+        self.assertEqual(w.busy, "1 helper on Codex running")
+        self.assertEqual(w.with_console, "", "run apart, it outlives a restart of the console")
+        with patch.object(console, "running", return_value=True), \
+                patch.object(console, "snapshot", return_value=dict(idle)), \
+                patch.object(console, "drafting", return_value=False), patch.object(console, "attached", return_value=False):
+            self.assertFalse(turbo.ready(self.root, dict(idle)), "turbo's note waits, as carry-on's does")
+            self.assertFalse(machine._at_rest(self.root), "a restart of the machine would cut it off")
+            self.assertFalse(handover.still(self.root))
+            snap = console.snapshot(self.root)
+        shown = board.seen(dict(snap, handed=[{"what": "Build the print view", "program": "Codex"}]))
+        self.assertEqual((shown["state"], shown["behind"]), ("working", "1 helper on Codex running"), "the label")
+        self.assertEqual(board.close_project(self.root), "closing", "a close waits for it, its console off or not")
+        self.hand_off(state="done")
+        self.assertEqual(work.of(self.root).busy, "")
+        with patch.object(console, "running", return_value=True), \
+                patch.object(console, "snapshot", return_value=dict(idle)), \
+                patch.object(console, "drafting", return_value=False), patch.object(console, "attached", return_value=False), \
+                patch.object(console, "busy", return_value=None):
+            self.assertTrue(turbo.ready(self.root, dict(idle)))
+            self.assertTrue(machine._at_rest(self.root))
+            self.assertTrue(handover.still(self.root))
+
+    def test_a_handed_run_is_kept_apart_from_what_ended_consoles_leave_behind(self):
+        # Nov 24: a handed run two hours into its checks was named a leftover, safe to stop (aecd05f)
+        from colony import hand, work
+        self.hand_off(jid="h0badf00")
+        stand_in = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "-m", "colony.hand",
+                                     str(self.root), "h0badf00"])
+        self.addCleanup(stand_in.wait)
+        self.addCleanup(stand_in.kill)
+        self.assertIn(stand_in.pid, work.apart())
+        self.hand_off(state="done", jid="h0badf00")
+        self.assertNotIn(stand_in.pid, work.apart(), "its job over, what it left is a leftover again")
+
+    def test_a_helper_listed_under_the_box_holds_what_would_restart_its_console(self):
+        # Nov 23: a console whose only work was a helper's row under the box was reloaded under it (9f9b5ad)
+        from colony import work
+        rule = "─" * 48
+        screen = (f"✻ Worked for 9s\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on\n\n  ● main\n"
+                  "  ◯ colony-routine  Build the print view" + " " * 30 + "2h 1m · ↓ 410k tokens\n")
+        claude = providers.get("claude")
+        snap = {"state": claude.classify(screen), "lines": [], "activity": claude.activity(screen)}
+        self.assertEqual(snap["state"], "idle")
+        with patch.object(console, "running", return_value=True), patch.object(console, "screen", return_value=screen):
+            w = work.of(self.root, snap=snap)
+            self.assertEqual(w.with_console, "1 helper running")
+            self.assertEqual(w.busy, "1 helper running")
+            # the program's own reading, with its rows off the snapshot: the same answer
+            self.assertEqual(work.of(self.root, snap=dict(snap, activity={})).with_console, "1 helper still at work")
+
+    def test_a_pause_is_looked_up_by_the_project_it_holds(self):
+        # Nov 24: a project held at its week limit was told it could carry on: the pause was looked up by its program's
+        # name, and colony keeps it by the project's path (86c4d44)
+        from colony import carryon, usage, work
+        board.track(self.root)
+        usage.folder().mkdir(parents=True, exist_ok=True)
+        (usage.folder() / "paused.json").write_text(json.dumps({"claude": {"provider": "claude"}}))
+        self.assertEqual(work.held(self.root), "", "a program's name holds no project")
+        (usage.folder() / "paused.json").write_text(json.dumps({str(self.root): {"provider": "claude"}}))
+        self.assertEqual(work.held(self.root), "paused at a usage limit")
+        self.assertFalse(carryon.wanted(self.root))
+        (usage.folder() / "paused.json").write_text("{}")
+        board.pause_project(self.root)
+        self.assertEqual(work.held(self.root), "paused by the person")
+        board.resume_project(self.root)
+        self.assertEqual(work.held(self.root), "")
+
+    def test_no_place_works_out_for_itself_what_runs_for_a_project(self):
+        # each of the five read its own parts; what a project runs is read in colony/work.py, and recorded for the
+        # board's snapshot (console.py), alone. A pause's own details (mail's wording of a delay) are read where used
+        import re
+        reads = re.compile(r"console\.busy\(|hand\.running\(|board\.at_rest\(|chat\.behind|lingering\.commands\(|"
+                           r"(?:if|or|and) usage\.paused\(\)\.get\(str\(root\)\)|str\(root\) in usage\.paused\(\) or board\.paused")
+        here = Path(__file__).resolve().parent.parent / "colony"
+        found = sorted(f"{f.name}:{n}" for f in here.glob("*.py") if f.name not in ("work.py",)
+                       for n, line in enumerate(f.read_text().splitlines(), 1) if reads.search(line))
+        self.assertEqual(found, [f"console.py:{n}" for n, line in enumerate((here / "console.py").read_text().splitlines(), 1)
+                                 if "hand.running(" in line])
+
+
 class HibernateBase(BoardBase):
     def setUp(self):
         super().setUp()
@@ -13411,8 +14390,16 @@ class HibernateStaysAwakeTest(HibernateBase):
         self.assertEqual(self.reason(drafting=True), "something is typed in its box")
         self.assertEqual(self.reason(attached=True), "someone is at its terminal")
         self.assertEqual(self.reason(busy="a command it started is still running"), "a command it started is still running")
-        self.assertEqual(self.reason(commands=[{"pid": 1}]), "a background command still runs")
-        self.assertEqual(self.reason(helpers=[{"name": "colony-rote"}]), "a helper still runs")
+        self.assertEqual(self.reason(commands=[{"pid": 1}]), "1 background command running")
+        self.assertEqual(self.reason(helpers=[{"name": "colony-rote"}]), "1 helper running")
+        # a helper colony handed to another program for it: at work for it, though no screen shows it (R195)
+        from colony import hand
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        job = hand.folder(self.root) / "h5eep0001.json"
+        job.write_text(json.dumps(dict(id="h5eep0001", at=board.now(), state="running", program="codex")))
+        self.assertEqual(self.reason(), "1 helper on Codex running")
+        job.write_text(json.dumps(dict(id="h5eep0001", at=board.now(), state="done", program="codex")))
+        self.assertIsNone(self.reason())
 
     def test_a_wake_of_its_own_keeps_it_awake(self):
         wakes.make(self.root, "check the build", within="2h")
@@ -14179,6 +15166,15 @@ class RelayTest(HoursBase):
                 while chunk := s.recv(65536):
                     got += chunk
             self.assertNotIn(b"__colony", got, "only a page load gets the bar, never a piece a page fetches")
+            for mode, dest, bar in ((b"navigate", b"empty", True), (b"navigate", b"iframe", False), (b"cors", b"empty", False)):
+                with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+                    s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nAccept: text/html\r\nSec-Fetch-Dest: " + dest
+                              + b"\r\nSec-Fetch-Mode: " + mode + b"\r\nTailscale-User-Login: " + self.ME.encode() + b"\r\n\r\n")
+                    got = b""
+                    while chunk := s.recv(65536):
+                        got += chunk
+                self.assertEqual(b"__colony/bar.js" in got, bar, "a page load its app's own worker passed on is a page "
+                                 f"load, a framed page and a page's own fetch are not ({mode.decode()}, {dest.decode()})")
             import gzip
             self.assertEqual(gzip.decompress(self.fetch(port, "/gz", who=self.ME)[2]), self.PAGE,
                              "a page compressed anyway is passed on as it came, not broken")
@@ -14241,6 +15237,32 @@ class RelayTest(HoursBase):
             up.assert_not_called()
             down.assert_called_once()
             self.assertEqual(now[8443], 8766, "Point and say off: no relay, the apps straight")
+
+    def test_a_running_relay_says_which_code_it_loaded_so_changed_code_is_taken_up(self):
+        # Nov 23: a relay started four days before went on saying it ran the newest code, since it read the file's hash
+        # afresh each time it wrote its state; the board never started it again, and a fix to the relay was not live
+        import asyncio
+        from colony import relay, tailscale
+
+        class Done(Exception):
+            pass
+
+        async def once(_):
+            raise Done()
+        with patch.object(relay, "routes", return_value={}), patch.object(tailscale, "owner", return_value=self.ME), \
+                patch.object(tailscale, "status", return_value={}), patch.object(relay.asyncio, "sleep", once), \
+                patch.object(relay, "code_hash", return_value="the file as it is now"):
+            with self.assertRaises(Done):
+                asyncio.run(relay.run())
+            said = json.loads(relay._status().read_text())
+            self.assertEqual(said["hash"], relay.LOADED, "the code it loaded, whatever the file holds now")
+            self.assertEqual(said["pid"], os.getpid())
+            with patch.object(relay, "stop") as ended, patch.object(relay.subprocess, "run") as started, \
+                    patch.object(relay.time, "sleep"):
+                self.assertIsNone(relay.ensure(), "its code changed under it")
+            ended.assert_called_once()
+            self.assertEqual(started.call_args[0][0][:2], ["tmux", "new-session"], "so it is started again")
+        self.assertEqual(relay.LOADED, relay.code_hash(), "unchanged, the two agree and it is left running")
 
     def test_a_project_switched_off_has_its_apps_reached_straight_and_no_aim_on_its_pages(self):
         """The person, Nov 19: Point and say a choice for each project, on unless they turn it off."""
@@ -14486,6 +15508,33 @@ class ThumbTest(HoursBase):
         js = self.get(self.server(), "/inbox")[2]
         self.assertIn("class='thumbname quiet' hidden>Rename</button>", js)
         self.assertIn("fetch('/apps/name'", js)
+
+    def test_an_apps_tile_may_open_a_page_its_project_gave_rather_than_its_root(self):
+        # a project's chooser lived at a path of its app, and the tile opened the root: it ran a redirect on a port
+        # of its own to get there
+        from colony import serving
+        with patch.object(serving, "ready", return_value=None), patch.object(serving, "_taken", return_value=False), \
+                patch.object(serving.tailscale, "served", return_value={}), \
+                patch.object(serving.tailscale, "serve", return_value=""), \
+                patch.object(serving.tailscale, "url", side_effect=lambda h: f"https://colony.tail1.ts.net:{h}/"), \
+                patch.object(serving, "_name", "colony.tail1.ts.net"):
+            first = serving.add(self.root, 8766, path="_stories")
+            second = serving.add(self.root, 8767)
+            self.assertEqual(serving.paths(self.root), {8766: "/_stories"})
+            self.assertEqual([u for u, _ in serving.served(self.root)], [first, second],
+                             "its address stays its root: links on cards open as written")
+            got = board.apps_sheet(board.registry())
+            self.assertIn(f"u={urllib.parse.quote(first + '_stories', safe='')}'", got)
+            self.assertIn(f"u={urllib.parse.quote(second, safe='')}'", got)
+            serving.add(self.root, 8766, name="Stories")
+            self.assertEqual(serving.paths(self.root), {8766: "/_stories"}, "kept when not said again")
+            self.assertEqual([p for _, p in serving.served(self.root)], [8766, 8767],
+                             "served again to rename it: in its place, so the Apps sheet keeps its order")
+            for wrong in ("https://elsewhere.example/", "//elsewhere.example/x", "/a page"):
+                with self.assertRaises(ValueError):
+                    serving.add(self.root, 8766, path=wrong)
+            serving.add(self.root, 8766, path="")
+            self.assertEqual(serving.paths(self.root), {}, "'' forgets it")
 
     def test_every_page_carries_the_button_with_aim_only_where_colony_is_a_project_here(self):
         port = self.server()

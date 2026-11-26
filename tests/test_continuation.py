@@ -158,6 +158,33 @@ class ContinuationTest(unittest.TestCase):
                 self.assertIn('person', result['error'])
                 self.assertEqual(self.client.setters(), [])
 
+    def test_a_finished_goal_its_agent_set_in_colonys_words_gives_way_to_the_next_version(self):
+        # Nov 25, a project's report: its agent set colony's goal itself, so the next version found it foreign
+        lead.update(self.root, lambda g: g.update(members=[str(self.root)]))
+        first = self.objective()
+        self.client.goals[self.tid] = dict(objective=first, status='complete', createdAt=41)
+        result = self.reconcile()
+        self.assertNotIn('foreign', result)
+        self.assertEqual(result['hold'], 'native goal completed; present integration and review evidence',
+                         'its own version, finished: it waits for review, nothing restarted')
+        self.assertEqual(self.client.setters(), [])
+        def nxt(g):
+            g['checkpoints'][0]['state'] = 'accepted'
+            g['checkpoints'].append(dict(id='M2', milestone='M2', outcome='Next', definition='R2 works', items=['R2'],
+                                         state='active', run=1))
+            g['active_checkpoint'] = 'M2'
+        lead.update(self.root, nxt)
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(plan.read_text().replace('- [~] R1', '- [x] R1'))
+        self.reconcile()
+        [setter] = self.client.setters()
+        self.assertEqual((setter['objective'], setter['status']), (self.objective(), 'active'), 'the next version starts')
+        self.assertNotEqual(self.objective(), first)
+        for words, status in (('A goal of the person’s', 'complete'), (self.objective() + ' again', 'active')):
+            with self.subTest(words=words):
+                self.client.goals[self.tid] = dict(objective=words, status=status, createdAt=99)
+                self.assertTrue(self.reconcile()['foreign'], "the person's words, or one still running: left alone")
+
     def test_receipt_without_native_identity_cannot_claim_existing_goal(self):
         goal = self.own()
         receipt = continuation.status(self.root)
@@ -631,6 +658,12 @@ class ContinuationTest(unittest.TestCase):
             continuation.tick(self.root)
             continuation.after_turn(self.root)
             self.assertEqual(typed.call_count, 5)
+            # Nov 24: a lead holding its version on parts in the mail read, on the person's board, as their pause
+            progress.pause(self.root, True, by=self.root, why='waiting on parts')
+            continuation.after_turn(self.root)
+            self.assertEqual(continuation.status(self.root)['hold'], f'paused by {self.root.name}: waiting on parts')
+            progress.pause(self.root, False)
+            self.assertNotIn('paused_by', lead.info(self.root))
         self.assertEqual(self.client.calls, [])
 
     def handoff_record(self):
@@ -679,6 +712,20 @@ class ContinuationTest(unittest.TestCase):
             with patch.object(context, 'session', return_value=None):
                 self.assertFalse(continuation.handoff(self.root))
             finish.assert_not_called()
+
+    def test_handoff_from_a_console_colony_never_controlled_waits_only_on_idle_and_clean(self):
+        # Nov 24: an outgoing Codex lead ran without the control socket, so colony had set it no goal, and its
+        # handoff waited for ever on a stop no one could confirm
+        self.handoff_record()
+        self.socket.unlink()
+        with patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'working'}), \
+                patch.object(lead, 'clean', return_value=True), patch.object(lead, 'finish_handoff') as finish:
+            self.assertFalse(continuation.handoff(self.root))
+            finish.assert_not_called()
+        with patch.object(console, 'running', return_value=False), patch.object(lead, 'clean', return_value=True), \
+                patch.object(lead, 'finish_handoff') as finish:
+            self.assertTrue(continuation.handoff(self.root))
+            finish.assert_called_once_with(self.root, 1)
 
     def test_handoff_blocks_unconfirmed_pause(self):
         self.own()

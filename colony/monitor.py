@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import board, console, providers
+from . import board, console, providers, work
 
 
 STARTUP_WINDOW = 300            # seconds after a console starts in which its questions count as start-up ones
@@ -84,7 +84,8 @@ class Watcher:
                 keys = (providers.starting(providers.of(p), screen, fresh=console.age(name) < STARTUP_WINDOW)
                         if board.registry()["settings"]["trust"] else None) \
                     or (providers.approving(providers.of(p), screen)
-                        if board.project_settings(p)[0].get("permissions") == "all" else None)
+                        if board.project_settings(p)[0].get("permissions") == "all" else None) \
+                    or providers.keeping_goal(providers.of(p), screen)
                 if keys:
                     console.press(name, keys)
                     continue
@@ -380,6 +381,14 @@ class Watcher:
             turbo.stand_down("the safe pause can't read usage", stale=True)    # turbo never runs past it
             raise
         usage.cut_off()                             # and those the limit itself stopped mid-turn, woken as it lifts
+        try:
+            usage.between()                         # an item finished: its agent's program weighed at this break (R196)
+        except Exception:
+            pass
+        try:
+            usage.log_weeks()                       # each week's use as it moves: a job's week at its start (R191)
+        except Exception:
+            pass
         if winding:
             board.notice(f"Winding down at a usage limit: {', '.join(winding)}. Each agent says where things stand on "
                          "its next turn; colony wakes them at the reset.")
@@ -456,7 +465,7 @@ class Watcher:
                 if not any(connect.values()) or console.type_into(nm, connections.notice(connect)):
                     connections.settled(root, connect)      # one switched off needs no word: nothing is waiting on it
                 continue
-            if not why or reloaded or not console.room() or console.busy(root, nm):
+            if not why or reloaded or not console.room() or work.of(root, name=nm).with_console:
                 continue
             if refresh_signin and not provider.signin_refresh(root):
                 continue

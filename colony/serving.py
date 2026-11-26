@@ -12,10 +12,12 @@ later are taken up with no restart; a project's goes when it leaves the board.
 A link is looked at when it is tapped, and only then (tapped; the person's design, 2026-11-12): the board draws every
 link to an address of this kind through its opener, carrying the project the link sits in. Its site answering, the
 person is sent on. Not answering, colony starts it with the command the project gave (colony serve PORT --start), waits
-while it comes up, and sends them on: no agent has a part in it. An address that is not that project's now (it moved
-to another port, or another project has the address since) goes to the project's own site. What cannot be opened is
-said to the person on a page. So nothing is kept about addresses given up: a link kept to one opened the next
-project's site, once.
+while it comes up, and sends them on: no agent has a part in it. An address that is another project's, and was never this
+one's, is opened as written: one project's card may open another's site (a card of one opened the board of another,
+by their agreement, and the person was sent to a page the first never had, Nov 23). An address this project gave up
+(it moved to another port; another project may have it since) goes to the project's own site: a link kept to one
+opened the next project's site, once. So all that is kept of an address given up is which project gave it up
+(served-gone.json). What cannot be opened is said to the person on a page.
 
 R119. The person, via Bookflow (2026-10-28): "Yes: turn it on, Colony builds shared https serving", and "We want to do
 this without any friction whatsoever on install, it should just work out of the box."
@@ -52,6 +54,27 @@ def records():
 def _save(rows):
     board.home().mkdir(parents=True, exist_ok=True)
     _path().write_text(json.dumps(rows, indent=1))
+
+
+def gone(key=None):
+    """The https ports each project gave up, {project folder: [ports]}, or one project's: a link it kept to one of
+    them is an old link to its own site, wherever that address went since."""
+    try:
+        rows = json.loads((board.home() / "served-gone.json").read_text())
+    except (OSError, ValueError):
+        rows = {}
+    return rows if key is None else rows.get(key, [])
+
+
+def _gave_up(key, https, back=False):
+    """Remember that a project gave an address up; back: it has it again."""
+    rows = gone()
+    mine = [h for h in rows.get(key, []) if h not in https]
+    rows[key] = (mine if back else mine + list(https))[-50:]
+    if not rows[key]:
+        rows.pop(key)
+    board.home().mkdir(parents=True, exist_ok=True)
+    (board.home() / "served-gone.json").write_text(json.dumps(rows))
 
 
 def ready():
@@ -98,14 +121,27 @@ def ensure_board(port):
     return tailscale.url(443)
 
 
-def add(root, port, start=None, name=None):
+def _route(path):
+    """A page on the app's own server for its Apps tile to open, '/_stories'; '' for its root. ValueError for anything
+    that isn't a path on that server."""
+    path = (path or "").strip()
+    if path in ("", "/"):
+        return ""
+    if "://" in path or path.startswith("//") or any(c.isspace() for c in path):
+        raise ValueError(f"--path is a page on its own server, like /_stories, not {path!r}")
+    return path if path.startswith("/") else "/" + path
+
+
+def add(root, port, start=None, name=None, path=None):
     """Serve one of a project's local ports over HTTPS, at an address of its own (the same one again for a port it
     serves already). start: the command that starts what listens there, run from the project's folder when a link to
-    it is tapped and nothing answers; name: what the person's Apps sheet calls it (each kept when not said again; ""
-    forgets it). Its URL; ValueError with what stands in the way, a port another project serves among it."""
+    it is tapped and nothing answers; name: what the person's Apps sheet calls it; path: the page its tile opens, where
+    not its root (each kept when not said again; "" forgets it). Its URL; ValueError with what stands in the way, a
+    port another project serves among it."""
     why = ready()
     if why:
         raise ValueError(why)
+    opens = None if path is None else _route(path)
     rows, key, port = records(), str(Path(root).resolve()), int(port)
     for k, rs in rows.items():
         for r in rs:
@@ -122,9 +158,14 @@ def add(root, port, start=None, name=None):
     was = next((r for r in rows.get(key, []) if r["port"] == port), {})
     cmd = was.get("start", "") if start is None else start.strip()
     called = was.get("name", "") if name is None else " ".join(name.split())[:40]
-    kept = {"start": cmd, "name": called, "theirs": was.get("theirs", "")}    # the person's own name for it stays
-    rows[key] = [r for r in rows.get(key, []) if r["port"] != port] + [{"port": port, "https": https, **{k: v for k, v in kept.items() if v}}]
+    kept = {"start": cmd, "name": called, "theirs": was.get("theirs", ""),    # the person's own name for it stays
+            "path": was.get("path", "") if opens is None else opens}
+    row, had = {"port": port, "https": https, **{k: v for k, v in kept.items() if v}}, rows.get(key, [])
+    at = next((i for i, r in enumerate(had) if r["port"] == port), None)       # served again: where it was, so the
+    rows[key] = had[:at] + [row] + had[at + 1:] if at is not None else had + [row]   # Apps sheet keeps its order
     _save(rows)
+    if https in gone(key):
+        _gave_up(key, [https], back=True)
     return tailscale.url(https)
 
 
@@ -142,6 +183,7 @@ def remove(root, port=None):
         else:
             rows.pop(key, None)
         _save(rows)
+        _gave_up(key, [r["https"] for r in had])
     return bool(had)
 
 
@@ -154,6 +196,11 @@ def names(root):
     """What each app a project serves is called: {local port: (the project's name for it, the person's)}, "" where
     none was given."""
     return {r["port"]: (r.get("name", ""), r.get("theirs", "")) for r in records().get(str(Path(root).resolve()), [])}
+
+
+def paths(root):
+    """The page each app a project serves opens at from the Apps sheet, where not its root: {local port: '/_stories'}."""
+    return {r["port"]: r["path"] for r in records().get(str(Path(root).resolve()), []) if r.get("path")}
 
 
 def rename(root, port, theirs):
@@ -243,8 +290,15 @@ def tapped(root, url, since=None, now=None):
     now = now or time.time()
     key, name = str(Path(root).resolve()), board.name_of(Path(root))
     ask = f" To have it looked at, ask {name}'s agent in its Chat."
-    rows = records().get(key, [])
+    every = records()
+    rows = every.get(key, [])
     row = next((r for r in rows if r["https"] == https), None)
+    theirs = None if row or https in gone(key) else next(
+        ((k, r) for k, rs in every.items() if k != key for r in rs if r["https"] == https), None)
+    if theirs:                                        # another project's address, never this one's: opened as written
+        key, row = theirs
+        root, name = Path(key), board.name_of(Path(key))
+        ask = f" To have it looked at, ask {name}'s agent in its Chat."
     if row is None:                                   # not this project's address now: its own site, where it has one
         if len(rows) != 1:
             return "down", (f"This link is to an address {name} no longer has, and {name} "

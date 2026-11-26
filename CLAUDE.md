@@ -1,7 +1,7 @@
 # Colony
 
 This repository is colony: the board (colony/board.py), its consoles, its watcher, and `GUIDE.md`, the
-guidance it deploys. Tests: `python3 tests/run.py` runs in parallel, in under two minutes, the same suite as `python3 -m unittest tests.test_board tests.test_selection tests.test_effort tests.test_codex_remote tests.test_vision tests.test_context tests.test_catalog tests.test_catalog_freshness tests.test_lead tests.test_continuation tests.test_turbo tests.test_provider_resume tests.test_connections tests.test_layout tests.test_project_links tests.test_setup_links tests.test_attachment tests.test_chat_cache tests.test_input_ledger tests.test_polling tests.test_repair tests.test_repair_board tests.test_send tests.test_signin tests.test_signin_board tests.test_signin_integration tests.test_unpack tests.test_lab tests.test_cleanup tests.test_warnings tests.test_reports tests.test_room tests.test_backup tests.test_setup tests.test_pool tests.test_history tests.test_conversing`.
+guidance it deploys. Tests: `python3 tests/run.py` runs in parallel, in under two minutes, the same suite as `python3 -m unittest tests.test_board tests.test_selection tests.test_effort tests.test_codex_remote tests.test_vision tests.test_context tests.test_catalog tests.test_catalog_freshness tests.test_lead tests.test_continuation tests.test_turbo tests.test_provider_resume tests.test_connections tests.test_layout tests.test_project_links tests.test_setup_links tests.test_attachment tests.test_chat_cache tests.test_input_ledger tests.test_polling tests.test_repair tests.test_repair_board tests.test_send tests.test_signin tests.test_signin_board tests.test_signin_integration tests.test_unpack tests.test_lab tests.test_cleanup tests.test_warnings tests.test_reports tests.test_room tests.test_backup tests.test_setup tests.test_pool tests.test_history tests.test_conversing tests.test_first_screens tests.test_jobs`.
 
 ## Building the board you run on
 
@@ -41,9 +41,9 @@ steer all of them from one board, and the projects can write to each other.
   cover all of it: when something the vision
   clearly needs has no place on it (a house with no wiring), give it a place rather than building past it. Before
   each step, ask whether it is still the smartest next one toward the vision. How
-  hands-on the person is is theirs to set, and can change from one stretch to the next, so routine deliverables need
-  no sign-off unless they ask for one; decisions that are theirs and judgements only they can make still wait on
-  that point. Build each step to fit the finished whole, finish what you take on, and check what you can check
+  hands-on the person is is theirs to set, and can change from one stretch to the next. By default, sort finished work
+  yourself: what your own check settles is done, with no sign-off; a notable change only their eye or use can settle
+  (how it looks or feels, whether it works in a person's hands) ends at their try. Build each step to fit the finished whole, finish what you take on, and check what you can check
   yourself: before building an item, say how it will be checked, and before calling it done, reopen what you
   produced and check it against that, since work judged from memory of writing it passes what it shouldn't.
 - **The person's decisions.** What is costly to undo, or leaves their hands (made public, sent to other people,

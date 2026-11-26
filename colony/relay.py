@@ -179,8 +179,12 @@ class Relay:
                 return await self.own(writer, target, path, person, route)
             upgrade = bool(get(headers, "Upgrade")) and "upgrade" in (get(headers, "Connection") or "").lower()
             dest = get(headers, "Sec-Fetch-Dest")          # what the browser says a request is for, where it says
+            # a page load is the browser's own (document), or one the app's service worker passed on with
+            # fetch(event.request): that arrives with no destination, still marked a navigation, which a page's own
+            # fetch can't be (an app with a worker showed the bar on its first page and never again, Nov 23, 2026)
+            passed = dest == "empty" and get(headers, "Sec-Fetch-Mode") == "navigate"
             page = (person and method == "GET" and not upgrade and not get(headers, "HX-Request")
-                    and (dest == "document" if dest else "text/html" in (get(headers, "Accept") or "")))
+                    and (dest == "document" or passed if dest else "text/html" in (get(headers, "Accept") or "")))
             if not upgrade:                              # one request a connection: a second page load is never hidden
                 headers = drop(headers, "Connection", "Keep-Alive", "Proxy-Connection") + [["Connection", "close"]]
             if page:
@@ -269,6 +273,11 @@ def code_hash():
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
 
+# The code this process runs, read once as it loads. A running relay says this of itself, never the file's hash as it
+# is now: one that read the file afresh each time went on saying it ran the newest code, and was never started again.
+LOADED = code_hash()
+
+
 def routes():
     """{the relay's port: Route(the app's port, its project's query)} for every address colony serves."""
     from . import board, serving
@@ -311,7 +320,7 @@ async def run():
                 except OSError:
                     continue                             # taken: Tailscale points straight at that app
                 servers[port] = (route, srv)
-        _status().write_text(json.dumps({"pid": os.getpid(), "hash": code_hash(), "ports": sorted(servers), "at": time.time()}))
+        _status().write_text(json.dumps({"pid": os.getpid(), "hash": LOADED, "ports": sorted(servers), "at": time.time()}))
         await asyncio.sleep(LOOK)
 
 

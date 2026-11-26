@@ -118,10 +118,13 @@ def raised(balance):
     return max(0, position(balance) - RAISE)
 
 
-def note(label, resets_at, deeper=False, research="", stretch=False):
+def note(label, resets_at, deeper=False, research="", stretch=False, early=False):
     """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work. In a
-    week's last stretch, also: start the next approved items now, where the project's rules allow."""
-    parts = [f"{label} has spare capacity this week, until it resets {usage.when(resets_at)}. Finish or continue your "
+    week's last stretch, also: start the next approved items now, where the project's rules allow. A week the person
+    resets as soon as it is used up (early) has its room until then."""
+    until = ("until the person resets it, as soon as it is used up: use what your work needs, nothing held back"
+             if early else f"until it resets {usage.when(resets_at)}")
+    parts = [f"{label} has spare capacity this week, {until}. Finish or continue your "
              "current item first: what follows comes alongside it or after it, never instead of it, and changes no "
              "item's scope."]
     if deeper:
@@ -175,9 +178,10 @@ def held(root, snap=None):
     a choice on its screen, a version or an item for their eye), or held for them: their pause, a hand-off, a context
     refresh, or a project working in versions that isn't continuing one now (one finished with no next released, a
     helper's item delivered). Turbo never buries what is in their hands, nor starts what they stopped."""
-    from . import context, continuation, lead, progress
-    if str(root) in usage.paused():
-        return "paused at a usage limit"
+    from . import context, continuation, lead, progress, work
+    why = work.held(root)
+    if why:
+        return why
     if board.waiting_items(root, snap):
         return "waiting on the person"
     if context.refreshing(root):
@@ -193,10 +197,12 @@ def held(root, snap=None):
 
 
 def ready(root, snap):
-    """Whether a note may wake the project now: its console idle, with nothing typed and no one at it."""
+    """Whether a note may wake the project now: its console idle, with nothing typed and no one at it, and nothing at
+    work for it (its helpers, on its screen or handed, tell it as they end: a note meanwhile wakes it for nothing)."""
+    from . import work
     name = console.session_name(root)
     return (snap["state"] == "idle" and not snap.get("scrolled") and not console.drafting(name)
-            and not console.attached(name))
+            and not console.attached(name) and not work.of(root, snap=snap).busy)
 
 
 def settled(root):
@@ -476,6 +482,22 @@ def save(state):
     tmp.replace(path())
 
 
+EARLY_WHY = "its week to be used up for the person's reset"
+
+
+def judged(key, now, on=False):
+    """A program's pace (pace), but a week the person resets as soon as it is used up (pool.early) is as good as at its
+    end: turbo is on for its projects now, waking their work hourly, and holds none of it back (Nov 24: Codex's week so
+    marked, every build placed there, its own projects not turned up)."""
+    from . import pool
+    reading = usage.reading(key)
+    p = pace(reading, now, on, rate(key, now))
+    fresh = bool(reading and reading.get("at") and now - reading["at"] <= STALE)
+    if fresh and p.get("used") is not None and p["used"] < 100 and pool.early(key, now):
+        return dict(p, on=True, stretch=True, hold=False, early=True, why=EARLY_WHY)
+    return dict(p, early=False)
+
+
 def tick(now=None):
     """The watcher's minute, with no tokens: each program's pace, and while turbo is on, what it does for that
     program's projects. What changed, as (program or project, what)."""
@@ -489,7 +511,7 @@ def tick(now=None):
         rec = state.get(key) or {}
         p = (dict(on=False, why="turned off in Settings") if not s["turbo_by"].get(key, True)
              else dict(on=False, why="its program is off in Settings or not installed") if not providers.usable(prov)
-             else pace(usage.reading(key), now, rec.get("on"), rate(key, now)))
+             else judged(key, now, rec.get("on")))
         if not p["on"]:
             if rec.get("on"):
                 try:
@@ -530,7 +552,8 @@ def visit(state, rec, root, key, now, paused):
         release(state, [root], lambda: [mine["boost"].pop(r) for r in gone])
     want = {} if str(root) in paused else wanted(root, opts)
     boost = want.get("models") and "boost" not in mine
-    wake = ((want.get("deeper") or want.get("research")) and due(mine.get("noted"), now, rec["resets_at"])
+    wake = ((want.get("deeper") or want.get("research"))
+            and due(mine.get("noted"), now, now if rec.get("early") else rec["resets_at"])
             and not said_nothing(root) and not rec.get("hold"))
     pending = unheard(root, mine.get("note"))
     advice_now = bool(want) and advice_due(root, key, now)
@@ -562,7 +585,7 @@ def visit(state, rec, root, key, now, paused):
     if ((pending and not mine.get("woke")) or (wake and not pending)) and ready(root, snap) and settled(root):
         if not pending:
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
-                                                want.get("research", ""), rec.get("stretch")),
+                                                want.get("research", ""), rec.get("stretch"), rec.get("early")),
                                author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))
@@ -632,7 +655,9 @@ def line(key, now=None, named=True):
     rec = load().get(key) or {}
     if rec.get("down") or (rec and now - rec.get("at", 0) > FRESH):
         return f"{head}turbo isn't running ({rec.get('down') or 'the watcher that runs it has stopped'})"
-    p = pace(usage.reading(key), now, rec.get("on"), rate(key, now))
+    p = judged(key, now, rec.get("on"))
+    if p["early"]:
+        return f"{head}{p['used']:g}% of its week used: turbo on, {EARLY_WHY}"
     if p["expected"] is None:
         used = f"{p['used']:g}% of its week used; " if p["used"] is not None and p["why"].startswith("before") else ""
         return f"{head}{used}turbo off ({p['why']})"
@@ -690,9 +715,17 @@ def advised(root):
 
 def report(now=None):
     """Each program's pace, and for one in turbo, what each of its projects gets or why it is left be."""
+    from . import pool, work
     out = []
     for key in providers.PROVIDERS:
         out.append(line(key, now))
+        if pool.early(key, now):
+            out.append("  The person resets its week as soon as it is used up: every build that can go there goes now"
+                       + ("" if not usage.on_credits(key)
+                          else ", to 100%: they reset it right there, and what crosses it runs on their credits"
+                          if pool.full(key, now) else ", and past its limit on their credits, as their setting says"
+                          if not usage.stops_short(key, now) else f", to {pool.CEILING}% (past its limit it would run on their credits)")
+                       + ".")
         rec = load().get(key) or {}
         if not rec.get("on"):
             continue
@@ -705,8 +738,8 @@ def report(now=None):
             said = nudged and said_nothing(root)
             noted = (f"; it found nothing worth doing ({stamp(said)}), so no note until its roadmap changes" if said
                      else f"; last note {stamp(mine['noted'])}" if mine.get("noted")
-                     else f"; its note waits for its console, now {snap['state']}, to sit idle and untouched"
-                     if nudged and not ready(root, snap) else "")
+                     else f"; its note waits for its console, now {work.of(root, snap=snap).busy or snap['state']}, to "
+                          "sit idle and untouched" if nudged and not ready(root, snap) else "")
             out.append(f"  {root.name}: " + (f"left be: {why}" if why else ", ".join(WORDS[k] for k in want) + noted)
                        + advised(root))
     try:

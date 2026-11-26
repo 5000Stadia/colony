@@ -40,6 +40,8 @@ LANE = re.compile(r"\s*\(lane:\s*([^)]+?)\s*\)")
 RELATED = re.compile(r"\s*\(related:\s*(R\d+(?:\s*,\s*R\d+)*)\s*\)")
 # Its agent may flag it for research beside that, `(research)`, with a `## Research` section in its details (R159, research.py).
 RESEARCH = re.compile(r"\s*\(research\)", re.I)
+# Work where a mistake travels, tagged as it is planned (R192's trial): `(risk: money)`, its class in a word or two.
+RISK = re.compile(r"\s*\(risk(?::\s*([^)]*?))?\s*\)", re.I)
 LABEL = {"todo": "todo", "doing": "doing", "verify": "to verify", "done": "done"}
 
 # Every project's instructions file carries only what holds on any turn, and one pointer per moment to a guide here,
@@ -64,9 +66,9 @@ steer all of them from one board, and the projects can write to each other.
   cover all of it: when something the vision
   clearly needs has no place on it (a house with no wiring), give it a place rather than building past it. Before
   each step, ask whether it is still the smartest next one toward the vision. How
-  hands-on the person is is theirs to set, and can change from one stretch to the next, so routine deliverables need
-  no sign-off unless they ask for one; decisions that are theirs and judgements only they can make still wait on
-  that point. Build each step to fit the finished whole, finish what you take on, and check what you can check
+  hands-on the person is is theirs to set, and can change from one stretch to the next. By default, sort finished work
+  yourself: what your own check settles is done, with no sign-off; a notable change only their eye or use can settle
+  (how it looks or feels, whether it works in a person's hands) ends at their try. Build each step to fit the finished whole, finish what you take on, and check what you can check
   yourself: before building an item, say how it will be checked, and before calling it done, reopen what you
   produced and check it against that, since work judged from memory of writing it passes what it shouldn't.
 - **The person's decisions.** What is costly to undo, or leaves their hands (made public, sent to other people,
@@ -304,7 +306,8 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
-                    "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "dev_bar": True}
+                    "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "dev_bar": True,
+                    "credits": "stop"}
 # PROVIDER: the keys are the person's provider-neutral choices; the values are Claude Code's permission modes.
 # Another provider maps the same keys to its own approval flags in its command(); move this map into
 # ClaudeCode then, and keep only the keys here.
@@ -335,6 +338,7 @@ SETTING_HELP = {
     "helper_models": "provider-specific helper pins; edit the colony helper tiers in Settings",
     "autostart": "colony starts with the machine (a systemd user service): the board, then each console that was running, back in its own conversation, and those that were mid-work told to carry on",
     "auto_update": "keep Claude Code and Codex updated daily, and reload a console onto the new version (or changed settings) once it sits idle, in the same conversation",
+    "credits": "past a program's limit, where it would carry on on your credits: stop (colony pauses what runs there just short of it, each piece of work kept to carry on at the reset, so nothing is half done and redone) or use (it carries on, drawing them)",
     "safe_pause": "safe pause: at this % of a program's 5-hour or weekly limit, its projects land what's in flight, save their work and tell you where things stand, before the limit cuts them off mid-task; colony wakes them at the reset (off: never)",
     "consultants": "each family's consultant, as claude=MODEL:EFFORT,codex=MODEL:EFFORT (blank: from the benchmark cards)",
     "backup": "the folder colony keeps a nightly copy of itself in: every project, its own records and the agents' conversations, the newest four kept (blank or off: no copy is kept); another drive, ideally",
@@ -379,6 +383,11 @@ def set_setting(key, value):
         return
     elif key in ("model", "effort", "tailscale"):
         reg["settings"][key] = str(value).strip()
+    elif key == "credits":
+        v = str(value).strip().lower()
+        if v not in ("stop", "use"):
+            raise KeyError(key)
+        reg["settings"][key] = v
     elif key in ("safe_pause", "safe_pause_session"):
         v = str(value).strip().rstrip("%").lower()
         if v in ("off", "0"):
@@ -533,8 +542,9 @@ def colour(root):
     return c if c in PALETTE else None
 
 
-def project_settings(root, changes=None):
-    """A project's own choices, each falling back to the global setting when not made."""
+def project_settings(root, changes=None, colony=False):
+    """A project's own choices, each falling back to the global setting when not made. colony: a change colony makes
+    itself (a move between programs, R196): the program the person chose stays the one it goes back to."""
     path = Path(root) / ".board" / "settings.json"
     own = json.loads(path.read_text()) if path.exists() else {}
     if "usage_pause" in own:                           # its name before "safe pause"
@@ -543,6 +553,7 @@ def project_settings(root, changes=None):
         from . import selection
         selection.migrate(root)
         own = json.loads(path.read_text())
+        was = own.get("provider") or registry()["settings"]["provider"]
         for k, v in changes.items():
             if k not in PROJECT_KEYS:
                 raise KeyError(k)
@@ -591,6 +602,12 @@ def project_settings(root, changes=None):
                 raise KeyError(k)
             else:
                 own[k] = v
+        now = own.get("provider") or registry()["settings"]["provider"]
+        if now != was:                                 # the program a project goes back to between items (R196)
+            if colony:
+                own.setdefault("preferred", was)
+            if not colony or own.get("preferred") == now:
+                own.pop("preferred", None)             # the person's own choice, or back where they chose
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(own, indent=2) + "\n")
         if 'auto_balance' in changes:
@@ -601,6 +618,15 @@ def project_settings(root, changes=None):
     merged.update(TURBO)
     merged.update(own)
     return merged, own
+
+
+def preferred(root):
+    """The program the person chose for a project (R196): where colony's moves leave from, and where its agent goes
+    back to between items once that program's week has room again."""
+    from . import providers
+    own = project_settings(root)[1]
+    v = own.get("preferred") or own.get("provider") or registry()["settings"]["provider"]
+    return v if v in providers.PROVIDERS else providers.key(providers.of(root))
 
 
 def bar_on(root):
@@ -1113,8 +1139,10 @@ def _roadmap(text, shared):
             links = re.findall(r"R\d+", m.group(4) or "")
             seq = current.get("kind", "sequence") == "sequence"
             after = links or ([prev] if prev and seq else [])
-            lane, related = LANE.search(m.group(3)), RELATED.search(m.group(3))
-            last = {"id": m.group(2), "state": STATE[m.group(1)], "text": RESEARCH.sub("", RELATED.sub("", LANE.sub("", m.group(3)))).strip(),
+            lane, related, risk = LANE.search(m.group(3)), RELATED.search(m.group(3)), RISK.search(m.group(3))
+            last = {"id": m.group(2), "state": STATE[m.group(1)],
+                    "text": RISK.sub("", RESEARCH.sub("", RELATED.sub("", LANE.sub("", m.group(3))))).strip(),
+                    "risk": ((risk.group(1) or "").strip() or "risky") if risk else None,
                     "after": after, "links": links, "desc": "", "milestone": current["id"], "lane": lane.group(1) if lane else None,
                     "related": re.findall(r"R\d+", related.group(1)) if related else [],
                     "research": bool(RESEARCH.search(m.group(3)))}
@@ -1513,15 +1541,22 @@ def set_mark(root, iid, mark):
     if shared and shared["lead"] != str(Path(root).resolve()):
         return None
     path = lead.plan_path(root)
-    lines = path.read_text().splitlines(keepends=True) if path.exists() else []
+    have = path.read_text() if path.exists() else ""
+    text, was = with_mark(have, iid, mark)
+    if text != have:
+        path.write_text(text)
+    return was
+
+
+def with_mark(text, iid, mark):
+    """A plan's text with an item's mark set to `mark`, and the mark it had (None where the item isn't on it)."""
+    lines = text.splitlines(keepends=True)
     for n, line in enumerate(lines):
         m = ITEM.match(line.rstrip("\n"))
         if m and m.group(2) == iid:
-            if m.group(1) != mark:
-                lines[n] = line[:m.start(1)] + mark + line[m.end(1):]
-                path.write_text("".join(lines))
-            return m.group(1)
-    return None
+            lines[n] = line[:m.start(1)] + mark + line[m.end(1):]
+            return "".join(lines), m.group(1)
+    return text, None
 
 
 def plain(text):
@@ -1745,6 +1780,11 @@ def remove_project(root):
     staying where they are."""
     root = Path(root)
     console.stop(root)
+    try:
+        from . import providers
+        providers.of(root).hibernate(root)             # its program's host, beyond the console, let go while at rest
+    except Exception:                                  # (Nov 24: closed Codex seats left their app hosts running)
+        pass
     try:
         from . import lingering, serving
         lingering.stop_all(root)                       # no one is left to stop it, or to watch it
@@ -1974,7 +2014,8 @@ def close_project(root, cancel=False, why="", archive=False, together=()):
         _archived(root, {"at": now(), "why": (why or "").strip()})
     # off, or (archiving) sitting idle: nothing in flight, so it comes off at once, asked for nothing; at work, it
     # lands that turn first
-    if console.snapshot(root, lines=1)["state"] in (("off", "idle") if archive else ("off",)) and at_rest(root):
+    from . import work
+    if console.snapshot(root, lines=1)["state"] in (("off", "idle") if archive else ("off",)) and not work.of(root).busy:
         finish_closing(root)
         return "closed"
     row = rows.get(str(root))
@@ -1995,8 +2036,10 @@ def close_ready(root, state, idle_looks):
     if not row:
         return False
     note = next((n for n in notes(root) if n["id"] == row["note"]), None)
-    if not at_rest(root):
-        return False                                    # its program still runs something the screen doesn't show
+    from . import work
+    if work.of(root).busy:
+        return False                                    # something still runs for it the screen doesn't show (a handed
+                                                        # helper would report to a project gone from the board)
     if note is None or state == "off":
         return True                                     # nothing left to hand over, or nothing running
     return bool(note["delivered_at"]) and state == "idle" and idle_looks >= CLOSE_SETTLE
@@ -2134,12 +2177,13 @@ def said_reply(root, text):
     append(root, "said.jsonl", {"at": now(), "reply": ("…" + tail[-600:]) if len(tail) > 600 else tail})
 
 
-def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None):
+def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None):
     """A note for the agent. A quiet one reaches it on its next turn like any other, but does not wake it. An `agent`
-    note names its source: who sent it, never the person."""
+    note names its source: who sent it, never the person. `words`: what the person typed, where the note's text
+    wraps it in colony's own (a verdict on an item, which nestmates read apart: nest.answers)."""
     note = {"type": "note", "id": "n" + random_secrets.token_hex(4), "at": now(), "author": author,
             "anchor": anchor, "text": text.strip(), **({"quiet": True} if quiet else {}), **({"kind": kind} if kind else {}),
-            **({"from": source} if source else {})}
+            **({"from": source} if source else {}), **({"words": words} if words is not None else {})}
     append(root, "notes.jsonl", note)
     return note
 
@@ -2157,18 +2201,22 @@ def gate_lock(root):
 
 def add_gate(root, question, item=None, why="", *, consultation=None, points=None, when=None, default=None, options=(),
              recommended=None, reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None,
-             link=None):
+             link=None, sides=None, because=""):
     with gate_lock(root):
         return _add_gate(root, question, item, why, consultation=consultation, points=points, when=when, default=default,
                          options=options, recommended=recommended, reframes=reframes, told=told, hold=hold,
-                         verdict=verdict, by=by, rise=rise, not_before=not_before, link=link)
+                         verdict=verdict, by=by, rise=rise, not_before=not_before, link=link, sides=sides,
+                         because=because)
 
 
 def _add_gate(root, question, item, why, *, consultation, points, when=None, default=None, options=(), recommended=None,
-              reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None, link=None):
+              reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None, link=None,
+              sides=None, because=""):
     """A decision put in the person's hands. It may carry a default: what its agent would take, shown with the
     question for them to take in a tap. It never stands by itself (the person's word, 2026-11-11: no choice is made by
-    omission); one with consultant points carries none, since each point needs their decision."""
+    omission); one with consultant points carries none, since each point needs their decision. Its card is all they
+    read before answering (R186), so it carries its own report: why (the situation), sides ({option: {"for",
+    "against"}}: what speaks for and against each) and because (why the recommended one over the others)."""
     default = (default or "").strip()
     gate = dict(type="gate", id="g" + random_secrets.token_hex(4), at=now(), question=question.strip(), item=item or when,
                 why=why.strip(), **({"when": when} if when else {}), **({"default": default} if default else {}))
@@ -2197,6 +2245,19 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         raise ValueError("The recommended answer is one of the options.")
     if options:
         gate["options"] = options
+    weighed = {}
+    for option, side in (sides or {}).items():
+        if option.strip() not in options:
+            raise ValueError(f"--for and --against speak to an option of this gate; \"{option.strip()}\" isn't one.")
+        said = {k: side[k].strip() for k in ("for", "against") if (side.get(k) or "").strip()}
+        if said:
+            weighed[option.strip()] = said
+    if weighed:
+        gate["sides"] = weighed
+    if (because or "").strip():
+        if not recommended:
+            raise ValueError("--because says why the recommended option over the others: give --recommended too.")
+        gate["because"] = because.strip()
     if reframes:                                     # asked again whole: the round before, and what the agent told them
         gate["reframes"] = reframes
         if (told or "").strip():
@@ -2753,7 +2814,7 @@ def project_row(i, p, sub=""):
     it: its state, its name, what it is at, what waits on the person; and under it, given one, what it is for. The
     board's poll keeps the state, the line and the count current."""
     snap = console.snapshot(p, lines=0) if p.exists() else {"state": "off"}
-    waiting = len(moments(p)) if p.exists() else 0
+    waiting = card_counts(p)[0] if p.exists() else 0
     st = snap["state"]
     pinned = str(p.resolve()) in pinned_projects()
     return (f"<a class='prow' href='{project_url(p)}'><span class='prowline'>"
@@ -3230,14 +3291,14 @@ def reports_unseen():
 
 def sidebar(reg, pid):
     plist = projects(reg)
-    side, total, listed = [], 0, {}
+    side, total, to_try, listed = [], 0, 0, {}
     for here, members in nav_groups(plist):
         chips = []
         for i, p in members:
             # its screen read once: its dot, and what waits on the person
             snap = seen(console.snapshot(p, lines=4)) if p.exists() else {"state": "off", "lines": []}
-            waiting = len(moments(p, snap)) if p.exists() else 0
-            total += waiting if p.exists() else 0
+            waiting, tries = card_counts(p, snap) if p.exists() else (0, 0)
+            total, to_try = total + waiting, to_try + tries
             badge = f"<span class='badge gate' id='badge-{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
             # its line says what it is at, from its roadmap: never its console's footer or spinner words
             work = at_work(p) if p.exists() else ""
@@ -3263,9 +3324,12 @@ def sidebar(reg, pid):
                         + " · ".join(f"{e(w)} {v['used']:g}%" for w, v in sorted(ws.items(), key=lambda x: x[0] != "weekly")) + "</div>")
     # first of the links, the first icon on the front page's bar on a phone: what waits on the person in every
     # project, its count glowing, shown while anything does
-    side.append(f"<div class='navfoot'><a class='needsbtn{' on' if pid == NEEDS_PAGE else ''}' id='needs-chip' href='/inbox' "
-                f"title='Needs you'{'' if total or pid == NEEDS_PAGE else ' hidden'}><span class='long'>Needs you </span>"
-                f"<span id='badge-all' class='badge gate' title='waiting on you, in every project'>{total}</span></a>"
+    # (R188) the count that glows is what needs them; what is ready to try shows beside it, quietly
+    side.append(f"<div class='navfoot'><a class='needsbtn{' on' if pid == NEEDS_PAGE else ''}{'' if total else ' calm'}' "
+                f"id='needs-chip' href='/inbox' title='Inbox'{'' if total or to_try or pid == NEEDS_PAGE else ' hidden'}>"
+                f"<span class='long'>Inbox </span>"
+                f"<span id='badge-all' class='badge gate' title='needs you, in every project'{'' if total else ' hidden'}>{total}</span>"
+                f"<span id='badge-try' class='badge try' title='ready to try, in every project'{'' if to_try else ' hidden'}>{to_try}</span></a>"
                 f"<a class='reportsbtn{' on' if pid == REPORTS_PAGE else ''}{' new' if reports_unseen() else ''}' href='/reports' "
                 "title='Status reports'><span class='long'>Reports</span><span class='short'>▤</span></a>"
                 "<a href='/add' title='Add project'><span class='long'>+ Add project</span><span class='short'>+</span></a>"
@@ -3863,6 +3927,24 @@ PLAYER = """
   };
   // the sentences of a clip, split as chunks() splits them: what the page turns to and marks as each is heard
   const sentences = (p) => (p.match(/.+?(?:(?<!\\b(?:e\\.g|i\\.e|vs|Dr|Mr|Mrs|Ms|St|[A-Z]))[.!?]+(?=\\s|$)|$)/g) || [p]).map((x) => x.trim()).filter(Boolean);
+  // A long part goes by sections for ⏭ and ⏮ (found by the person, Nov 25: a long reply with no commands in it was one part,
+  // and ⏭ skipped all of it): over SECTION letters, each paragraph is one (one under HEADING, a heading or a lead-in, goes
+  // with the next), and a paragraph over SECTION is cut between sentences. Each is chunked by itself, so a skip to one
+  // begins with a short clip, made at once.
+  const SECTION = 600, HEADING = 80;
+  const sectionsOf = (text) => {
+    if (text.length <= SECTION) return [text];
+    const out = []; let cur = '';
+    text.split(/\\n\\s*\\n/).map((p) => p.trim()).filter(Boolean).forEach((p) => {
+      const cut = p.length <= SECTION ? [p] : sentences(p.replace(/\\s+/g, ' ')).reduce((acc, x) => {
+        const last = acc.length && acc[acc.length - 1];
+        if (last && (last + ' ' + x).length <= SECTION) acc[acc.length - 1] = last + ' ' + x; else acc.push(x);
+        return acc; }, []);
+      cut.forEach((q) => { if (cur.length >= HEADING) { out.push(cur); cur = ''; } cur = cur ? cur + '\\n\\n' + q : q; });
+    });
+    if (cur) out.push(cur);
+    return out;
+  };
   // The line (R123): every project's replies not yet heard, as the board keeps them for every device and view (keys,
   // counts and first words; a reply's words are fetched as it is about to be read). Replies you haven't heard wait in
   // it; Play goes through it, and Auto reads what lands while it is on (the person's pick, B).
@@ -4040,7 +4122,11 @@ PLAYER = """
   // has it fetched afresh (the board's own copy is by voice and words, so nothing is made again)
   const clip = (p, v) => '/voice?v=' + encodeURIComponent(p.startsWith(NAME) && herald() || v || 'am_echo') + via
     + '&w=1&t=' + encodeURIComponent(p.replace(NAME, '').trim());
-  const piecesOf = (r, j) => (r.named && !j ? [NAME + r.name + '.'] : []).concat(chunks(r.blocks[j].text));
+  const piecesOf = (r, j) => (r.named && !j ? [NAME + r.name + '.'] : []).concat(...sectionsOf(r.blocks[j].text).map(chunks));
+  // where each section of part j begins, as indexes into its pieces (the first, at 0, takes in the project's name)
+  const startsOf = (r, j) => { if (!r.blocks[j]) return [0];
+    let n = r.named && !j ? 1 : 0;
+    return sectionsOf(r.blocks[j].text).map((x, i) => { const at = i ? n : 0; n += chunks(x).length; return at; }); };
   // the clips made already: going on to one of them is no wait, so the button stays as it is
   const ready = new Set();
   // A clip made ahead is downloaded whole and kept here as a file of the page's own (a phone's player would fetch
@@ -4273,7 +4359,11 @@ PLAYER = """
   // screen"). Kokoro gives no word times: after the clip's fifth of a second of quiet, each sentence starts at its share
   // of the clip's letters of what is left, read off the element's own time, so the speed doesn't matter.
   const LEAD = 0.2;
-  const follow = (k, text) => { if (view && view.follow) view.follow(k, text); };
+  // A reading taken up again goes back to its sentence wherever the page went meanwhile (a message sent takes the page
+  // to the conversation's end, and the reading went on with its sentence out of sight above): the first sentence
+  // followed after a hold is brought into view whichever way it lies.
+  let rejoin = false;
+  const follow = (k, text) => { const back = rejoin && !!k; if (k) rejoin = false; if (view && view.follow) view.follow(k, text, back); };
   // The voice keeps its place even off Chat; a returning view can recover it without restarting playback.
   const currentSentence = (p, k) => {
     if (!N || N.document || !now || now.s !== N.blocks[N.j] || String(N.p) !== String(p) || now.s.k !== k || sent < 0) return '';
@@ -4408,6 +4498,7 @@ PLAYER = """
     if (!paused) return;
     takeUp(); paused = false; why = null; byVoice = false; sent = -1; save(); humSync(cause, true);
     if (N.silent) return changed();
+    rejoin = true;
     if (startingSound && startingSound.reply === N) { if (startingSound.ready) startingSound.go(); return changed(); }
     if (N.kokoro && !(talk && talk.speaking)) sound(player).then(() => { unlocked = true; log('resume', cause, true); changed(); })
       .catch((err) => { if (!err || err.name !== 'AbortError') refused('resume', cause); });
@@ -4441,23 +4532,27 @@ PLAYER = """
     takeUp();
     if (aloud() && L.ready) rest(cause, (ok) => { log('resume', cause, ok); if (ok) look(); }); else prime();
     changed(); }
-  // ⏭: on to the next part of the reply (the prose between its runs of commands; the person asked, 2026-11-08, to
-  // skip through these smaller groups), the part stepped past counted skipped; past the last, on to the next reply. A
-  // document goes on a section. The same move in the bar and on the lock screen.
+  // ⏭: on to the next section of a long part (sectionsOf), else the next part of the reply (the prose between its runs
+  // of commands; the person asked, 2026-11-08, to skip through these smaller groups), the part stepped past counted
+  // skipped; past the last, on to the next reply. A document goes on a section. The same move in the bar and on the
+  // lock screen.
   function skip() { if (!N) return; if (N.document) { const sec = N.sections.find((x) => x.start > N.j); return sec ? documentSection(sec.start) : replyDone(); }
-    const s = N.blocks[N.j]; if (s) markParts(N, [s.k], 'skipped'); log('skip', N.name);
+    log('skip', N.name);
+    const on = startsOf(N, N.j).find((x) => x > N.piece); if (on !== undefined) return step(N.j, on);
+    const s = N.blocks[N.j]; if (s) markParts(N, [s.k], 'skipped');
     if (N.j + 1 < N.blocks.length) return step(N.j + 1);
     replyDone(); }
-  // a part chosen within the reading (⏭, ⏮): what was opening meanwhile let go, and the part begun from its start
-  function step(j) { opening += 1; opened = ''; replaying = null; resumeAfterWriting = null; delete N.resumeTime;
-    hush(!writing()); playing = false; takeUp(); begin(j, 0); }
+  // a part chosen within the reading (⏭, ⏮): what was opening meanwhile let go, and the part begun from its start, or
+  // from the piece a section of it begins at
+  function step(j, from = 0) { opening += 1; opened = ''; replaying = null; resumeAfterWriting = null; delete N.resumeTime;
+    hush(!writing()); playing = false; takeUp(); begin(j, from); }
   // ⏮ (the person's request, with ⏭'s, for going back and forth): early in a part (its first clip's first seconds), to the
   // part before, and from a reply's first part to the last part of the reply this page read before it; later in a part,
   // that part again from its start, as music players do. A document goes back a section the same way; the lock screen's
   // previous-track is the same move.
   const EARLY = 3;
-  const early = () => { if (!N || !playing || !now || now.s !== N.blocks[N.j]) return true;   // not sounding yet
-    const first = N.named && !N.j ? 1 : 0;
+  const early = (start = 0) => { if (!N || !playing || !now || now.s !== N.blocks[N.j]) return true;   // not sounding yet
+    const first = Math.max(start, N.named && !N.j ? 1 : 0);
     if (now.at !== first) return now.at < first;
     return N.kokoro && !N.silent ? player.currentTime < EARLY : Date.now() - partBegan < EARLY * 1000; };
   function previous() {
@@ -4467,7 +4562,9 @@ PLAYER = """
       const prior = N.j === sec.start && early() && N.sections[at - 1];
       return documentSection((prior || sec).start); }
     log('back', N.name);
-    if (!early()) return step(N.j);
+    const starts = startsOf(N, N.j), at = starts.filter((x) => x <= N.piece).length - 1, here = starts[Math.max(0, at)];
+    if (!early(here)) return step(N.j, here);       // a long part goes back by its sections the same way
+    if (at > 0) return step(N.j, starts[at - 1]);
     if (N.j > 0) return step(N.j - 1);
     if (past.length) return backReply();
     step(0); }
@@ -4749,7 +4846,11 @@ PLAYER = """
       + (mode() === 'text' ? ', Text only: no sound' : ''));
     if (N) {
       const s = N.blocks[N.j] || N.blocks[0] || {text: ''};
-      $('.cpname').textContent = (N.name || '') + place() + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
+      const nm = $('.cpname'), pc = (L.colors || {})[N.p];
+      nm.textContent = (N.name || '') + place() + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
+      // in the colour of the project speaking, whichever page is open (the person, Nov 25)
+      if (pc) { nm.style.setProperty('--pc', pc[0]); nm.style.setProperty('--pcd', pc[1]); }
+      else { nm.style.removeProperty('--pc'); nm.style.removeProperty('--pcd'); }
       bar.classList.toggle('cppaused', !playing || paused); bar.classList.toggle('cpheld', !!letGo);
       const section = N.document && N.sections.find((x) => N.j >= x.start && N.j < x.end);
       $('.cpwords1').textContent = N.document ? (N.pending ? 'Loading document…' : section ? section.title : '') : first(s.text, 12);
@@ -5410,12 +5511,15 @@ document.addEventListener('submit', async (ev) => {
     // question gone and its head and foot left (the person's screenshot, 2026-11-13)
     const stack = f.closest('#inbox');
     // at the same place in the stack (R172): the next card now stands there
-    if (stack) { const at = (stack.querySelector('.incount') || {dataset: {}}).dataset.at, q = at && at !== '1' ? '?at=' + at : '';
+    // in the same part of it (R188): Ready to try goes on to the next try
+    if (stack) { const at = (stack.querySelector('.incount') || {dataset: {}}).dataset.at,
+        tab = (stack.querySelector('.intabs') || {dataset: {}}).dataset.tab === 'try' ? 'tab=try' : '', base = '/inbox' + (tab ? '?' + tab : ''),
+        place = (n) => n && n !== '1' ? base + (tab ? '&' : '?') + 'at=' + n : base, q = place(at).slice('/inbox'.length);
       const next = await fetch('/inbox/feed' + q, {cache: 'no-store'}).then((x) => x.ok ? x.text() : null).catch(() => null);
       if (next && next.includes("class='card incard")) { stack.innerHTML = next; rule.remove(); scrollTo(0, 0);
         const now = (next.match(/data-at='(\\d+)'/) || [, '1'])[1];           // past the end, the last: the address says so
-        if (q) history.replaceState(history.state, '', now === '1' ? '/inbox' : '/inbox?at=' + now); }
-      else if (window.colonyNav) colonyNav.go('/inbox'); else location.href = '/inbox'; }
+        if (q) history.replaceState(history.state, '', place(now)); }
+      else if (window.colonyNav) colonyNav.go(base); else location.href = base; }
     return; }
   rule.remove();
   if (inReport) inReport.replaceChildren(...kept);
@@ -5456,8 +5560,10 @@ async function poll() {
     if (notice && st.reconnect) { notice.hidden = !st.reconnect.length;
       notice.querySelector('b').textContent = st.reconnect.join(', '); }
     const all = document.getElementById('badge-all');
-    if (all) { const n = st.projects.reduce((k, s) => k + (s.waiting || 0), 0); all.textContent = n;
-      const chip = document.getElementById('needs-chip'); if (chip && !chip.classList.contains('on')) chip.hidden = !n; }
+    if (all) { const n = st.projects.reduce((k, s) => k + (s.waiting || 0), 0), t = st.projects.reduce((k, s) => k + (s.to_try || 0), 0);
+      all.textContent = n; all.hidden = !n; const tr = document.getElementById('badge-try'); if (tr) { tr.textContent = t; tr.hidden = !t; }
+      const chip = document.getElementById('needs-chip');
+      if (chip) { chip.classList.toggle('calm', !n); if (!chip.classList.contains('on')) chip.hidden = !n && !t; } }
     st.projects.forEach((s, i) => {
       document.querySelectorAll('.project-label, .rename-project').forEach((x) => {
         if (x.dataset.projectPath !== s.project) return;
@@ -5559,6 +5665,7 @@ def sent_on(src, text, copied=(), words=""):
     """What follows a message of the person's going into its console, at once or after waiting (R180): what it waited
     on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does."""
     answer_asks(src, "in the console")
+    answered_line(src)
     append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
     for root in copied:
         add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words, author="person")
@@ -5637,16 +5744,17 @@ def apps_sheet(reg):
     from . import opener, serving
     tiles = []
     for key, root in enumerate(projects(reg)):
-        live, called, whose = serving.served(root), serving.names(root), name_of(root)
+        live, called, whose, opens = serving.served(root), serving.names(root), name_of(root), serving.paths(root)
         light, dark = PALETTE.get(colour(root) or "green")
         for url, local in live:
+            page = url.rstrip("/") + opens[local] if local in opens else url    # the page its project gave, else its root
             port = urllib.parse.urlsplit(url).port
             # the person's own name for it, else the one its project gave, else the project's (the person, Nov 20: two
             # of one project's apps were told apart only by their ports); under a name that isn't the project's, whose
             own, theirs = called.get(local, ("", ""))
             shown = theirs or own or whose
             under = whose if shown != whose else f":{port}" if len(live) > 1 else ""
-            tiles.append(f"<a class='app' href='{e(opener.address(root, url))}'{opener.NEW_TAB} style='--tc:{light};--tcd:{dark}'"
+            tiles.append(f"<a class='app' href='{e(opener.address(root, page))}'{opener.NEW_TAB} style='--tc:{light};--tcd:{dark}'"
                          f" data-p='{key}' data-port='{local}' data-own='{e(own or whose)}' data-theirs='{e(theirs)}'>"
                          f"<span class='appicon' aria-hidden='true'>{e(shown[:1].upper())}</span>"
                          f"<span class='appname'>{e(shown)}</span>"
@@ -5808,7 +5916,7 @@ def colony_wide(started):
 LINE_EVERY = 5               # seconds between the feeder's looks at every project's transcript
 UNDO = 600                   # seconds a Clear can be undone
 CLAIM = 60                   # seconds a device reading by itself holds what lands for it, from its last look
-MARKS = ("heard", "skipped", "seen", "cleared")
+MARKS = ("heard", "skipped", "seen", "cleared", "answered")
 NOTE = 280                    # a line said between steps, this short and on one line, is a working note (a_note)
 
 
@@ -6236,8 +6344,11 @@ def line(plist, dev="", arm=""):
                 info[p] = {"name": name_of(root), "href": f"{project_url(root)}&view=chat", "voice": voice_of(p, root)[0], "n": len(mine)}
                 items += mine.values()
     items.sort(key=lambda x: x["e"])
-    return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "pace": reading_pace(),
-            "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
+    # each project's own colour, light and dark (the board's green where it chose none), for the name of the one heard:
+    # every project's, since a document or a reply heard before comes from one with nothing waiting
+    colors = {p: PALETTE.get(colour(root)) or PALETTE["green"] for p, root, _, _ in got}
+    return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "colors": colors,
+            "pace": reading_pace(), "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
 
 
 def mark_line(plist, how, keys, dev="", view=""):
@@ -6271,6 +6382,20 @@ def mark_line(plist, how, keys, dev="", view=""):
             append_rows(root, "heard.jsonl", rows)
             out["marked"][p] = [r["k"] for r in rows]
     return out
+
+
+def answered_line(root):
+    """The person answered in a project's console: what its agent had said until then leaves the line, marked answered,
+    so the player never reads them a reply they have dealt with; each can still be played from its Chat (the person's
+    answer to gate g05f9b846, Nov 24). How many parts left."""
+    upto, at = time.time(), now()
+    with _RECLOCK:
+        rec, hs = line_rows(root), heard_state(root)
+        rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
+                if rec["rows"][k]["e"] <= upto and not _gone(hs, k)]
+    if rows:
+        append_rows(root, "heard.jsonl", rows)
+    return len(rows)
 
 
 def unclear(plist, clear, dev="", view=""):
@@ -6444,7 +6569,8 @@ def chat_feed(key, root, shown=SHOWN):
     name = console.session_name(root)
     snap = console.snapshot(root, lines=4)
     # and what it waits on in the background, its turn over or not (a test run, a helper): a tap opens the tasks
-    helping, behind = chat.helpers(snap), chat.behind(snap)
+    from . import work
+    helping, behind = chat.helpers(snap), work.shown(snap)
     # PROVIDER: background(path), each program's reading of its own transcript
     tasks = providers.PROVIDERS[s["provider"]].background(s["path"]) if s and s.get("provider") in providers.PROVIDERS else []
     # only as many commands run as its footer counts, the newest: one stopped by hand sends no notice
@@ -6518,11 +6644,17 @@ def gate_spoken(gate, root=None):
     not among the choices, each point to accept or reject, and the choices, the one the card marks recommended said so.
     Left to the page: the buttons, and which consultant raised a point."""
     rec = gate.get("recommended") or gate.get("default") or ""
-    opts = [o + (", recommended" if o == rec else "") for o in gate.get("options") or []]
+    sides = gate.get("sides") or {}
+    stop = lambda t: t if t.rstrip()[-1:] in ".!?" else t.rstrip() + "."
+    side = lambda o: "".join(f" {word}: {stop(sides[o][k])}" for k, word in (("for", "For"), ("against", "Against"))
+                             if (sides.get(o) or {}).get(k))
+    opts = [o + (", recommended" if o == rec else "") + (("." + side(o)) if side(o) else "") for o in gate.get("options") or []]
+    if gate.get("because") and opts:
+        opts[-1] = stop(opts[-1]) + f" Why {gate['recommended']}: {gate['because']}"
     points = gate.get("points") or []
     head = [gate["question"], gate.get("why") or "",
             f"Its default: {gate['default']}." if gate.get("default") and gate["default"] not in (gate.get("options") or []) else "",
-            ("The choices: " + "; ".join(opts) + ".") if opts and not points else ""]
+            (stop("The choices: " + (" ".join(map(stop, opts)) if sides else "; ".join(opts)))) if opts and not points else ""]
     paras = []
     if root is not None:
         first, rounds = gate_rounds(root, gate)
@@ -6532,7 +6664,13 @@ def gate_spoken(gate, root=None):
     paras.append(" ".join(x.strip() for x in head if x.strip()))
     if points:
         paras.append(f"{len(points)} points, each to accept or reject." if len(points) > 1 else "One point, to accept or reject.")
-        paras += [f"{pt['id']}: {pt['text']}" for pt in points]
+        full = lambda t: t if t.rstrip()[-1:] in ".!?" else t.rstrip() + "."
+        paras += [" ".join(x for x in (
+            full(f"{pt['id']}: {pt['text']}") if any(pt.get(k) for k in ("means", "against", "take")) else f"{pt['id']}: {pt['text']}",
+            full(f"In plain words: {pt['means']}") if pt.get("means") else "",
+            full(f"Against it: {pt['against']}") if pt.get("against") else "",
+            (full(f"Its agent would {pt['take']} it" + (f": {pt['because']}" if pt.get("because") else ""))) if pt.get("take") else "",
+        ) if x) for pt in points]
         paras.append("Accepting a change allows one checking round.")
     return no_addresses("\n\n".join(x.strip() for x in paras if x.strip()))
 
@@ -6938,7 +7076,7 @@ CHAT = """
   const KOKORO = box.dataset.voice === '1', picker = document.getElementById('kvoice');
   let kvoice = picker ? picker.dataset.voice : 'am_echo';         // what it reads in: its own, or the colony's
   const view = {name: box.dataset.name, key, href: location.pathname + location.search, kokoro: KOKORO, get kvoice() { return kvoice; },
-    mark: () => mark(), focus: (k, go) => focus(k, go), follow: (k, said) => trace(k, said), followed: () => followed};
+    mark: () => mark(), focus: (k, go) => focus(k, go), follow: (k, said, back) => trace(k, said, back), followed: () => followed};
   // a section: one part of a reply as it was written, with its time
   const sec = (x) => ({t: x.dataset.t, k: x.dataset.k, at: x.dataset.at || '', text: plain([x])});
   // ▷ reads the reply it is under, and only that one: read back to the person's last message, the newest reply came
@@ -6971,7 +7109,7 @@ CHAT = """
   // The sentence about to be heard, in Audio + text (the person, 2026-10-28: "if the sentence that is about to be read,
   // continues off the visible page then the page should adjust such that the first visible sentence in the viewer window
   // becomes that sentence"): where any of it is below what shows (above the box and the player), the page turns to put
-  // its top just under the bar at the top, never back up; not within 5 s of an interaction on the page, nor while the box is
+  // its top just under the bar at the top, never back up (but for a reading just taken up again); not within 5 s of an interaction on the page, nor while the box is
   // typed in (it looks again once they are let be). In Audio only the page stays put. It is marked softly with the
   // browser's own highlight, which changes nothing on the page, so no redraw of the chat undoes it. It is found by its
   // letters and digits in the part as the page draws it (code left out, as plain() reads it), on from where the last
@@ -7036,20 +7174,23 @@ CHAT = """
     [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar'), document.querySelector('#thumb .thumbbtn')].forEach((el) => {
       if (el && !el.hidden && el.offsetHeight) { const r = el.getBoundingClientRect(); if (r.top > 0 && r.top < b) b = r.top; } });
     return b - 12; };
-  const trace = (k, said) => { clearTimeout(turning);
+  const trace = (k, said, back) => { clearTimeout(turning);
     followed = k && said && P.following() ? {k, said} : null;
     if (!followed || !box.isConnected) { shine(null); return; }
     const [el, r] = find(k, said, false); shine(r); if (!el) return;
-    turnTo(k, said); };
-  const turnTo = (k, said) => {
-    const again = () => { if (followed && followed.k === k && followed.said === said) turnTo(k, said); };
+    turnTo(k, said, back); };
+  // back: the reading was just taken up again, and the page may be anywhere, so a sentence above what shows is gone
+  // back up to; from one sentence to the next the page only ever turns on
+  const turnTo = (k, said, back) => {
+    const again = () => { if (followed && followed.k === k && followed.said === said) turnTo(k, said, back); };
     if (typingNow()) { turning = setTimeout(again, 1500); return; }
     const [el, r] = find(k, said, true), what = r || el; if (!what) return;
     if (r) shine(r);              // found afresh: the chat may have drawn it again
     const rs = [...what.getClientRects()]; if (!rs.length) return;
-    if (Math.max(...rs.map((q) => q.bottom)) <= viewBottom()) return;  // all of it shows
-    const by = Math.min(...rs.map((q) => q.top)) - viewTop() - 12;
-    if (by > 0) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };
+    const top = Math.min(...rs.map((q) => q.top)), above = !!back && top < viewTop();
+    if (Math.max(...rs.map((q) => q.bottom)) <= viewBottom() && !above) return;  // all of it shows
+    const by = top - viewTop() - 12;
+    if (by > 0 || above) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };
   const relight = () => { if (!followed) return; const [, r] = find(followed.k, followed.said, true); if (r) shine(r); else replace(); };
   // Scrolled away by hand while a sentence is heard: the page stops following, and the switch says so (the person,
   // Nov 19: it still showed on while the page stayed where they had gone, so going back took two taps, off and on); one
@@ -7503,7 +7644,7 @@ def progress_panel(root, pid):
         parts.append(f"<form method='post' action='/progress/control'>{hidden}"
                      "<button class='quiet' name='action' value='pause'>Pause work</button>"
                      "<button class='quiet' name='action' value='resume'>Continue current version</button></form>")
-        if c['state'] == 'review' and progress.waiting(root)[0]['key'] in dismissed(root):
+        if c['state'] == 'review' and any(w['key'] in dismissed(root) for w in progress.waiting(root)):
             # Visible even after Clear; hiding a card never grants approval.
             parts.append("<p>Version review is hidden from Needs you; it remains unapproved.</p>"
                          f"<form method='post' action='/progress/control'>{hidden}<button class='quiet' name='action' value='show'>Show version review</button></form>")
@@ -7587,7 +7728,7 @@ def render(reg, pid, view="overview", show_all=""):
     active = f" · Active: {span(secs)}" if secs and secs >= 60 else ""
     # the day's page opens on the day itself: the vision and the project's state are a tab away. The status says what
     # the project is at, from its roadmap, and whether anything waits on the person.
-    waiting = len(moments(root)) if view == "overview" else 0
+    waiting = card_counts(root)[0] if view == "overview" else 0
     lead_status = status_card(pid, seen(console.snapshot(root)), at_work(root), waiting) if view == "overview" else ""
     # the vision, the standing rules and the plan's count are the Overview's: repeated on every tab, they took 39 to 54%
     # of a phone's first screen before the tab's own content (the sections review, 2026-10-28)
@@ -7644,6 +7785,8 @@ def render(reg, pid, view="overview", show_all=""):
             # as its card drew them: what is in progress (newest first), what's to come, what's done (newest first),
             # each with its steering, notes, decisions waiting and time.
             times = item_times(root)
+            from . import jobs as jobs_mod
+            used = jobs_mod.item_uses(root)                 # what each finished item used (R196)
             when = lambda it: times.get(it["id"], {}).get("since", "")
             live = console.snapshot(root, lines=1)["state"].replace(" ", "-")
 
@@ -7670,6 +7813,8 @@ def render(reg, pid, view="overview", show_all=""):
                         + (f"<p class='muted'>Unlocks: {e(', '.join(unlocks))}</p>" if unlocks else "")
                         + (f"<p class='muted'>{e(item_dates(times[it['id']])[:1].upper() + item_dates(times[it['id']])[1:])}</p>"
                            if item_dates(times.get(it['id'], {})) else "")
+                        + (f"<p class='muted'>{e(jobs_mod.use_line(used[it['id']]))}</p>"
+                           if it["state"] in ("verify", "done") and jobs_mod.use_line(used.get(it["id"])) else "")
                         + thread(ns, its)
                         + note_box(pid, "item", it["id"], "A note the agent reads when it works on this item", back=f"{project_url(root)}&view=roadmap")
                         + f"<p><a href='/item?{project_query(root)}&id={e(it['id'])}'>Open {e(it['id'])}: its work, gates and full thread →</a></p></div></details>")
@@ -7807,7 +7952,15 @@ def tokens_html(brief=False):
 
 def usage_page(reg):
     """Usage: what the programs' limits hold and who spent it, every project and colony itself, for anyone's colony."""
-    return shell(reg, -2, "<h1>Usage</h1>" + tokens_html())
+    from . import pool
+    try:
+        where = pool.board_line()
+    except Exception:
+        where = ""
+    placed = (f"<div class='card'><p>{e(where)}</p><p class='muted'>Colony chooses this each time a project starts a "
+              "build, by how much of each week is left before its reset; in a week's last day it is used whole. A project "
+              "that set its own model or limit keeps it.</p></div>" if where else "")
+    return shell(reg, -2, "<h1>Usage</h1>" + placed + tokens_html())
 
 
 def project_usage(root):
@@ -8444,22 +8597,44 @@ def render_item(reg, pid, iid):
     return shell(reg, pid, "".join(body))
 
 
-def gate_choices(pid, gate, back):
+def gate_choices(pid, gate, back, root=None):
     """The answers a decision offers, each a tap: the agent's recommended one first and marked (or, with none
-    recommended, its default), then the rest; anything else goes in the box below."""
+    recommended, its default), then the rest; anything else goes in the box below. With its project given, an item's
+    number in a tap's words has its name beside it at its first mention there (no link: a tap is the answer)."""
     if gate.get("points") or gate["answer"]:
         return ""
+    names, named = (item_names(root) if root else {}) or {}, set()
+    def shown(text):                                 # a tap's words as the person reads them
+        def name(m):
+            iid = m.group(1)
+            if iid not in names or iid in named:
+                return m.group(0)
+            named.add(iid)
+            return f"{iid} · {e(names[iid])}"
+        return ITEM_REF.sub(name, e(text)) if names else e(text)
     rec = gate.get("recommended") or gate.get("default") or ""
     opts = [rec] * bool(rec) + [o for o in gate.get("options") or [] if o != rec]
+    # what its agent said for and against each, and why its own over the others, on the tap itself (R186): the look of
+    # a status report's options, which the person read at a glance
+    sides, why = gate.get("sides") or {}, gate.get("because") or ""
+    report = bool(sides or why)
+    def weighed(o):
+        side = sides.get(o) or {}
+        return ((f"<span class='rpro'>+ {shown(side['for'])}</span>" if side.get("for") else "")
+                + (f"<span class='rcon'>− {shown(side['against'])}</span>" if side.get("against") else "")
+                + (f"<span class='rwhy'>Why this one: {shown(why)}</span>" if why and o == gate.get("recommended") else ""))
     one = lambda o, label=None: (f"<form method='post' action='/answer'><input type='hidden' name='p' value='{e(pid)}'>"
                                  f"<input type='hidden' name='gate' value='{e(gate['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
                                  f"<input type='hidden' name='text' value='{e(o)}'><button class='choice{' rec' if o == rec else ' yours' if label else ''}'>"
-                                 + ("<span class='tag'>Recommended</span>" if o == rec else "") + f"{e(label or o)}</button></form>")
+                                 + ("<span class='tag'>Recommended</span>" if o == rec else "")
+                                 + (f"<b>{shown(o)}</b>{weighed(o)}" if report and not label else e(label) if label else shown(o))
+                                 + "</button></form>")
+    css = "gatechoices rtaps" if report else "gatechoices"
     if gate.get("hold"):                             # a connection's call: theirs to release, never handed back
-        return "<div class='gatechoices'>" + "".join(one(o) for o in opts) + "</div>"
+        return f"<div class='{css}'>" + "".join(one(o) for o in opts) + "</div>"
     # handed back in a tap: this once (where no answer is recommended, which would be the same tap), or this and every
     # question like it, the agent told where the line is
-    return ("<div class='gatechoices'>" + "".join(one(o) for o in opts) + ("" if rec else one(CHOOSE, "Choose for me"))
+    return (f"<div class='{css}'>" + "".join(one(o) for o in opts) + ("" if rec else one(CHOOSE, "Choose for me"))
             + one(OBVIOUS, "Choose for me, now and for questions like this") + "</div>")
 
 
@@ -8493,7 +8668,8 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
     report says those in its own words, R150); without taps, none of its options either (the report draws them, each
     with its pros and cons), nor the default when the report marks it on its option."""
     first, rounds = gate_rounds(root, gate)
-    # the way here, folded, and the latest exchange open: what is open is what matters now
+    # the way here, folded, and the latest exchange open: what is open is what matters now (one its agent put again
+    # whole, with nothing asked or told between, has no way here to show)
     shots = lambda a: "".join(f"<a class='shot' href='{u}' target='_blank' rel='noopener'><img src='{u}' alt='' loading='lazy'></a>"
                               for x in re.findall(r"^Attached: (.+)$", a or "", flags=re.M)
                               if x.strip().lower().endswith(IMAGES) and (u := chat_file(pid, root, e(x.strip()))))
@@ -8505,7 +8681,7 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
     body = ((f"<details class='round'><summary>First asked: {e(short(first, 90))}</summary><p>{e(first)}</p></details>"
              + "".join(f"<details class='round'><summary>You asked: {e(short(a or '…', 90))}</summary>{exchange(a, t)}</details>"
                        for a, t in rounds[:-1])
-             + f"<div class='round now'>{exchange(*rounds[-1])}</div>") if first else "")
+             + f"<div class='round now'>{exchange(*rounds[-1])}</div>") if first and any(a or t for a, t in rounds) else "")
     # the question and its why as one message: an item it names shows its name once (rendering only)
     body += (f"<span class='num'>{e(number)}</span> " if number else "") + name_items(
         f"<b>{e(gate['question'])}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""), root)
@@ -8542,7 +8718,14 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
         control = (f"<span class='badge'>{decision}</span>"
                    if gate["answer"] else select)
         prefix = f"<div class='consult-point'><label><span><b>{e(point['id'])}</b> {e(point['text'])}</span>"
-        suffix = f"</label><div class='who'>{e(sources)}</div></div>"
+        # the point's own short report, where its agent wrote one (R186): what it means, what it costs, and what the
+        # agent would do; never a choice made for them
+        would = {"accept": "accept", "reject": "reject"}.get(point.get("take"))
+        report = ((f"<div class='pmeans'><span class='muted'>In plain words:</span> {e(point['means'])}</div>" if point.get("means") else "")
+                  + (f"<div class='rcon'>− {e(point['against'])}</div>" if point.get("against") else "")
+                  + (f"<div class='ptake'>Its agent would {would} it" + (f": {e(point['because'])}" if point.get("because") else ".")
+                     + "</div>" if would else ""))
+        suffix = f"</label>{report}<div class='who'>{e(sources)}</div></div>"
         rows.append(prefix + control + suffix)
         editable.append(prefix + select + suffix)
     def form(content, comment=""):
@@ -8572,9 +8755,9 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
                      + form("".join(editable), gate.get("comment", "")) + "</details>")
     elif fold and not points:
         body += (f"<details class='one' data-k='one-{e(gate['id'])}'><summary>Answer</summary>"
-                 f"{gate_choices(pid, gate, back)}{form('')}{tail}</details>")
+                 f"{gate_choices(pid, gate, back, root)}{form('')}{tail}</details>")
     else:
-        body += (gate_choices(pid, gate, back) if taps else "") + form("".join(rows)) + tail
+        body += (gate_choices(pid, gate, back, root) if taps else "") + form("".join(rows)) + tail
     if rec:
         body += ("<details><summary>Full consultant answers</summary>"
                  + consultation(dict(rec, adopted=None, point_decisions=[])) + "</details>")
@@ -8622,7 +8805,8 @@ def consultation(c):
             f"<span class='muted'>{e(local_day(c['at']))} · ${c['cost']:.2f}{note}</span>"
             + "".join(answer(x) for x in c["answers"])
             + checked
-            + (f"<div class='pre'>You accepted: {e(c['adopted'])}</div>" if c.get("adopted") else "")
+            + (f"<div class='pre'>Adopted by the agent ({e(c['adopted_by'])}): {e(c['adopted'])}</div>" if c.get("adopted") and c.get("adopted_by")
+               else f"<div class='pre'>You accepted: {e(c['adopted'])}</div>" if c.get("adopted") else "")
             + (f"<div class='pre'>You rejected: {e(rejected)}</div>" if rejected else "") + "</div>")
 
 
@@ -8755,7 +8939,11 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
     prog = providers.get(own.get("provider") or g["provider"])
     names = dict(PERMISSION_LABELS)
     return (f"<form method='post' action='{action}' class='options'><input type='hidden' name='p' value='{pid}'>"
-            + provider_fields(own.get("provider", ""), own.get("model", ""), own.get("effort", ""), "global") +
+            + provider_fields(own.get("provider", ""), own.get("model", ""), own.get("effort", ""), "global")
+            + (f"<p class='muted small'>Colony moved it to {e(prog.label)} for room in the week; it goes back to "
+               f"{e(providers.get(own['preferred']).label)}, the program chosen here, between items once that week has "
+               "room. Choosing a program here makes it the one it goes back to.</p>"
+               if own.get("preferred") and own["preferred"] != (own.get("provider") or g["provider"]) else "") +
             (f"<label>Permissions {opt('permissions', [(k, v) for k, v in names.items()], own.get('permissions') or g['permissions'])}</label>"
              if permissions else "")
             # each program's own way in from its app (Provider.reach): Claude Code's Remote Control, Codex's ChatGPT pairing
@@ -9092,10 +9280,10 @@ def dot(snap):
 def seen(snap):
     """A console as the board's dots and lines show it: idle on screen while its helpers or background commands are at
     work is working, saying what runs ("2 helpers running"). What decides when to write to it keeps the screen's own."""
-    from . import chat
+    from . import work
     if snap.get("asleep"):
         return dict(snap, shown="asleep")              # hibernating (R142): said quietly as asleep, not as stopped
-    behind = chat.behind(snap) if snap.get("state") == "idle" else ""
+    behind = work.shown(snap) if snap.get("state") == "idle" else ""
     return dict(snap, state="working", behind=behind) if behind else snap
 
 
@@ -9554,8 +9742,36 @@ def clear_waiting(root, key):
 def moments(p, snap=None):
     """What a project waits on the person for, as moments to answer rather than items: a gate or a choice
     on screen is its own; a turn that asked something, together with the items it left to verify, is one;
-    items to verify with no question beside them are one. The counts count these."""
+    items to verify with no question beside them are one."""
     return moments_of(waiting_items(p, snap))
+
+
+def cards_of(groups):
+    """Moments as the Inbox's cards: sign-offs with no question beside them come one by one, the rest as they are."""
+    out = []
+    for group in groups:
+        out += [[w] for w in group] if all(w["kind"] == "verify" for w in group) else [group]
+    return out
+
+
+def cards(p, snap=None):
+    """What a project waits on the person for, as the cards their Inbox shows. Every count counts these, so a number
+    beside a project, or on Needs you, is the number of cards to go through there (it was the moments: five on the
+    badge over an Inbox of eleven, the day two projects had several sign-offs each)."""
+    return cards_of(moments(p, snap))
+
+
+def trying(group):
+    """A card of finished work waiting for the person's OK alone (R188): it holds nothing, since an item at [?] counts as
+    finished for the items after it (carryon.startable). Every other card needs them."""
+    return all(w["kind"] == "verify" for w in group)
+
+
+def card_counts(p, snap=None):
+    """(what needs the person, what is ready to try): a project's cards in the Inbox's two parts (R188)."""
+    cs = cards(p, snap)
+    tries = sum(1 for c in cs if trying(c))
+    return len(cs) - tries, tries
 
 
 def moments_of(items):
@@ -9769,8 +9985,12 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         next_versions = [v for v in lead.info(p)['checkpoints'] if v['state'] == 'planned']
         choose_next = ("<label>After approval <select name='next'><option value=''>Pause here</option>" +
                        ''.join(f"<option value='{e(v['id'])}'>{e(v['outcome'])}</option>" for v in next_versions) + '</select></label>')
-        rows.append(f"<div class='{need}'>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b><p>{e(c['definition'])}</p>")
-                    + f"<p><a href='{e(href)}'>Open the completed work</a></p>" + say(f"<p class='muted'>{e(c['check'])}</p>")
+        # what its agent checked, as done, then what is theirs to look at: its definition of done is the agent's own
+        # bar, and on the card it read as checks left to them (the person's reply to such a card, Nov 25)
+        rows.append(f"<div class='{need}'>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b>"
+                    + (f"<p><span class='muted'>{e(project_label(p))} checked:</span> {e(candidate['checks'])}</p>" if candidate.get('checks') else ""))
+                    + f"<p><a href='{e(href)}'>Open the completed work</a></p>"
+                    + (say(f"<p><span class='muted'>For you to look at:</span> {e(c['check'])}</p>") if c.get('check') else "")
                     + f"<form class='verdict' method='post' action='/progress/decision'>{hidden}"
                     f"<input type='hidden' name='candidate' value='{e(candidate['id'])}'>"
                     f"{choose_next}<input name='text' placeholder='Your feedback'>"
@@ -9806,7 +10026,9 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         rows.append(f"<div class='{need}'>{who('asked in its console · ' + said_at(a['at']))}"
                     + say(ask_html(a['text'], p)) + f"{link}{to_verify}{reply_form(pid, hidden, a['id'], keys)}</div>")
     else:                                         # items ready for the person's OK, with no question beside them
-        rows.append(f"<div class='{need}'>{who('ready for your OK' if len(verify) == 1 else f'{len(verify)} ready for your OK')}"
+        # named as the Inbox names it (R188): under its Ready to try, not Needs you (the person, Nov 24, found one here
+        # and looked for it in Needs you)
+        rows.append(f"<div class='{need}'>{who(('ready to try' if len(verify) == 1 else f'{len(verify)} ready to try') + ' · in the Inbox under Ready to try')}"
                     f"{own(None, live=True)}{to_verify}{foot}</div>")
     # an address written out anywhere in it is a link to tap (the person, Nov 14: a sign-off's "what" named its demo's
     # address as plain text, where only its To check was linked): the whole moment, whatever its kind
@@ -10010,7 +10232,7 @@ def needs_you(reg):
     held = []                                          # the projects the person paused: what each holds, named
     for pid, p, _ in arranged(projects(reg)):
         if p.exists() and paused(p):
-            n = len(moments_of(waiting_items(p, paused_too=True)))
+            n = len(cards_of(moments_of(waiting_items(p, paused_too=True))))
             held += [f"<a href='{project_url(p)}'>{e(name_of(p))}</a>" + (f" ({n})" if n else "")]
             continue
         decided, box, others = waiting_parts(pid, p, "/needs-you", label=False, day=True) if p.exists() else ([], "", [])
@@ -10020,25 +10242,52 @@ def needs_you(reg):
         fold = (f"<details class='more' data-k='more-{pid}'><summary>{len(more)} more decision{'s' * (len(more) != 1)} "
                 f"from {e(name_of(p))}</summary>{''.join(more)}</details>") if more else ""
         rows.append(f"<section class='ngroup'><h3 class='nhead'><a href='{project_url(p)}'>{e(name_of(p))}</a>"
-                    f"<span class='badge gate' title='waiting on you'>{len(decided) + len(others)}</span></h3>"
+                    + "".join(f"<span class='badge{c}' title='{t}'>{n}</span>" for n, c, t in
+                              zip(card_counts(p), (" gate", " try"), ("needs you", "ready to try")) if n) + "</h3>"
                     f"{''.join(decided[:NEEDS_SHOWN])}{fold}{box}{''.join(others)}</section>")
     out = told + ("".join(rows) if rows else "<p class='muted'>Nothing is waiting on you.</p>")
     out += f"<p class='muted'>Paused, holding theirs until you resume: {', '.join(held)}.</p>" if held else ""
     return out + lessons_kept()
 
 
+def ceiling_line(by_role):
+    """The ceiling Auto sets each role's goal from now, in a sentence: the best-scoring setting that role may have, one
+    for every program. Where the top roles' differs (a model with a small week of its own is theirs alone), both; a
+    model left out because its own week is spent is named, with when it comes back."""
+    from . import bench, intelligence, selection, usage
+    def best(role):
+        entries, ceiling = by_role[role]
+        if ceiling is None:
+            return None
+        top = next(p for p in intelligence.pairs(entries) if p['score'] == ceiling)
+        return f"<strong>{ceiling:.2f}</strong> ({e(bench.name(top['model']))} at {e(str(top['effort']))})"
+    high, rest = best(selection.TOP[0]), best('main')
+    if high is None and rest is None:
+        return "Intelligence ceiling: <strong>unavailable</strong>."
+    if high == rest:
+        out = f"Intelligence ceiling Auto sets every goal from, the same for every program: {high}."
+    else:
+        out = (f"Intelligence ceiling Auto sets goals from, the same for every program: {high} for consultants and the "
+               f"step-up helper; {rest} for the other roles, since a model with a small week of its own is kept for "
+               "those two.")
+    gone = {m: t for k in providers.PROVIDERS for m, t in usage.spent(k).items()}
+    if gone:
+        out += " Left out until its own week resets: " + ", ".join(
+            f"{e(bench.name(m))} ({e(usage.when(t))})" for m, t in sorted(gone.items())) + "."
+    return out
+
+
 def models_page(reg):
     from . import bench, intelligence, providers
     entries = bench.standings()
-    points = intelligence.pairs(entries)
-    ceiling = max((p['score'] for p in points), default=None)
     families = [k for k, provider in providers.PROVIDERS.items() if providers.usable(provider)]
     from . import selection
     state = selection.read()
-    eligible = [x for x in entries if x['model'] not in state['rejected']]
+    by_role = selection.pools(state, entries)      # what Auto weighs now: the same pools and ceilings its picks use
     rows = []
     for family in families:
         for role in selection.ROLES:
+            eligible, ceiling = by_role[role]
             pick = bench.role_pick(family, role, eligible, ceiling=ceiling,
                                    blocked=state['blocked'].get(selection.key(family, role), []))
             held = state['accepted'].get(selection.key(family, role))
@@ -10046,7 +10295,7 @@ def models_page(reg):
             accepted = (held['model'] + ' at ' + str(held['effort'])) if held else 'No accepted choice yet'
             rows.append(f"<tr><th>{e(family)} · {e(role)}</th><td>{e(desc)}<div class='muted'>Accepted: {e(accepted)}</div></td></tr>")
     cards = ''.join(model_card(bench.card(mid, entries)) for _, mid, _, _ in bench.lineup())
-    title = f'{ceiling:.2f}' if ceiling is not None else 'unavailable'
+    title = ceiling_line(by_role)
     old = bench.superseded()
     runs = '; '.join(f"{e(providers.PROVIDERS[k].label)}: " + ', '.join(e(label) for f, mid, label, _ in bench.runnable()
                                                                     if f == k and mid not in old) for k in families)
@@ -10059,7 +10308,7 @@ def models_page(reg):
     health += ("<p class='muted'>Turbo: " + e("; ".join(turbo.line(k) for k in families)) + ". A project that ticks "
                "stronger models runs two positions toward Intelligence while its program's turbo is on.</p>") if families else ''
     return shell(reg, -2, model_changes() + "<header><h1>Models</h1><p>Artificial Analysis Intelligence Index and cost per benchmark task. "
-                 f"Shared runnable intelligence ceiling: <strong>{title}</strong>. "
+                 f"{title} "
                  "Scores within one point count as equal; the cheaper pair wins. Every index and cost per task is "
                  "Artificial Analysis's own measurement; a setting they don't measure isn't weighed. "
                  "Usage never lowers an Auto goal. <a href='/settings'>Change the Auto slider in Settings</a>.</p>" + runs + health + "</header>"
@@ -10782,6 +11031,13 @@ def settings_page(reg):
         f"<label>Safe pause at <input name='safe_pause' value='{e(str(s['safe_pause'] or 'off'))}' size='4'> %</label>"
         f"<p class='muted'>Of a program's 5-hour or weekly limit: its projects land what's in flight, save their work and "
         f"tell you where things stand, instead of being cut off mid-task; colony wakes them at the reset.</p>"
+        f"<label>Past a limit <select name='credits'>"
+        + "".join(f"<option value='{v}'{' selected' if (s.get('credits') or 'stop') == v else ''}>{t}</option>"
+                  for v, t in (("stop", "stop: spend no credits"), ("use", "carry on, using credits")))
+        + "</select></label>"
+        "<p class='muted'>Where a program would carry on past its limit on your credits. Stop: colony pauses what runs "
+        "there just short of the limit, each piece of work kept to carry on at the reset, so nothing is half done and "
+        "redone.</p>"
         f"<label>Week limit <input name='week_pause' value='{e(_week_text(s.get('week_pause')) or 'off')}' size='18'> %</label>"
         "<p class='muted'>Of a program's week (85 for each, or claude=70, codex=85): past it, no project starts new work on "
         "that program, and each carries on with the other. A project on that program lands its work and waits for you. "
@@ -10893,7 +11149,9 @@ def settings_page(reg):
         return (f"<details class='setsec' id='set-{key}'><summary><span class='sttl'>{title}</span>"
                 f"<span class='ssum'>{summary}</span></summary>{inner}</details>")
     sections = [
-        section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'}"), card(hours_fields)),
+        section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · past a limit: "
+                                          + ("carry on on credits" if s.get('credits') == 'use' else "no credits")),
+                card(hours_fields)),
         section("programs", "Agent programs", e(", ".join(on) or "none on") + (
             " · <b class='warn'>ChatGPT pairing waits</b>" if "id='codex-pairing' open" in pairing else "") + (
             f" · <b class='warn'>{e(', '.join(pv.get(k).label for k in out))} signed out</b>" if out else ""),
@@ -10987,8 +11245,9 @@ def status_payload(reg, plist):
         for p in plist:
             if p.exists():
                 snap = console.snapshot(p)
-                rows.append(dict(seen(snap), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=len(moments(p, snap)),
-                                 work=at_work(p)))
+                waiting, tries = card_counts(p, snap)
+                rows.append(dict(seen(snap), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=waiting,
+                                 to_try=tries, work=at_work(p)))
             else:
                 rows.append(dict(name=name_of(p), project=str(p), state='off', lines=[], waiting=0, work=''))
         body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist),
@@ -11362,9 +11621,9 @@ class Handler(BaseHTTPRequestHandler):
             candidate = c.get('candidate') if c else None
             if not candidate or candidate['id'] != (q.get('candidate') or [''])[0]:
                 return self._send(409, b'This completed candidate is no longer current.')
-            if candidate['artifact_hash'] is None or candidate['artifact_hash'] != progress.artifact_identity(candidate['artifact']):
+            if candidate['artifact_hash'] is None or candidate['artifact_hash'] != progress.artifact_identity(candidate['artifact'], plist[pid]):
                 return self._send(409, b'The completed artifact changed; present a fresh candidate.')
-            artifact = Path(candidate['artifact'])
+            artifact = progress.artifact_path(candidate['artifact'], plist[pid])
             body = artifact.read_bytes()
             self.send_response(200)
             self.send_header('Content-Type', pins.content_type(artifact.name))
@@ -11646,8 +11905,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, needs_page(reg).encode())
         if url.path in ("/inbox", "/inbox/feed"):                # what waits on the person, one at a time (R160)
             from . import inbox
-            at = urllib.parse.parse_qs(url.query).get("at", [""])[0]   # a place in the stack the person moved to (R172)
-            return self._send(200, (inbox.page(reg, at) if url.path == "/inbox" else inbox.html(reg, at)).encode())
+            q = urllib.parse.parse_qs(url.query)
+            at = q.get("at", [""])[0]                       # a place in the stack the person moved to (R172)
+            part = "try" if q.get("tab", [""])[0] == "try" else "needs"       # which of its two parts (R188)
+            return self._send(200, (inbox.page(reg, at, part) if url.path == "/inbox" else inbox.html(reg, at, part)).encode())
         if url.path in ("/reports", "/reports/feed"):            # status reports (R150)
             from . import reports
             return self._send(200, (reports.page(reg) if url.path == "/reports" else reports.feed_html(reg)).encode())
@@ -12034,6 +12295,8 @@ class Handler(BaseHTTPRequestHandler):
                     set_setting("safe_pause", form["safe_pause"])
                 except KeyError:
                     pass                                  # not a percentage: the old one stays
+            if form.get("credits") in ("stop", "use"):
+                set_setting("credits", form["credits"])
             if form.get("week_pause", "").strip():
                 try:
                     set_setting("week_pause", form["week_pause"])
@@ -12531,7 +12794,8 @@ class Handler(BaseHTTPRequestHandler):
                      f"If this answers it, record it: colony gate --answered {g['id']} \"their words\" --context \"your reading\". "
                      f"If it asks something or leaves it unclear, answer them, then ask the decision again with what it was "
                      f"missing: colony gate \"the question\" --reframes {g['id']} --told \"your answer to them\" (with --why, "
-                     f"--option, --recommended, --default as fit).{how}", author="person")
+                     f"each --option with its --for and --against, --recommended with --because, as fit: the card is "
+                     f"all they read).{how}", author="person")
         elif path == "/answer" and form.get("reply"):
             pass                                           # Send on an empty box: nothing was said, so back to the page
         elif path == "/answer":
@@ -12659,16 +12923,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, b'Approve the completed version using its current candidate.')
             # either way it leaves the person's list now: "not yet" is back with the agent until it says ready again
             # What the person typed is theirs; a bare verdict is colony's receipt of the click.
-            if form.get("verdict") == "not-yet":
+            if "verify:" + iid in dismissed(root):
+                pass                    # already answered: a tap sent again (Nov 24: one approval arrived four times)
+            elif form.get("verdict") == "not-yet":
                 theirs = set_mark(root, iid, "~") == "?"
                 add_note(root, {"item": iid}, f"Not yet, on {iid}" + (f": {text}" if text else ".")
                          + (f" {iid} is back at [~] in your plan: it is yours again, off their list until" if theirs else
                             " It is off their list until") + " you say it's ready again with colony ready.",
-                         author='person' if text else 'colony')
+                         author='person' if text else 'colony', kind="not-yet", words=text or "")
             else:
                 add_note(root, {"item": iid}, f"The person approved {iid}" + (f": {text}" if text else ".") + " Mark it done.",
-                         author='person' if text else 'colony')
-            append(root, "dismissed.jsonl", {"type": "dismissed", "key": "verify:" + iid, "at": now()})
+                         author='person' if text else 'colony', kind="approved", words=text or "")
+            if "verify:" + iid not in dismissed(root):
+                append(root, "dismissed.jsonl", {"type": "dismissed", "key": "verify:" + iid, "at": now()})
         elif path == "/reply" and text:
             # as Chat sends it: a console still coming up is waited for, a choice on screen gives way to the answer,
             # and lines go in one piece (typed, a reply waited on nothing and refused whenever the box wasn't in view)
@@ -13058,7 +13325,8 @@ body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh
 .cpbar .cpnext, .cpbar .cpbefore { border-radius:50% } .cpbar .cpnext svg, .cpbar .cpbefore svg { stroke-width:2.2 }
 .cpbar .cpwhat { flex:1; min-width:0; width:auto; height:auto; display:flex; flex-direction:column; align-items:stretch; justify-content:center;
   padding:2px 6px; line-height:1.25; text-align:left; color:inherit; font:inherit }
-.cpwhat b { font-size:12px; color:var(--accent); font-weight:600 } .cpwhat b::after { content:' ▾'; opacity:.7 }
+.cpwhat b { font-size:12px; color:var(--pc, var(--accent)); font-weight:600 } .cpwhat b::after { content:' ▾'; opacity:.7 }
+@media (prefers-color-scheme: dark) { .cpwhat b { color:var(--pcd, var(--accent)) } }
 .cpwhen { font-size:11px; margin-right:6px; font-variant-numeric:tabular-nums } .cpwhen:empty { display:none }
 .cppaused .cpprev { opacity:.55 } .cplayer.cpheld .cpwhat b { color:var(--flag) }
 .cpline { display:flex; align-items:center; gap:10px; margin:0; font-size:14px } .cpline select { flex:1; min-width:0 } .cpprev { font-size:13.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -13208,6 +13476,8 @@ form.add { margin:8px 0 4px 18px; display:flex; gap:8px; flex-wrap:wrap } form.a
 .consult-point { width:100%; padding:10px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
 .consult-point label { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap }
 .consult-point label span:first-child { flex:1 1 230px } .consult-point .who { margin-top:4px }
+.consult-point .pmeans, .consult-point .rcon, .consult-point .ptake { margin-top:6px; font-size:14px } .consult-point .rcon { color:var(--flag) }
+.consult-point .ptake { padding:6px 10px; border-radius:8px; background:var(--sunk) }
 .consult-point select { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--ink) }
 .consult-point select.unset { border-color:var(--flag); outline:2px solid var(--flag) } form.consultant-gate p.notsent { flex-basis:100%; margin:8px 0 0; color:var(--flag); font-weight:600 }
 button { font:inherit; padding:5px 13px; border-radius:7px; border:0; background:var(--accent); color:var(--card); cursor:pointer }
@@ -13220,8 +13490,10 @@ main.wide { max-width:none } header.slim { display:flex; align-items:center; gap
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
 nav .proj.home { border-bottom:1px solid var(--line); border-radius:7px 7px 0 0; margin-bottom:8px; padding-bottom:9px }
-.navfoot a.needsbtn { color:var(--flag); font-weight:600 } .navfoot a.needsbtn .badge { margin-left:0; font-weight:700;
+.navfoot a.needsbtn { color:var(--flag); font-weight:600 } .navfoot a.needsbtn .badge.gate { margin-left:0; font-weight:700;
   background:var(--flag); color:var(--card); animation:glow 1.6s ease-in-out infinite }
+.navfoot a.needsbtn.calm { color:inherit; font-weight:400 } .navfoot a.needsbtn .badge.try { margin-left:4px }
+.navfoot a.needsbtn.calm .badge.try { margin-left:0 }
 @keyframes glow { 50% { box-shadow:0 0 6px 2px color-mix(in srgb, var(--flag) 70%, transparent) } }
 .navfoot { margin-top:14px; padding-top:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:4px; font-size:13px }
 .navfoot a { padding:4px 10px; text-decoration:none } ul.dirs { list-style:none; padding:0; columns:2 } ul.dirs li { margin:3px 0 }
@@ -13561,6 +13833,8 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .navfoot a.reportsbtn.new { color:var(--accent); font-weight:600 }
 .rtaps button.choice b { display:block } .rtaps .rpro, .rtaps .rcon, .rtaps .rstands { display:block; font-size:13px; margin-top:2px }
 .rtaps .rpro { color:var(--accent) } .rtaps .rcon { color:var(--flag) } .rtaps .rstands { color:var(--muted); font-style:italic }
+.rtaps .rwhy { display:block; font-size:13px; margin-top:4px; padding-top:4px; border-top:1px solid var(--line); color:var(--ink) }
+.intabs { display:flex; gap:6px; margin:0 0 10px } .intab { display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:0 14px; border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--ink); font-size:15px; text-decoration:none } .intab.on { border-color:var(--accent); color:var(--accent); font-weight:700 } .intab .badge { margin-left:0 } .intry { margin:0 0 8px; font-size:13px }
 .incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
 .inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
 /* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */

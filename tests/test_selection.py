@@ -335,7 +335,7 @@ class GoalSliderTest(BoardBase):
         self.assertEqual(selection.read(),before)
         models=board.models_page(board.registry())
         self.assertNotIn('By domain',models)
-        self.assertIn('Shared runnable intelligence ceiling',models)
+        self.assertIn('Intelligence ceiling Auto sets every goal from',models)
         for value in ('-1','7','1.5','nan'):
             with self.assertRaises(KeyError):board.set_setting('auto_balance',value)
 

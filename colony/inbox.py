@@ -8,6 +8,10 @@ The order: an item with a deadline leads once inside its window (the day before,
 nearest deadline first; then the rest, the one that has waited longest first. Skip for now orders an item as if it had
 just arrived; a deadline brings it back to the top within the hour, so nothing is missed at the bottom of the stack.
 There is no urgent flag and no choice of sort: the order is the same for everyone who looks.
+
+It comes in two parts (R188, the person's idea, Nov 24): Needs you, what holds a project until they answer (a decision,
+a question, a choice in a console, a version to review), and Ready to try, finished work waiting for their OK alone,
+which holds nothing. It opens on Needs you; each part keeps the order above and its own place.
 """
 import re
 import time
@@ -161,21 +165,25 @@ def rank(x, now):
     return (1, max(x["since"], last))
 
 
-def stack(reg=None):
-    """Every moment waiting on the person, across the projects that are running, in the Inbox's order."""
+PARTS = {"needs": "Needs you", "try": "Ready to try"}
+
+
+def stack(reg=None, part=None):
+    """Every moment waiting on the person, across the projects that are running, in the Inbox's order; of one part
+    (needs, try), given one."""
     reg = reg or board.registry()
     now, out = clock(), []
     for pid, p, _ in board.arranged(board.projects(reg)):
         if not p.exists() or board.paused(p):
             continue
-        groups = []
-        for group in board.moments(p):                   # one item a card: sign-offs with no question beside them
-            groups += [[w] for w in group] if all(w["kind"] == "verify" for w in group) else [group]   # come one by one
+        groups = board.cards(p)                          # one item a card: the counts count these too
         if not groups:
             continue
         last, _, seen = state(p)
         told = board.ready_notes(p)
         for group in groups:
+            if part and board.trying(group) != (part == "try"):
+                continue
             gate = group[0]["gate"] if group[0]["kind"] == "gate" else {}
             out.append({"pid": pid, "root": p, "group": group, "keys": [w["key"] for w in group],
                         "since": min(_since(p, w, seen, told, now) for w in group),
@@ -250,7 +258,9 @@ def spoken(x):
         said.append(w["ask"]["text"])
     elif w["kind"] == "checkpoint":
         c = w["checkpoint"]
-        said += [c.get("outcome") or "", c.get("definition") or "", c.get("check") or ""]
+        checked = (c.get("candidate") or {}).get("checks")
+        said += [c.get("outcome") or "", f"Checked: {checked}" if checked else "",
+                 f"For you to look at: {c['check']}" if c.get("check") else ""]
     for it in (y["item"] for y in group if y["kind"] == "verify"):
         said.append(f"Ready for your OK: {it['what']}")
         if it.get("check"):
@@ -313,12 +323,21 @@ def place(text):
         return 1
 
 
-def where(at):
-    """The address of a place in the stack: the top is the Inbox itself."""
-    return "/inbox" if at <= 1 else f"/inbox?at={at}"
+def where(at, part="needs"):
+    """The address of a place in a part of the stack: the top of Needs you is the Inbox itself."""
+    base = "/inbox?tab=try" if part == "try" else "/inbox"
+    return base if at <= 1 else f"{base}{'&' if part == 'try' else '?'}at={at}"
 
 
-def steps(entries, at):
+def tabs(part, needs, tries):
+    """The Inbox's two parts, each with its count (R188): what needs the person glows, what is ready to try doesn't."""
+    def tab(key, n, badge):
+        return (f"<a class='intab{' on' if key == part else ''}' href='{where(1, key)}'>{PARTS[key]}"
+                f"<span class='badge{badge}'{'' if n else ' hidden'}>{n}</span></a>")
+    return f"<div class='intabs' data-tab='{part}'>{tab('needs', needs, ' gate')}{tab('try', tries, '')}</div>"
+
+
+def steps(entries, at, part="needs"):
     """The count line, and the way through the stack (R172): ‹ and › one place back and on, greyed at the ends, and the
     count itself a picker of every card by its place and project. The order is the stack's; only where you stand moves."""
     e, n = board.e, len(entries)
@@ -327,30 +346,40 @@ def steps(entries, at):
 
     def arrow(to, label, glyph):
         if 1 <= to <= n:
-            return f"<a class='instep' href='{where(to)}' aria-label='{label}'>{glyph}</a>"
+            return f"<a class='instep' href='{where(to, part)}' aria-label='{label}'>{glyph}</a>"
         return f"<span class='instep off' aria-hidden='true'>{glyph}</span>"
     options = "".join(f"<option value='{k}'{' selected' if k == at else ''}>{k} of {n} · {e(board.name_of(x['root']))}</option>"
                       for k, x in enumerate(entries, 1))
     return (f"<div class='incount innav' data-at='{at}'>{arrow(at - 1, 'Previous card', '‹')}"
-            f"<form method='get' action='/inbox' class='inpick'><select name='at' aria-label='Go to a card'>{options}</select>"
+            f"<form method='get' action='/inbox' class='inpick'>"
+            + ("<input type='hidden' name='tab' value='try'>" if part == "try" else "")
+            + f"<select name='at' aria-label='Go to a card'>{options}</select>"
             f"<noscript><button class='quiet'>Go</button></noscript></form>"
             f"{arrow(at + 1, 'Next card', '›')}<a class='inall' href='/needs-you'>See all</a></div>")
 
 
-def html(reg, at=1):
-    """The Inbox's own part of its page: the count and the way through the stack, the card at that place (the top unless
-    the person moved), and what is set aside."""
+def html(reg, at=1, part="needs"):
+    """The Inbox's own part of its page: its two parts, the count and the way through the one shown, the card at that
+    place (the top unless the person moved), and what is set aside."""
     e = board.e
-    entries = stack(reg)
+    everything = stack(reg)
+    needs = [x for x in everything if not board.trying(x["group"])]
+    tries = [x for x in everything if board.trying(x["group"])]
+    entries = tries if part == "try" else needs
     aside = set_aside(reg)
     own = board.own_rows()
-    out = [board.notices_html("/inbox")]
+    out = [board.notices_html(where(1, part)), tabs(part, len(needs), len(tries))]
+    if part == "try" and entries:
+        out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
     if entries:
         at = min(place(at), len(entries))             # past the end (the last ones answered): the last
-        out.append(steps(entries, at))
-        out.append(card(entries[at - 1], where(at)))
+        out.append(steps(entries, at, part))
+        out.append(card(entries[at - 1], where(at, part)))
+    elif part == "try":
+        out.append("<p class='muted'>Nothing is ready to try.</p>")
     else:
-        out.append("<p class='muted'>Nothing is waiting on you.</p>")
+        out.append("<p class='muted'>Nothing needs you." + (f" <a href='{where(1, 'try')}'>{len(tries)} ready to try →</a>"
+                                                            if tries else "") + "</p>")
     if own:
         out.append(f"<p class='muted'>{own} from colony itself (a model change, a lesson to keep) "
                    "<a href='/needs-you'>in the list</a>.</p>")
@@ -387,14 +416,16 @@ PLAY = """
 PICK = """
 (() => { const box = document.getElementById('inbox'); if (!box) return;
   box.addEventListener('change', (ev) => { const s = ev.target.closest('.inpick select'); if (!s) return;
-    const to = s.value === '1' ? '/inbox' : '/inbox?at=' + s.value;
+    const base = s.form.querySelector("input[name='tab']") ? '/inbox?tab=try' : '/inbox';     // its part (R188)
+    const to = s.value === '1' ? base : base + (base.includes('?') ? '&' : '?') + 'at=' + s.value;
     if (window.colonyNav) colonyNav.go(to); else location.href = to; });
 })();
 """
 
 
-def page(reg, at=1):
+def page(reg, at=1, part="needs"):
+    feed = "/inbox/feed" + ("?tab=try" if part == "try" else "")
     return board.shell(reg, board.NEEDS_PAGE,
-                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at)}</div>"
+                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at, part)}</div>"
                        f"<script>{board.KEEP_CURRENT}if (!document.querySelector('.incard')) "
-                       f"keepCurrent(document.getElementById('inbox'), '/inbox/feed');{PLAY}{PICK}</script>")
+                       f"keepCurrent(document.getElementById('inbox'), '{feed}');{PLAY}{PICK}</script>")

@@ -7,7 +7,9 @@ no shared roadmap and no coordinated agents. Kept in nests.json in colony's home
 project closed and reopened (colony track) is still in its nest.
 """
 import json
+import re
 import secrets
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,16 +50,29 @@ def _keeps(n):
     return bool(n.get("members") or n.get("vision") or n.get("standards"))
 
 
+def _selves(root):
+    """A project's own path, and, for an agent sharing another project's folder (a new lead's own entry), that
+    project's: the nest knows it by the project's (Nov 24: a new lead read that its project was in no nest)."""
+    from . import lead
+    key = str(Path(root).resolve())
+    g = lead.group(key)
+    return [key] + ([g['canonical']] if g and g['canonical'] != key else [])
+
+
 def nest_of(root):
     """The name of the nest this project is in, or None."""
-    key = str(Path(root).resolve())
-    return next((name for name, n in nests().items() if key in n.get("members", [])), None)
+    data = nests()
+    for key in _selves(root):
+        name = next((name for name, n in data.items() if key in n.get("members", [])), None)
+        if name:
+            return name
+    return None
 
 
 def nestmates(root):
     """The other projects in this project's nest, as paths."""
-    name, key = nest_of(root), str(Path(root).resolve())
-    return [Path(p) for p in nests().get(name, {}).get("members", []) if p != key] if name else []
+    name, keys = nest_of(root), _selves(root)
+    return [Path(p) for p in nests().get(name, {}).get("members", []) if p not in keys] if name else []
 
 
 def join(root, name):
@@ -165,3 +180,194 @@ def session_text(root):
     """What a member hears at each session start: its nest, nestmates and shared vision. Nothing outside a nest."""
     name = nest_of(root)
     return f"This project is in the {name} nest. {_about(root)}" if name else ""
+
+
+# ---------------------------------------------------------------- R185: the person's answers on nestmates' boards
+
+SEEN = "nest-seen.json"            # in the reader's own .board: {"read": when it last read them, "told": the newest
+                                   # answer it was told of, "checked": when the nestmates' records were last read}
+# the verdict notes written before they carried a kind and the person's words apart (Nov 23, 2026)
+_APPROVED = re.compile(r"The person approved (\S+?)(?:: (.*)|\.) Mark it done\.$", re.S)
+_NOT_YET = re.compile(r"Not yet, on (\S+?)(?:: (.*?)|\.) (?:\1 is back at \[~\]|It is off their list until"
+                      r"|When it's ready again, say so with colony ready\.$)", re.S)
+# a reply typed in a question's own box, which leaves it open: the person's words, and often their direction
+_REPLIED = re.compile(r"The person replied on \"(.*?)\" \(still open\): ", re.S)
+
+
+def _seen(root):
+    try:
+        return json.loads((Path(root) / ".board" / SEEN).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _mark(root, **changes):
+    path = Path(root) / ".board" / SEEN
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**_seen(root), **changes}))
+    tmp.replace(path)
+
+
+def _verdict(note):
+    """The person's verdict on an item, where this note records one: (item, "approved" or "not yet", their words)."""
+    if not (note.get("anchor") or {}).get("item"):
+        return None
+    if note.get("kind") in ("approved", "not-yet"):
+        return note["anchor"]["item"], note["kind"].replace("-", " "), note.get("words", "")
+    for kind, pattern in (("approved", _APPROVED), ("not yet", _NOT_YET)):
+        found = pattern.match(note.get("text", ""))
+        if found:
+            return found.group(1), kind, (found.group(2) or "").strip()
+    return None
+
+
+def _reply(note):
+    """A reply the person typed on a question that left it open: (the question, their words), or None."""
+    if note.get("author") != "person" or not (note.get("anchor") or {}).get("gate"):
+        return None
+    found = _REPLIED.match(note.get("text", ""))
+    if not found:
+        return None
+    said = note["anchor"].get("asked")
+    if said is None:
+        said = note["text"][found.end():].split("\nIf this answers it, record it:")[0]
+    return found.group(1), said
+
+
+def answers(root, since=None):
+    """What the person answered on this project's nestmates' boards after `since` (a board time; left out: since this
+    project last read them, counted from when it was first told of them): [(nestmate, [row, ...])], oldest first,
+    nestmates with none left out. A row: at, kind ("answer" to a question, or a verdict on an item: "approved",
+    "not yet"; or "reply", typed on a question that it left open), item, about (the question, or what was ready),
+    said (their words; on a question with points, their comment, the decisions apart in `points`: [(accept or
+    reject, the point's id, its wording)]). Only what is theirs: a question its agent withdrew, or one a default closed, is no answer of
+    the person's; a reply on one is (Nov 23: a reply that chose no option changed what two nestmates had agreed)."""
+    if since is None:
+        since = _seen(root).get("read")
+        if not since:
+            since = board.now()
+            _mark(root, read=since)
+    out = []
+    for mate in nestmates(root):
+        rows = []
+        try:
+            asked = board.gates(mate)
+            for g in asked:
+                if g["answer"] and g["answered_by"] == "person" and g["answered_at"] >= since:
+                    row = dict(at=g["answered_at"], kind="answer", item=g.get("item"), about=g["question"],
+                               said=g["answer"])
+                    if g.get("points") and g.get("point_decisions"):
+                        # recorded as each point's wording, then their comment: here their own words come first
+                        row.update(said=g["comment"], points=[(g["point_decisions"].get(p["id"], ""), p["id"], p["text"])
+                                                              for p in g["points"]])
+                    rows.append(row)
+            # a reply its agent then recorded as the answer, in the same words, shows once: as the answer
+            plain = lambda t: " ".join((t or "").split())
+            recorded = {g["id"]: plain(g["answer"]) for g in asked if g["answer"] and g["answered_by"] == "person"}
+            told = None
+            for n in board.notes(mate):
+                if n["at"] < since:                             # >=: one given in the second it was read is shown
+                    continue                                    # twice, never missed
+                replied = _reply(n)
+                if replied and plain(replied[1]) and plain(replied[1]) in recorded.get(n["anchor"]["gate"], ""):
+                    continue
+                if replied:
+                    rows.append(dict(at=n["at"], kind="reply", item=n["anchor"].get("item"), about=replied[0],
+                                     said=replied[1]))
+                    continue
+                verdict = _verdict(n)
+                if verdict:
+                    told = board.ready_notes(mate) if told is None else told
+                    rows.append(dict(at=n["at"], kind=verdict[1], item=verdict[0],
+                                     about=told.get(verdict[0], {}).get("what", ""), said=verdict[2]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue                                 # a nestmate's record that can't be read costs no one a turn
+        if rows:
+            out.append((mate.name, sorted(rows, key=lambda r: r["at"])))
+    return out
+
+
+def _changed(root, since):
+    """Whether any nestmate's record of questions or notes was written after `since` (seconds)."""
+    for mate in nestmates(root):
+        for name in ("gates.jsonl", "notes.jsonl"):
+            try:
+                if (mate / ".board" / name).stat().st_mtime >= since:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def answers_line(root, session=False):
+    """One line for a project in a nest when the person has answered on a nestmate's board since it was last told, and
+    at every session start while any are unread: how many, where, and the command that shows them. With it, what to
+    pass to `told` once the line has reached the agent (None: nothing to record). Nothing is sent per answer (the
+    person's choice, gate ge3324567): in one nest they gave about 130 in two weeks."""
+    if not nest_of(root):
+        return "", None
+    seen, began = _seen(root), time.time()
+    if not session and seen.get("checked") and not _changed(root, seen["checked"] - 2):
+        return "", None                              # nothing written there since the last look
+    unread = answers(root)
+    latest = max((r["at"] for _, rows in unread for r in rows), default="")
+    receipt = dict(checked=began, **({"told": latest} if latest else {}))
+    if not unread or (not session and latest <= seen.get("told", "")):
+        return "", receipt
+    count = sum(len(rows) for _, rows in unread)
+    where = ", ".join(f"{name} {len(rows)}" for name, rows in unread)
+    return (f"Since you last read them, the person gave {count} answer{'s' * (count != 1)} on your nestmates' boards "
+            f"({where}): `colony nest --answers` shows them. Read them before you act on work you share with a "
+            "nestmate, or say that something of a nestmate's still waits."), receipt
+
+
+def told(root, receipt):
+    if receipt:
+        _mark(root, **receipt)
+
+
+def read_now(root, at):
+    """This project has read its nestmates' answers up to `at`: the count starts again from there."""
+    _mark(root, read=at, told=at)
+
+
+def _line(text):
+    return " ".join((text or "").split())
+
+
+def _cut(text, cap):
+    text = _line(text)
+    return text if len(text) <= cap else text[:cap - 1].rstrip() + "…"
+
+
+def _said(row):
+    """What the person said in a row, whole, on one line: a nestmate acts on it, and a cut row gave no way to the
+    rest (of 123 in three weeks the longest was 2,300 characters). Only the asking agent's wording is cut: on a
+    question with points, their comment comes first and each point follows as its decision and its opening words."""
+    said = _line(row["said"])
+    if row.get("points"):
+        points = "; ".join(f"{how} {ident} ({_cut(text, 160)})" for how, ident, text in row["points"])
+        return f"{said} [on its points: {points}]" if said else f"on its points: {points}"
+    return said
+
+
+def render_answers(found):
+    """The list `colony nest --answers` prints."""
+    out = []
+    for name, rows in found:
+        out.append(f"{name} ({len(rows)})")
+        for r in rows:
+            when = time.strftime("%b %-d, %-I:%M %p", time.localtime(board.epoch(r["at"])))
+            item = f" ({r['item']})" if r.get("item") and r["kind"] in ("answer", "reply") else ""
+            if r["kind"] == "answer":
+                out.append(f"- {when}, asked \"{_cut(r['about'], 200)}\"{item}: {_said(r)}")
+            elif r["kind"] == "reply":
+                out.append(f"- {when}, replied on \"{_cut(r['about'], 200)}\"{item} (still open): {_said(r)}")
+            else:
+                what = f" ({_cut(r['about'], 120)})" if r["about"] else ""
+                did = f"approved {r['item']}" if r["kind"] == "approved" else f"not yet on {r['item']}"
+                out.append(f"- {when}, {did}{what}" + (f": {_said(r)}" if r["said"] else ""))
+        out.append("")
+    return "\n".join(out).rstrip()
+

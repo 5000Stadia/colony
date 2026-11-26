@@ -85,19 +85,13 @@ def words(s, nid):
 
 
 def _at_rest(root):
-    """Nothing of the project's in flight: its turn ended, its program runs nothing apart, no command or helper left
-    working behind its console."""
-    from . import chat, lingering
-    name = console.session_name(root)
-    if not console.running(name):
-        return True
-    snap = console.snapshot(root, lines=4)
-    if snap["state"] != "idle" or not board.at_rest(root) or chat.helpers(snap):
-        return False
-    try:
-        return not lingering.commands(root, name)
-    except Exception:
-        return True
+    """Nothing of the project's in flight: its turn ended, nothing at work behind its console, its program runs nothing
+    apart, and no helper handed to another program still runs here (a restart cuts those off too)."""
+    from . import work
+    w = work.of(root)
+    if w.live and w.snap["state"] != "idle":
+        return False                                     # mid-turn, or a choice on its screen
+    return not w.busy
 
 
 def _power(mode):

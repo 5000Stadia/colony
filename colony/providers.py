@@ -207,6 +207,15 @@ def _block(have, headings):
     return marker.start(), (end + 1 if end != -1 else len(have))
 
 
+COLONY_HEADINGS = ("## This project is part of a colony", "## The board")
+
+
+def without_colony(text):
+    """An instructions file's text with colony's section taken out: what is the project's own."""
+    span = _block(text, COLONY_HEADINGS)
+    return text[:span[0]] + text[span[1]:] if span else text
+
+
 def _place(path, block, headings):
     """Colony's section in an instructions file: an older one brought up to date in place, else added at the end."""
     have = path.read_text() if path.exists() else ""
@@ -272,6 +281,9 @@ class Provider:
         return []
 
     forgets_after = None                # how long the program keeps a conversation after its last use; None: always
+    cache_life = None                   # how long its prompt cache keeps a quiet lead's conversation, where that is
+    #                                     known and fixed: a conversation quiet nearly that long is refreshed while
+    #                                     the cache still holds it (context.py, R193); None: never for quiet
 
     def conversation_file(self, path):
         """Whether a transcript file is a conversation of the folder's agent, not a one-shot run or a helper's."""
@@ -584,6 +596,17 @@ class Provider:
         it takes no handed helpers."""
         return None
 
+    def hand_resume_command(self, model, effort, cwd, out, permissions, session):
+        """The command that carries a handed helper on in its own conversation (session), paused at a usage limit
+        (hand.py): its word to go on, on stdin. None: it can't, so colony never pauses its helpers there."""
+        return None
+
+    def hand_session(self, log):
+        """A handed helper's conversation, from what its run printed: an id hand_resume_command takes, or None."""
+        return None
+
+    interrupt_keys = ["Escape"]         # keys that stop a turn at work, keeping its conversation (None: no way to)
+
     def consult(self, brief, model, effort, project):
         """One fresh, stateless consultation: an empty folder, no settings or hooks, read-only; {"text", "cost",
         "usage", "error"} (colony consult). A program without it isn't offered as a consultant."""
@@ -704,6 +727,9 @@ class ClaudeCode(Provider):
     # cache, measured on two weeks of every project's transcripts (2026-11-01), nets about 11% of all colony spend;
     # projects whose helpers rarely wait lose 0.1-0.2% each. Leads already have the 1-hour cache.
     console_env = {"CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "1h"}
+    cache_life = 3600                   # PROVIDER: the leads' 1-hour cache (writes 2x the input price, reads 0.1x).
+    #                                     Codex has none here: its cache outlasted a quiet stretch unpredictably (half
+    #                                     the calls after 20-60 minutes, a third after an hour; all rollouts, Nov 25)
     efforts = ["low", "medium", "high", "xhigh", "max"]
     mark = "❯"                                  # how it marks the highlighted option of a choice
     instructions = "CLAUDE.md"                  # the file it reads a project's instructions from
@@ -1594,7 +1620,8 @@ class ClaudeCode(Provider):
 
     def busy(self, root, name):
         """A turn can end with work still at work: a command it put in the background, which Claude Code runs through
-        its shell snapshot, or a helper agent, which its footer counts under the box ("· 1 shell", "· 2 agents")."""
+        its shell snapshot, or a helper agent, which its footer counts under the box ("· 1 shell", "· 2 agents") or
+        lists there in a row of its own."""
         import re
         import subprocess
         from . import console
@@ -1610,7 +1637,14 @@ class ClaudeCode(Provider):
         box = self._box(lines)
         foot = "\n".join(lines[box + 1:]) if box is not None else ""
         m = re.search(r"\b(\d+) (?:background )?(agents?|tasks?|shells?|monitors?)\b", foot)
-        return f"{m.group(1)} {m.group(2)} still at work" if m else None
+        if m:
+            return f"{m.group(1)} {m.group(2)} still at work"
+        # a helper's own row under the box ("◯ colony-routine  waiting on 2 shells · …", beside "● main"): the footer
+        # no longer counts agents, and a helper thinking between its commands has no shell running (a project's
+        # helper, two hours into a build, was cut off by a reload in such a gap, Nov 23)
+        helping = [h.group(1) for l in (lines[box + 1:] if box is not None else [])
+                   if (h := re.match(r"^\s*[●○◯◉]\s+([\w.:-]+)", l)) and h.group(1) != "main"]
+        return f"{len(helping)} helper{'s' if len(helping) > 1 else ''} still at work" if helping else None
 
     def commands(self, pane):
         from . import lingering
@@ -1649,12 +1683,16 @@ class ClaudeCode(Provider):
         A draft taller than the box scrolls inside it (a narrow console, the person's phone attached): the rule over
         it then counts the rows above ("─── ↑ 10 more ───", Claude Code 2.1.329), the `❯` row among them, and the box
         starts on the row under that rule (2026-11-20: unseen, the box read as a console still starting, colony
-        pressed no Enter on the person's message it had typed there, and every send after it was refused)."""
+        pressed no Enter on the person's message it had typed there, and every send after it was refused).
+        A choice's highlighted option ("❯ 1. Yes") is no box; the box's own `❯` is followed by a no-break space, so
+        what is typed there is the box's whatever it starts with (2026-11-23: the person's "11.9", read as an option,
+        sat in the box unsent, and their next message waited behind it)."""
         import re
         # a rule is a line of ─ (Claude Code may label it with the session's name: "──── Holo-emitter ─")
         rule = lambda l: bool(re.match(r"^\s*[─━]{4,}", l)) and l.count("─") + l.count("━") >= len(l.strip()) / 2
         return next((i for i in range(len(lines) - 1, 0, -1)
-                     if re.match(r"^\s*❯(?!\s*\d+\.)", lines[i]) and rule(lines[i - 1])
+                     if (re.match(r"^\s*❯\u00a0", lines[i]) or re.match(r"^\s*❯(?!\s*\d+\.\s)", lines[i]))
+                     and rule(lines[i - 1])
                      or re.match(r"^\s*[─━]{2,}\s*↑\s*\d+\s+more\s*[─━]{4,}", lines[i - 1]) and lines[i].strip()), None)
 
     def draft(self, screen):
@@ -2173,6 +2211,24 @@ class Codex(Provider):
         return [self.program, "exec", "-m", model, *(["-c", f"model_reasoning_effort={effort}"] if effort else []),
                 *perms, "--skip-git-repo-check", "-o", str(out), "-C", str(cwd), "-"]
 
+    def hand_resume_command(self, model, effort, cwd, out, permissions, session):
+        """PROVIDER: `codex exec resume SESSION -`, as hand_command set it up (resume takes no -s, -C or --add-dir: the
+        sandbox goes as config, and the folder is the run's own). Tried on Codex 0.172, Nov 24: a run stopped by
+        SIGINT mid-command ("turn interrupted"), resumed this way, ran the cut-off command again and finished."""
+        from .board import home
+        perms = (self.permissions["all"] if permissions == "all" else
+                 ["-c", 'sandbox_mode="read-only"'] if permissions == "plan" else
+                 ["-c", 'sandbox_mode="workspace-write"', "-c",
+                  f"sandbox_workspace_write.writable_roots={json.dumps([str(home())])}"])
+        return [self.program, "exec", "resume", "-m", model,
+                *(["-c", f"model_reasoning_effort={effort}"] if effort else []), *perms, "--skip-git-repo-check",
+                "-o", str(out), session, "-"]
+
+    def hand_session(self, log):
+        """PROVIDER: Codex prints "session id: UUID" in the header of each exec run."""
+        m = re.search(r"^session id: ([0-9a-f-]{36})\s*$", log or "", re.M)
+        return m.group(1) if m else None
+
     def consult(self, brief, model, effort, project, price=None, popen=None):
         """One fresh, stateless consultation in its read-only sandbox, in an empty folder: none of the person's config
         (its MCP servers, plugins, connectors) or rules, hooks off, no web, nothing it could act through; it reads the
@@ -2400,7 +2456,9 @@ class Codex(Provider):
         """What Codex reads only when it starts, among what colony writes: the tier overlays."""
         return [root / ".codex" / "agents" / f"{self.helper_name(t)}.toml" for t in self.HELPER_BRIEF]
 
-    HELPER_CALL = "spawn one with agent_type set to its name and fork_turns \"none\"; its model and effort come from it"
+    HELPER_CALL = ("spawn one with agent_type set to its name, fork_turns \"none\", and a task_name that begins with "
+                   "the item it serves (r109_pages); its model and effort come from it, and its task name is its id "
+                   "for colony job")
     HELPER_BRIEF = {"routine": "Colony's routine tier: ordinary work, building, editing, looking things up across files",
                     "step-up": "Colony's step-up tier: work that has stalled, been retried or redone, or needs the strongest reasoning here",
                     "chores": "Colony's chores tier: simple work that takes minor discernment, small edits, short clear instructions, light checks",
@@ -3033,6 +3091,21 @@ def starting(provider, screen, fresh=True):
 # Claude Code still asks a few in its bypass mode: a Bash command whose removals its parser can't rule out, a change to
 # its own folders. Left unanswered, it blocks the request after two minutes.
 PERMISSION = re.compile(r"\bdo you want to (?:proceed|make this edit|create|allow|run|delete|overwrite)\b", re.I)
+
+
+# Codex's question on a conversation whose goal is paused, as it compacts or resumes: resume it, or leave it paused.
+# PROVIDER: Codex. Left on screen it held one seat's mail for over an hour (Nov 24).
+GOAL_RESUME = re.compile(r"\bresume paused goal\b", re.I)
+
+
+def keeping_goal(provider, screen):
+    """The keys that answer 'Resume paused goal?' with 'Leave paused': a paused goal goes again only on purpose, by
+    colony's continuation or the person, never by a question left on screen."""
+    found = provider.choice(screen)
+    if not found or not GOAL_RESUME.search(" ".join(found[0])):
+        return None
+    leave = next((o for o in found[1] if o.lower().startswith("leave paused")), None)
+    return provider.choose(screen, leave) if leave else None
 
 
 def approving(provider, screen):

@@ -9,8 +9,14 @@ A commit chained to a test run read through a pipe (R157). `run tests 2>&1 | tai
 reader's exit status, not the tests', so it goes ahead over a failing run. Counted before it was built: 161 such
 commands in 151,994, at least 11 of them over a failure.
 
+The safe pause, mid-turn. Where colony has paused a project at a usage limit while its agent was at work, the
+agent's next shell command is turned back once with the word to stop at a safe point (usage.tell): otherwise it hears
+of the pause only on its next turn, and a long turn ran on past the limit on the person's credits (Nov 24). A helper
+handed to another program is paused by its run instead (hand.py), and is not told.
+
 Any doubt lets the command through: this runs before every shell command, so it imports almost nothing.
 """
+import os
 import json
 import re
 import sys
@@ -99,9 +105,30 @@ def verdict(payload, shells, background_field=None):
     return "wait" if not (background_field and args.get(background_field) is True) and waits(command) else ""
 
 
+def pause_word(payload):
+    """The safe pause's word for this agent, once: the text colony left in its project (usage.tell), the first time
+    a shell command meets it; else None."""
+    if os.environ.get("COLONY_HAND") or not isinstance(payload, dict):
+        return None
+    from pathlib import Path
+    mine = os.environ.get("COLONY_PROJECT")
+    here = Path(payload.get("cwd") or ".")
+    root = Path(mine) if mine and (Path(mine) / ".board").is_dir() else next(
+        (d for d in (here, *here.parents) if (d / ".board").is_dir()), None)
+    if root is None or not (root / ".board" / "winding.json").is_file():
+        return None
+    word = json.loads((root / ".board" / "winding.json").read_text())
+    told = root / ".board" / "winding.told"
+    if told.is_file() and told.read_text().strip() == word.get("id"):
+        return None
+    told.write_text(str(word.get("id")))
+    return word.get("text") or None
+
+
 def hook(console, stdin=None, stdout=None):
     """The PreToolUse hook: reads the program's payload, prints its deny when the command waits by sleeping or
-    commits after a piped test run. Any error lets the command through."""
+    commits after a piped test run, or once, when colony has paused the project at a usage limit. Any error lets the
+    command through."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     out = ""
     try:
@@ -109,7 +136,14 @@ def hook(console, stdin=None, stdout=None):
         provider = get(console, strict=True)
         payload = json.loads(stdin.read() or "null")
         why = verdict(payload, provider.SHELL_TOOLS, provider.SHELL_BACKGROUND)
-        if why:
+        try:
+            pause = pause_word(payload) if isinstance(payload, dict) and payload.get("tool_name") in provider.SHELL_TOOLS else None
+        except (OSError, ValueError):
+            pause = None
+        if pause:
+            out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": pause}})
+        elif why:
             out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                      "permissionDecisionReason": UNREAD if why == "unread"
                                                      else provider.WAIT_FREE}})

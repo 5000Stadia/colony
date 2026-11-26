@@ -19,7 +19,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import board, console
+from . import board, console, work
 
 WAIT = 60 * 60          # the longest a hand-over waits for work to land, as a restart does (machine.py)
 LOOK = 5                # seconds between looks
@@ -42,13 +42,10 @@ def in_flight(root):
 
 
 def still(root):
-    """Nothing of the project's is running: its screen not mid-turn, no helper or background command behind it, and
-    no item of the lead's in flight."""
-    if in_flight(root):
-        return False
-    if not console.running(console.session_name(root)):
-        return True
-    return board.seen(console.snapshot(root, lines=4))["state"] != "working"
+    """Nothing of the project's is running: its screen not mid-turn, no helper or background command behind it or
+    handed to another program, and no item of the lead's in flight."""
+    w = work.of(root)
+    return not w.items and not w.busy
 
 
 def busy_names(roots):
@@ -67,11 +64,8 @@ IDLE_LOOKS = 3           # looks in a row with only the lead's items left and ev
 
 def _items_only(root):
     """Not still only because an item of the lead's is in flight, its console idle: paused, nothing moves it on."""
-    if not in_flight(root):
-        return False
-    if not console.running(console.session_name(root)):
-        return True
-    return board.seen(console.snapshot(root, lines=4))["state"] != "working"
+    w = work.of(root)
+    return bool(w.items) and not w.busy
 
 
 def settle(roots, by, wait=WAIT, say=print, clock=time.monotonic, nap=time.sleep):

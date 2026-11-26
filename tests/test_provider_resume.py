@@ -235,6 +235,16 @@ class ProviderResumeTest(unittest.TestCase):
         with patch.object(console, 'screen', return_value=screen.replace(' · 2 agents', '')), \
                 patch('subprocess.run', return_value=type('R', (), {'stdout': ''})()):
             self.assertIsNone(claude.busy(self.root, 'x'))
+        # a helper between its commands: no shell runs and the footer counts none, but its row is under the box
+        # (a helper two hours into a build was cut off by a reload in such a gap, Nov 23, 2026)
+        rows = ("● Done.\n" + screen.replace(' · 2 agents', ' · ↓ to manage')
+                + "\n  ● main\n  ◯ colony-routine  Build promise screens · since 2:45 AM\n")
+        with patch.object(console, 'screen', return_value=rows), \
+                patch('subprocess.run', return_value=type('R', (), {'stdout': ''})()):
+            self.assertEqual(claude.busy(self.root, 'x'), '1 helper still at work')
+        with patch.object(console, 'screen', return_value=rows.replace("  ◯ colony-routine  Build promise screens · since 2:45 AM\n", "")), \
+                patch('subprocess.run', return_value=type('R', (), {'stdout': ''})()):
+            self.assertIsNone(claude.busy(self.root, 'x'), "its own row alone, or a line of its reply, is no helper")
 
     def test_back_on_a_program_it_hears_what_the_other_one_did(self):
         import subprocess

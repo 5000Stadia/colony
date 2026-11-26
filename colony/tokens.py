@@ -78,20 +78,30 @@ def dollars(prog, since, now=None, model=None):
     """What a program's sessions since a time would have cost at API prices (each model's from Artificial Analysis), all
     models or those whose id contains model: how much of its work a subscription's week holds. Cache reads at a
     tenth of input, Claude's cache writes at 1.25 times it. A model with no price counts nothing."""
-    from . import bench
-    now, total, prices = now or time.time(), 0.0, {}
+    now, total = now or time.time(), 0.0
     for k, v in load().get("models", {}).items():
         hour, p, m = k.split("|", 2)
         if p != prog or int(hour) + 3600 <= since or int(hour) > now or (model and model not in m):
             continue
-        if m not in prices:
-            prices[m] = bench.token_price(m)
-        if not prices[m]:
-            continue
-        pin, pout = prices[m]
-        fresh, read, write, out = v
-        total += (fresh * pin + read * pin * 0.1 + write * pin * (1.25 if prog == "claude" else 1) + out * pout) / 1e6
+        total += price(prog, m, v)
     return total
+
+
+_PRICES = {}                    # each model's price, looked up once a minute
+
+
+def price(prog, model, counts):
+    """What tokens of a model ([new input, cache read, cache write, output]) cost at API prices, as a week is priced:
+    cache reads at a tenth of input, Claude's cache writes at 1.25 times it. A model with no price costs nothing."""
+    from . import bench
+    kept = _PRICES.get(model)
+    if not kept or time.time() - kept[1] > 60:
+        kept = _PRICES[model] = (bench.token_price(model) if model else None, time.time())
+    if not kept[0]:
+        return 0.0
+    pin, pout = kept[0]
+    fresh, read, write, out = [int(n or 0) for n in counts]
+    return (fresh * pin + read * pin * 0.1 + write * pin * (1.25 if prog == "claude" else 1) + out * pout) / 1e6
 
 
 def _where(cwd):
@@ -229,7 +239,11 @@ def _codex(state, f, st, place=lambda st, f: _where(st.get("cwd")), stop=None):
                 d = json.loads(raw)
             except ValueError:
                 continue
-            u = ((d.get("payload") or {}).get("info") or {}).get("last_token_usage")
+            info = (d.get("payload") or {}).get("info") or {}
+            u, total = info.get("last_token_usage"), (info.get("total_token_usage") or {}).get("total_tokens")
+            if total is not None and total == st.get("total"):
+                continue                                # Codex repeats a run's last count at its end: counted once
+            st["total"] = total
             if u:
                 cached = u.get("cached_input_tokens") or 0
                 counts = ((u.get("input_tokens") or 0) - cached, cached, u.get("cache_write_input_tokens"), u.get("output_tokens"))

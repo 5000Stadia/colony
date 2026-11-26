@@ -434,11 +434,6 @@ def running(lines, helping=()):
     return ", ".join(dict.fromkeys(found)) + " running" if found else ""
 
 
-def behind(snap):
-    """What runs behind a console, off its footer and its helpers' rows, in a few words, or ""."""
-    return running((snap.get("lines") or []) + [(snap.get("activity") or {}).get("foot") or ""], helpers(snap))
-
-
 def background(path):
     """What the agent started in the background, and how each ended: [{id, kind, what, at, state, ended, exit}], oldest
     first. state is running until its notice comes (completed, failed, killed). PROVIDER: Claude Code's transcript:

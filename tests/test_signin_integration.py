@@ -234,6 +234,8 @@ class SigninIntegrationTest(unittest.TestCase):
         self.attached = self.patch(console, 'attached', return_value=False)
         self.room = self.patch(console, 'room', return_value=True)
         self.busy = self.patch(console, 'busy', return_value=None)
+        from colony import lingering
+        self.patch(lingering, 'commands', return_value=[])      # its background commands: none
         self.paused = self.patch(usage, 'paused', return_value={})
         self.refresh = self.patch(type(self.claude), 'signin_refresh', return_value=True)
         self.reload = self.patch(console, 'reload')

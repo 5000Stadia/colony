@@ -433,7 +433,10 @@ def item(root, iid):
     commits = subprocess.run(["git", "-C", str(root), "log", "-E", f"--grep=(^|[^0-9A-Za-z]){iid}([^0-9]|$)", "--date=short",
                               "--format=%h %ad %s", "-n", "15"], capture_output=True, text=True).stdout.strip()
     out = [f"{iid}: {road['text'] if road else '(no longer on the roadmap)'}",
-           _first_up(board.item_dates(rec) or "no dates recorded") + (f" (now {rec['state']})" if rec else ""), ""]
+           _first_up(board.item_dates(rec) or "no dates recorded") + (f" (now {rec['state']})" if rec else "")]
+    from . import jobs
+    use = jobs.use_line(jobs.item_uses(root).get(iid))
+    out += [use, ""] if use else [""]
     out += ["Sections from its time or naming it:"] + [
         f"  {s['id']:12} {_span(s.get('from'), s.get('to')):18} {s.get('title') or '(not titled yet)'}"
         + (f"  [{named[s['id']]}× {iid}]" if named.get(s["id"]) else "") for s in near] if near else ["No sections from its time."]

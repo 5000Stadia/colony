@@ -23,6 +23,8 @@ waits on them for, its roadmap, and their words to one project or many at once.
     colony new NAME [--in DIR]      create a project, put it on the board, start its console
     colony close NAME [--cancel]    close a project safely: it lands its work, then comes off the board (files and
                                     conversation kept; colony track reopens it where it stopped)
+    colony program NAME PROGRAM     move a project's own agent to another program at its next break (R189's trial):
+                                    it writes a carry-over, then that program takes up its conversation
     colony archive NAME [--why W]   archive a project: its agent packages where it stands (ARCHIVE.md), then it
                                     comes off the board; reopened (colony track), its agent hears why
     colony nest [NAME [PROJECT...]] [--leave] [--vision --file PATH --words W --context C]
@@ -39,6 +41,8 @@ waits on them for, its roadmap, and their words to one project or many at once.
     colony models [set TIER MODEL EFFORT | reset TIER]  this project's helper tiers (routine, step-up, chores, rote)
     colony turbo                    each program's pace this week, and what turbo is doing about it
     colony turbo --nothing          a project's answer to turbo's note: nothing worth doing; turbo waits for its roadmap to change
+    colony turbo --early PROGRAM    the person resets that program's week once it is used up: its builds go there now
+                                    (--full: to 100%, where past its limit it would run on credits)
 
 Run a project's commands from inside its folder.
 """
@@ -591,6 +595,31 @@ def cmd_doctor(a):
     return 1 if problems else 0
 
 
+class _InOrder(argparse.Action):
+    """A gate's options and what is said for and against each, kept in the order given: a --for or --against speaks to
+    the --option before it."""
+    def __call__(self, parser, ns, value, flag=None):
+        ns.weighed = [*(getattr(ns, "weighed", None) or []), (self.dest, value)]
+        if self.dest == "option":
+            ns.option = [*ns.option, value]
+
+
+def _sides(a):
+    """{option: {"for", "against"}} from the order the flags came in."""
+    sides, at = {}, None
+    for kind, value in getattr(a, "weighed", None) or []:
+        if kind == "option":
+            at = value.strip()
+            continue
+        word = "for" if kind == "speaks_for" else "against"
+        if at is None:
+            raise ValueError(f"--{word} speaks to the --option before it: give the option first.")
+        if word in sides.setdefault(at, {}):
+            raise ValueError(f"\"{at}\" already has its --{word}: say it once, after its --option.")
+        sides[at][word] = value
+    return sides
+
+
 def cmd_gate(a):
     from . import board
     root = board.root_of()
@@ -637,6 +666,7 @@ def cmd_gate(a):
         link = board.link_given(root, a.open)
         gate = board.add_gate(root, a.question, a.item, a.why, consultation=a.consult, points=points, when=a.when, link=link,
                               default=a.default, options=a.option, recommended=a.recommended, reframes=a.reframes,
+                              sides=_sides(a), because=a.because or "",
                               told=a.told or "", by=inbox.moment(a.by, end=True) if a.by else None,
                               rise=inbox.window(a.rise) if a.rise else None,
                               not_before=inbox.moment(a.not_before) if a.not_before else None)
@@ -673,8 +703,44 @@ def cmd_gate(a):
         board.add_note(owner, None, f"Costly decision for {a.item}: {a.question}. Reason: {a.why}. "
                        f"Gate {gid} is owned by {root.name}; keep work affected by it stopped.", author='colony', quiet=True)
     continuation.tick(root, forced_hold='blocking decision')
+    if len(gate.get("options") or []) > 1 and not gate.get("sides"):
+        # the card is all they read (R186): of 125 decisions in two weeks, 45 drew a reply and no choice
+        skipped += (" The person answers from this card alone, often without reading Chat, and its options say nothing "
+                    "for or against them. Unless the choice is plain from the card's own words, ask it again whole: "
+                    f"colony gate \"the question\" --reframes {gid} --why \"the situation: what brought it up, what "
+                    "depends on it\" --option \"A\" --for \"what speaks for it\" --against \"what it costs or risks\" "
+                    "(each option so) --recommended \"A\" --because \"why A over the others\".")
     print(f"gate {gid} is waiting on the person; do not proceed on it until the answer arrives as a note.{skipped} "
           + board.opens_line(root, link, a.question, a.why, a.told, a.default, *a.option, decision=True))
+    return 0
+
+
+def cmd_hand(a):
+    """Stop a helper colony handed to another program."""
+    from . import board, hand
+    try:
+        print(hand.stop(board.root_of(), a.stop, a.why))
+    except KeyError:
+        print(f"no handed job {a.stop} in this project", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_job(a):
+    """The agent's word on how a helper job turned out (R191)."""
+    from . import board, jobs
+    try:
+        print(jobs.say(board.root_of(), a.id, a.outcome, by=a.by, item=a.item, why=a.why or "", note=a.note))
+    except (KeyError, ValueError) as err:
+        print(err.args[0], file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_jobs(a):
+    """The project's helper jobs: what each cost, its time and how it turned out; for one item, its whole cost."""
+    from . import board, jobs
+    print(jobs.trial_reading() if a.trial else jobs.report(board.root_of(), a.item, days=a.days))
     return 0
 
 
@@ -685,7 +751,8 @@ def cmd_consult(a):
     root = board.root_of()
     if a.adopt:
         try:
-            consult.adopt(root, a.adopt, a.decision + (f"\nReading: {a.context.strip()}" if a.context and a.context.strip() else ''))
+            consult.adopt(root, a.adopt, a.decision + (f"\nReading: {a.context.strip()}" if a.context and a.context.strip() else ''),
+                          by_agent=a.by_agent)
         except KeyError:
             print(f"no consultation {a.adopt}", file=sys.stderr)
             return 2
@@ -737,11 +804,33 @@ def cmd_room(a):
     return {"done": 0, "held": 5, "hung": 3}.get(out["status"], 2)
 
 
+def _piped(wait=2.0):
+    """What was piped in. Claude Code writes its status line's JSON and closes; an agent running the command by hand
+    for its usage line gives it an input that stays open and silent, and a plain read waited there until the agent's
+    tool gave up (a project, Nov 24). So it reads only what arrives within a moment."""
+    import select
+    try:
+        if sys.stdin.isatty():
+            return ""
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return ""
+    chunks, end = [], time.monotonic() + wait
+    while (left := end - time.monotonic()) > 0:
+        if not select.select([fd], [], [], left)[0]:
+            break
+        data = os.read(fd, 65536)
+        if not data:
+            break
+        chunks.append(data)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
 def cmd_statusline(a):
     """(Claude Code's status line) Record the usage limits Claude Code hands its status line, then show the
     person's own status line if they set one, else a short line of their own usage."""
     from . import usage
-    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    raw = _piped()
     try:
         payload = json.loads(raw or "{}")
     except ValueError:
@@ -831,10 +920,43 @@ def _dead_link(link, timeout=8):
 
 
 def _uncommitted(root):
-    """Tracked files with changes not committed, in the project's git (none if it isn't one)."""
-    import subprocess
+    """Tracked files with changes not committed, in the project's git (none if it isn't one). An instructions file
+    whose only change is colony's own section, rewritten whenever colony's guidance changes, is colony's change and
+    not the item's: every `colony ready` once warned of it (a project, Nov 25)."""
+    from .providers import without_colony
     r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=str(root), capture_output=True, text=True)
-    return [l[3:] for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(root), capture_output=True, text=True)
+    if r.returncode or top.returncode:
+        return []
+    top = Path(top.stdout.strip())
+
+    def colonys(name):                      # porcelain paths are from the repository's top
+        if Path(name).name not in ("CLAUDE.md", "AGENTS.md"):
+            return False
+        head = subprocess.run(["git", "show", f"HEAD:{name}"], cwd=str(top), capture_output=True, text=True)
+        try:
+            return not head.returncode and without_colony((top / name).read_text()) == without_colony(head.stdout)
+        except OSError:
+            return False
+    return [n for n in (l[3:] for l in r.stdout.splitlines() if l.strip()) if not colonys(n)]
+
+
+def _commit_mark(root, item, was):
+    """The [?] `colony ready` just set, committed on its own where it is the plan's only change since its last commit:
+    left loose, it came back to the agent as uncommitted work in the same command's check (a project, Nov 25). Any
+    other change to the plan stays the agent's to commit."""
+    from . import board, lead
+    path = lead.plan_path(root)
+    head = subprocess.run(["git", "show", "HEAD:./ROADMAP.md"], cwd=str(path.parent), capture_output=True, text=True)
+    if head.returncode or not path.exists():
+        return False                        # not in git (a private project's plan), or not committed yet
+    marked, before = board.with_mark(head.stdout, item, "?")
+    if before != was or marked == head.stdout or path.read_text() != marked:
+        return False
+    done = subprocess.run(["git", "commit", "--only", "--no-verify", "-q", "-m", f"{item}: ready for the person's OK",
+                           "--trailer", "Colony-Agent: " + Path(root).resolve().name, "--", "ROADMAP.md"],
+                          cwd=str(path.parent), capture_output=True, text=True)
+    return not done.returncode
 
 
 def cmd_hint(a):
@@ -1254,6 +1376,10 @@ def cmd_notes(a):
             engagement, engagement_receipt = f"Colony could not sync this workspace: {error}", None
         spoke = _persons(prompt) or any(n.get("author") not in board.NOT_PERSON
                                         for n in fresh)          # the person, in the console or on the board
+        try:                                            # R185: never a reason the turn loses its notes and mail
+            nest_line, nest_receipt = nest.answers_line(root, session=a.session)
+        except Exception:
+            nest_line, nest_receipt = "", None
         text = "\n\n".join(filter(None, [
             standing,
             board.PAUSED_TEXT if board.paused(root) else "",
@@ -1262,6 +1388,7 @@ def cmd_notes(a):
             lead.role_text(root) if a.session else '',
             rules.session_text(root) if a.session else '',
             nest.session_text(root) if a.session else '',
+            nest_line,
             engagement,
             board.render_notes([n for n in fresh if n.get("author") not in board.NOT_PERSON], "The person left notes for you on the board:"),
             # notes left before colony's steward was retired (R152): the person's words it relayed, and its own suggestions
@@ -1276,13 +1403,21 @@ def cmd_notes(a):
             mail.render(new_mail, "Mail from other projects in the colony:"),
             mail.render(open_asks, "Questions from the colony you haven't answered yet:")]))
     else:
-        text = board.render_notes(board.open_notes(root, a.item), "Open notes:") or "No open notes."
+        # Vision changes still open read as the one digest the hooks hand over, never each in full (Nov 24: a new lead's
+        # listing printed 32 old notices, about 171k tokens, and the rest was cut off); noted on it covers them all
+        from . import vision
+        shown, own = vision.delivery(root, board.open_notes(root, a.item))
+        text = board.render_notes(shown, "Open notes:") or ("" if own else "No open notes.")
+        if own:
+            text += (("\n" if text else "") + f"{len(own)} Vision change(s) of your own, not repeated: "
+                     + ", ".join(n["id"] for n in own))
     if text:
         print(text, flush=True)
     if a.deliver:
         board.delivered(root, fresh, own + earlier_own)
         mail.delivered(root, new_mail)
         lead.acknowledge_engagement(root, engagement_receipt)
+        nest.told(root, nest_receipt)
     return 0
 
 
@@ -1503,7 +1638,11 @@ def cmd_noted(a):
         print(f"no note {a.id}", file=sys.stderr)
         return 2
     note = next(n for n in board.notes(root) if n["id"] == a.id)
-    for ident in note.get('batch_ids') or [a.id]:
+    from . import vision
+    batch = set(note.get('batch_ids') or [a.id])
+    if vision.is_update(note):          # a Vision digest stands for every change still open up to it
+        batch |= {n["id"] for n in board.open_notes(root) if vision.is_update(n) and n["at"] <= note["at"]}
+    for ident in sorted(batch):
         board.append(root, "notes.jsonl", {"type": "addressed", "of": ident, "at": board.now(), "text": a.text})
     print(f"{a.id} marked as acted on")
     return 0
@@ -1527,11 +1666,11 @@ def cmd_projects(a):
     from . import board, console, mail
     for p in board.projects():
         snap = console.snapshot(p, lines=1) if p.exists() else {"state": "missing", "lines": []}
-        waiting = len(board.moments(p))
+        waiting, tries = board.card_counts(p) if p.exists() else (0, 0)
         goal = ' '.join(board.roadmap(p)["goal"].split()) if p.exists() else ""
         label = board.name_of(p)
         name = f" · {label}" if label != p.name else ""
-        print(f"{mail.address(p):22} {snap['state']:10} {str(waiting) + ' waiting on you' if waiting else '':16} {goal[:90]}{name}")
+        print(f"{mail.address(p):22} {snap['state']:10} {(str(waiting) + ' waiting on you' if waiting else '') + (' · ' if waiting and tries else '') + (f'{tries} to try' if tries else ''):16} {goal[:90]}{name}")
     return 0
 
 
@@ -1672,8 +1811,9 @@ def cmd_send(a):
     except OSError as err:
         raise SystemExit(str(err))
     delivery = m.get('delivery', {})
-    print(f"queued {m['id']} to {a.to} for session handoff" + (" (answer expected via colony reply)" if m["ask"] else "")
-          + (" (as plain mail: it says no reply is needed and puts no question)" if a.ask and not m["ask"] else "")
+    print(f"queued {m['id']} to {m['to']}" + (f" (who leads {a.to} now)" if m['to'] != a.to else "") + " for session handoff" + (" (answer expected via colony reply)" if m["ask"] else "")
+          + (" (kept as asking, as you set it, though its words say no reply is needed; if nothing in it needs an"
+             " answer, send such mail without --ask)" if m["ask"] and mail.says_no_reply(m["text"]) else "")
           + (" (dev report: quiet, it waits for their next turn)" if m.get("dev") else ""))
     if delivery.get('status') == 'delayed':
         print(f"{'delivery may wait' if delivery.get('code') == 'usage-pause' else 'delivery delayed'}: {delivery['reason']}")
@@ -1720,6 +1860,9 @@ def cmd_lead(a):
         if a.switch:
             lead.switch(root, _project(a.switch), words=a.words or '')
             continuation.handoff(root)
+        if a.fold:
+            lead.fold(root, _project(a.fold), actor=root, why=a.words or '')
+            print(f'{Path(a.fold).name} folded back into {root.name}; its card is on the Archived shelf')
         if a.commit_plan:
             commit = lead.commit_plan(root, a.commit_plan, actor=root)
             if commit is None:
@@ -1773,7 +1916,7 @@ def cmd_progress(a):
             progress.decide(root, a.approve or a.changes, 'approve' if a.approve else 'changes',
                             text=a.text or '', next_checkpoint=a.next, source=source)
         if a.pause:
-            progress.pause(root, True)
+            progress.pause(root, True, by=root, why=a.text or '')
         if a.adopt_goal:
             continuation.adopt(root)
         if a.clear_goal:
@@ -1825,8 +1968,10 @@ def cmd_ready(a):
               "Put it on the plan, then say it's ready.", file=sys.stderr)
         return 2
     was = board.mark_ready(root, a.item, a.what, a.check or "", link)
+    committed = was not in (None, "?") and _commit_mark(root, a.item, was)
     print(f"{a.item}: the person will see it ready for their OK"
-          + (f"; its mark in your plan went from [{was}] to [?]" if was not in (None, "?") else "") + ". "
+          + (f"; its mark in your plan went from [{was}] to [?]" + (", committed" if committed else "")
+             if was not in (None, "?") else "") + ". "
           + board.opens_line(root, link, a.check, a.what))
     left = _uncommitted(root)
     if left:
@@ -1851,19 +1996,20 @@ def cmd_serve(a):
         print(f"{name}: https off for {what}" if serving.remove(root, a.port)
               else f"{name} wasn't served over https" + (f" for port {a.port}" if a.port else ""))
         return 0
-    called = serving.names(root)
-    shown = lambda port: "".join(f"  ({w}: {n})" for w, n in zip(("its name", "the person calls it"), called.get(port, ("", ""))) if n)
+    called, opens = serving.names(root), serving.paths(root)
+    shown = lambda port: ("".join(f"  ({w}: {n})" for w, n in zip(("its name", "the person calls it"), called.get(port, ("", ""))) if n)
+                          + (f"  (its tile opens {opens[port]})" if port in opens else ""))
     if a.port is None:
         rows = serving.served(root)
         print("\n".join(f"{url}  ->  http://127.0.0.1:{port}/{shown(port)}" for url, port in rows)
               or f"{name} isn't served over https (colony serve PORT)")
         return 0
     try:
-        url = serving.add(root, a.port, start=a.start, name=a.name)
+        url = serving.add(root, a.port, start=a.start, name=a.name, path=a.path)
     except ValueError as err:
         raise SystemExit(f"colony serve: {err}")
     cmd = next((r.get("start") for r in serving.records().get(str(Path(root).resolve()), []) if r["port"] == a.port), None)
-    called = serving.names(root)
+    called, opens = serving.names(root), serving.paths(root)
     others = [f"{u}  ->  http://127.0.0.1:{p}/{shown(p)}" for u, p in serving.served(root) if p != a.port]
     print(f"{url}  ->  http://127.0.0.1:{a.port}/{shown(a.port)}\nBind 127.0.0.1 only, and take your external origin (links, redirects, "
           "Origin checks) from this URL. It's reached only from the person's own devices, kept across restarts, and ends "
@@ -1940,6 +2086,24 @@ def cmd_close(a):
 
 def cmd_nest(a):
     from . import board, nest
+    if a.answers:
+        root = board.root_of()
+        if not nest.nest_of(root):
+            print("This project is in no nest, so it has no nestmates' answers to read.")
+            return 0
+        since, at = None, board.now()
+        if a.since:
+            from datetime import datetime, timezone
+            try:
+                since = datetime.strptime(a.since, "%Y-%m-%d").astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
+                raise SystemExit("colony nest --answers --since 2026-11-18 (a day, as year-month-day)")
+        found = nest.answers(root, since)
+        print(nest.render_answers(found) or "The person has answered nothing on your nestmates' boards "
+              + (f"since {a.since}." if a.since else "since you last read them (--since 2026-11-18 looks back from a day)."))
+        if not a.since:
+            nest.read_now(root, at)
+        return 0
     if a.rename:
         if not a.name:
             raise SystemExit('colony nest NAME --rename NEW --words "the person\'s words"')
@@ -2013,11 +2177,44 @@ def cmd_delete(a):
     return 0
 
 
+def cmd_move(a):
+    """Move a project's own agent to another program at its next break (R189, by hand for its trial)."""
+    from . import context, providers, usage
+    root = _project(a.name)
+    if a.program not in providers.PROVIDERS:
+        raise SystemExit(f"colony program: one of {', '.join(providers.PROVIDERS)}")
+    was = providers.key(providers.of(root))
+    try:
+        context.move(root, a.program)
+    except ValueError as err:
+        raise SystemExit(f"colony program: {err}")
+    usage.remember(root, was, a.program, "hand")    # not moved back onto the week it left before that week resets
+    print(f"{root.name} moves to {providers.get(a.program).label} at its next break: its agent writes a carry-over, "
+          "then its console starts there and takes up the conversation")
+    return 0
+
+
 def cmd_turbo(a):
     """Each program's pace this week: its use against what's expected by now, turbo on or off, the reset, and what
     turbo is doing for each of its projects. --nothing, from a project's agent answering turbo's note: nothing worth
     doing, so turbo sends it no more until its roadmap changes shape."""
-    from . import board, turbo
+    from . import board, pool, providers, turbo
+    if a.early:
+        if a.early == "off":
+            for k in providers.PROVIDERS:
+                pool.mark_early(k, False)
+            print("no program's week is marked to be used up early")
+            return 0
+        if a.early not in providers.PROVIDERS:
+            raise SystemExit(f"colony turbo --early: one of {', '.join(providers.PROVIDERS)}, or off")
+        try:
+            pool.mark_early(a.early, full=a.full)
+        except ValueError as err:
+            raise SystemExit(f"colony turbo --early: {err}")
+        print(f"{providers.get(a.early).label}'s week is to be used up now, for the person's reset of it: builds that "
+              "can go there go, until a reading shows the reset" + (", to 100%, credits or not" if a.full else ""))
+        print(turbo.report())
+        return 0
     if a.nothing:
         root = board.root_of()
         if not (root / ".board").is_dir() or root.resolve() not in {p.resolve() for p in board.projects()}:
@@ -2026,6 +2223,13 @@ def cmd_turbo(a):
         print(f"noted for {root.name}: nothing more from turbo until its roadmap changes")
         return 0
     print(turbo.report())
+    root = board.root_of()
+    if (root / ".board").is_dir() and root.resolve() in {p.resolve() for p in board.projects()}:
+        from . import pool
+        try:
+            print(pool.placing(root))            # where this project's next build starts, and why (R183)
+        except Exception:
+            pass
     return 0
 
 
@@ -2087,11 +2291,16 @@ def main(argv=None):
 
     p = sub.add_parser("pair", help="a ChatGPT pairing code for a Codex project (--check CODE confirms it)")
     p.add_argument("name", nargs="?"); p.add_argument("--check", metavar="CODE"); p.set_defaults(fn=cmd_pair)
-    p = sub.add_parser("gate"); p.add_argument("question"); p.add_argument("--item"); p.add_argument("--why", default="")
+    p = sub.add_parser("gate", help="a decision for the person, as a card they answer from without reading Chat")
+    p.add_argument("question"); p.add_argument("--item")
+    p.add_argument("--why", default="", help="the situation: what brought the decision up, and what depends on it")
     p.add_argument("--default", help="what you would take if it were yours: shown with the question for the person to "
                    "take in a tap. It never stands by itself; the gate waits for their answer")
-    p.add_argument("--option", action="append", default=[], help="an answer the person can tap (repeat for each)")
+    p.add_argument("--option", action=_InOrder, default=[], help="an answer the person can tap (repeat for each)")
+    p.add_argument("--for", dest="speaks_for", action=_InOrder, metavar="TEXT", help="what speaks for the --option before it")
+    p.add_argument("--against", action=_InOrder, metavar="TEXT", help="what the --option before it costs or risks")
     p.add_argument("--recommended", help="the option you recommend: shown first, marked, one tap to choose")
+    p.add_argument("--because", help="with --recommended: why that one over the others")
     p.add_argument("--open", metavar="LINK", help="what its card opens for the person: an address, or a Library link's "
                    "title (default: the first address in its words, else the project's live site)")
     p.add_argument("--reframes", metavar="ID", help="this question replaces gate ID, asked again with what it was missing")
@@ -2113,6 +2322,25 @@ def main(argv=None):
     p.add_argument("--reject", action="append", default=[], metavar="POINT", help="with --answered: a point the person rejected, e.g. P2")
     p.set_defaults(fn=cmd_gate)
     sub.add_parser("statusline", help="(Claude Code's status line) record its usage limits").set_defaults(fn=cmd_statusline)
+    p = sub.add_parser("hand", help="a helper colony ran on another program: stop it")
+    p.add_argument("--stop", metavar="JOB", required=True, help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
+    p.add_argument("--why", default="", help="with --stop: why, for the job's record")
+    p.set_defaults(fn=cmd_hand)
+    p = sub.add_parser("job", help="how a helper job turned out, once you've weighed its work: accepted, corrected or redone")
+    p.add_argument("id", help="the job's id (from its start or its report), or the start of it; a helper spawned on "
+                   "Codex, its task name")
+    p.add_argument("outcome", nargs="?", choices=("accepted", "corrected", "redone"),
+                   help="how it turned out; leave it out to name only the item it served (--item), for an old job")
+    p.add_argument("--by", choices=("builder", "review", "live", "person"), help="who found what needed correcting")
+    p.add_argument("--item", help="the roadmap item it served, where its brief didn't say")
+    p.add_argument("--why", help="a few words on what was corrected or redone")
+    p.add_argument("--note", help="what the job plainly showed of its model, strong or weak at a kind of task: handed "
+                   "back beside your tiers at each session start")
+    p.set_defaults(fn=cmd_job)
+    p = sub.add_parser("jobs", help="the helper jobs: what each cost, its time and how it turned out; or one item's whole cost")
+    p.add_argument("item", nargs="?"); p.add_argument("--days", type=int, default=7)
+    p.add_argument("--trial", action="store_true", help="the risk-tag trial's reading (R192), over its projects")
+    p.set_defaults(fn=cmd_jobs)
     p = sub.add_parser("consult", help="two fresh models from different families, at a decision costly to change")
     p.add_argument("decision", help="the roadmap item (R12) or a short name for the decision")
     p.add_argument("question", nargs="?", help="the decision, in a sentence or two")
@@ -2120,6 +2348,7 @@ def main(argv=None):
     p.add_argument("--plan", metavar="FILE", help="round two: your revised approach, for the consultants to check, given with round one's question and --digest")
     p.add_argument("--adopt", metavar="ID", help="record which points of consultation ID the person accepted (DECISION is their words)")
     p.add_argument("--context", help="with --adopt: your reading of what they meant")
+    p.add_argument("--by-agent", metavar="WHY", help="with --adopt: you adopted the points yourself; WHY is what makes the decision yours (a standing rule, their answer)")
     p.add_argument("--show", metavar="ID", help="show consultation ID again")
     p.set_defaults(fn=cmd_consult)
 
@@ -2187,7 +2416,7 @@ def main(argv=None):
     p = sub.add_parser("wake", help="a note to this project at a later time, to check back on something (no sleeping process, no cron)")
     p.add_argument("words", nargs="*", metavar="[NAME] WHY", help="the project (this one by default), then what to check")
     p.add_argument("--at", help="HH:MM (today, or tomorrow once past) or a local date-time, 2026-10-29T09:00")
-    p.add_argument("--in", dest="within", metavar="DURATION", help="30m, 2h, 1d")
+    p.add_argument("--in", dest="within", metavar="DURATION", help="30m, 2h, 1d: five minutes at the soonest")
     p.add_argument("--every", metavar="DURATION", help="again this long after each firing")
     p.add_argument("--list", action="store_true"); p.add_argument("--cancel", metavar="ID")
     p.set_defaults(fn=cmd_wake)
@@ -2246,6 +2475,7 @@ def main(argv=None):
     p.set_defaults(fn=cmd_models)
     p = sub.add_parser('lead', help='shared project lead and canonical plan')
     p.add_argument('--project'); p.add_argument('--pair'); p.add_argument('--switch'); p.add_argument('--words')
+    p.add_argument('--fold', metavar='NAME', help="fold the project's other agent NAME back into it: one agent per project")
     p.add_argument('--commit-plan'); p.add_argument('--tested'); p.add_argument('--checks'); p.add_argument('--deployed', action='store_true')
     p.set_defaults(fn=cmd_lead)
     p = sub.add_parser('item', help='scoped item ownership, engagement sync and completing-agent integration')
@@ -2281,7 +2511,8 @@ def main(argv=None):
     p.add_argument('--words', help='the person’s words agreeing the change; required with --file')
     p.add_argument('--context', help='your reading: what was discussed, what they meant, what it changes; required with --file')
     p.add_argument('--history', action='store_true'); p.set_defaults(fn=cmd_vision)
-    p = sub.add_parser("ready", help="tell the person, plainly, what's ready for their OK and how to check it")
+    p = sub.add_parser("ready", help="tell the person, plainly, what's ready for their OK and how to check it (the card "
+                       "follows the item's [?] mark: set it to [~] or [x] to take the card back off their list)")
     p.add_argument("item"); p.add_argument("what"); p.add_argument("--check")
     p.add_argument("--open", metavar="LINK", help="what its card opens for the person: an address, or a Library link's "
                    "title (default: the first address in its words, else the project's live site)")
@@ -2294,6 +2525,7 @@ def main(argv=None):
                    "when a link to it is tapped and nothing answers ('' forgets it)")
     p.add_argument("--name", help="what the person's Apps sheet calls this app (default: the project's name; '' forgets it); "
                    "the person may rename it there for their own eyes")
+    p.add_argument("--path", help="the page its Apps tile opens, where not its root: /_stories ('' forgets it)")
     p.add_argument("--project", help="the project (default: the one this runs in)")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("reboot", help="restart the machine once every project has parked its work (an hour at most)")
@@ -2321,12 +2553,23 @@ def main(argv=None):
     p.add_argument("--from", dest="source", help="the project they said it in")
     p.add_argument("--replaces", type=int, help="the number of the older standard it replaces")
     p.add_argument("--drop", type=int, help="remove a standard by its number")
+    p.add_argument("--answers", action="store_true", help="what the person answered on your nestmates' boards since you "
+                   "last read them: their answers to questions and verdicts on items (marks them read)")
+    p.add_argument("--since", metavar="DAY", help="with --answers: look back from a day (2026-11-18); marks nothing read")
     p.set_defaults(fn=cmd_nest)
     p = sub.add_parser("delete", help="delete a project: its folder moves to colony's trash"); p.add_argument("name"); p.set_defaults(fn=cmd_delete)
 
+    p = sub.add_parser("program", help="move a project's own agent to another program at its next break (R189)")
+    p.add_argument("name"); p.add_argument("program")
+    p.set_defaults(fn=cmd_move)
     p = sub.add_parser("turbo", help="each program's pace this week, and what turbo is doing about it")
     p.add_argument("--nothing", action="store_true",
                    help="(a project's agent) nothing worth doing: no more from turbo until the roadmap changes")
+    p.add_argument("--early", metavar="PROGRAM",
+                   help="the person resets this program's week as soon as it is used up: use it up now (off: no mark)")
+    p.add_argument("--full", action="store_true",
+                   help="with --early: to 100%%, where a program past its limit would run on credits; the person resets "
+                        "it right there and takes what crosses")
     p.set_defaults(fn=cmd_turbo)
     argv = sys.argv[1:] if argv is None else list(argv)
     a, extra = ap.parse_known_args(argv)

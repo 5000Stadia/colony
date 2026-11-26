@@ -7,8 +7,14 @@ A question that matters only later waits for its moment.
 Something to weigh that is not yet a decision (real options, a shape that could go more than one way, a finding that
 moves the plan): tell them in Chat, the options a line each and yours, before you build on one.
 
-A decision for the person: `colony gate "the question" --item R4 --why "what depends on it"`; where it has clear answers, `--option "..."` for each and
-`--recommended "..."` for yours: they answer with a tap. The answer arrives as a note. A question whose moment is
+A decision for the person goes on a card in their Inbox. The card is all they read before they answer, often without
+having read Chat, so write it as a short report that stands by itself: `colony gate "the question" --item R4 --why
+"the situation: what brought this up and what depends on it"`; then each answer they could give as `--option "..."`
+followed by its `--for "what speaks for it"` and `--against "what it costs or risks"`; then `--recommended "..."` for
+yours with `--because "why it over the others"`. They answer with a tap. Your last words in Chat ask it in a line:
+the weighing is written once, on the card. A question back from them costs a whole turn and hours of waiting; a
+fuller card costs a few lines. So before you send it, ask what they would ask back, and answer it on the card, in
+plain words, with an example where one helps. The answer arrives as a note. A question whose moment is
 later: `--when R12` keeps it off their list until R12 starts. Settled in conversation: `colony gate --answered ID
 "their words" --context "your reading"`; no longer applying (superseded, moot): `colony gate --withdraw ID "why"`.
 An open gate stays on their list. Where the world sets a time (a filing date, a shop's closing), `--by

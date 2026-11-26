@@ -15,7 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import board, console
+from . import board, console, work
 
 IDLE = 10 * 60               # seconds idle before a wake
 TALKING = 15 * 60            # the person spoke to it this recently: they're in a conversation, leave it to them
@@ -67,12 +67,10 @@ def woke(root):
 
 def wanted(root):
     """Whether this project may be woken to carry on now, by everything but time."""
-    from . import progress, providers, usage
-    if board.project_settings(root)[1].get("carry_on") == "off" or board.paused(root):
+    from . import progress
+    if board.project_settings(root)[1].get("carry_on") == "off" or work.held(root):
         return False
     if progress.current(root):                       # a version under way carries itself on
-        return False
-    if usage.paused().get(providers.key(providers.of(root))):
         return False
     if board.asks(root) or board.waiting_items(root) and any(
             w["kind"] in ("ask", "choice", "screen") for w in board.waiting_items(root)):
@@ -107,12 +105,11 @@ def tick(now=None):
         if now - first < IDLE:
             continue
         try:
-            if running:
-                from . import chat, lingering
-                # its helpers or background work tell it when they end: a nudge meanwhile wakes it for nothing (Bookflow's
-                # lead, two weeks to 2026-11-01: 80 nudges, 69 ending within three steps while its helpers still ran)
-                if chat.helpers(console.snapshot(root, lines=4, name=name)) or lingering.commands(root, name):
-                    continue
+            # its helpers or background work tell it when they end, on its screen or handed to another program: a nudge
+            # meanwhile wakes it for nothing (one project's lead, two weeks to 2026-11-01: 80 nudges, 69 ending within
+            # three steps while its helpers still ran)
+            if work.of(root, name=name, now=now).busy:
+                continue
             sig = signature(root)
             if woke(root) == list(sig) or not wanted(root):
                 continue
@@ -167,10 +164,9 @@ def shape_due(root, now=None):
 def shape(now=None):
     """Called by the watcher: tell each project's agent, once, at the moment it takes up an item the person didn't
     just ask for, to give them the item's shape."""
-    from . import providers, usage
     for root in board.projects():
         try:
-            if not root.exists() or board.paused(root) or usage.paused().get(providers.key(providers.of(root))):
+            if not root.exists() or work.held(root):
                 continue
             due = shape_due(root, now)
             if not due:

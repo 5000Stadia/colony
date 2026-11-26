@@ -270,20 +270,14 @@ def left(seats=None, only=None):
     for each such scope. root: the project it was left by, while that is on the board (else None). only: that
     project's alone."""
     from collections import Counter
-    from . import providers
+    from . import work
     if seats is None:
         roots = list(board.projects())
         shared = Counter(str(board.workdir(p)) for p in roots)
         seats = {"names": {console.session_name(p): p for p in roots},
                  # a folder two projects work in tells neither's apart: only a named scope says whose
                  "dirs": [(str(board.workdir(p)), p) for p in roots if shared[str(board.workdir(p))] == 1]}
-    panes, kept = _panes(), set()
-    for prog in providers.PROVIDERS.values():
-        try:
-            for pid in prog.keeps():
-                kept.update(console._descendants(pid))
-        except Exception:
-            continue
+    panes, kept = _panes(), work.apart()
     ports, out = None, []
     for cg, pids in _scopes().items():
         unit = cg.rsplit("/", 1)[-1]
@@ -389,7 +383,7 @@ def line(items, now):
 
 def tick(now=None):
     """Called by the watcher: name, once, the quiet background work of each project idle long enough."""
-    from . import providers, usage
+    from . import work
     now = time.time() if now is None else now
     if now - _looked[0] < EVERY:
         return
@@ -412,7 +406,7 @@ def tick(now=None):
             _idle.pop(key, None)
             continue
         first = _idle.setdefault(key, now)
-        if now - first < IDLE or usage.paused().get(providers.key(providers.of(root))):
+        if now - first < IDLE or work.held(root):
             continue
         fresh = [i for i in items if i["key"] not in told(root)]
         if fresh and console.type_into(name, line(fresh, now)):

@@ -20,6 +20,7 @@ A record, one JSON object per line for `colony bench import FILE`:
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from . import board
@@ -466,7 +467,7 @@ def write_helpers(root):
 
 def plan_text(root):
     """The tiers as the agent is handed them at the start of each session."""
-    from . import providers
+    from . import hand, jobs, providers
     tiers = effective(root)
     if not tiers:
         return ""
@@ -482,10 +483,23 @@ def plan_text(root):
             "For a genuinely hard judgement, hand it to the step-up helper with a tight "
             "brief, accepting that it rebuilds context; ordinary work stays yours. Costly decisions go to consultants (colony consult)."
             + (f" Each tier is a helper: {p.HELPER_CALL}." if p.helper_name("routine") else "")
-            + (" A routine or step-up helper may run on another program when that does it better for what it costs of "
-               "the weeks: colony says so as you start it, and its report comes to you as a note."
-               if any(c == "colony hand --hook" for _, c in p.tool_hooks.get("PreToolUse", [])) else "")
-            + "\n" + "\n".join(lines))
+            + (" Colony places each routine or step-up helper on the program with more of its week left for the work, "
+               "so start builds by these tier names and choose no program yourself; where one runs on another "
+               "program, colony says so as you start it, and its report comes to you as a note."
+               if hand.caught(p) else "")
+            + " Once you have weighed a helper's work, say how it turned out, by the id its start or report gave: "
+            "`colony job ID accepted|corrected|redone` (corrected: `--by builder|review|live|person`, who found the "
+            "fault; `--item R#` where its brief named none). Unsaid, it counts as unknown; `colony jobs R#` shows "
+            "what an item's helpers cost and how they turned out. Where a helper's work plainly shows its model "
+            "strong or weak at a kind of task, add a line on it, `--note \"...\"` (alone, or with the outcome): colony "
+            "keys it to the model and hands your notes back here."
+            + (" " + trial if (trial := jobs.trial_guidance(root)) else "")
+            + "\n" + "\n".join(lines)
+            + ("\nYour notes on how models did (newest first; each one observation, yours to weigh):\n" + "\n".join(
+                f"- {name(w['model']) if w.get('model') else 'a model'}"
+                + (f" at {w['effort']}" if w.get("effort") else "") + (f", {w['tier']}" if w.get("tier") else "")
+                + f", {time.strftime('%b %d', time.localtime(w['noted_at']))}: {w['note']}" for w in notes)
+               if (notes := jobs.model_notes(root)) else ""))
 
 
 # ---------------------------------------------------------------- Artificial Analysis, the one source

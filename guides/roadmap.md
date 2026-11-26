@@ -11,11 +11,13 @@ serves is a gap in the path.
 
 ## Its format
 
-Milestones `## M1 — name`, items `- [ ] R1 text`; `[~]` in progress, `[x]` done, `[?]` only for what the person asked
-to sign off: `colony ready R4 "what's ready" --check "how to see it"` marks it and puts it on their list, and their
-Not yet takes it back to `[~]`. Only what is on their list waits on them (an item at `[?]`, a gate): a hold for their
-word written only into an item's line reaches no one, so make it a gate. Work outside the milestone's purpose goes
-under `## Later`.
+Milestones `## M1 — name`, items `- [ ] R1 text`; `[~]` in progress, `[x]` done, `[?]` for what ends at the person's
+try (a notable change only their eye or use can settle, or what they asked to sign off): `colony ready R4 "what's
+ready" --check "how to see it"` marks it and puts it on their list, and their Not yet takes it back to `[~]`. The card
+follows the mark: to take one back off their list (another project's card holds the same try), set it to `[~]` or `[x]`
+and say why in its line. Only what is on their list waits on them (an item at `[?]`, a gate): a hold for their word
+written only into an item's line reaches no one, so make it a gate. Work outside the milestone's purpose goes under
+`## Later`.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and
 `(related: R5, R9)` for the 0-3 items that bear on it. Everything else about an item (the person's words, readings,
@@ -85,7 +87,17 @@ ones.
 
 Tell the person in three lines: what stands now, and how to see it.
 
+Sort it as you finish, unless the person set this otherwise. What your own check settles is `[x]` on that check,
+however large: it does what the item said, in a pattern they have already accepted. A notable change that only their
+eye or their use can settle (a new kind of screen or flow, a look or a voice, whether it is worth having or sits in
+the right place) goes to their try: `colony ready`, holding the one question for them and a few things to try. Where
+you can't tell which it is, make the call and say which; don't ask them to sort it.
+
 Before calling it done, see whether finishing it shows something the vision needs that has no place on the roadmap, and give it one.
+
+Before you start the next item, name anything in this one that came to light late, by luck or through someone else; if a
+few minutes' change to how you check your work would have shown it at once, make that change now, and if nothing did,
+change nothing.
 
 Where only the person can judge, ask for their verdict in a form later work can be checked against (an approved
 image, a graded set).

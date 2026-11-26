@@ -16,6 +16,10 @@ from . import board
 WINDOWS = {300: "5-hour", 10080: "weekly"}
 NAMES = {"five_hour": "5-hour", "seven_day": "weekly"}
 RESUME_MARGIN = 2                         # percentage points; ignore rounding near the pause threshold
+CREDIT_STOP = 99                          # % of a window at which a program that runs on, past its limit, on the person's
+                                          # credits pauses its projects, whatever the safe pause: what they land finishes
+                                          # inside the window. Codex did run on, drawing credits, at its weekly limit on
+                                          # Oct 31 and Nov 13 to 19: work begun or landed at 100%. Credits stay unspent
 
 
 def folder():
@@ -63,7 +67,7 @@ def _codex_live():
             if w and WINDOWS.get(w.get("windowDurationMins")) and w.get("usedPercent") is not None:
                 windows[WINDOWS[w["windowDurationMins"]]] = {"used": w["usedPercent"], "resets_at": w.get("resetsAt")}
         if windows:
-            return {"at": time.time(), "windows": windows}
+            return {"at": time.time(), "windows": windows, "credits": _credits(limits.get("credits"))}
     return None
 
 
@@ -102,9 +106,61 @@ def codex(home=None):
                 # (Nov 18: a file written that evening last reported on Nov 12, and Codex, spent, read as 0%)
                 at = _stamp(e.get("timestamp")) or f.stat().st_mtime
                 if not best or at > best["at"]:
-                    best = {"at": at, "windows": windows}
+                    best = {"at": at, "windows": windows, "credits": _credits(found.get("credits"))}
                 break
     return best
+
+
+def _credits(c):
+    """Whether, past its limit, the program carries on on the person's credits: its report says they have some. PROVIDER:
+    Codex reports {has_credits, balance} (its server: hasCredits), and on Oct 31 and Nov 13 to 19 it ran on, drawing
+    them, with no question asked."""
+    c = c or {}
+    return bool(c.get("has_credits") or c.get("hasCredits"))
+
+
+def on_credits(key):
+    """Whether a program's latest report says it would run on, past its limit, on the person's credits."""
+    return bool((reading(key) or {}).get("credits"))
+
+
+def credits_setting():
+    """Past a program's limit, where it would carry on on the person's credits: "stop" (colony pauses what runs there
+    just short of it, each piece of work kept to carry on at the reset) or "use" (it carries on, drawing them). Their
+    call, a setting since Nov 24; stop unless they say use."""
+    return "use" if board.registry()["settings"].get("credits") == "use" else "stop"
+
+
+def stops_short(key, now=None):
+    """Whether colony stops a program's work short of its limit: past it, the program would run on the person's
+    credits, they have set colony not to spend them, and no --full mark says they reset it right there."""
+    from . import pool
+    return on_credits(key) and credits_setting() == "stop" and not pool.full(key, now)
+
+
+def stop_point(key, now=None):
+    """The share of a window at which a program's builds pause (hand.py): its credit stop where colony stops short of
+    the person's credits; none where it carries on on them; else the limit itself, where the program stops them."""
+    if stops_short(key, now):
+        return CREDIT_STOP
+    return None if on_credits(key) else 100
+
+
+def builds_stop(key, now=None, margin=0):
+    """Why a program's builds pause now, in a few words, or None: a window at its stop point, not yet reset. margin:
+    points below the point that still count, so a pause holds until a window falls clearly below it."""
+    from . import providers
+    now = time.time() if now is None else now
+    point = stop_point(key, now)
+    if point is None:
+        return None
+    for window, v in read(key, raw=True).items():
+        used, resets = v.get("used"), v.get("resets_at")
+        if used is not None and used >= point - margin and not (resets and resets <= now):
+            return (f"{providers.get(key).label} is at {used:g}% of its {window} usage limit"
+                    + (", and past its limit it would draw on the person's credits, which they have set colony not "
+                       "to spend" if point == CREDIT_STOP else ""))
+    return None
 
 
 def _stamp(text):
@@ -150,6 +206,60 @@ def read(key, raw=False):
     now = time.time()
     return {w: dict(v, used=0 if v.get("resets_at") and v["resets_at"] <= now else v["used"])
             for w, v in got["windows"].items()}
+
+
+WEEKS_KEPT = 45 * 86400                   # how far back the record of each week's use reaches (R191: a job's week at its start)
+
+
+def log_weeks(now=None):
+    """At each usage check: each program's week, a line each time it moves (its use or its reset), so what a week
+    stood at when a job began can be read later (R191; Codex's own helpers start with no hook to note it then)."""
+    from . import providers
+    now = time.time() if now is None else now
+    path, kept = folder() / "weeks.jsonl", {}
+    try:
+        lines = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        lines = []
+    for x in lines:
+        kept[x.get("p")] = x
+    new = []
+    for key in providers.PROVIDERS:
+        w = read(key, raw=True).get("weekly") or {}
+        if w.get("used") is None:
+            continue
+        last = kept.get(key)
+        if not last or last.get("used") != w["used"] or last.get("resets_at") != w.get("resets_at"):
+            new.append({"p": key, "at": round(now), "used": w["used"], "resets_at": w.get("resets_at")})
+    if not new and not (lines and lines[0].get("at", now) < now - WEEKS_KEPT - 86400):
+        return new
+    folder().mkdir(parents=True, exist_ok=True)
+    keep = [x for x in lines if x.get("at", 0) >= now - WEEKS_KEPT] + new
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(x) + "\n" for x in keep))
+    tmp.replace(path)
+    return new
+
+
+def week_at(key, when):
+    """A program's week as it stood at a time: (percent used, when it resets), from the last line before it; a week
+    already past its reset then reads as unused. (None, None) where the record doesn't reach back that far."""
+    try:
+        lines = (folder() / "weeks.jsonl").read_text().splitlines()
+    except OSError:
+        return None, None
+    best = None
+    for raw in lines:
+        try:
+            x = json.loads(raw)
+        except ValueError:
+            continue
+        if x.get("p") == key and x.get("at", 0) <= when:
+            best = x
+    if not best or when - best["at"] > 7 * 86400:
+        return None, None
+    resets = best.get("resets_at")
+    return (0 if resets and resets <= when else best["used"]), resets
 
 
 def session_threshold():
@@ -262,7 +372,7 @@ def week_lifted(prov, week, held, latest):
 def check():
     """Pause at the threshold; resume after reset or a clear drop in every blocking window. Returns
     what changed, as (project, "paused"|"resumed")."""
-    from . import providers
+    from . import pool, providers
     was, now, changed = paused(), {}, []
     for p in board.projects():
         if not p.exists():
@@ -273,11 +383,19 @@ def check():
         held = (previous.get('windows') or {previous['window']: {'resets_at': previous.get('resets_at')}}
                 if previous and previous['provider'] == key else {})
         raw, clock = read(key, raw=True), time.time()
+        spends = stops_short(key, clock)                   # past its limit it would draw the person's credits
+        uses = on_credits(key) and not spends and credits_setting() == "use"
+
+        def lim(window):
+            x = limit(window, t)
+            if spends:                                     # never at the limit itself, safe pause off or not
+                return min(x, CREDIT_STOP) if x else CREDIT_STOP
+            return None if uses and x and x >= 100 else x  # past it, it carries on on the credits they chose to use
 
         def reset(value):
             return bool(value.get('resets_at') and value['resets_at'] <= clock)
 
-        blocking = {w: v for w, v in raw.items() if limit(w, t) and not reset(v) and v['used'] >= limit(w, t)}
+        blocking = {w: v for w, v in raw.items() if lim(w) and not reset(v) and v['used'] >= lim(w)}
         week = week_limits(p).get(key)                     # its own program's week limit pauses it; another's doesn't
         blocking.update(weeks_past({key: week}, clock) if week else {})
         for window, saved in held.items():
@@ -287,13 +405,13 @@ def check():
                         latest.get('used') is not None and latest['used'] <= max(0, week - RESUME_MARGIN)):
                     blocking.setdefault(window, dict(saved, **latest))
                 continue
-            if not limit(window, t):
+            if not lim(window):
                 continue
             latest = raw.get(window, {})
             # Missing telemetry or a missing reset timestamp is not evidence of a reset.
             if reset(saved) or reset(latest):
                 continue
-            if latest.get('used') is not None and latest['used'] <= max(0, limit(window, t) - RESUME_MARGIN):
+            if latest.get('used') is not None and latest['used'] <= max(0, lim(window) - RESUME_MARGIN):
                 continue
             retained = dict(saved, **latest)
             retained['resets_at'] = latest.get('resets_at') or saved.get('resets_at')
@@ -301,7 +419,15 @@ def check():
         if blocking:
             window, v = max(blocking.items(), key=lambda x: x[1].get('resets_at') or 0)
             now[str(p)] = {"provider": key, "window": window, "resets_at": v.get("resets_at"),
-                           "windows": blocking, "active": previous.get("active", True) if previous else True}
+                           "windows": blocking, "active": previous.get("active", True) if previous else True,
+                           "since": (previous or {}).get("since", clock), "credits": spends,
+                           **({"interrupted": True} if (previous or {}).get("interrupted") else {})}
+            to = elsewhere(p, key, blocking)
+            to = to if to and go(p, to, key) else None     # held here until it lands: nothing new starts on this program
+            if to:
+                now[str(p)]["moving"] = to
+                if (previous or {}).get("moving") != to:
+                    board.add_note(p, None, move_word(prov, to, blocking), author="colony", quiet=True)
             if not previous or previous['provider'] != key:
                 # Only a project at work is told to wind down, and later to carry on: one idle when the limit came is
                 # held all the same (nothing starts it), but told nothing, so it isn't woken to say again that nothing
@@ -311,13 +437,27 @@ def check():
                 active = console.snapshot(p).get("state") == "working"
                 now[str(p)]["active"] = active
                 past = {w: x for w, x in blocking.items() if x.get('program')}
-                if past and not any(w for w in blocking if w not in past):
+                if to:
+                    pass                                   # told above: its work goes on there
+                elif past and not any(w for w in blocking if w not in past):
                     # the person asked to be told: idle, it is woken to tell them where things stand
                     board.add_note(p, None, week_down(p, week, past), author="colony", quiet=active)
                 elif active:
-                    others = [(k, x) for k, x in providers.PROVIDERS.items() if k != key and providers.usable(x)]
-                    board.add_note(p, None, wind_down(p, prov, window, v, others), author="colony", quiet=True)
+                    board.add_note(p, None, wind_down(p, prov, window, v, spends), author="colony", quiet=True)
+                if active:
+                    tell(p, stop_word(prov, window, v, spends))
                 changed.append((p, "paused"))
+            elif spends and not now[str(p)].get("interrupted") and (
+                    any((x.get("used") or 0) >= 100 for x in blocking.values())
+                    or now[str(p)]["active"] and clock - now[str(p)]["since"] >= GRACE) and stop_turn(p, prov):
+                # at the limit itself any turn still at work is stopped, one at work since the pause began a few
+                # minutes after its word to stop: its conversation is kept, and at the reset it is woken to carry on
+                now[str(p)].update(interrupted=True, active=True)
+                board.add_note(p, None, f"Colony stopped your turn: {prov.label} reached its usage limit with you still "
+                               "at work, and past it, it would draw on the person's credits, which they have set "
+                               "colony not to spend. Your conversation is kept, and so is everything you changed; what "
+                               "was running at that moment was cut off. At the reset you're woken to carry on.",
+                               author="colony", quiet=True)
         elif previous:
             turned = held and all(reset(v) or reset(raw.get(w, {})) for w, v in held.items())
             weekly = [v for v in held.values() if v.get('program')]
@@ -330,15 +470,67 @@ def check():
                    else f"{prov.label}'s usage limit has reset" if turned
                    else f"{prov.label}'s blocking usage windows have reset or fallen below their pause thresholds")
             calm = any(n.get("kind") == "turbo-end" and not n["delivered_at"] for n in board.open_notes(p))
+            tell(p, None)
             if previous.get("active", True):              # it was at work when the pause came: it carries on
                 board.add_note(p, None, f"Safe pause over: {why}. Carry on where you stopped" + (
+                    " (colony stopped your turn at the limit: check what was running then, and run it again if you "
+                    "still need it)" if previous.get("interrupted") else "") + (
                     "; turbo is over, and its note says how to go on." if calm else "."),
                     author="colony", kind="resume")
             changed.append((p, "resumed"))
     if now != was:
         folder().mkdir(parents=True, exist_ok=True)
         (folder() / "paused.json").write_text(json.dumps(now))
+    from . import hand
+    hand.hold()                                        # builds pause at their program's stop, and carry on after it
     return changed
+
+
+GRACE = 300                 # seconds an agent has, told to stop at a safe point short of the person's credits, before
+                            # colony stops a turn still at work there (its conversation kept)
+
+
+def word_path(root):
+    return Path(root) / ".board" / "winding.json"
+
+
+def tell(root, text):
+    """Leave the word a working agent gets at its next shell command (waiting.py): the safe pause reaches it mid-turn,
+    not only on its next turn (Nov 24: a turn running on reached the limit on the person's credits). None takes it."""
+    path = word_path(root)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    import secrets
+    path.write_text(json.dumps({"id": secrets.token_hex(4), "text": text}))
+
+
+def stop_word(prov, window, v, spends):
+    """The safe pause, said mid-turn: stop at a safe point now."""
+    used = f"{v['used']:g}%" if v.get("used") is not None else "its limit"
+    return ("Colony's safe pause: " + (f"{prov.label}'s week is at {used}, past this project's {v['limit']:g}% limit "
+                                       "for it" if v.get("program") and v.get("limit") else
+                                       f"{prov.label} is at {used} of its {window} usage limit")
+            + (", and past its limit it would draw on the person's credits, which they have set colony not to spend"
+               if spends else "") + ". Stop at a safe point now, mid-task if need be, so nothing is lost: this "
+            "command was held back once, so run it again only if it saves or lands what's in flight (a commit, a "
+            "merge). Start nothing new, and leave helpers running: colony pauses them at the limit and carries them "
+            "on at the reset. Then end your turn with where things stand (done, half-done, next). Colony wakes you "
+            f"at the reset, {when(v.get('resets_at'))}, to carry on"
+            + ("; a turn still at work at the limit is stopped for you, its conversation kept." if spends else "."))
+
+
+def stop_turn(root, prov):
+    """Stop a console's turn still at work, keeping its conversation (the program's own interrupt): True if it was
+    at work and was stopped."""
+    from . import console
+    try:
+        if console.snapshot(root).get("state") != "working" or not prov.interrupt_keys:
+            return False
+        console.press(console.session_name(root), prov.interrupt_keys)
+        return True
+    except Exception:
+        return False
 
 
 # What a program prints when its limit stops a turn, and when it says the limit lifts. PROVIDER: Claude Code ("You've
@@ -590,7 +782,7 @@ def moving(p, mine, clock, changed):
     then its console reloads onto the model it now starts on, when that is safe, and its agent is told to carry on.
     Where nothing else is open to it (its own choice is that model, or no other fits), it is woken as the limit lifts.
     Returns what is kept for it, or None once it is done."""
-    from . import console, providers
+    from . import console, providers, work
     key = providers.key(providers.of(p))
     if changed:
         repick()
@@ -602,7 +794,7 @@ def moving(p, mine, clock, changed):
     if console.running(name) and console.stale(p, name):
         snap = console.snapshot(p, lines=1, name=name)
         if (snap["state"] != "idle" or console.drafting(name) or console.attached(name) or not console.room()
-                or console.busy(p, name)):
+                or work.of(p, name=name).with_console):
             return mine                                 # its next free minute
         console.reload(p, name)
     chosen = __import__("colony.selection", fromlist=["main"]).main(p)
@@ -613,15 +805,196 @@ def moving(p, mine, clock, changed):
     return None
 
 
-def twin(root, key):
-    """A project already on the board that runs this one's work on another program: the same folder, or the
-    name this one's would get (colony-codex for colony)."""
-    from . import providers
+# When a week's hold moves a project's agent (R189), the move is tactical (the person, Nov 25): it costs a carry-over and
+# most of the agent's conversation (one project's, Nov 25: 167k tokens of it carried in 2 KB), so it happens only at a
+# week spent, where it pays, and never back and forth.
+WAIT_OUT = 6 * 3600         # a hold ending sooner than this is waited out where the agent is, its conversation whole
+LASTING = 20                # points of its week a program has left, before it would hold the agent, to be moved onto
+
+
+def moves():
+    """The week each project's agent was moved off last: {root: {from, to, at, until}}, `until` that week's reset."""
+    try:
+        return json.loads((folder() / "moves.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def elsewhere(root, key, blocking, clock=None):
+    """Where a project's agent goes on rather than stop (R189, the person's direction of Nov 25: work goes on
+    elsewhere while another program has room): when only a week holds it (its program's, or the project's week limit for it), the program
+    with the most of its week left that has room for the agent; None when a shorter window holds it too, or none has.
+    Only where the move pays: the hold lasts past WAIT_OUT; the program it goes to has LASTING points of its week
+    left; and never back onto a week it was moved off, until that week resets (a limit raised, or a week's last day
+    opening it, never draws it back for a few points and out again)."""
+    from . import pool, providers
+    clock = clock or time.time()
+    if not blocking or any(w != "weekly" and not v.get("program") for w, v in blocking.items()):
+        return None
+    ends = max((v.get("resets_at") or 0 for v in blocking.values()), default=0)
+    if ends and ends - clock < WAIT_OUT:
+        return None
+    left, limits = moves().get(str(root)) or {}, week_limits(root)
+
+    def lasts(k):
+        used = pool.week(k)[0]
+        return used is not None and min(100, limits.get(k) or 100) - used >= LASTING
+
+    room = [k for k, x in providers.PROVIDERS.items()
+            if k != key and providers.usable(x) and pool.agent_room(k, root) is None and lasts(k)
+            and not (left.get("from") == k and (left.get("until") or clock + 1) > clock)]
+    return min(room, key=lambda k: pool.week(k)[0] or 0, default=None)
+
+
+def go(root, to, key=None, why="spent"):
+    """Ask for the project's move to `to` at its next break, once; whether it is asked for (a refresh already under
+    way, or no conversation of its yet, and it is held as before, asked again on the next pass). Asked for, the week it
+    leaves is kept, so it isn't moved back onto that week before it resets."""
+    from . import context
+    job = context.read(context.file(root)).get("job") or {}
+    if job.get("move_to") == to and job.get("phase") in context.LIVE + ("moving",):
+        return True
+    try:
+        context.move(root, to)
+    except ValueError:
+        return False
+    if key:
+        remember(root, key, to, why)
+    return True
+
+
+def remember(root, key, to, why):
+    """A move asked for, kept: the week it leaves, so its agent isn't moved back onto that week before it resets."""
+    from . import pool
+    clock = time.time()
+    kept = moves()
+    kept[str(root)] = {"from": key, "to": to, "at": clock, "why": why, "until": pool.week(key)[1] or clock + 7 * 86400}
+    folder().mkdir(parents=True, exist_ok=True)
+    (folder() / "moves.json").write_text(json.dumps(kept))
+
+
+# Between items (R196; the person, Nov 25): a move costs most of the agent's conversation, and one mid-item the item's
+# thread too, so a project's program is weighed as its agent finishes an item, before it takes up the next: back to
+# the program the person chose once its week is fresh, or off a week ahead of running out. The week-spent move above
+# stays for a week that runs out mid-item anyway.
+GAP = 6 * 3600              # the time to a project's next finish, until it has finished enough items to tell
+BATCH = 600                 # finishes this close together are one
+
+
+def next_finish(times, clock):
+    """How long a project's agent works, typically, from one finished item to the next: the median of its last ten
+    gaps between finishes in the past two weeks (finishes within BATCH of each other are one), GAP before three."""
+    ats = sorted(r["at"] for r in (times or {}).values()
+                 if r.get("state") in ("verify", "done") and r.get("at") and r["at"] >= clock - 14 * 86400)
+    marks = []
+    for t in ats:
+        if not marks or t - marks[-1] > BATCH:
+            marks.append(t)
+    last = marks[-11:]
+    gaps = sorted(b - a for a, b in zip(last, last[1:]))
+    return gaps[len(gaps) // 2] if len(gaps) >= 3 else GAP
+
+
+def at_finish(root, clock=None, times=None):
+    """Where a project's agent goes as it finishes an item (R196), as (program, why) or None to stay. "back": to the
+    program the person chose, once its week has LASTING points left before it would hold the agent. "ahead": off a
+    week that, at its program's pace of the last three hours, would reach this project's hold before the agent's next
+    finish, where that hold would not be waited out (WAIT_OUT), onto the week with the most left. Never onto a week it
+    was moved off, before that week resets."""
+    from . import pool, providers, turbo
+    clock = clock or time.time()
+    key, pref = providers.key(providers.of(root)), board.preferred(root)
+    left, limits = moves().get(str(root)) or {}, week_limits(root)
+    cap = lambda k: min(100, limits.get(k) or 100)
+
+    def open_to(k):
+        x, used = providers.PROVIDERS.get(k), pool.week(k)[0]
+        return (k != key and x is not None and providers.usable(x) and pool.agent_room(k, root) is None
+                and used is not None and cap(k) - used >= LASTING
+                and not (left.get("from") == k and (left.get("until") or clock + 1) > clock))
+
+    if pref != key and open_to(pref):
+        return pref, "back"
+    used, resets = pool.week(key)
+    rate = turbo.rate(key, clock)
+    if used is None or not rate or rate <= 0:
+        return None
+    hits = clock + max(0, cap(key) - used) / rate * 3600
+    if hits - clock >= next_finish(times, clock) or (resets and resets - hits < WAIT_OUT):
+        return None
+    to = min((k for k in providers.PROVIDERS if open_to(k)), key=lambda k: pool.week(k)[0] or 0, default=None)
+    return (to, "ahead") if to else None
+
+
+def between(clock=None):
+    """Each minute: a project whose agent finished an item since the last look (one turned [x] or [?]) is weighed by
+    at_finish, and moved at this break where it says; and what finished items used is kept (jobs.keep_use, in the
+    background). Returns the projects asked to move, as (project, program)."""
+    from . import jobs, providers
+    clock = clock or time.time()
+    path = folder() / "finished.json"
+    try:
+        was = json.loads(path.read_text())
+    except (OSError, ValueError):
+        was = {}
+    now, asked, held = {}, [], paused()
     for p in board.projects():
-        if p != root and providers.key(providers.of(p)) == key and (
-                board.workdir(p) == board.workdir(root) or p.name == f"{root.name}-{key}"):
-            return p
-    return None
+        if not p.exists():
+            continue
+        times = board.item_times(p) or {}
+        done = sorted(i for i, r in times.items() if r.get("state") in ("verify", "done"))
+        now[str(p)] = done
+        new = set(done) - set(was.get(str(p), done))       # first seen: what's finished already is past
+        if not new or str(p) in held:                       # a week's hold moves it, if anything does
+            continue
+        try:
+            got = at_finish(p, clock, times)
+        except Exception:
+            continue
+        key = providers.key(providers.of(p))
+        if got and go(p, got[0], key, got[1]):
+            board.add_note(p, None, finish_word(p, key, *got), author="colony", quiet=True)
+            asked.append((p, got[0]))
+    if now != was:
+        folder().mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(now))
+    jobs.keep_use_soon()
+    return asked
+
+
+def finish_word(root, key, to, why):
+    """What an agent hears as it finishes an item and colony moves it to another program at this break (R196)."""
+    from . import pool, providers
+    here, there = providers.PROVIDERS[key].label, providers.PROVIDERS[to].label
+    weeks = "; ".join(f"{providers.PROVIDERS[k].label} {line(k) or 'not read'}" for k, x in providers.PROVIDERS.items()
+                      if providers.usable(x))
+    if why == "back":
+        because = (f"{there} is the program the person chose for this project, and its week has room again ({weeks}), "
+                   f"so colony moves you back to {there}")
+    else:
+        cap = min(100, week_limits(root).get(key) or 100)
+        because = (f"{here}'s week is at {pool.week(key)[0]:g}% and, at its pace of the last few hours, would reach "
+                   f"{cap:g}% before your next item is likely done ({weeks}), so colony moves you to {there} now, between "
+                   "items, rather than in the middle of one")
+    return (f"Between items: {because}. Before you take up your next item, commit what works and end your turn; let "
+            "helpers already running finish (don't cancel them). Colony asks for your carry-over and starts you on "
+            f"{there}: the same project, plan, notes and mail. Nothing for the person to decide.")
+
+
+def move_word(prov, to, blocking):
+    """What an agent hears when its program's week holds it and another program has room: its work goes on there."""
+    from . import providers
+    there = providers.PROVIDERS[to].label
+    v = max(blocking.values(), key=lambda x: x.get("used") or 0)
+    why = (f"past {v['limit']:g}% of its week, the limit the person set" if v.get("limit")
+           else f"at {v.get('used', 0):g}% of its week")
+    weeks = "; ".join(f"{providers.PROVIDERS[k].label} {line(k) or 'not read'}" for k, x in providers.PROVIDERS.items()
+                      if providers.usable(x))
+    return (f"Week pause: {prov.label} is {why} ({weeks}). {there} has room, so colony moves you to {there} at your "
+            "next break and your work goes on there: the same project, plan, notes and mail. Let work already running "
+            "finish, helpers included (don't cancel them); commit what works at a clean point; start nothing new here; "
+            f"then end your turn. Colony asks for your carry-over and starts you on {there}. Nothing for the person to "
+            f"decide: their limit for {prov.label} holds.")
 
 
 def week_down(root, pct, past):
@@ -639,22 +1012,19 @@ def week_down(root, pct, past):
             f"is theirs (colony settings --project {root.name} week_pause off, or a higher limit).")
 
 
-def wind_down(root, prov, window, v, others):
-    """What an agent is told when its program's window passes the threshold."""
-    options = [f"wait for the reset, {when(v.get('resets_at'))}, when colony wakes this project to carry on"]
-    for k, x in others:
-        u = line(k)
-        room = f" ({x.label} is at {u})" if u else ""
-        t = twin(root, k)
-        options.append(f"hand the work to {t.name}, already on the board on {x.label}{room}: colony send {t.name} with "
-                       "what to take over" if t else
-                       f"hand this project to {x.label}{room}: colony track {board.workdir(root)} --provider {k} "
-                       f"--name {root.name}-{k}")
-    options.append(f"keep going past the limit: colony settings --project {root.name} safe_pause off")
+def wind_down(root, prov, window, v, spends=False):
+    """What an agent is told when its program's window passes the threshold. (Handing the project to a copy on the
+    other program is gone since Nov 24: one agent to a project, the person's ask.)"""
+    options = [f"wait for the reset, {when(v.get('resets_at'))}, when colony wakes this project to carry on",
+               "keep going past the limit on their credits: colony settings credits use (for every project)" if spends
+               else f"keep going past the limit: colony settings --project {root.name} safe_pause off"]
     return (f"Safe pause: {prov.label} is at {v['used']:g}% of its {window} usage limit, which resets "
-            f"{when(v.get('resets_at'))}. Wind down now, so nothing is cut off mid-task: there is a little room left, "
+            f"{when(v.get('resets_at'))}" + (", and past its limit it would draw on the person's credits, which they "
+                                              "have set colony not to spend" if spends else "")
+            + ". Wind down now, so nothing is cut off mid-task: there is a little room left, "
             "enough to land what's in flight, not to start more. Let work "
-            "already running finish, helpers included (don't cancel them), and take in what they hand back; then commit "
+            "already running finish, helpers included (don't cancel them: one still running at the limit is paused "
+            "and carried on at the reset, its work kept), and take in what they hand back; then commit "
             "what works so far (a clean point, not the item finished: the item stays in progress). Start nothing new: no new helpers or consultations. Then "
             "end your turn by telling the person, briefly, where things stand (done, half-done, next) and their "
             "options:\n" + "\n".join(f"  {i}. {o[0].upper() + o[1:]}" for i, o in enumerate(options, 1)))

@@ -30,7 +30,7 @@ import json
 import time
 from pathlib import Path
 
-from . import board, console
+from . import board, console, work
 
 HIBERNATE = 24 * 3600        # seconds without a turn before a console may sleep
 CHECK = 5 * 60               # how often the watcher looks
@@ -156,8 +156,6 @@ def held(root):
 def awake(root, now=None):
     """What keeps this project's console awake, in a few words, or None when it may sleep. Read cheapest first: most
     consoles took a turn within the day."""
-    from . import lingering
-    from . import chat
     now = time.time() if now is None else now
     root = Path(root)
     name = console.session_name(root)
@@ -176,14 +174,8 @@ def awake(root, now=None):
         return "something is typed in its box"
     if console.attached(name):
         return "someone is at its terminal"
-    why = console.busy(root, name)                             # PROVIDER: a turn or command its screen doesn't show
-    if why:
-        return why
-    if lingering.commands(root, name):
-        return "a background command still runs"
-    if chat.helpers(snap):
-        return "a helper still runs"
-    return None
+    # what runs behind its screen, or for it on another program: a project at work isn't put to sleep
+    return work.of(root, snap=snap, name=name).busy or None
 
 
 def hibernate(root, now=None):

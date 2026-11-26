@@ -66,6 +66,7 @@ def start(root, checkpoint, *, actor=None, source=None):
     def change(g):
         g['active_checkpoint'] = checkpoint
         g['paused'] = False
+        g.pop('paused_by', None)
         for c in g['checkpoints']:
             if c['id'] == checkpoint:
                 c.update(state='active', run=c['run'] + 1, started_at=board.now(), scope_revision=lead.revision(root))
@@ -107,7 +108,8 @@ def hold(root, member):
     if g.get('handoff'):
         return 'lead handoff'
     if g.get('paused'):
-        return 'person paused'
+        by = g.get('paused_by')                 # Nov 24: a lead's own hold read as the person's pause on their board
+        return f"paused by {by['by']}" + (f": {by['why']}" if by['why'] else '') if by else 'person paused'
     if any(a.get('sync_error') for a in g['assignments'].values()
            if a['owner'] == member or member == g['lead']):
         return 'unresolved synchronization conflict'
@@ -117,7 +119,9 @@ def hold(root, member):
     if not c:
         return 'no bounded version selected'
     if c['state'] not in ('active', 'corrections'):
-        return 'version waiting for human review' if c['state'] == 'review' else 'version stopped'
+        if c['state'] == 'review':
+            return 'version changed since presented: present it again' if stale(root, c, g) else 'version waiting for human review'
+        return 'version stopped'
     from . import usage, context
     if member in usage.paused():
         return 'usage pause'
@@ -159,10 +163,37 @@ def held_items(root):
     return set(c['items']) if c and c['state'] in ('active', 'corrections', 'review') else set()
 
 
-def artifact_identity(artifact):
+def artifact_path(artifact, root=None):
+    """A presented file, found from anywhere: one named relative to its project resolves there, where the board runs
+    in its own folder (Nov 25: a version presented as print/out/x.pdf read as missing to every approval)."""
     path = Path(artifact).expanduser()
+    return path if path.is_absolute() or root is None else board.workdir(Path(root)) / path
+
+
+def artifact_identity(artifact, root=None):
+    path = artifact_path(artifact, root)
     if path.is_file():
         return hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
+
+
+def stale(root, c, g=None):
+    """What changed since this version was presented that its approval rests on, in the person's terms; None when
+    nothing did. The rest of the plan moves on while a sign-off waits, as the project keeps working: on Nov 25 every
+    version shown hours before was refused because any line of the plan had changed."""
+    g, evidence = g or lead.info(root), c.get('candidate')
+    if not evidence:
+        return None
+    if evidence['artifact_hash'] != artifact_identity(evidence['artifact'], root):
+        return 'the completed work was changed or moved'
+    deployed = evidence['deployed'] and evidence['commit'] != g.get('deployed_commit') and not any(
+        a.get('deployed_commit') == evidence['commit'] for a in g['assignments'].values())
+    if evidence['commit'] != g.get('integrated', '') or deployed:
+        return 'newer work was built on top of it'
+    items = board.items(board.roadmap(root))
+    reopened = [i for i in c['items'] if items.get(i, {}).get('state') not in ('done', 'verify')]
+    if reopened:
+        return ', '.join(reopened) + (' is' if len(reopened) == 1 else ' are') + ' no longer finished in the plan'
     return None
 
 
@@ -195,6 +226,8 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None):
                 raise ValueError('The deployed deliverable is unavailable.')
     elif artifact_identity(artifact) is None:
         raise ValueError('The completed readable artifact must exist before review.')
+    else:
+        artifact = str(Path(artifact).expanduser().resolve())
     evidence = dict(artifact=artifact, artifact_hash=artifact_identity(artifact), commit=commit, checks=checks,
                     deployed=deployed, plan_revision=lead.revision(root))
     ident = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
@@ -202,6 +235,7 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None):
         for value in g['checkpoints']:
             if value['id'] == c['id']:
                 value.update(state='review', candidate=dict(id=ident, **evidence), ready_at=board.now())
+                value.pop('stale_told', None)           # presented again: should it go stale, its lead hears anew
     lead.update(root, change, generation=g['generation'])
     return current(root)
 
@@ -215,14 +249,13 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     g, c = lead.info(root), current(root)
     if not c or c['state'] != 'review' or c['candidate']['id'] != candidate:
         raise ValueError('This review is no longer current; inspect the current completed candidate.')
-    evidence = c['candidate']
-    if (evidence['plan_revision'] != lead.revision(root) or evidence['artifact_hash'] != artifact_identity(evidence['artifact'])
-            or evidence['commit'] != g.get('integrated', '') or
-            (evidence['deployed'] and evidence['commit'] != g.get('deployed_commit') and not any(
-                a.get('deployed_commit') == evidence['commit'] for a in g['assignments'].values()))):
-        raise ValueError('The plan or artifact changed since this candidate; present it again before approval.')
     if action not in ('approve', 'changes'):
         raise ValueError('Approve this candidate or request its corrections explicitly.')
+    changed = stale(root, c, g) if action == 'approve' else None    # corrections send it back as it stands
+    if changed:                                    # only from a page opened before it changed: it has left the Inbox
+        ask_again(root, c, changed)
+        raise ValueError(f"Not approved yet: {changed} since this version was shown to you. It has left your Inbox "
+                         "until its project shows it again.")
     if next_checkpoint:
         if action != 'approve' or not any(v['id'] == next_checkpoint and v['state'] == 'planned' for v in g['checkpoints']):
             raise ValueError('Choose an explicitly planned next version after approving this one.')
@@ -256,9 +289,11 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     # agent that just recorded it. An outside decision still reaches the lead;
     # only corrections wake it, and the words in it are the person's own.
     if source is None or str(Path(source).resolve()) != updated['lead']:
+        # Colony's own sentence is marked as colony's: in a note from the person, an unmarked one reads as their words.
         board.add_note(Path(updated['lead']), None, f"The person {'approved' if action == 'approve' else 'requests corrections to'} "
-                       f"{c['outcome']} (candidate {candidate}). {text}"
-                       + (' Stop here; no next version was released.' if action == 'approve' and not next_checkpoint else ''),
+                       f"{c['outcome']} (candidate {candidate})." + (f" Their words: {text.strip()}" if text.strip() else '')
+                       + (' (Colony, not the person: no next version was released, so this checkpoint is where the work '
+                          'stops.)' if action == 'approve' and not next_checkpoint else ''),
                        author='person' if text.strip() else 'colony', quiet=action == 'approve')
     if next_checkpoint:
         start(root, next_checkpoint, source=source)
@@ -293,13 +328,42 @@ def approve_plan(root, c, source):
         raise
 
 
-def pause(root, on):
-    return lead.update(root, lambda g: g.update(paused=on))
+def pause(root, on, by=None, why=''):
+    """The version paused (on) or going again. by: the agent that paused it (its lead, holding it on what it waits
+    for), with why; without it the person paused it, from their page."""
+    def change(g):
+        g['paused'] = on
+        g.pop('paused_by', None)
+        if on and by:
+            g['paused_by'] = dict(by=Path(by).name, why=(why or '').strip())
+    return lead.update(root, change)
+
+
+def ask_again(root, c, changed):
+    """Tell the lead, once for each candidate, that its presented version went stale and must be shown again."""
+    candidate, lead_root = c['candidate']['id'], []
+    def told(g):
+        for value in g['checkpoints']:
+            if value['id'] == c['id'] and value.get('state') == 'review' and value.get('stale_told') != candidate:
+                value['stale_told'] = candidate
+                lead_root.append(g['lead'])
+    lead.update(root, told)
+    if lead_root:
+        board.add_note(Path(lead_root[0]), None, f"(Colony, not the person:) {c['outcome']} (candidate {candidate}) has "
+                       f"left the person's Inbox: {changed} since you presented it, so approving it would not approve "
+                       "what they would see. Present the version again (colony progress --ready) and it returns there.",
+                       author='colony')
 
 
 def waiting(root):
+    """The version waiting on the person's sign-off. One whose approval would be refused is not waiting on them: it
+    leaves the Inbox until its lead presents it again, and one still valid is left as it is (the person, Nov 25)."""
     c = current(root)
     if not c or c['state'] != 'review':
+        return []
+    changed = stale(root, c)
+    if changed:
+        ask_again(root, c, changed)
         return []
     return [dict(kind='checkpoint', key='checkpoint:' + c['id'] + ':' + c['candidate']['id'], checkpoint=c,
                  summary='has a completed version ready: ' + c['outcome'])]

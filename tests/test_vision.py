@@ -157,6 +157,20 @@ class VisionTest(BoardBase):
         self.assertEqual(self.cli('noted', representative, 'Applied the current direction.').returncode, 0)
         self.assertEqual(board.open_notes(self.root), [])
 
+    def test_the_plain_listing_gives_open_vision_changes_as_one_digest_and_noted_covers_them(self):
+        # Nov 24: a new lead's `colony notes` printed 32 old Vision notices in full, about 171k tokens
+        vision.save(self.root, 'First.', how='conversation', words='Yes.', context='Agreed in conversation.')
+        for number in range(5):
+            vision.save(self.root, f'Revision {number}.', how='board')
+        result = self.cli('notes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('5 pending change(s)', result.stdout)
+        self.assertEqual(result.stdout.count('Current Vision:'), 1)
+        shown = re.findall(r'- \[(n[^\]]+)\]', result.stdout)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(self.cli('noted', shown[0], 'Read the current direction.').returncode, 0)
+        self.assertEqual(board.open_notes(self.root), [])
+
     def test_persons_board_edit_is_still_delivered_when_lead_commits_it(self):
         vision.save(self.root, 'First.', how='conversation', words='Yes.', context='Agreed in conversation.')
         self.commit('Baseline')
@@ -437,6 +451,69 @@ class NestTest(BoardBase):
             self.assertRegex(band, r"<a class='proj[^>]*>.*?>" + name + "<", "each project a box of its own")
         self.assertRegex(listing, r"data-name='photonic' data-nest='holodeck'")
         self.assertRegex(listing, r"data-name='dnd' data-nest=''", "a project in no nest is listed in none")
+
+    def test_a_nestmate_is_told_once_of_the_persons_answers_on_another_board_and_reads_them_with_one_command(self):
+        from colony import nest
+        board.track(self.root)
+        mate, outside = self.project("photonic"), self.project("dnd")
+        nest.join(self.root, "holodeck"); nest.join(mate, "holodeck")
+        told = "the person gave"
+        board.append(mate, "gates.jsonl", dict(type="gate", id="g-old", at="2026-01-05T10:00:00Z", question="Ship the emitter?"))
+        board.append(mate, "gates.jsonl", dict(type="answer", of="g-old", at="2026-01-06T10:00:00Z", text="Ship it"))
+        self.assertNotIn(told, self.cli("notes", "--deliver").stdout, "counting starts when it is first told of them")
+        asked = board.add_gate(mate, "Keep the split of who holds the customer's yes?", item="R2")
+        board.answer_gate(mate, asked["id"], "Yes, keep the split")
+        moot = board.add_gate(mate, "Which colour for the deck?")
+        board.withdraw_gate(mate, moot["id"], "the deck was dropped")
+        board.add_note(mate, {"item": "R2"}, "Not yet, on R2: the dates are wrong R2 is back at [~] in your plan: it is "
+                       "yours again, off their list until you say it's ready again with colony ready.",
+                       author="person", kind="not-yet", words="the dates are wrong")
+        board.add_note(mate, {"item": "R3"}, "The person approved R3: lovely, thanks Mark it done.", author="person")  # as before Nov 23
+        board.add_note(mate, {"item": "R3"}, "Carry on with R3 when you can.", author="person")       # their note, no verdict
+        board.add_note(mate, {"item": "R4"}, "Not yet, on R4: wrong colour When it's ready again, say so with colony "
+                       "ready.", author="person")                                                    # as before Nov 18
+        # a reply typed in a question's box that leaves it open (often their direction), and one its agent then recorded
+        # as the answer in the same words, which shows once, as the answer
+        join = board.add_gate(mate, "Who answers the join question?", item="R5")
+        board.add_note(mate, {"gate": join["id"], "item": "R5", "asked": "Send it to the other project to answer"},
+                       f"The person replied on \"{join['question']}\" (still open): Send it to the other project to answer\n"
+                       f"If this answers it, record it: colony gate --answered {join['id']} ...", author="person")
+        same = board.add_gate(mate, "Keep the deck dark?")
+        board.add_note(mate, {"gate": same["id"], "item": None, "asked": "Dark, yes"},
+                       f"The person replied on \"{same['question']}\" (still open): Dark, yes\nIf this answers it, ...",
+                       author="person")
+        board.answer_gate(mate, same["id"], "Dark, yes")
+        # what they said shows whole however long, and on a question with points their comment comes before the
+        # points' wording, which alone is cut (Nov 23: a cut at 500 characters left out all of their own words)
+        long = "Keep the split, and here is why. " + "The customer says yes once, to one of us. " * 20 + "That is all."
+        wide = board.add_gate(mate, "How do we share the customer's yes?")
+        board.answer_gate(mate, wide["id"], long)
+        board.append(mate, "gates.jsonl", dict(type="gate", id="g-points", at=board.now(), question="Take the points?",
+                     points=[dict(id="P1", text="Price the included work at zero. " * 20), dict(id="P2", text="Drop the second visit")]))
+        board.answer_gate(mate, "g-points", "Only where the customer sees it", decisions={"P1": "accept", "P2": "reject"})
+        turn = self.cli("notes", "--deliver").stdout
+        self.assertIn("the person gave 8 answers on your nestmates' boards (photonic 8)", turn)
+        self.assertIn("colony nest --answers", turn)
+        self.assertNotIn(told, self.cli("notes", "--deliver").stdout, "told once, not at every turn")
+        self.assertIn(told, self.cli("notes", "--deliver", "--session").stdout, "and at a session start while unread")
+        back = self.cli("nest", "--answers", "--since", "2026-01-01").stdout
+        self.assertIn("Ship it", back)
+        self.assertIn(told, self.cli("notes", "--deliver", "--session").stdout, "looking back from a day marks nothing read")
+        listed = self.cli("nest", "--answers").stdout
+        for shown in ("photonic (8)", "asked \"How do we share the customer's yes?\": " + long.strip(),
+                      "asked \"Take the points?\": Only where the customer sees it [on its points: accept P1 (Price the "
+                      "included work at zero. Price", "…); reject P2 (Drop the second visit)]", "asked \"Keep the split of who holds the customer's yes?\" (R2): Yes, keep the split",
+                      "not yet on R2: the dates are wrong", "approved R3: lovely, thanks", "not yet on R4: wrong colour",
+                      "replied on \"Who answers the join question?\" (R5) (still open): Send it to the other project to answer",
+                      "asked \"Keep the deck dark?\": Dark, yes"):
+            self.assertIn(shown, listed)
+        self.assertNotIn("replied on \"Keep the deck dark?\"", listed)
+        for left_out in ("Which colour", "Ship it", "Carry on with R3"):
+            self.assertNotIn(left_out, listed)
+        self.assertNotIn(told, self.cli("notes", "--deliver", "--session").stdout, "read: the count starts again")
+        self.assertIn("answered nothing", self.cli("nest", "--answers").stdout)
+        self.assertEqual(nest.answers_line(outside, session=True), ("", None), "a project in no nest hears nothing")
+        self.assertEqual(nest.answers(outside, ""), [])
 
     def test_a_project_is_in_one_nest_and_keeps_it_when_closed_and_reopened(self):
         from colony import nest

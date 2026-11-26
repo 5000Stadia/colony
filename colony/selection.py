@@ -131,18 +131,26 @@ def opened(role, model, spare=False):
     return bool(open_to(role, [{'model': model}], spare))
 
 
-def recommendations(state):
-    """Rank eligible evidence without changing the ledger; a rejection applies to all roles."""
+def pools(state, entries=None):
+    """Each role's evidence now, and the ceiling its goal is set from: {role: (entries, ceiling)}. A model whose own
+    limit is spent is no choice until it lifts: Auto picks the best of the rest, with the ceiling theirs, so each role
+    keeps its place in the balance (Nov 16: Fable's own week ran out, and every project on it stopped). A model with a
+    small week of its own is open to the top roles only (open_to), so the others' ceiling is the best of the rest. The
+    Models page shows the same, so it never shows a pick or a ceiling nothing runs on (Nov 24 it showed Fable's)."""
     from . import intelligence, usage
-    # a model whose own limit is spent is no choice until it lifts: Auto picks the best of the rest, with the ceiling
-    # theirs, so each role keeps its place in the balance (Nov 16: Fable's own week ran out, and every project on it stopped)
     spent = {m for k in providers.PROVIDERS for m in usage.spent(k)}
-    every = [e for e in bench.standings() if e['model'] not in spent]
-    pools = {}
+    every = [e for e in (bench.standings() if entries is None else entries) if e['model'] not in spent]
+    out = {}
     for role in ROLES:
         mine = open_to(role, every)
-        pools[role] = ([e for e in mine if e['model'] not in state['rejected']],
-                       max((p['score'] for p in intelligence.pairs(mine)), default=None))
+        out[role] = ([e for e in mine if e['model'] not in state['rejected']],
+                     max((p['score'] for p in intelligence.pairs(mine)), default=None))
+    return out
+
+
+def recommendations(state):
+    """Rank eligible evidence without changing the ledger; a rejection applies to all roles."""
+    by_role = pools(state)
     settings = board.registry()['settings']
     scopes = [(None, settings.get('auto_balance', 3))]
     scopes += [(root, board.project_settings(root)[1]['auto_balance']) for root in project_roots()
@@ -157,7 +165,7 @@ def recommendations(state):
                     continue
                 ident = key(family, role, root)
                 blocked = state['blocked'].get(ident, [])
-                entries, ceiling = pools[role]
+                entries, ceiling = by_role[role]
                 chosen = bench.role_pick(family, role, entries, balance=balance, ceiling=ceiling, blocked=blocked)
                 chosen = concrete(family, chosen)
                 if chosen and pair(chosen) not in blocked:

@@ -374,10 +374,13 @@ def _need_text(ref, p, group):
             out.append("Why: " + _cut(g["why"], CUT["why"]))
         if g.get("options"):
             out.append("Options: " + " | ".join(g["options"]))
+        for o, side in (g.get("sides") or {}).items():           # what its agent said for and against each (R186)
+            out.append(f"Its agent on \"{o}\": " + " ".join(f"{word}: {side[k]}" for k, word in (("for", "for"), ("against", "against")) if side.get(k)))
         for pt in g.get("points") or []:
-            out.append(f"Point {pt['id']} (accept or reject): " + _cut(pt["text"], CUT["point"]))
+            out.append(f"Point {pt['id']} (accept or reject): " + _cut(pt["text"], CUT["point"])
+                       + (f" Its agent would {pt['take']} it" + (f": {pt['because']}" if pt.get("because") else "") if pt.get("take") else ""))
         if g.get("recommended"):
-            out.append(f"Its agent recommends: {g['recommended']}")
+            out.append(f"Its agent recommends: {g['recommended']}" + (f" (because: {g['because']})" if g.get("because") else ""))
         if g.get("default"):
             out.append(f"Its agent's default (it does not stand by itself; the decision waits for the person): {g['default']}")
         else:
@@ -395,8 +398,9 @@ def _need_text(ref, p, group):
         return "\n".join(out)
     if w["kind"] == "checkpoint":
         c = w["checkpoint"]
-        return "\n".join([head + "a finished version for you to review", f"What it is: {c['outcome']}",
-                          f"Done means: {c['definition']}", f"To check: {c['check']}"])
+        checked = (c.get("candidate") or {}).get("checks")
+        return "\n".join([head + "a finished version for you to review", f"What it is: {c['outcome']}"]
+                          + ([f"Checked: {checked}"] if checked else []) + ([f"For you to look at: {c['check']}"] if c.get("check") else []))
     if w["kind"] == "choice":
         return "\n".join([head + "a choice on its console's screen", "Question: " + " ".join(w["question"]),
                           "Options: " + " | ".join(w["options"])])
@@ -563,7 +567,8 @@ def _taps(pid, p, g, x, here):
               f"<input type='hidden' name='back' value='{e(here)}'>")
     out = []
     for o in ([rec] if rec else []) + [o for o in opts if o != rec]:
-        w = written.get(o) or {}
+        mine = (g.get("sides") or {}).get(o) or {}               # its agent's own, where the writer wrote none
+        w = written.get(o) or {"pros": mine.get("for"), "cons": mine.get("against")}
         out.append(f"<form method='post' action='/answer'>{hidden}<input type='hidden' name='text' value='{e(o)}'>"
                    f"<button class='choice{' rec' if o == rec else ''}'>"
                    + ("<span class='tag'>Recommended</span>" if o == rec else "") + f"<b>{e(o)}</b>"
