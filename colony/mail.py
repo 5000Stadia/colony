@@ -76,6 +76,8 @@ def blocker(root, snap=None):
     from . import providers, usage
     if board.paused(root):
         return {'code': 'project-paused', 'reason': "the person paused the recipient; it hears its mail when they resume it"}
+    if why := usage.turn_hold(root):
+        return {'code': 'usage-limit', 'reason': why}
     paused = usage.paused().get(str(root))
     if paused:
         window = paused.get('window', 'usage')
@@ -125,22 +127,22 @@ def says_no_reply(text):
     return bool(NO_REPLY.search(text or "")) and "?" not in (text or "")
 
 
-def send(to, text, ask=False, re=None, urgent=False, dev=False):
-    """`dev`: a report of where colony's shape got in the way (R148), tagged and quiet: it waits for the recipient's
-    next turn and never wakes it, asleep or idle."""
+def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None):
+    """`dev`: a report of where colony's shape got in the way (R148), tagged and quiet. `quiet`: any mail with nothing
+    to act on at once (the person, Nov 28: a low-priority note needn't take a turn of its own). Quiet mail waits for
+    the recipient's next turn, handed with its prompt, and never wakes it, asleep or idle. `by`: who writes, where it
+    is colony's own code and not the project or person it runs beside ("colony": the daily check, R210)."""
     if not board.registry()["settings"]["messaging"]:
         raise PermissionError("messaging between projects is off (colony settings messaging on)")
-    dest = reader(resolve(to))
-    to = address(dest)
-    src_root, src = sender()
-    msg = {"type": "message", "id": "m" + secrets.token_hex(4), "at": board.now(), "from": src, "to": to,
-           "text": text.strip(), "ask": bool(ask), "asked": bool(ask), "re": re, "urgent": urgent,
-           **({"dev": True, "quiet": True} if dev else {}),
-           "delivery": {'status': 'queued', 'reason': '', 'code': '', 'at': board.now()}}
-    if src_root and Path(src_root) in names():
-        msg['source_root'] = str(src_root)
-    else:
-        src_root = None
+    try:
+        dest, msg, src_root = _compose(to, text, ask, re, urgent, dev, quiet, by)
+    except (KeyError, PermissionError, OSError):
+        raise
+    except Exception as err:
+        # colony's own fault, said as whether anything went (Nov 29: a send met colony's code mid-change, and its
+        # sender couldn't tell whether to send again)
+        raise RuntimeError(f"not sent, nothing was queued ({err.__class__.__name__}: {err}); sending it again is "
+                           "safe") from err
     # Keep the sender's record first: a source failure must not look like a successful send.
     if src_root and src_root != dest:
         try:
@@ -158,14 +160,32 @@ def send(to, text, ask=False, re=None, urgent=False, dev=False):
             except OSError as source_err:
                 reason += f"; could not record failure in sender log: {source_err}"
         raise OSError(f"{msg['id']}: {reason}") from err
-    known = blocker(dest)
-    if known:
-        # The command returns this reason directly, so a second note would only repeat it.
-        try:
+    try:
+        known = blocker(dest)
+        if known:
+            # The command returns this reason directly, so a second note would only repeat it.
             return report(dest, [msg], 'delayed', **known, notify=False)[0]
-        except OSError as err:
-            raise OSError(f"{msg['id']}: message is queued, but its delivery status could not be recorded: {err}") from err
+    except Exception as err:
+        raise (OSError if isinstance(err, OSError) else RuntimeError)(
+            f"{msg['id']}: message is queued, so don't send it again, but its delivery status could not be recorded "
+            f"({err.__class__.__name__}: {err})") from err
     return msg
+
+
+def _compose(to, text, ask, re, urgent, dev, quiet, by=None):
+    """(the recipient's root, the message, the sender's root where it keeps a copy)."""
+    dest = reader(resolve(to))
+    to = address(dest)
+    src_root, src = (None, by) if by else sender()
+    msg = {"type": "message", "id": "m" + secrets.token_hex(4), "at": board.now(), "from": src, "to": to,
+           "text": text.strip(), "ask": bool(ask), "asked": bool(ask), "re": re, "urgent": urgent,
+           **({"dev": True} if dev else {}), **({"quiet": True} if dev or quiet else {}),
+           "delivery": {'status': 'queued', 'reason': '', 'code': '', 'at': board.now()}}
+    if src_root and Path(src_root) in names():
+        msg['source_root'] = str(src_root)
+    else:
+        src_root = None
+    return dest, msg, src_root
 
 
 def messages(root):
@@ -391,7 +411,8 @@ def render(ms, heading):
         return ""
     lines = [heading]
     for m in ms:
-        kind = ("asks" if m["ask"] else "writes") + (" (dev report)" if m.get("dev") else "")
+        kind = ("asks" if m["ask"] else "writes") + (" (dev report)" if m.get("dev") else
+                                                       " (low priority)" if m.get("quiet") else "")
         lines.append(f"- [{m['id']}] {shown(m['from'])} {kind}: {m['text']}")
     if any(m["ask"] for m in ms):
         lines.append('Answer a question with: colony reply ID "your answer"')

@@ -5,8 +5,8 @@ const source = require('node:fs').readFileSync(0, 'utf8');
 const start = source.indexOf('(() => {\n  if (window.colonyPlayer');
 const end = source.indexOf('  const PICON =', start);
 assert(start >= 0 && end > start, 'production player closure found');
-const clearStart = source.indexOf('  async function clearShown()');
-const clearEnd = source.indexOf('  async function heardList()', clearStart);
+const clearStart = source.indexOf('  async function clearRows(');
+const clearEnd = source.indexOf('  async function heardList(', clearStart);
 assert(clearStart > end && clearEnd > clearStart, 'production Clear handler found');
 const playStart = source.indexOf('  function playFrom(');
 assert(playStart > end && clearStart > playStart, 'production queue Play handler found');
@@ -20,7 +20,7 @@ const restoreStart = source.indexOf('  // the reading last left on this device:'
 assert(allowStart > end && allowEnd > allowStart && restoreStart > end && restoreEnd > restoreStart, 'production saved-reading restoration found');
 const ofStart = source.indexOf('    of(name, key) {'), ofEnd = source.indexOf('    now:', ofStart);
 assert(ofStart > 0 && ofEnd > ofStart);
-const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = null;\n'
+const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = null, choosing = "";\n'
   + 'const shownLine = () => visible().filter(x => !clearOnly || clearOnly.includes(x.t));\n'
   + source.slice(playStart, clearEnd) + source.slice(stepStart, stepEnd)
   + source.slice(stepEnd, source.indexOf('  // sits above what is fixed', stepEnd))
@@ -30,7 +30,8 @@ const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = n
   + source.slice(allowStart, allowEnd) + source.slice(restoreStart, restoreEnd) + `
   window.testPlayer = {
     follow: setFollow, following, left(key) { byHand = true; arrived(key); }, showHere, view(v) {view=v;}, of(key, name) {return observer.of(name,key);},
-    arrivals, start, begin, done, hold, skip, previous, rest, warm, document: readDocument, section: documentSection, auto: setAloud, clear: clearShown, play: playFrom,
+    arrivals, start, begin, done, hold, skip, previous, rest, warm, document: readDocument, section: documentSection, auto: setAloud, clear: () => clearRows(shownLine()), play: playFrom,
+    mode(value) { localStorage.setItem('automode', value); heed(); },
     autoPaused: () => autoPaused(), setAutoPaused: yes => setAutoPaused(yes),
     replay(x) { return again(x, L.projects[x.p] || {}); },
     replayFrom(xs, i) { return againFrom(xs, i, L.projects); },
@@ -52,6 +53,8 @@ const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = n
     state: () => ({document: N && N.document, pending: N && N.pending, voice: N && N.kvoice, piece: N && N.piece, section: N && N.sections && N.sections.findIndex(s => s.start <= N.j && N.j < s.end), back: back && back.N.t, t: N && N.t, j: N && N.j, playing, paused, why, opened, armed, waiting: visible().length, letGo: letGo && letGo.why, loading}),
     // the silent element and what the pill reads from (aloud and not able: "Auto · tap to resume")
     hear: () => ({silence: !hum.paused, able: able(), letGo: letGo && letGo.why, resting: !!resting, story: story.map(x => x[1] + ': ' + x[2])}),
+    // a page just opened on a phone: its sound refused, no element played yet, Auto let go until a tap
+    locked() { humOurs = Date.now(); hum.pause(); resting = 0; unlocked = false; playerFree = false; letGo = {why: 'refused', at: Date.now()}; },
     SILENT,
   };
 })();`;
@@ -61,7 +64,10 @@ const flush = async () => { for (let n = 0; n < 30; n++) await Promise.resolve()
 function browser(kokoro, restore = '', stored = {}) {
   let time = Date.parse('2026-10-29T18:00:00Z'), serial = 0;
   const timers = new Map(), sounds = [], resumed = [], audios = [], marks = [], fetches = [], navigations = [], spoken = [];
+  const channels = [];                        // the board's pages on one device, telling each other who holds the sound
+  class BroadcastChannel { constructor(name) { this.name = name; this.posted = []; channels.push(this); } postMessage(m) { this.posted.push(m); } }
   let failing = false, voicePlan = null;      // clips fetched over the network that fail to play; /voice answers
+  let failNext = null;                        // the player's next play() rejected with this error, whatever its source
   class Events {
     constructor() { this.listeners = new Map(); }
     addEventListener(type, listener) { const xs = this.listeners.get(type) || []; xs.push(listener); this.listeners.set(type, xs); }
@@ -91,6 +97,8 @@ function browser(kokoro, restore = '', stored = {}) {
     set src(value) { this._src = value; this.currentTime = 0; (this.srcs ||= []).push(value); }
     constructor() { super(); audios.push(this); this.src = ''; this.paused = true; this.ended = false; this.loop = false; }
     play() {
+      if (failNext && this === audios[0]) { const name = failNext; failNext = null;
+        return Promise.reject(Object.assign(new Error(name), {name})); }
       if (failing && this.src && !this.src.startsWith('data:') && !this.src.startsWith('blob:')) {
         this.error = {code: 2}; Promise.resolve().then(() => this.onerror && this.onerror());
         return Promise.reject(Object.assign(new Error('network'), {name: 'NotSupportedError'})); }
@@ -117,7 +125,7 @@ function browser(kokoro, restore = '', stored = {}) {
     go: (url, how) => {navigations.push({url, how}); return navigation && navigation.promise;}, prefetch() {}};
   window.colonyNav = nav;
   window.colonyReadingFollow = {inChat: () => true};
-  const context = vm.createContext({window, document, colonyNav: nav, Audio,
+  const context = vm.createContext({window, document, colonyNav: nav, Audio, BroadcastChannel,
     SpeechSynthesisUtterance: class {constructor(text) {this.text = text;}},
     navigator: {mediaSession: lockScreen}, AbortController, location: {href: 'http://board/', pathname: '/', search: ''}, URL, URLSearchParams,
     Date: class extends Date {constructor(...args) {super(...(args.length ? args : [time]));} static now() {return time;}},
@@ -150,10 +158,12 @@ function browser(kokoro, restore = '', stored = {}) {
   const row = t => ({p: '0', t, b: [[t, new Date(time).toISOString()]]});
   return {api, kokoro, sounds, resumed, spoken,
     lock(action) { lockScreen.handlers[action](); },
+    channel: () => channels[0], otherPage(doc = 'zzzz') { channels[0].onmessage({data: {holds: doc}}); },
     // a reply in parts: the prose between its runs of commands, as the line holds them
     parts(x, ks) { x.b = ks.map(k => [k, x.b[0][1]]); api.words(x.t, ks.map(k => ({k, text: k + ' part. More words.'}))); },
     marked: () => marks.map(m => [m.get('how'), JSON.parse(m.get('keys'))['0'].join(',')]),
     failClips(yes) { failing = yes; }, voiceFails(n) { voicePlan = {fails: n, count: 0}; },
+    failNext(name) { failNext = name; },
     async hide(yes) { document.hidden = yes; document.emit('visibilitychange'); await flush(); }, player: () => audios[0], hum: () => audios[1], box, row, storage, marks, fetches, navigations, typed(xs) {typed = xs;},
     offset(value) { if (value !== undefined) audios[0].currentTime = value; return audios[0].currentTime; },
     captureEnd() { return kokoro ? audios[0].onended : speech.last.onend; },
@@ -186,20 +196,22 @@ function browser(kokoro, restore = '', stored = {}) {
 }
 
 const cases = {
-  async 'skip steps a reply part by part, and past its last part on to the next reply'(b) {
+  async 'Skip moves past every waiting part of the turn, including one added during playback'(b) {
     const xs = await b.line(['A', 'B']); b.parts(xs[0], ['a1', 'a2', 'a3']);
-    await b.api.start(xs[0]); assert.equal(b.api.state().j, 0);
+    await b.api.start(xs[0]); await b.end(); assert.equal(b.api.state().j, 1);
+    b.api.update({...xs[0], b: xs[0].b.concat([['a4', xs[0].b[0][1]]])});
+    const ended = b.captureEnd();
     b.api.skip(); await flush();
-    assert.equal(b.api.state().t, 'A'); assert.equal(b.api.state().j, 1, 'one part on, not the whole reply');
-    assert.deepEqual(b.marked(), [['skipped', 'a1']], 'only the part stepped past counts skipped');
+    assert.deepEqual(b.marked(), [['heard', 'a1'], ['skipped', 'a2,a3,a4']]);
+    assert.equal(b.api.state().t, 'B'); assert.equal(b.api.state().j, 0);
     assert.equal(b.api.state().playing, true); assert.equal(b.api.state().paused, false);
-    b.lock('nexttrack'); await flush(); assert.equal(b.api.state().j, 2, 'the lock screen next is the same move');
-    b.api.skip(); await flush(); assert.equal(b.api.state().t, 'B', 'past the last part, the next reply');
-    assert.deepEqual(b.marked(), [['skipped', 'a1'], ['skipped', 'a2'], ['skipped', 'a3']]);
+    ended(); await flush(); assert.equal(b.api.state().t, 'B', 'a late callback cannot advance the new reply');
+    b.lock('nexttrack'); await flush(); assert.equal(b.api.state().t, null);
+    if (b.kokoro) assert.equal(b.player().paused, true, 'the last skipped clip stops immediately');
   },
   async 'back restarts a part heard into, and early in one goes to the part before'(b) {
     const xs = await b.line(['A']); b.parts(xs[0], ['a1', 'a2', 'a3']);
-    await b.api.start(xs[0]); b.api.skip(); b.api.skip(); await flush(); assert.equal(b.api.state().j, 2);
+    await b.api.start(xs[0]); await b.end(); await b.end(); assert.equal(b.api.state().j, 2);
     if (b.kokoro) b.offset(8); else await b.advance(8000);
     const sounds = b.sounds.length;
     b.api.previous(); await flush();
@@ -232,7 +244,7 @@ const cases = {
   },
   async 'the replies read are kept by their keys, and back fetches their words again after a reload'(b) {
     const xs = await b.line(['A', 'B']); b.parts(xs[0], ['a1', 'a2']);
-    await b.api.start(xs[0]); b.api.skip(); b.api.skip(); await flush(); assert.equal(b.api.state().t, 'B');
+    await b.api.start(xs[0]); b.api.skip(); await flush(); assert.equal(b.api.state().t, 'B');
     const kept = JSON.parse(b.storage.get('linepast'));
     assert.deepEqual(kept.map(x => [x.t, x.ks]), [['A', ['a1', 'a2']]]);
     assert(!JSON.stringify(kept).includes('More words'), 'kept by keys, not words');
@@ -928,15 +940,23 @@ const cases = {
 
   async 'History plays from the tapped reply on to the newest, then the reading it stepped in front of'(b) {
     const xs = await b.line(['A']); await b.api.start(xs[0]); assert.equal(b.api.state().t, 'A');
-    await b.api.replayFrom([b.row('h1'), b.row('h2'), b.row('h3')], 1); await flush();
+    const words = b.replayText('h2'), run = b.api.replayFrom([b.row('h1'), b.row('h2'), b.row('h3')], 1);
+    words.resolve([{k: 'h2a', text: 'A full sentence about the garden. '.repeat(50)}, {k: 'h2b', text: 'Later findings.'}]);
+    await run; await flush();
     assert.equal(b.api.state().t, 'h2', 'the run starts at the reply tapped, not the oldest'); assert.equal(b.api.state().back, 'A');
-    b.api.done(0); await flush(); assert.equal(b.api.state().t, 'h3', 'on to the next heard reply');
+    b.lock('nexttrack'); await flush(); assert.equal(b.api.state().t, 'h3', 'past every section and part to the next History row');
     b.api.skip(); await flush(); assert.equal(b.api.state().t, 'A', 'after the newest, the line reading it stepped in front of');
     assert.equal(b.marks.length, 0, 'playing History again marks nothing');
   },
   async 'the newest History reply tapped plays alone'(b) {
     await b.line([]); await b.api.replayFrom([b.row('h1'), b.row('h2')], 1); await flush();
     assert.equal(b.api.state().t, 'h2'); b.api.done(0); await flush(); assert.equal(b.api.state().t, null);
+  },
+  async 'skipping a History replay of the active queue turn does not return to that turn'(b) {
+    const xs = await b.line(['A', 'B']); await b.api.start(xs[0]);
+    await b.api.replay(xs[0]); assert.equal(b.api.state().back, 'A');
+    b.api.skip(); await flush(); assert.equal(b.api.state().t, 'B');
+    assert.deepEqual(b.marked(), [['skipped', 'A']]);
   },
   async 'a History run whose next words cannot be had goes on to the one after'(b) {
     await b.line([]); const missing = b.replayText('h2');
@@ -1045,6 +1065,42 @@ const cases = {
     assert.equal(b.api.hear().able, false, 'the pill says tap to resume');
     await tap(); assert.equal(b.api.hear().letGo, null); assert.equal(b.api.hear().able, true);
   },
+  async 'the tap that resumes Auto after the phone refused gives the player its moment of silence too'(b) {
+    if (!b.kokoro) return;
+    await b.line([]); b.api.auto(true); await flush(); b.api.locked();
+    assert.equal(b.api.hear().able, false, 'the pill says tap to resume');
+    await b.event('pointerdown', {target: {matches: () => false, closest: () => null}});
+    assert.equal(b.api.hear().letGo, null); assert.equal(b.api.hear().silence, true, 'the tap sets the silence going');
+    assert(b.player().srcs.includes(b.api.SILENT), 'and plays the player once within it, so the next reply may sound by itself');
+  },
+  async 'another page of the board taking the sound puts this one\'s down, until a tap here takes it back'(b) {
+    const tap = () => b.event('pointerdown', {target: {matches: () => false, closest: () => null}});
+    const xs = await b.line(['A', 'B']); b.api.play(xs, 0); await flush();
+    assert.equal(b.api.state().t, 'A'); assert.equal(b.api.hear().silence, true);
+    const mine = b.channel().posted.map(m => m.holds).filter(Boolean);
+    assert(mine.length, 'its silence started: said to the board\'s other pages');
+    b.otherPage(mine[0]); await flush(); assert.equal(b.api.state().t, 'A', 'its own word changes nothing');
+    const said = b.channel().posted.length;
+    b.otherPage(); await flush();
+    assert.equal(b.api.state().t, null, 'nothing is read here'); assert.equal(b.api.hear().silence, false, 'no silence kept going');
+    assert.equal(b.api.hear().letGo, 'another page'); assert.equal(b.api.hear().able, false, 'the pill says tap to resume');
+    assert.equal(b.player().paused, true); assert.equal(b.marks.length, 0, 'nothing marked');
+    assert.equal(b.channel().posted.length, said, 'stepping aside says nothing back');
+    await b.advance(5000); b.hum().paused = false; b.hum().emit('play'); await flush();
+    assert.equal(b.api.hear().silence, false, 'a silence the phone restarts on a page that stepped aside is put down');
+    await b.advance(60000); assert.equal(b.api.hear().letGo, 'another page', 'and it takes nothing up by itself');
+    await tap();
+    assert.equal(b.api.hear().letGo, null, 'a tap here takes it back');
+    assert.equal(b.api.hear().silence, b.kokoro); assert.equal(b.channel().posted.length > said, b.kokoro, 'and says so');
+  },
+  async 'a silence the phone sets going again by itself is noted, and the tap still resumes'(b) {
+    if (!b.kokoro) return;
+    await b.line([]); b.api.auto(true); await flush();
+    await b.advance(5000); b.hum().pause(); await flush(); assert.equal(b.api.hear().letGo, 'phone');
+    await b.advance(5000); b.hum().paused = false; b.hum().emit('play'); await flush();
+    assert(b.api.hear().story.includes('silence: set going by the phone'), b.api.hear().story.join(' | '));
+    assert.equal(b.api.hear().letGo, 'phone');
+  },
   async 'Text only keeps no silence for Auto, a tapped reply does, and a box being written in holds it'(b) {
     await b.line([]); b.storage.set('automode', 'text'); b.api.auto(true); await flush();
     assert.equal(b.api.hear().silence, false, 'Text only: nothing to hear, so no silence held');
@@ -1056,6 +1112,24 @@ const cases = {
     assert.equal(b.api.hear().silence, false, 'dictation takes the phone\'s sound: the silence waits');
     await b.blur(); await b.advance(2200);
     assert.equal(b.api.state().paused, false); assert.equal(b.api.hear().silence, true, 'after the box lets go, it goes on');
+  },
+  async 'a paused reply resumes in the newly chosen reading mode'(b) {
+    const [reply] = await b.line(['A']);
+    b.api.mode('text'); await b.api.start(reply);
+    assert.equal(b.sounds.length, 0);
+    b.api.hold(true); b.api.mode('both'); await flush();
+    assert.equal(b.api.state().paused, true, 'changing mode preserves a pause');
+    assert.equal(b.sounds.length, 0);
+    b.api.hold(false); await flush();
+    assert.equal(b.api.state().t, 'A');
+    assert(b.sounds.some(s => s.includes('A')), 'Play reads the paused reply aloud');
+    b.api.hold(true); b.api.mode('text');
+    const heard = b.sounds.length, resumed = b.resumed.length;
+    b.api.hold(false); await flush();
+    assert.equal(b.api.state().paused, false);
+    assert.equal(b.sounds.length, heard, 'resuming in Text only is quiet');
+    assert.equal(b.resumed.length, resumed);
+    assert.equal(b.api.hear().silence, false);
   },
   async 'hidden, a clip that fails is made again and played from the page\'s copy, never the phone\'s voice'(b) {
     if (!b.kokoro) return;
@@ -1098,6 +1172,22 @@ const cases = {
     assert(h.story.includes('clip: made again'), h.story.join(' | '));
     assert(b.sounds.some(x => x.startsWith('blob:')), 'colony\'s voice plays it: ' + b.sounds.join(', '));
     assert.equal(b.api.state().playing, true); assert.equal(b.api.state().paused, false);
+  },
+  async 'a resume refused for want of a tap waits for one; a clip that cannot play as it is is made again'(b) {
+    if (!b.kokoro) return;
+    const xs = await b.line(['A']); b.api.play(xs, 0); await flush();
+    b.api.hold(true, 'lock screen'); await b.advance(1000);
+    b.failNext('NotAllowedError'); b.api.hold(false, 'person'); await flush();
+    let st = b.api.state();
+    assert.equal(st.paused, true); assert.equal(st.letGo, 'refused', 'the phone wants a tap: tap to resume');
+    assert(b.api.hear().story.includes('resume: person'), b.api.hear().story.join(' | '));
+    b.voiceFails(0); b.failNext('NotSupportedError'); const before = b.sounds.length;
+    b.api.hold(false, 'person'); await flush(); await b.advance(1000);
+    st = b.api.state(); const h = b.api.hear();
+    assert.equal(st.paused, false, 'no second tap asked for'); assert.equal(st.playing, true); assert.equal(st.letGo, null);
+    assert(h.story.includes('resume: person: NotSupportedError'), h.story.join(' | '));
+    assert(h.story.includes('clip: made again'), h.story.join(' | '));
+    assert(b.sounds.slice(before).some(x => x.startsWith('blob:')), 'the clip made again plays: ' + b.sounds.join(', '));
   },
   async 'shown, a clip that cannot be had holds the reading there and ▶ takes it up in colony\'s voice'(b) {
     if (!b.kokoro) return;

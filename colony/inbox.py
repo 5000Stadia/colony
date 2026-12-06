@@ -11,7 +11,9 @@ There is no urgent flag and no choice of sort: the order is the same for everyon
 
 It comes in two parts (R188, the person's idea, Nov 24): Needs you, what holds a project until they answer (a decision,
 a question, a choice in a console, a version to review), and Ready to try, finished work waiting for their OK alone,
-which holds nothing. It opens on Needs you; each part keeps the order above and its own place.
+which holds nothing. It opens on Needs you; each part keeps the order above and its own place. A third part, From
+colony (R200, the person's idea, Nov 26), holds what colony itself asks, outside any project's cards; and a project's
+chip shows its cards alone (the same day: to flip quickly to the project they're answering).
 """
 import re
 import time
@@ -165,7 +167,8 @@ def rank(x, now):
     return (1, max(x["since"], last))
 
 
-PARTS = {"needs": "Needs you", "try": "Ready to try"}
+PARTS = {"needs": "Needs you", "try": "Ready to try", "colony": "From colony"}
+BADGES = {"needs": " gate", "try": " try", "colony": " own"}
 
 
 def stack(reg=None, part=None):
@@ -235,7 +238,7 @@ def shown_for(pid, root, iid):
 def spoken(x):
     """A card as the player reads it, by its ▷, in its project's voice, all of it: whose it is, what kind of thing
     and how long it has waited, its deadline, the item it belongs to, then what the card puts to the person. As a
-    reply is read: no code, a link as its words, an address as "the link", a roadmap number with its name. Left to
+    reply is read: no code, a link as its words, an address as "the link", and a roadmap item's title. Left to
     the page: its buttons and links, and which consultant raised a point. A console's screen is not for the ear, so
     that card only says where."""
     p, group, w, now = x["root"], x["group"], x["group"][0], clock()
@@ -245,10 +248,9 @@ def spoken(x):
     if x["by"] is not None:
         said.append(f"{'Was due' if now > x['by'] else 'Due'} {day(x['by'])}.")
     item = w["gate"].get("item") if w["kind"] == "gate" else w["item"]["id"] if w["kind"] == "verify" else None
-    it = board.item_names(p, 80).get(item) if item else None
-    if it:                                               # the card's About line, by the name the voice gives an item:
-        it = it[:-1].rsplit(" ", 1)[0] if it.endswith("\u2026") else it     # whole, where the page's is cut mid-sentence
-        said.append(f"About {item}, {it}.")
+    titles = board.item_names(p)
+    if item in titles:
+        said.append(f"About {item}.")
     if w["kind"] == "gate":
         said.append(board.gate_spoken(w["gate"], p))
     elif w["kind"] == "choice":
@@ -256,17 +258,23 @@ def spoken(x):
         said += list(w["question"]) + ["The choices: " + "; ".join(shown) + "."]
     elif w["kind"] == "ask":
         said.append(w["ask"]["text"])
+        q = w["ask"].get("question")
+        if q and not " ".join(w["ask"]["text"].split()).rstrip(" *_").endswith(q):
+            said.append(q)                                # its question, last (R199)
     elif w["kind"] == "checkpoint":
         c = w["checkpoint"]
         checked = (c.get("candidate") or {}).get("checks")
         said += [c.get("outcome") or "", f"Checked: {checked}" if checked else "",
-                 f"For you to look at: {c['check']}" if c.get("check") else ""]
+                 f"For you to look at: {c['check']}" if c.get("check") else "",
+                 (c.get("candidate") or {}).get("ask") or ""]          # what their Approve answers, last (R199)
     for it in (y["item"] for y in group if y["kind"] == "verify"):
         said.append(f"Ready for your OK: {it['what']}")
         if it.get("check"):
             said.append(f"To check: {it['check']}")
-    text = board.spoken_text("\n\n".join(t.strip() for t in said if t and t.strip()))
-    return board.speak_items(board.no_addresses(text), p, [item] if it else [])
+        if it.get("ask"):
+            said.append(it["ask"])                        # what their Approve answers, last (R199)
+    text = board.spoken_text("\n\n".join(t.strip() for t in said if t and t.strip()), p)
+    return board.speak_items(board.no_addresses(text), p, titles)
 
 
 def play_button(x):
@@ -323,21 +331,55 @@ def place(text):
         return 1
 
 
-def where(at, part="needs"):
-    """The address of a place in a part of the stack: the top of Needs you is the Inbox itself."""
-    base = "/inbox?tab=try" if part == "try" else "/inbox"
-    return base if at <= 1 else f"{base}{'&' if part == 'try' else '?'}at={at}"
+def where(at, part="needs", only=""):
+    """The address of a place in a part of the stack, of one project's cards given its folder's name (only): the top
+    of Needs you is the Inbox itself."""
+    q = ([("tab", part)] if part != "needs" else []) + ([("n", only)] if only else []) + ([("at", str(at))] if at > 1 else [])
+    return "/inbox" + ("?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote, safe="") if q else "")
 
 
-def tabs(part, needs, tries):
-    """The Inbox's two parts, each with its count (R188): what needs the person glows, what is ready to try doesn't."""
-    def tab(key, n, badge):
-        return (f"<a class='intab{' on' if key == part else ''}' href='{where(1, key)}'>{PARTS[key]}"
-                f"<span class='badge{badge}'{'' if n else ' hidden'}>{n}</span></a>")
-    return f"<div class='intabs' data-tab='{part}'>{tab('needs', needs, ' gate')}{tab('try', tries, '')}</div>"
+def tabs(part, counts, base):
+    """The Inbox's parts, each with its count (R188): what needs the person glows, what is ready to try doesn't; From
+    colony (R200) is there at 0 too, as its icon in the bar is (Nov 29). Each opens on every project's cards, its icon
+    and colour those of the bar's link to it (R208)."""
+    def tab(key):
+        n = counts[key]
+        return (f"<a class='intab {key}{' on' if key == part else ''}' href='{where(1, key)}'>{board.INBOX_ICONS[key]}{PARTS[key]}"
+                f"<span class='badge{BADGES[key]}'{'' if n else ' hidden'}>{n}</span></a>")
+    return f"<div class='intabs' data-tab='{part}' data-base='{board.e(base)}'>{''.join(tab(k) for k in PARTS)}</div>"
 
 
-def steps(entries, at, part="needs"):
+def handle(reg):
+    """How the Inbox's address names a project (n=): by its folder's name, or by its whole path where another
+    project's folder has the same name, so the two keep their own chips and cards."""
+    names = [p.name for p in board.projects(reg)]
+    return lambda p: p.name if names.count(p.name) < 2 else str(p)
+
+
+def chips(reg, part, entries, only):
+    """One project's cards at a tap (R200, the person, Nov 26): All, then each project with cards in this part, in the
+    board's order and its own colour, with its count. Shown where two or more projects have some, or one is chosen."""
+    e, by, key = board.e, {}, handle(reg)
+    for x in entries:
+        by.setdefault(key(x["root"]), [x["root"], 0])[1] += 1
+    if len(by) < 2 and not only:
+        return ""
+    order = [p for _, p, _ in board.arranged(board.projects(reg))]
+    if only and only not in by:                       # its cards all answered: still shown, chosen, at 0
+        by.update({key(p): [p, 0] for p in order if key(p) == only})
+    rank = {key(p): k for k, p in enumerate(order)}
+
+    def chip(name, label, n, p=None):
+        tint = board.PALETTE.get(board.colour(p)) if p else None
+        style = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
+        return (f"<a class='inchip{' on' if name == only else ''}'{style} href='{where(1, part, name)}'>"
+                f"{'<i></i>' if p else ''}{e(label)}<span class='badge'>{n}</span></a>")
+    return ("<div class='inchips'>" + chip("", "All", len(entries)) + "".join(
+        chip(name, board.name_of(p), n, p) for name, (p, n) in sorted(by.items(), key=lambda kv: rank.get(kv[0], 1e9)))
+        + "</div>")
+
+
+def steps(entries, at, part="needs", only=""):
     """The count line, and the way through the stack (R172): ‹ and › one place back and on, greyed at the ends, and the
     count itself a picker of every card by its place and project. The order is the stack's; only where you stand moves."""
     e, n = board.e, len(entries)
@@ -346,49 +388,60 @@ def steps(entries, at, part="needs"):
 
     def arrow(to, label, glyph):
         if 1 <= to <= n:
-            return f"<a class='instep' href='{where(to, part)}' aria-label='{label}'>{glyph}</a>"
+            return f"<a class='instep' href='{where(to, part, only)}' aria-label='{label}'>{glyph}</a>"
         return f"<span class='instep off' aria-hidden='true'>{glyph}</span>"
     options = "".join(f"<option value='{k}'{' selected' if k == at else ''}>{k} of {n} · {e(board.name_of(x['root']))}</option>"
                       for k, x in enumerate(entries, 1))
     return (f"<div class='incount innav' data-at='{at}'>{arrow(at - 1, 'Previous card', '‹')}"
             f"<form method='get' action='/inbox' class='inpick'>"
             + ("<input type='hidden' name='tab' value='try'>" if part == "try" else "")
+            + (f"<input type='hidden' name='n' value='{e(only)}'>" if only else "")
             + f"<select name='at' aria-label='Go to a card'>{options}</select>"
             f"<noscript><button class='quiet'>Go</button></noscript></form>"
             f"{arrow(at + 1, 'Next card', '›')}<a class='inall' href='/needs-you'>See all</a></div>")
 
 
-def html(reg, at=1, part="needs"):
-    """The Inbox's own part of its page: its two parts, the count and the way through the one shown, the card at that
-    place (the top unless the person moved), and what is set aside."""
+def html(reg, at=1, part="needs", only=""):
+    """The Inbox's own part of its page: its parts, the projects' chips, the count and the way through the one shown,
+    the card at that place (the top unless the person moved), and what is set aside; or what colony itself asks."""
     e = board.e
     everything = stack(reg)
     needs = [x for x in everything if not board.trying(x["group"])]
     tries = [x for x in everything if board.trying(x["group"])]
-    entries = tries if part == "try" else needs
-    aside = set_aside(reg)
     own = board.own_rows()
-    out = [board.notices_html(where(1, part)), tabs(part, len(needs), len(tries))]
+    base = where(1, part, only)
+    out = [board.notices_html(base), tabs(part, {"needs": len(needs), "try": len(tries), "colony": own}, base)]
+    if part == "colony":                              # colony's own (R200): its third count, apart from the projects'
+        cards = board.colony_cards(base)              # each with its answers in place (the person, Nov 26)
+        out.append("<p class='muted intry'>Colony itself asks these, apart from any project.</p>" + cards
+                   if cards else "<p class='muted'>Nothing from colony waits on you.</p>")
+        return "".join(out)
+    pool = tries if part == "try" else needs
+    out.append(chips(reg, part, pool, only))
+    key = handle(reg)
+    entries = [x for x in pool if key(x["root"]) == only] if only else pool
+    named = next((board.name_of(x["root"]) for x in pool if key(x["root"]) == only), only)
+    aside = [a for a in set_aside(reg) if not only or key(a[1]) == only]
     if part == "try" and entries:
         out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
     if entries:
         at = min(place(at), len(entries))             # past the end (the last ones answered): the last
-        out.append(steps(entries, at, part))
-        out.append(card(entries[at - 1], where(at, part)))
+        out.append(steps(entries, at, part, only))
+        out.append(card(entries[at - 1], where(at, part, only)))
+    elif only:
+        out.append(f"<p class='muted'>Nothing from {e(named)} {'is ready to try' if part == 'try' else 'needs you'}.</p>")
     elif part == "try":
         out.append("<p class='muted'>Nothing is ready to try.</p>")
     else:
-        out.append("<p class='muted'>Nothing needs you." + (f" <a href='{where(1, 'try')}'>{len(tries)} ready to try →</a>"
-                                                            if tries else "") + "</p>")
-    if own:
-        out.append(f"<p class='muted'>{own} from colony itself (a model change, a lesson to keep) "
-                   "<a href='/needs-you'>in the list</a>.</p>")
+        out.append(f"<p class='muted'>{'No project needs you.' if own else 'Nothing needs you.'}"
+                   + (f" <a href='{where(1, 'try')}'>{len(tries)} ready to try →</a>" if tries else "")
+                   + (f" <a href='{where(1, 'colony')}'>{own} from colony →</a>" if own else "") + "</p>")
     if aside:
         rows = "".join(
             f"<div class='inaside'><span>{e(board.name_of(p))} {e(board.short(what, 120))} "
             f"<span class='muted'>· back {e(day(at))}</span></span>"
             + (f"<form method='post' action='/inbox/back'><input type='hidden' name='p' value='{pid}'>"
-               f"<input type='hidden' name='back' value='/inbox'><input type='hidden' name='key' value='{e(key)}'>"
+               f"<input type='hidden' name='back' value='{e(base)}'><input type='hidden' name='key' value='{e(key)}'>"
                "<button class='quiet'>Bring back</button></form>" if key else "") + "</div>"
             for pid, p, what, at, key in aside)
         out.append(f"<details class='more' data-k='inaside'><summary>{len(aside)} set aside until a day to come</summary>{rows}</details>")
@@ -416,16 +469,17 @@ PLAY = """
 PICK = """
 (() => { const box = document.getElementById('inbox'); if (!box) return;
   box.addEventListener('change', (ev) => { const s = ev.target.closest('.inpick select'); if (!s) return;
-    const base = s.form.querySelector("input[name='tab']") ? '/inbox?tab=try' : '/inbox';     // its part (R188)
-    const to = s.value === '1' ? base : base + (base.includes('?') ? '&' : '?') + 'at=' + s.value;
+    const q = new URLSearchParams(new FormData(s.form));        // its part (R188) and its project's chip (R200)
+    if (q.get('at') === '1') q.delete('at');
+    const to = '/inbox' + (String(q) ? '?' + q : '');
     if (window.colonyNav) colonyNav.go(to); else location.href = to; });
 })();
 """
 
 
-def page(reg, at=1, part="needs"):
-    feed = "/inbox/feed" + ("?tab=try" if part == "try" else "")
+def page(reg, at=1, part="needs", only=""):
+    feed = "/inbox/feed" + where(1, part, only)[len("/inbox"):]
     return board.shell(reg, board.NEEDS_PAGE,
-                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at, part)}</div>"
+                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at, part, only)}</div>"
                        f"<script>{board.KEEP_CURRENT}if (!document.querySelector('.incard')) "
                        f"keepCurrent(document.getElementById('inbox'), '{feed}');{PLAY}{PICK}</script>")

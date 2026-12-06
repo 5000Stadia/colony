@@ -17,9 +17,10 @@ def _bounded(text, limit):
         yield text
 
 
-def ingest(text, title, markdown=True):
+def ingest(text, title, markdown=True, *, root=None):
     """Full document as a small section index and bounded speech blocks, independent of the reader preview cap."""
-    from .board import spoken_text
+    from .board import item_names, speak_items, spoken_text
+    names = item_names(root) if root is not None else {}
     groups, lines, heading = [], [], title
     fence = None
 
@@ -27,9 +28,9 @@ def ingest(text, title, markdown=True):
         nonlocal lines
         content = '\n'.join(lines).strip()
         lines = []
-        content = spoken_text(content) if markdown else content
+        content = spoken_text(content, root) if markdown else content
         if content.strip():
-            groups.append((heading, content))
+            groups.append((speak_items(heading, root, names), speak_items(content, root, names)))
 
     source = text.splitlines()
     i = 0
@@ -52,7 +53,7 @@ def ingest(text, title, markdown=True):
             setext = i + 1 < len(source) and line.strip() and re.fullmatch(r'\s{0,3}(?:=+|-+)\s*', source[i + 1])
             if atx or setext:
                 flush()
-                heading = spoken_text(atx[1] if atx else line).strip() or title
+                heading = spoken_text(atx[1] if atx else line, root).strip() or title
                 lines.append(heading)
                 i += 1 if atx else 2
                 continue

@@ -388,7 +388,7 @@ def _need_text(ref, p, group):
         return "\n".join(out)
     if w["kind"] == "ask":
         a = w["ask"]
-        qs = board.question_lines(a["text"])
+        qs = [a["question"]] if a.get("question") else board.question_lines(a["text"])
         out = [head + f"a question its agent asked in its console · {_when(a['at'])}"]
         if qs:
             out.append("Its question: " + " ".join(qs[-3:]))
@@ -400,14 +400,16 @@ def _need_text(ref, p, group):
         c = w["checkpoint"]
         checked = (c.get("candidate") or {}).get("checks")
         return "\n".join([head + "a finished version for you to review", f"What it is: {c['outcome']}"]
-                          + ([f"Checked: {checked}"] if checked else []) + ([f"For you to look at: {c['check']}"] if c.get("check") else []))
+                          + ([f"Checked: {checked}"] if checked else []) + ([f"For you to look at: {c['check']}"] if c.get("check") else [])
+                          + ([f"Its question: {c['candidate']['ask']}"] if (c.get("candidate") or {}).get("ask") else []))
     if w["kind"] == "choice":
         return "\n".join([head + "a choice on its console's screen", "Question: " + " ".join(w["question"]),
                           "Options: " + " | ".join(w["options"])])
     if w["kind"] == "screen":
         return head + "its console needs you, in a way colony can't read: " + _cut(" / ".join(w["lines"]), 300)
     return head + "ready for your OK: " + "; ".join(
-        x["item"]["what"] + (f" (to check: {x['item']['check']})" if x["item"].get("check") else "") for x in group)
+        x["item"]["what"] + (f" (to check: {x['item']['check']})" if x["item"].get("check") else "")
+        + (f" Its question: {x['item']['ask']}" if x["item"].get("ask") else "") for x in group)
 
 
 def gather(since=None):
@@ -433,7 +435,7 @@ def gather(since=None):
             held = len(board.moments_of(board.waiting_items(p, paused_too=True))) if state == "paused" else 0
         except Exception:
             continue
-        doing = [board.plain(it["text"]) for it in its.values() if it["state"] == "doing"]
+        doing = [board.plain(it["text"]) for it in its.values() if it["state"] == "doing" and not it.get("held")]
         finished = [board.plain(it["text"]) for iid, it in its.items()
                     if it["state"] == "done" and _secs((times.get(iid) or {}).get("since") or "") > cutoff]
         since_arg = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(cutoff))
@@ -446,7 +448,8 @@ def gather(since=None):
             w = group[0]
             refs.append(ref)
             title = (w["gate"]["question"] if w["kind"] == "gate" else
-                     (board.question_lines(w["ask"]["text"]) or [w["ask"]["text"][-200:]])[-1] if w["kind"] == "ask" else
+                     ([w["ask"].get("question")] if w["ask"].get("question") else board.question_lines(w["ask"]["text"])
+                      or [w["ask"]["text"][-200:]])[-1] if w["kind"] == "ask" else
                      w["checkpoint"]["outcome"] if w["kind"] == "checkpoint" else
                      " ".join(w.get("question") or []) if w["kind"] == "choice" else
                      "Its console needs you" if w["kind"] == "screen" else
@@ -547,7 +550,8 @@ def _controls(need, x, here, plist, cache):
         g = next((g for g in board.gates(p) if g["id"] == need["gate"]), None)
         if g and g.get("answer"):
             said = ("Cleared without an answer." if g.get("cleared") else
-                    g["answer"] if g.get("answered_by") in ("colony", "agent") else f"Your answer: {g['answer']}")
+                    g["answer"] if g.get("answered_by") in ("colony", "agent") else f"Your answer: {g['answer']}"
+                    + (f"\nYour comment with it: {g['comment']}" if g.get("comment") and not g.get("points") else ""))
             return False, f"<div class='pre'>{e(said)}</div>"
     return False, "<p class='muted'>No longer waiting on you.</p>"
 
@@ -557,6 +561,7 @@ def _taps(pid, p, g, x, here):
     writer on it, its agent's), each with the writer's pros and cons, the default saying when it stands."""
     from . import hours
     e = board.e
+    title = lambda text: board.name_items(e(text), p, links=False)
     opts = list(g["options"])
     written = {o["choice"]: o for o in (x or {}).get("options") or []}
     rec = (x.get("recommend") if x else g.get("recommended")) or None
@@ -571,9 +576,9 @@ def _taps(pid, p, g, x, here):
         w = written.get(o) or {"pros": mine.get("for"), "cons": mine.get("against")}
         out.append(f"<form method='post' action='/answer'>{hidden}<input type='hidden' name='text' value='{e(o)}'>"
                    f"<button class='choice{' rec' if o == rec else ''}'>"
-                   + ("<span class='tag'>Recommended</span>" if o == rec else "") + f"<b>{e(o)}</b>"
-                   + (f"<span class='rpro'>+ {e(w['pros'])}</span>" if w.get("pros") else "")
-                   + (f"<span class='rcon'>− {e(w['cons'])}</span>" if w.get("cons") else "")
+                   + ("<span class='tag'>Recommended</span>" if o == rec else "") + f"<b>{title(o)}</b>"
+                   + (f"<span class='rpro'>+ {title(w['pros'])}</span>" if w.get("pros") else "")
+                   + (f"<span class='rcon'>− {title(w['cons'])}</span>" if w.get("cons") else "")
                    + (f"<span class='rstands'>{e(stands)}</span>" if o == default and stands else "") + "</button></form>")
     return "<div class='gatechoices rtaps'>" + "".join(out) + "</div>"
 
@@ -596,6 +601,7 @@ def report_html(rep, plist, cache, here="/reports"):
         out.append(f"<details><summary>What the writer said</summary>{prose(rep['text'])}</details>")
     items = []
     for need, x in _ordered(rep):
+        root = Path(need["project"])
         tapped, controls = _controls(need, x, here, plist, cache)
         body = ""
         if x:
@@ -607,9 +613,11 @@ def report_html(rep, plist, cache, here="/reports"):
             label, why = _recommended(x)
             body += f"<p class='rrec'><b>{label}:</b> {e(why)}</p>" if why else ""
         title = (x and x["title"]) or need["title"]
-        head = (f"<span class='num'>{len(items) + 1}</span><b>{e(title)}</b> "
+        shown = board.name_items(e(title), root, links=False)
+        head = (f"<span class='num'>{len(items) + 1}</span><b>{shown}</b> "
                 f"<span class='muted'>{e(need['name'])} · {e(_kind(need))}</span>")
-        if Path(need["project"]).exists() and _group(need, cache) is not None:
+        body = board.name_items(body, root)
+        if root.exists() and _group(need, cache) is not None:
             items.append(f"<div class='rneed'><div class='rhead'>{head}</div>{body}<div class='ranswer'>{controls}</div></div>")
         else:           # answered since (or gone): folded to its title and what was answered, opened to read the rest
             said = re.sub(r"<[^>]+>", " ", controls).strip()
@@ -620,10 +628,11 @@ def report_html(rep, plist, cache, here="/reports"):
     status = {x["name"]: x["status"] for x in w.get("projects") or []}
     rows = []
     for pr in rep.get("projects") or []:
+        root = Path(pr["path"]) if pr.get("path") else None
         state = pr["state"] + (f" · {pr['waiting']} waiting on you" if pr.get("waiting") else "") + (
             f" · holds {pr['held']} until you resume it" if pr.get("held") else "")
         rows.append(f"<div class='rproj'><div><b>{e(pr['name'])}</b> <span class='muted'>{e(state)}</span></div>"
-                    + (prose(status[pr["name"]]) if status.get(pr["name"]) else "") + "</div>")
+                    + (prose(status[pr["name"]], root=root) if status.get(pr["name"]) else "") + "</div>")
     if rows:
         out.append("<h2>Projects</h2>" + "".join(rows))
     return "".join(out)
@@ -659,21 +668,26 @@ def audio(rep, plist):
             else "Nothing was waiting on you.")
     out = [f"# {title}", _flat(w.get("overview") or rep.get("text")), head]
     for n, (need, x) in enumerate(items, 1):
-        live = Path(need["project"]).exists() and _group(need, cache) is not None
-        out.append(f"## {n}. {_one_line((x and x['title']) or need['title'])}")
-        out.append(f"{need['name']}, {_kind(need)}." + ("" if live else " No longer waiting on you."))
+        root = Path(need["project"])
+        live = root.exists() and _group(need, cache) is not None
+        section = [f"## {n}. {_one_line((x and x['title']) or need['title'])}",
+                   f"{need['name']}, {_kind(need)}." + ("" if live else " No longer waiting on you.")]
         if x:
-            out.append(_one_line(x.get("situation")))
+            section.append(_one_line(x.get("situation")))
             if live:
-                out += [f"{_one_line(o['choice'])}." + (f" For: {_one_line(o['pros'])}." if o.get("pros") else "")
-                        + (f" Against: {_one_line(o['cons'])}." if o.get("cons") else "") for o in x.get("options") or []]
+                section += [f"{_one_line(o['choice'])}." + (f" For: {_one_line(o['pros'])}." if o.get("pros") else "")
+                            + (f" Against: {_one_line(o['cons'])}." if o.get("cons") else "") for o in x.get("options") or []]
             label, why = _recommended(x)
-            out.append(f"{label}: {_one_line(why)}" if why else "")
+            if why:
+                section.append(f"{label}: {_one_line(why)}")
+        titles = board.item_names(root)
+        out.extend(board.speak_items(line, root, titles) for line in section)
     status = {x["name"]: x["status"] for x in w.get("projects") or []}
     for pr in rep.get("projects") or []:
         out.append(f"## {_one_line(pr['name'])}, {pr['state']}"
                    + (f", {pr['waiting']} waiting on you" if pr.get("waiting") else ""))
-        out.append(_flat(status.get(pr["name"])))
+        root = Path(pr["path"]) if pr.get("path") else None
+        out.append(board.speak_items(_flat(status.get(pr["name"])), root))
     return document_audio.ingest("\n\n".join(s for s in out if s.strip()), title)
 
 

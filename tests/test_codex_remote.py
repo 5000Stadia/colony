@@ -658,6 +658,39 @@ class CheckWantedTest(unittest.TestCase):
         remote.atomic_json(self.home / 'codex-checked.json', {'9.9.7': {'at': board.now(), 'passed': False}})
         self.assertFalse(self.launch(True), 'checked once already: not again')
 
+    def test_local_fallback_uses_the_thread_that_the_console_launches(self):
+        from colony import context
+        home = remote.home_for(self.root)
+        record = home / 'colony-thread.json'
+        home.mkdir(parents=True)
+        (home / 'colony-owned').touch()
+        with patch.dict(os.environ, COLONY_CONSOLE='console', COLONY_CODEX_SOURCE_HOME=str(self.home / 'source')), \
+                patch.object(context, 'seat', return_value='console'), patch.object(remote, 'start_check'), \
+                patch.object(bench, 'effective', return_value={}), \
+                patch.object(remote.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                    ['codex', '--help'], 0, '--no-daemon', '')), patch.object(remote.os, 'execvpe') as execute, \
+                patch('builtins.print'):
+            for resume in (None, 'saved-thread'):
+                with self.subTest(resume=resume):
+                    remote.atomic_json(record, {'thread': 'old-app-thread'})
+                    remote.launch(self.root, {'remote': True}, resume)
+                    self.assertEqual(execute.call_args.args[2]['CODEX_HOME'], str(home))
+                    self.assertEqual(remote.read_json(record), {'thread': resume} if resume else {})
+                    thread = resume or 'new-local-thread'
+                    self.assertTrue(remote.accepts_hook(self.root, {'session_id': thread}))
+                    self.assertFalse(remote.accepts_hook(self.root, {'session_id': 'old-app-thread'}))
+
+    def test_local_fallback_waits_while_an_app_turn_is_running(self):
+        home = remote.home_for(self.root)
+        record = home / 'colony-thread.json'
+        remote.atomic_json(record, {'thread': 'active-app-thread'})
+        with patch.object(remote, 'alive', return_value=True), patch.object(remote, 'drain', return_value=False), \
+                patch.object(remote, 'start_check'), patch.object(remote, 'local') as local, patch('builtins.print'):
+            self.assertEqual(remote.launch(self.root, {'remote': True}), 1)
+        local.assert_not_called()
+        self.assertEqual(remote.read_json(record), {'thread': 'active-app-thread'})
+        self.assertEqual(remote.read_json(home / 'colony-status.json')['mode'], 'pending')
+
     def test_the_daily_look_checks_only_when_a_codex_project_or_the_repair_connection_wants_it(self):
         from colony import providers
         self.assertFalse(remote.check_wanted())

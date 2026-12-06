@@ -69,6 +69,18 @@ class LeadTest(unittest.TestCase):
         lead.git(root, *(() if hooks else ('-c', 'core.hooksPath=/dev/null')), 'commit', '-qm', text)
         return lead.git(root, 'rev-parse', 'HEAD')
 
+    def test_the_records_are_read_again_as_they_change_and_a_readers_changes_stay_its_own(self):
+        # Nov 29: a page asked for its groups 437 times, each a parse of the whole file; now parsed as its bytes change
+        me = str(self.root.resolve())
+        with lead.locked() as data:
+            data['g1'] = dict(id='g1', canonical=me, members=[me], lead=me, generation=0, owners={}, assignments={},
+                              checkpoints=[], goals={}, paused=False)
+        lead.group(self.root)['owners']['R2'] = 'someone'
+        self.assertEqual(lead.group(self.root)['owners'], {}, "a reader's change never reaches the next reader")
+        with lead.locked() as data:
+            data['g1']['owners']['R3'] = str(self.helper)
+        self.assertEqual(lead.group(self.root)['owners'], {'R3': str(self.helper)}, 'a change to the file is read')
+
     def test_a_handoff_waits_on_the_agents_work_not_on_wiring_colony_rewrote(self):
         tracked = ['CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.claude/agents/colony-routine.md',
                    '.board/asks.jsonl']
@@ -152,7 +164,7 @@ class LeadTest(unittest.TestCase):
         lead.tested(self.root, commit, 'fixture passed')
         artifact = self.base / 'deliverable.txt'
         artifact.write_text('A completed water log')
-        return progress.ready(self.root, str(artifact), commit, 'fixture passed')
+        return progress.ready(self.root, str(artifact), commit, 'fixture passed', ask='Does it work as you expect?')
 
     def late_change_survives(self, boundary):
         self.pair()
@@ -304,6 +316,47 @@ class LeadTest(unittest.TestCase):
         hints.keep(self.root, 'later-done:M9', 'Later keeps what was set aside and then done')
         self.assertEqual(hints.open_hints(self.helper), [], 'every member reads the judgements kept beside the plan')
 
+    def test_the_lead_starting_its_own_item_is_sent_no_helper_brief(self):
+        # Nov 27 (dev report): a lead's own item --start sent it "You own only R19 ... Propose plan changes to" itself
+        self.pair()
+        brief = lambda member: [n['text'] for n in board.notes(member) if 'You own only' in n['text']]
+        lead.start_item(self.root, 'R2', actor=self.root)
+        self.assertEqual(brief(self.root), [], 'the lead owns the plan; it is no helper')
+        self.helper_job('R3')
+        self.assertEqual(len(brief(self.helper)), 1, 'a helper still gets its brief')
+        self.assertIn('Propose plan changes to garden', brief(self.helper)[0])
+
+    def test_a_lead_refused_an_unrecorded_commit_is_told_its_own_way_to_record_it(self):
+        # Nov 27 (dev report): the refusal named only the helper's steps (item --start, --handback, --integrate), and a
+        # lead presenting its own committed work took them, flipping its finished item back to [~] to start it
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[x] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        artifact = self.base / 'deliverable.txt'
+        artifact.write_text('A completed water log')
+        with self.assertRaises(ValueError) as refused:
+            progress.ready(self.root, str(artifact), commit, 'fixture passed', actor=self.root)
+        said = str(refused.exception)
+        self.assertIn(f'colony lead --tested {commit}', said)
+        self.assertNotIn('--handback', said, 'no helper holds an item in it')
+        lead.tested(self.root, commit, 'fixture passed', actor=self.root)    # as it says
+        with patch.object(lead, 'git', return_value=commit + '\n' + commit[:7] + 'f' * 33):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                progress.ready(self.root, str(artifact), commit[:7], 'fixture passed', actor=self.root)
+        ready = progress.ready(self.root, str(artifact), commit[:7], 'fixture passed', actor=self.root)
+        self.assertEqual((ready['state'], ready['candidate']['commit']), ('accepted', commit))
+        # a helper's item keeps the helper's steps
+        lead.assign(self.root, 'R3', self.helper, actor=self.root)
+        d = progress.define(self.root, 'M1', 'Reminders work', 'R3 works', items=['R3'])
+        progress.start(self.root, d['id'], source=self.root)
+        path.write_text(path.read_text().replace('[ ] R3', '[x] R3'))
+        later = self.commit(self.root, 'Reminders')
+        with self.assertRaisesRegex(ValueError, r'colony item R3 --start, then --handback'):
+            progress.ready(self.root, str(artifact), later, 'fixture passed', actor=self.root)
+
     def test_one_plan_owner_inheritance_and_generation(self):
         self.pair()
         active = lead.start_item(self.root, 'R2', actor=self.root)
@@ -394,19 +447,48 @@ class LeadTest(unittest.TestCase):
         (self.helper / '.board' / 'settings.json').write_text(json.dumps(dict(workdir=str(self.root))))
         self.assertIn('canonical plan changed', lead.engage(self.helper))
 
-    def test_outside_approval_reaches_lead_quietly_in_the_persons_words(self):
+    def test_outside_approval_reaches_lead_in_the_persons_words_and_the_work_carries_on(self):
         c = self.completed_candidate()
         lead.engage(self.root)
         before = len(board.notes(self.root))
         progress.decide(self.root, c['candidate']['id'], 'approve', text='Approved on the board.')
         [note] = board.notes(self.root)[before:]
         self.assertEqual(note['author'], 'person')
-        self.assertTrue(note['quiet'], 'an approval that releases nothing never wakes the lead')
+        # Nov 26: an approval with no version named for after it stopped a project with work left, and nothing asked
+        # the person what came next, so it read as finished; the roadmap toward the vision now carries on by itself
+        self.assertFalse(note.get('quiet'), 'the lead is woken to plan its next version')
         self.assertIn('Their words: Approved on the board.', note['text'])
         # colony's own sentence, in a note from the person, says it is colony's: unmarked, it read as their words
-        self.assertIn('(Colony, not the person: no next version was released', note['text'])
-        self.assertNotIn('Stop here', note['text'])
+        self.assertIn('(Colony, not the person: the roadmap toward the vision is the standing goal, so carry on', note['text'])
+        self.assertIn('colony progress --define', note['text'])
+        self.assertIn('ask the person what comes next', note['text'])
+        self.assertIsNone(progress.current(self.root))
+        self.assertIsNone(board.paused(self.root))
         self.assertIn('canonical plan changed', lead.engage(self.root))
+
+    def test_the_person_may_pause_after_a_version_and_the_lead_hears_it_quietly(self):
+        c = self.completed_candidate()
+        before = len(board.notes(self.root))
+        progress.decide(self.root, c['candidate']['id'], 'approve', next_checkpoint=progress.PAUSE)
+        [note] = board.notes(self.root)[before:]
+        self.assertEqual(note['author'], 'colony')
+        self.assertTrue(note['quiet'])
+        self.assertIn('chose to pause after this version, so the project is paused here', note['text'])
+        self.assertNotIn('carry on', note['text'])
+        self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'accepted')
+        self.assertIsNone(progress.current(self.root))
+        # the person's own pause, which the idle carry-on wake honours; a default approval leaves the project unpaused
+        self.assertEqual(board.paused(self.root)['by'], 'person')
+        from colony import carryon
+        self.assertFalse(carryon.wanted(self.root))
+
+    def test_corrections_never_pause_however_after_approval_is_set(self):
+        # a review, Nov 27: the form's one "After approval" choice went with Request corrections too, and paused the project
+        c = self.completed_candidate()
+        progress.decide(self.root, c['candidate']['id'], 'changes', text='The preview hides who gets it.',
+                        next_checkpoint=progress.PAUSE)
+        self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'corrections')
+        self.assertIsNone(board.paused(self.root), 'corrections go on to be built')
 
     def test_own_approval_and_next_version_do_not_send_two_self_notices(self):
         c = self.completed_candidate()
@@ -470,7 +552,64 @@ class LeadTest(unittest.TestCase):
                     self.assertNotIn('quiet', board.notes(self.root)[-1], 'corrections wake the lead')
                 self.assertEqual(progress.current(self.root)['decision'], 'Fix the wording.')
                 progress.start(self.root, c['id'], source=self.root)
-                c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed')
+                c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed', ask='Does it work as you expect?')
+
+    def test_progress_reports_the_current_hold_after_the_last_checkpoint(self):
+        self.pair()
+        lead.update(self.root, lambda g: g['goals'].__setitem__(str(self.root), {'hold': 'blocking decision'}))
+        with patch.object(board, 'root_of', return_value=self.root), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(['progress']), 0)
+        report = json.loads(out.getvalue())
+        self.assertIsNone(report['current'])
+        self.assertEqual(report['continuation']['hold'], 'no bounded version selected')
+        self.assertEqual(continuation.status(self.root)['hold'], 'blocking decision')
+
+    def test_progress_identifies_a_finished_goal_from_an_earlier_checkpoint(self):
+        self.pair()
+        next_version = progress.define(self.root, 'M1', 'Reminders are ready', 'Check R3', items=['R3'])
+        progress.start(self.root, next_version['id'], source=self.root)
+        previous = {'checkpoint': 'M1-R2', 'run': 1, 'role': 'lead'}
+        saved = dict(scope=previous, completed_scope=previous, last_status='complete', objective='Build the water log',
+                     paused_by='waiting for integration/deployment and review evidence')
+        lead.update(self.root, lambda g: g['goals'].__setitem__(str(self.root), saved))
+        with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+              patch.object(providers, 'of', return_value=providers.get('codex')),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(cli.main(['progress']), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['current']['id'], next_version['id'])
+        self.assertEqual(report['continuation'], {'hold': progress.hold(self.root, self.root)})
+        self.assertEqual(report['previous_continuation'], saved)
+        self.assertEqual(continuation.status(self.root), saved)
+
+    def test_progress_pause_on_a_wake_based_provider_reports_its_own_checkpoint(self):
+        self.pair()
+        version = progress.define(self.root, 'M1', 'Reminders are ready', 'Check R3', items=['R3'])
+        progress.start(self.root, version['id'], source=self.root)
+        native = dict(scope={'checkpoint': 'M1-R2', 'run': 1, 'role': 'lead'}, thread='old-thread',
+                      last_status='paused', objective='Build the water log', paused_by='context refresh')
+        lead.update(self.root, lambda g: g['goals'].__setitem__(str(self.root), dict(native, wake='current-wake')))
+        with (patch.object(board, 'root_of', return_value=self.root),
+              patch.object(providers, 'of', return_value=providers.get('claude')),
+              patch.object(console, 'type_into') as sent, redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(cli.main(['progress', '--pause', '--text', 'waiting for the delivery']), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['continuation']['scope']['checkpoint'], version['id'])
+        self.assertIn('Reminders are ready', report['continuation']['objective'])
+        self.assertIn('waiting for the delivery', report['continuation']['hold'])
+        self.assertNotIn('wake', report['continuation'])
+        self.assertEqual(report['previous_continuation'], native)
+        self.assertEqual(continuation.status(self.root)['thread'], 'old-thread')
+        sent.assert_not_called()
+
+    def test_quiet_mail_can_be_delivered_with_the_next_goal_turn(self):
+        with (patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
+              patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+              patch('colony.mail.inbox') as inbox):
+            inbox.return_value = [{'delivered_at': None, 'quiet': True}]
+            self.assertTrue(continuation.safe_arm(self.root))
+            inbox.return_value.append({'delivered_at': None})
+            self.assertFalse(continuation.safe_arm(self.root))
 
     def test_a_projects_other_agent_folds_back_into_it_leaving_one_agent(self):
         # Nov 24: the person asked for each project's per-program copy folded back in, one agent per project (R189)
@@ -1059,7 +1198,7 @@ class LeadTest(unittest.TestCase):
         idle = dict(state='idle', lines=[])
         with patch.object(board.console, 'snapshot', return_value=idle):
             self.assertEqual(board.waiting_items(self.root), [])
-            c = progress.ready(self.root, str(artifact), commit, 'all passed')
+            c = progress.ready(self.root, str(artifact), commit, 'all passed', ask='Does it work as you expect?')
             [waiting] = board.waiting_items(self.root)
             self.assertEqual(waiting['kind'], 'checkpoint')
             self.assertEqual(board.waiting_items(self.helper), [])
@@ -1072,11 +1211,132 @@ class LeadTest(unittest.TestCase):
         artifact.write_text('Changed after review')
         with self.assertRaisesRegex(ValueError, 'changed or moved since'):
             progress.decide(self.root, c['candidate']['id'], 'approve')
-        c = progress.ready(self.root, str(artifact), commit, 'all passed')
+        c = progress.ready(self.root, str(artifact), commit, 'all passed', ask='Does it work as you expect?')
         progress.decide(self.root, c['candidate']['id'], 'approve')
         self.assertIsNone(progress.current(self.root))
         self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
         self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'accepted')
+
+    def test_a_version_its_own_checks_settled_carries_on_and_one_sent_back_stays_the_persons(self):
+        # (R198) Nov 26: a working feature, its every check passed, held its project idle for the person's OK
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[x] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        lead.tested(self.root, commit, 'fixture passed')
+        artifact = self.base / 'deliverable.txt'
+        artifact.write_text('A completed water log')
+        with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
+            c = progress.ready(self.root, str(artifact), commit, 'fixture passed')
+            self.assertEqual((c['state'], c['settled']), ('accepted', 'own checks'))
+            self.assertIsNone(progress.current(self.root))
+            self.assertEqual(board.waiting_items(self.root), [], "nothing on the person's list")
+            self.assertEqual(progress.hold(self.root, self.root), 'no bounded version selected', 'the lead plans the next')
+            self.assertIn('nothing waits on the person', progress.SETTLED)
+        # an item at [?] is the person's; sent back, and its item then settled by checks, it is theirs to see again
+        c = progress.define(self.root, 'M1', 'Reminders work', 'R3 works', items=['R3'])
+        progress.start(self.root, c['id'], source=self.root)
+        path.write_text(path.read_text().replace('[ ] R3', '[?] R3'))
+        commit = self.commit(self.root, 'Built reminders')
+        lead.tested(self.root, commit, 'fixture passed')
+        c = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask='Do they come on time?')
+        self.assertEqual(c['state'], 'review')
+        progress.decide(self.root, c['candidate']['id'], 'changes', text='They come too late.')
+        progress.start(self.root, c['id'], source=self.root)
+        path.write_text(path.read_text().replace('[?] R3', '[x] R3'))
+        commit = self.commit(self.root, 'Reminders on time')
+        lead.tested(self.root, commit, 'fixture passed')
+        c = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask='Do they come on time now?')
+        self.assertEqual(c['state'], 'review')
+        self.assertEqual(len(progress.waiting(self.root)), 1)
+
+    def test_a_version_waiting_for_review_lets_the_next_start_and_its_card_stays_as_it_was(self):
+        # the person, Nov 27: a version waiting on their review lets the next start meanwhile, its card as it is (a
+        # project's lead could not start its next version while one waited; their words in roadmap/R200.words.md)
+        c = self.completed_candidate()
+        [card] = progress.waiting(self.root)
+        self.assertEqual(progress.review_handoff(self.root), "This version is waiting for the person's review.")
+        following = progress.define(self.root, 'M2', 'Sharing works', 'R4 works', items=['R4'])
+        self.assertIn('already approved to run during review', progress.review_handoff(self.root))
+        progress.start(self.root, following['id'], source=self.root)
+        self.assertEqual((progress.current(self.root)['id'], progress.under_way(self.root)['id']), (following['id'],) * 2)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R4', '[~] R4'))
+        lead.tested(self.root, self.commit(self.root, 'Sharing begun'), 'fixture passed')
+        self.assertEqual(progress.waiting(self.root), [card], 'newer work on top: its card stays as it was shown')
+        self.assertIn('R2', progress.held_items(self.root))
+        with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
+            page = board.render(board.registry(), 0, 'roadmap')
+            self.assertIn('Water log works</b> · waiting on your review', page)
+            inbox = board.waiting_html(0, self.root)
+            self.assertIn('Approve version', inbox)
+            self.assertNotIn('Start: ', inbox, 'no planned version to start from it: one is under way')
+        third = progress.define(self.root, 'M1', 'Reminders work', 'R3 works', items=['R3'])
+        with self.assertRaisesRegex(ValueError, 'Sharing works is under way'):
+            progress.decide(self.root, c['candidate']['id'], 'approve', next_checkpoint=third['id'])
+        before = len(board.notes(self.root))
+        progress.decide(self.root, c['candidate']['id'], 'approve', text='Yes.')
+        self.assertEqual(lead.info(self.root)['checkpoints'][0]['state'], 'accepted')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+        self.assertEqual(progress.current(self.root)['id'], following['id'], 'the version under way goes on')
+        self.assertIn(progress.ONWARD, board.notes(self.root)[before]['text'])
+        # corrections asked of one set aside wait for the version under way to be presented
+        path.write_text(path.read_text().replace('[~] R4', '[?] R4'))
+        commit = self.commit(self.root, 'Sharing built')
+        lead.tested(self.root, commit, 'fixture passed')
+        shared = progress.ready(self.root, c['candidate']['artifact'], commit, 'fixture passed', ask='Can you share a log?')
+        progress.start(self.root, third['id'], source=self.root)
+        progress.decide(self.root, shared['candidate']['id'], 'changes', text='It shares too much.')
+        self.assertIn('start once it is presented', board.notes(self.root)[-1]['text'])
+        with self.assertRaisesRegex(ValueError, 'must be presented'):
+            progress.start(self.root, shared['id'], source=self.root)
+        self.assertEqual(progress.current(self.root)['id'], third['id'])
+
+    def test_a_version_set_aside_is_presented_again_with_its_own_commit(self):
+        # its stale notice says --version; the version built since has integrated on top, so the newest commit is not its
+        c = self.completed_candidate()
+        following = progress.define(self.root, 'M2', 'Sharing works', 'R4 works', items=['R4'])
+        progress.start(self.root, following['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R4', '[~] R4'))
+        lead.tested(self.root, self.commit(self.root, 'Sharing begun'), 'fixture passed')
+        Path(c['candidate']['artifact']).write_text('A completed water log, retitled')
+        self.assertEqual(progress.waiting(self.root), [], 'stale: it left the Inbox')
+        again = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed',
+                               ask='Does it work as you expect?', version=c['id'])
+        self.assertEqual((again['state'], progress.current(self.root)['id']), ('review', following['id']))
+        self.assertEqual(len(progress.waiting(self.root)), 1)
+        with self.assertRaisesRegex(ValueError, 'recorded tested integration'):
+            progress.ready(self.root, c['candidate']['artifact'], 'f' * 40, 'fixture passed', ask='Does it?', version=c['id'])
+
+    def test_a_version_that_waits_on_the_person_ends_in_the_question_their_approve_answers(self):
+        # (R199) the person, Nov 26: a card saying only that it needs them leaves unclear what they decide, and why it
+        # was or wasn't approved
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Reminders work', 'R3 works', items=['R3'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R3', '[?] R3'))
+        commit = self.commit(self.root, 'Built reminders')
+        lead.tested(self.root, commit, 'fixture passed')
+        artifact = self.base / 'deliverable.txt'
+        artifact.write_text('Reminders')
+        for ask in ('', 'Look at the reminders.', 'Do they come on time? Are they loud enough?'):
+            with self.assertRaisesRegex(ValueError, 'one sentence'):
+                progress.ready(self.root, str(artifact), commit, 'fixture passed', ask=ask)
+        self.assertEqual(progress.current(self.root)['state'], 'active', 'nothing presented')
+        asked = 'Do the reminders come early enough to water before work?'
+        c = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask=asked)
+        self.assertEqual((c['state'], c['candidate']['ask']), ('review', asked))
+        with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
+            card = ''.join(board.waiting_on(0, self.root, '/'))
+        self.assertIn(asked, card)
+        self.assertLess(card.index('Open the completed work'), card.index(asked), 'the brief, then the question')
+        self.assertLess(card.index(asked), card.index('Approve version'), 'last, above its answer')
+        progress.decide(self.root, c['candidate']['id'], 'approve', text='Yes, an hour ahead.')
+        self.assertIn('asked: ' + asked, board.notes(self.root)[-1]['text'], 'the record says what was approved')
 
     def test_a_version_stays_approvable_while_the_rest_of_the_plan_moves_on(self):
         # Nov 25: every sign-off shown hours before was refused, as its project had gone on planning
@@ -1110,7 +1370,7 @@ class LeadTest(unittest.TestCase):
         self.assertIn('Present the version again', notes[0]['text'])
         self.assertEqual(progress.current(self.root)['state'], 'review')
         path.write_text(path.read_text().replace('[~] R2', '[?] R2'))
-        c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed')
+        c = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed', ask='Does it work as you expect?')
         self.assertEqual([w['key'] for w in progress.waiting(self.root)], ['checkpoint:' + c['id'] + ':' + c['candidate']['id']])
         path.write_text(path.read_text().replace('[?] R2', '[~] R2'))
         progress.waiting(self.root)
@@ -1131,10 +1391,11 @@ class LeadTest(unittest.TestCase):
         lead.tested(self.root, commit, 'fixture passed')
         artifact = self.base / 'deliverable.txt'
         artifact.write_text('A completed water log')
-        progress.ready(self.root, str(artifact), commit, '12 log tests passed; each day ties to the meter')
+        progress.ready(self.root, str(artifact), commit, '12 log tests passed; each day ties to the meter', ask='Does it work as you expect?')
         with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
             [w] = [w for w in board.waiting_items(self.root) if w['kind'] == 'checkpoint']
             card = board.moment_html(0, self.root, [w], '/')
+        self.assertIn("data-project-path='" + str(self.root) + "'>", card, "its name, not its tag's code (a version card showed the code, Nov 26)")
         self.assertIn('checked:</span> 12 log tests passed; each day ties to the meter', card)
         self.assertIn('For you to look at:</span> Open the log and look at a day', card)
         self.assertNotIn('Verify each day totals', card, "the agent's own bar, not the person's task")
@@ -1147,7 +1408,7 @@ class LeadTest(unittest.TestCase):
         cwd = os.getcwd()
         try:
             os.chdir(self.root)
-            c = progress.ready(self.root, 'out/log.txt', c['candidate']['commit'], 'fixture passed')
+            c = progress.ready(self.root, 'out/log.txt', c['candidate']['commit'], 'fixture passed', ask='Does it work as you expect?')
         finally:
             os.chdir(cwd)
         self.assertEqual(c['candidate']['artifact'], str(artifact.resolve()))
@@ -1160,6 +1421,61 @@ class LeadTest(unittest.TestCase):
             progress.define(self.root, 'M9', 'Experiments', 'Do experiments')
         with self.assertRaises(ValueError):
             progress.define(self.root, 'M1', 'Again', 'Redo', items=['R1'])
+
+    def test_a_version_under_way_is_restated_only_paused_in_the_persons_words_with_its_items(self):
+        # a project's report: the person changed what done means for the version under way, and --define refused it,
+        # so its goal and their board kept the definition they had replaced
+        c = progress.define(self.root, 'M1', 'Water log works', 'Each day totals', 'Open the log', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        started = progress.current(self.root)
+        again = dict(items=['R2'], words='Done is a week of entries, not a day.')
+        with self.assertRaisesRegex(ValueError, r'colony progress --pause'):
+            progress.define(self.root, 'M1', 'Water log keeps a week', 'Seven days total', **again)
+        progress.pause(self.root, True, by=self.root, why='the person is rethinking it')
+        with self.assertRaisesRegex(ValueError, r'--words'):
+            progress.define(self.root, 'M1', 'Water log keeps a week', 'Seven days total', items=['R2'])
+        restated = progress.define(self.root, 'M1', 'Water log keeps a week', 'Seven days total', 'Open a week',
+                                   mode='check-in', **again)
+        self.assertEqual((restated['outcome'], restated['definition'], restated['check'], restated['words'],
+                          restated['assumed'], restated['mode']),
+                         ('Water log keeps a week', 'Seven days total', 'Open a week', again['words'], False, 'check-in'))
+        for kept in ('id', 'milestone', 'state', 'run', 'started_at', 'items', 'at', 'scope_revision'):
+            self.assertEqual(restated[kept], started[kept], kept)
+        [earlier] = restated['restated']
+        self.assertEqual((earlier['outcome'], earlier['definition'], earlier['check'], earlier['words']),
+                         ('Water log works', 'Each day totals', 'Open the log', ''))
+        self.assertTrue(earlier['replaced_at'])
+        self.assertEqual(lead.info(self.root)['checkpoints'], [restated], 'restated in place, never a second version')
+        progress.pause(self.root, False)
+        goal = progress.objective(self.root, self.root)
+        self.assertIn('Water log keeps a week. Done means: Seven days total.', goal)
+        self.assertNotIn('Each day totals', goal)
+        self.assertIsNone(progress.stale(self.root, progress.current(self.root)), 'a restated version is not stale')
+        progress.pause(self.root, True, by=self.root, why='the person changed it once more')
+        once_more = progress.define(self.root, 'M1', 'Water log keeps a month', 'Thirty days total', **again)
+        self.assertEqual(once_more['mode'], 'check-in', 'restated with no mode named, it keeps how it is settled')
+        self.assertEqual(len(once_more['restated']), 2)
+
+    def test_a_restated_version_keeps_its_boundary(self):
+        c = progress.define(self.root, 'M1', 'Useful garden', 'Both work')
+        self.assertEqual(c['items'], ['R2', 'R3'])
+        progress.start(self.root, c['id'], source=self.root)
+        progress.pause(self.root, True, by=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('- [ ] R3 Reminders (after R1)\n', '- [ ] R3 Reminders (after R1)\n- [ ] R5 Compost\n'))
+        with self.assertRaisesRegex(ValueError, r'keep its items \(R2, R3\)'):
+            progress.define(self.root, 'M1', 'Useful garden', 'Both work daily', words='Daily, not weekly.')
+        path.write_text(path.read_text().replace('- [ ] R5 Compost\n', '').replace('[ ] R2', '[x] R2'))
+        restated = progress.define(self.root, 'M1', 'Useful garden', 'Both work daily', words='Daily, not weekly.')
+        self.assertEqual(restated['items'], ['R2', 'R3'], 'an item finished since is still in it')
+        self.assertEqual(restated['definition'], 'Both work daily')
+
+    def test_a_version_waiting_on_the_persons_review_is_not_restated(self):
+        c = self.completed_candidate()
+        progress.pause(self.root, True, by=self.root)
+        with self.assertRaisesRegex(ValueError, r"review"):
+            progress.define(self.root, 'M1', 'Water log keeps a week', 'Seven days', items=['R2'], words='A week.')
+        self.assertEqual(progress.current(self.root)['definition'], c['definition'])
 
     def test_browser_duplicate_folder_asks_role_before_mutation(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), board.Handler)
@@ -1222,8 +1538,12 @@ class LeadTest(unittest.TestCase):
         path = self.root / 'ROADMAP.md'; path.write_text(PLAN.replace('- [ ] R2', '- [?] R2'))
         commit = self.commit(self.root, 'Completed R2'); lead.tested(self.root, commit, 'all passed')
         artifact = self.root / 'deliverable.txt'; artifact.write_text('Completed garden document')
-        c = progress.ready(self.root, str(artifact), commit, 'all passed')
+        c = progress.ready(self.root, str(artifact), commit, 'all passed', ask='Does it work as you expect?')
         candidate = c['candidate']['id']
+        card = board.waiting_html(0, self.root)
+        # (R197) carrying on is what an approval does unless the person stops it: the first choice, and pausing is named
+        self.assertIn("After approval <select name='next'><option value=''>Carry on with the roadmap</option>", card)
+        self.assertIn(f"<option value='{progress.PAUSE}'>Pause after this one</option></select>", card)
         server = ThreadingHTTPServer(('127.0.0.1', 0), board.Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         url = f'http://127.0.0.1:{server.server_address[1]}'
@@ -1242,6 +1562,17 @@ class LeadTest(unittest.TestCase):
             self.assertEqual(redirect.exception.code, 303)
             self.assertIsNone(progress.current(self.root))
             self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+            receipt = url + '/progress/artifact?p=0&candidate=' + candidate
+            with urllib.request.urlopen(receipt) as response:
+                self.assertEqual(response.read(), artifact.read_bytes())
+                self.assertEqual(response.headers['Content-Security-Policy'], 'sandbox')
+            with self.assertRaises(urllib.error.HTTPError) as decided:
+                urllib.request.urlopen(request)
+            self.assertEqual(decided.exception.code, 409)
+            artifact.write_text('A later revision')
+            with self.assertRaises(urllib.error.HTTPError) as changed:
+                urllib.request.urlopen(receipt)
+            self.assertEqual(changed.exception.code, 409)
         finally:
             server.shutdown(); server.server_close(); thread.join()
 

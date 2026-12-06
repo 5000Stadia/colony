@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 
-from colony import board, console, signin
+from colony import board, console, lingering, providers, signin, work
 from tests import patience
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +52,34 @@ class PollingTest(unittest.TestCase):
         self.assertEqual(data['projects'][0]['state'], 'idle')
         self.assertEqual(data['reconnect'], ['Claude Code'])
         self.assertNotIn('monitor', data, 'no steward to report on')
+
+    def test_project_tab_shows_hidden_codex_work_until_it_finishes(self):
+        codex = providers.get('codex')
+        with ThreadPoolExecutor(max_workers=1) as checks, patch.object(work, '_status_checks', checks), \
+                patch.object(providers, 'of', return_value=codex), patch.object(console, 'running', return_value=True), \
+                patch.object(console, 'busy', return_value='its app host is still running a turn') as busy, \
+                patch.object(lingering, 'commands', return_value=[{}]) as commands:
+            def after_check(elapsed=0):
+                self.clock[0] += elapsed
+                self.payload()
+                checks.submit(lambda: None).result(timeout=patience(3))
+                self.clock[0] += board.STATUS_SECONDS + .01
+                return self.payload()['projects'][0]
+
+            app_turn = after_check()
+            self.assertEqual(board.dot(app_turn), 'working behind')
+            self.assertIn('app host', app_turn['behind'])
+            self.assertEqual(self.snap['state'], 'idle', 'the terminal state still governs delivery')
+
+            busy.return_value = None
+            command = after_check(work.STATUS_BACKGROUND_SECONDS)
+            self.assertEqual(board.dot(command), 'working behind')
+            self.assertEqual(command['behind'], '1 background command running')
+
+            commands.return_value = []
+            finished = after_check(work.STATUS_BACKGROUND_SECONDS)
+            self.assertEqual(board.dot(finished), 'idle')
+            self.assertNotIn('behind', finished)
 
     def test_slow_status_work_is_single_flight_across_concurrent_devices(self):
         started, release = threading.Event(), threading.Event()

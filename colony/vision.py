@@ -8,8 +8,8 @@ import secrets
 import tempfile
 
 
-def section(text):
-    """Find the Vision section outside fences, retaining exact offsets for edits."""
+def section(text, title='Vision'):
+    """Find a level-two section outside fences, retaining exact offsets for edits."""
     headings, fence, offset = [], None, 0
     for line in text.splitlines(keepends=True):
         mark = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
@@ -24,7 +24,7 @@ def section(text):
             if head:
                 headings.append((offset, offset + len(line), len(head[1]), head[2].rstrip('#').strip()))
         offset += len(line)
-    found = [i for i, h in enumerate(headings) if h[2:] == (2, 'Vision')]
+    found = [i for i, h in enumerate(headings) if h[2:] == (2, title)]
     first_section = next((h[0] for h in headings if h[2] == 2), len(text))
     legacy = next((line.strip() for line in text[:first_section].splitlines()
                    if line.strip() and not line.lstrip().startswith(('#', '<!--'))), '')

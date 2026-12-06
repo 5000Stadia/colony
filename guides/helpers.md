@@ -10,6 +10,14 @@ and Codex alike): hand off work that is large against what it must read; small w
 chooses the program a routine or step-up helper runs on, by how much of each week is left: start a build by its tier
 name and choose no program yourself.
 
+When you already plan two routine reviews with different briefs, give their descriptions (Codex task names) a shared
+unique prefix, such as `r42_export_paired_review_1` and `r42_export_paired_review_2`. Start the first before starting
+the second. They can run together. Colony prefers a comparable model on a different provider for the second when
+the project's model choices, permissions and usage allow it.
+
+For a blind review, start a fresh general-purpose helper and give it only the material it should judge. The ordinary
+Colony tiers share the item's running notes, which may already contain the result.
+
 A brief says who runs which tests: the helper runs those for what it changed, and the shared set (a full suite, a
 browser set) runs once, by whoever merges; two agents running the same set pay for it twice. It also settles where
 the helper is likely to stop for a decision, since a helper resumed later reads the code again (measured in November

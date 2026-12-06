@@ -49,6 +49,90 @@ class PoolTest(unittest.TestCase):
         self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "medium"))
         self.assertIn("as much of its week", got["why"])
 
+    def test_a_nest_preference_routes_eligible_helpers_only_in_that_nest_until_its_deadline(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        outside = self.root.parent / "other"
+        until = self.now + 3600
+        pool.prefer_nest("Suite", "claude", until, self.now)
+        with patch.object(usage, "builds_stop", return_value=None) as stop:
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+            self.assertIn("Suite's temporary provider preference", pool.placing(self.root, self.now))
+            self.assertEqual(pool.choose(outside, "routine", self.now)["program"], "codex")
+            stop.return_value = "Claude Code's 5-hour window is spent"
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+            stop.return_value = None
+            self.assertEqual(pool.choose(self.root, "routine", until)["program"], "codex")
+        self.assertFalse(pool.early("claude", self.now))
+
+    def test_a_nest_preference_clears_on_reset_and_keeps_a_lead_on_its_current_program_until_then(self):
+        from colony import nest, turbo
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        pool.prefer_nest("Suite", "claude", self.now + 7200, self.now)
+        with patch.object(board, "preferred", return_value="codex"), patch.object(usage, "on_credits", return_value=False), \
+                patch.object(turbo, "rate", return_value=0):
+            self.assertIsNone(usage.at_finish(self.root, self.now))
+            resets = self.weeks["claude"][1]
+            self.weeks["claude"] = (2, resets)
+            self.assertEqual(usage.at_finish(self.root, self.now + 60), ("codex", "back"))
+            self.weeks["claude"] = (50, resets)
+            self.assertIsNone(pool.priority(self.root, self.now + 120), "a used reset clears the preference once")
+
+    def test_second_review_prefers_a_comparable_provider_in_both_directions(self):
+        with patch.object(usage, "builds_stop", return_value=None):
+            usual = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(usual["program"], "codex")
+            self.assertIs(pool.choose_second_review(self.root, usual, "claude", self.now), usual)
+            other = pool.choose_second_review(self.root, usual, "codex", self.now)
+            self.assertEqual((other["program"], other["model"]), ("claude", self.home["model"]))
+            self.holds["codex"] = 100
+            usual = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(usual["program"], "claude")
+            other = pool.choose_second_review(self.root, usual, "claude", self.now)
+            self.assertEqual((other["program"], other["model"]), ("codex", self.other["model"]))
+
+    def test_second_review_respects_missing_evidence_pins_and_usage_windows(self):
+        self.holds["codex"] = 100
+        usual = pool.choose(self.root, "routine", self.now)
+        self.assertEqual(usual["program"], "claude")
+
+        def choose():
+            return pool.choose_second_review(self.root, usual, "claude", self.now)
+
+        with patch.object(usage, "builds_stop", return_value="Codex's 5-hour window is spent"):
+            self.assertIs(choose(), usual)
+        with patch.object(usage, "builds_stop", return_value=None):
+            with patch.object(selection, "pin_of", return_value={"model": self.home["model"]}):
+                self.assertIs(choose(), usual)
+            with patch.object(usage, "week_limits", return_value={"codex": 40}):
+                self.assertIs(choose(), usual)
+            for score in (None, 48, 58):
+                with self.subTest(score=score):
+                    self.other["evidence"]["score"] = score
+                    self.assertIs(choose(), usual)
+
+    def test_a_review_handed_out_first_pairs_with_a_native_second_review(self):
+        prefix = "r12_export_paired_review_"
+        first_brief = "Check that the export keeps the correct record count."
+        second_brief = "Check how the export reads to its recipient."
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(usage, "builds_stop", return_value=None), \
+                patch("subprocess.Popen", MagicMock()) as launch:
+            for n, brief in enumerate((first_brief, second_brief), 1):
+                payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_use_id": f"toolu_{n}",
+                           "tool_input": {"subagent_type": "colony-routine", "description": prefix + str(n),
+                                          "prompt": brief}}
+                reply = io.StringIO()
+                hand.hook(io.StringIO(json.dumps(payload)), reply, console="claude")
+                if n == 1:
+                    self.assertIn("it is running", reply.getvalue().lower())
+                else:
+                    self.assertEqual(reply.getvalue(), "", "the second review proceeds by its native launch")
+        launch.assert_called_once()
+        [manifest] = hand.folder(self.root).glob("h*.json")
+        self.assertEqual(json.loads(manifest.read_text())["prompt"], first_brief)
+        self.assertEqual([r["program"] for r in board.read(self.root, "job-starts.jsonl")], ["codex", "claude"])
+
     def test_it_stays_home_where_the_other_week_is_dearer_less_smart_or_kept(self):
         self.holds["codex"] = 300.0                      # a week that holds less: the same task is a bigger share
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
@@ -66,6 +150,49 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "a chosen model is theirs")
         self.holds["claude"] = None
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "unmeasured: no move")
+
+    def test_its_own_program_past_the_persons_week_limit_sends_the_tier_to_one_with_room(self):
+        # Dec 1: the person kept new work off Claude until its reset; a project's routine helper still went to Claude
+        self.holds["codex"] = 100.0                      # dearer, and less smart: the person's word decides, not price
+        self.other = pick("gpt-6.2-sol", "low", 49.0, 0.41)
+        self.weeks["claude"] = (94, self.now + 3 * 86400)
+        with patch.object(usage, "week_limits", lambda root: {"claude": 90}):
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual((got["program"], got["model"]), ("codex", "gpt-6.2-sol"))
+            self.assertIn("Claude Code's week is past this project's limit for it (90%), so nothing new starts there", got["why"])
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude", "small tasks stay home")
+            self.weeks["codex"] = (100, self.now + 3600)
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude", "no other with room: it stays, and the project's hold is the bar")
+            self.assertIn("used up", got["passed"]["codex"])
+        self.weeks["codex"] = (50, self.now + 3.5 * 86400)
+        with patch.object(usage, "week_limits", lambda root: {"claude": 95}):
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "short of the limit: price decides")
+
+    def test_a_week_past_its_reset_before_its_next_reading_is_a_fresh_one(self):
+        # Dec 1: Codex turned over at 8:41 PM, its next reading came at 8:47; builds started at 8:45 stayed on Claude
+        self.weeks = {"claude": (98, self.now + 2.75 * 86400), "codex": (0, self.now - 240)}
+        self.assertEqual(pool.pressure("codex", self.now), 1.0)
+        got = pool.choose(self.root, "routine", self.now)
+        self.assertEqual(got["program"], "codex", got.get("passed"))
+
+    def test_a_fresh_early_week_takes_builds_before_its_capacity_is_estimated(self):
+        self.weeks = {"claude": (99, self.now + 2.75 * 86400), "codex": (0, self.now + pool.WEEK)}
+        self.holds.pop("codex")
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        pool.mark_early("codex", now=self.now)
+        for capacity in (3000.0, None):
+            with self.subTest(home_capacity=capacity):
+                self.holds["claude"] = capacity
+                got = pool.choose(self.root, "routine", self.now)
+                self.assertEqual(got["program"], "codex", got.get("passed"))
+                self.assertIn("used up before the person resets it", got["why"])
+        self.other = pick("gpt-6.2-sol", "low", 49.0, 0.2)
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        self.other = pick("gpt-6.2-sol", "medium", 52.7, 0.41)
+        with patch.object(usage, "week_limits", return_value={"codex": 1}):
+            self.weeks["codex"] = (1, self.now + pool.WEEK)
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
 
     def test_a_week_ahead_of_its_pace_weighs_dearer(self):
         start = self.now - 3.5 * 86400
@@ -93,6 +220,19 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex",
                          "the other week's last hour, with room it would lose")
 
+    def test_a_last_day_is_weighed_by_its_recent_rate_not_the_whole_weeks(self):
+        from colony import turbo
+        # Nov 26: Claude's week 91% used, 20 hours from its reset, its busiest projects moved off a day before (a point a
+        # day since); Codex's 14% used with five days to go. By the whole week's rate Claude's ran out, and builds left it.
+        self.weeks = {"claude": (91, self.now + 20 * 3600), "codex": (14, self.now + 5.4 * 86400)}
+        with patch.object(turbo, "rate", lambda key, now: 0.11 if key == "claude" else 0.57):
+            self.assertEqual(pool.pressure("claude", self.now), pool.ENDING, "on course for 93%: the reset takes the rest")
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        with patch.object(turbo, "rate", lambda key, now: 0.42):    # on course for 99.4%: room it would use
+            self.assertGreater(pool.pressure("claude", self.now), 0.9)
+        with patch.object(turbo, "rate", lambda key, now: None):    # no recent rate: the whole week's decides, as before
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+
     def test_room_is_kept_for_second_opinions_until_a_weeks_last_day_and_the_week_is_used_whole_in_it(self):
         from colony import turbo
         self.weeks["codex"] = (92, self.now + 3.5 * 86400)
@@ -114,6 +254,21 @@ class PoolTest(unittest.TestCase):
         with patch.object(usage, "week_limits", lambda root: {"codex": 95}), patch.object(turbo, "rate", lambda key, now: 0):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude",
                              "the project's own limit holds in the last day too")
+
+    def test_a_week_all_but_used_hours_out_is_never_the_cheapest_place(self):
+        # a review, Nov 27: 99.8% used six hours out, quiet for three, weighed 0 and drew builds that would run out partway
+        from colony import turbo
+        self.patch_short = patch.object(usage, "stops_short", lambda key, now=None: False)    # no credits past its limit
+        self.patch_short.start(); self.addCleanup(self.patch_short.stop)
+        self.weeks["codex"] = (99.8, self.now + 6 * 3600)
+        with patch.object(turbo, "rate", lambda key, now: 0):
+            self.assertGreater(pool.pressure("codex", self.now), 1, "no room to leave: dear, not free")
+            got = pool.choose(self.root, "routine", self.now)
+        self.assertEqual(got["program"], "claude")
+        self.assertIn("all but used", got["passed"]["codex"])
+        self.weeks["codex"] = (99.8, self.now + 1800)                # its last half hour: what's left goes before the reset
+        with patch.object(turbo, "rate", lambda key, now: 0):
+            self.assertIsNone(pool.kept("codex", self.now))
 
     def test_a_week_the_person_resets_right_at_its_limit_takes_builds_to_100_on_credits_or_not(self):
         # Nov 24: Codex 95% used, past its limit it runs on credits; the person's direction: run it to 100, as they reset it then
@@ -193,8 +348,10 @@ class PoolTest(unittest.TestCase):
         self.weeks["codex"] = (86, self.now + 3600)                  # its last hour, with room it would lose
         said = pool.placing(self.root, self.now)
         self.assertTrue(said.startswith("A new build here starts on Codex now: "), said)
-        with patch.object(providers, "of", lambda root: providers.PROVIDERS["codex"]):
+        with patch.object(hand, "caught", lambda provider, root=None: False):
             self.assertIn("its own program", pool.placing(self.root, self.now), "no promise where no start is caught")
+        with patch.object(providers, "of", lambda root: providers.PROVIDERS["codex"]):
+            self.assertNotIn("can't move", pool.placing(self.root, self.now), "a Codex-led project's starts are caught")
         with patch.object(board, "projects", lambda *a, **k: [self.root]):
             self.assertTrue(pool.board_line(self.now).startswith("New builds start on Codex now"))
 
@@ -442,6 +599,205 @@ class PoolTest(unittest.TestCase):
         self.assertIn("waiting for the test ports", note)
 
 
+class CodexLedTest(unittest.TestCase):
+    """R202: a Codex-led project's helpers go to Claude Code where the pool sends them. Codex's spawn tool hands its
+    hook the brief encrypted, so the start is refused with the command that runs it there, the brief on stdin."""
+    AWAY = dict(program="claude", model="claude-opus-5-5", effort="high", why="Claude Code's week is to be used up")
+    HOME = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="its own program", passed={})
+
+    def setUp(self):
+        PoolTest.setUp(self)                            # its weeks and picks, its temp home
+        self.goes = dict(self.HOME)
+        for target, name, value in ((providers, "of", lambda root: providers.PROVIDERS["codex"]),
+                                    (pool, "choose", lambda root, tier, now=None: dict(self.goes)),
+                                    (board, "root_of", lambda path=".": self.root)):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def payload(self, **given):
+        # as Codex 0.172 hands it (Nov 27): the full tool name, the brief encrypted
+        return {"tool_name": "collaborationspawn_agent", "cwd": str(self.root), "session_id": "s", "turn_id": "t",
+                "tool_use_id": "call_1", "agent_type": "colony-stepup",       # the caller's own type: not the tier
+                "tool_input": dict({"agent_type": "colony-routine", "fork_turns": "none", "task_name": "r12_export",
+                                    "message": "gAAAAABrChaYc-CTytF6"}, **given)}
+
+    def hook(self, payload):
+        out = io.StringIO()
+        with patch("subprocess.Popen", MagicMock()) as started:
+            hand.hook(io.StringIO(json.dumps(payload)), out, console="codex")
+        return out.getvalue(), started
+
+    def test_codex_catches_its_spawn_tool_by_its_full_name(self):
+        codex = providers.get("codex")
+        self.assertTrue(hand.caught(codex))
+        [entry] = [e for e in providers.hook_entries(codex)["PreToolUse"] if "hand --hook" in e["hooks"][0]["command"]]
+        import re
+        self.assertTrue(re.fullmatch(entry["matcher"], "collaborationspawn_agent"), "the prefixed name is matched")
+        self.assertTrue(re.fullmatch(entry["matcher"], "spawn_agent"))
+        self.assertIsNone(re.fullmatch(entry["matcher"], "exec_command"))
+        self.assertEqual(entry["hooks"][0]["command"], "colony hand --hook --console codex")
+
+    def test_a_codex_start_kept_at_home_passes_untouched(self):
+        said, started = self.hook(self.payload())
+        self.assertEqual(said.strip(), "{}", "Codex's hooks answer in JSON, letting it through")
+        started.assert_not_called()
+        self.assertFalse(hand.folder(self.root).exists() and list(hand.folder(self.root).glob("h*.json")))
+        [noted] = board.read(self.root, "job-starts.jsonl")
+        self.assertEqual((noted["tier"], noted["program"], noted["description"]), ("routine", "codex", "r12_export"))
+        for other in ({"agent_type": "explorer"}, {"agent_type": None, "task_name": "r12_look"}):
+            said, _ = self.hook(self.payload(**other))
+            self.assertEqual(said.strip(), "{}", "not a colony tier: as it is")
+        self.goes = dict(self.AWAY)
+        said, _ = self.hook(dict(self.payload(), tool_name="exec_command"))
+        self.assertEqual(said.strip(), "{}", "not a helper's start at all")
+        out = io.StringIO()
+        hand.hook(io.StringIO("garbage"), out, console="codex")
+        self.assertEqual(out.getvalue().strip(), "{}", "any error lets it start")
+
+    def test_a_codex_start_the_pool_sends_elsewhere_is_refused_with_the_command_that_runs_it_there(self):
+        self.goes = dict(self.AWAY)
+        said, started = self.hook(self.payload())
+        out = json.loads(said)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        why = out["permissionDecisionReason"]
+        self.assertIn("this routine helper on Claude Code this time (claude-opus-5-5 at high", why)
+        self.assertIn("can't read its brief", why)
+        self.assertIn("colony hand --start routine --description r12_export <<'BRIEF'", why)
+        self.assertIn("word for word, on stdin", why)
+        self.assertIn("Add --worktree", why)
+        started.assert_not_called()
+        self.assertFalse(hand.folder(self.root).exists() and list(hand.folder(self.root).glob("h*.json")),
+                         "nothing starts until the agent runs the command")
+        said, _ = self.hook(self.payload(agent_type=None, task_name="stepup_retry_export"))
+        self.assertIn("colony hand --start step-up", json.loads(said)["hookSpecificOutput"]["permissionDecisionReason"],
+                      "without agent_type, the tier at the start of the task name")
+
+    def test_paired_codex_handoff_keeps_the_second_review_and_its_brief_on_retry(self):
+        prefix = "r12_export_paired_review_"
+        self.home = pick("gpt-6.2-sol", "medium", 52, 0.41)
+        self.other = pick("claude-opus-5-5", "high", 52, 3.47)
+        with patch.object(usage, "builds_stop", return_value=None):
+            self.assertEqual(self.hook(self.payload(task_name=prefix + "1"))[0].strip(), "{}")
+            said, launched = self.hook(self.payload(task_name=prefix + "2"))
+            self.assertIn(f"colony hand --start routine --description {prefix}2", said)
+            self.assertIn("different provider from the first review", said)
+            launched.assert_not_called()
+            self.assertEqual(self.hook(self.payload(task_name="r13_report_paired_review_2"))[0].strip(), "{}")
+            self.assertEqual(self.hook(self.payload(task_name=prefix + "2", agent_type="colony-stepup"))[0].strip(), "{}")
+            brief = "Walk through downloading the finished report.\n"
+            with patch("subprocess.Popen", MagicMock()) as launch:
+                said, started = hand.begin(self.root, "routine", brief, str(self.root),
+                                           description=prefix + "2", now=self.now)
+            self.assertTrue(started, said)
+            launch.assert_called_once()
+        [manifest] = hand.folder(self.root).glob("h*.json")
+        job = json.loads(manifest.read_text())
+        self.assertEqual((job["program"], job["description"], job["prompt"]), ("claude", prefix + "2", brief))
+
+    def test_a_codex_led_project_whose_shell_is_sandboxed_keeps_its_helpers(self):
+        # its agent would start the run from its own shell, which can't reach the other program from inside a sandbox
+        from colony import turbo
+        self.goes = dict(self.AWAY)
+        codex = providers.get("codex")
+        self.assertEqual([codex.hands_out(p) for p in ("all", "auto", "edits", "ask", "plan")], [True] + [False] * 4)
+        self.assertTrue(providers.get("claude").hands_out("ask"), "its hook reads the brief and starts the run itself")
+        with patch.object(board, "project_settings", lambda root, *a, **k: ({"permissions": "edits"}, {})):
+            self.assertTrue(hand.caught(codex))
+            self.assertFalse(hand.caught(codex, self.root))
+            said, started = self.hook(self.payload())
+            self.assertEqual(said.strip(), "{}", "not refused: it runs on its own program")
+            started.assert_not_called()
+            [noted] = board.read(self.root, "job-starts.jsonl")
+            self.assertEqual((noted["tier"], noted["program"]), ("routine", "codex"))
+            said, started = hand.begin(self.root, "routine", "Build it.", str(self.root), popen=MagicMock())
+            self.assertFalse(started)
+            self.assertIn("keeps this routine helper on Codex", said)
+            self.assertIn("at this project's permissions", said)
+            self.assertFalse(list(hand.folder(self.root).glob("h*.json")) if hand.folder(self.root).exists() else [])
+            self.assertFalse(turbo.builds_here(self.root, "claude", self.now), "no week is counted on through it")
+            self.assertIn("can't move a Codex project's helpers at this project's permissions",
+                          pool.placing(self.root, self.now))
+
+    def test_hand_start_runs_the_brief_from_stdin_on_the_picked_program_and_nothing_where_kept_home(self):
+        from colony import cli
+        brief = "Build the CSV export.\n\nKeep the header row.\n"
+
+        def start(*flags):
+            out, err = io.StringIO(), io.StringIO()
+            with patch("sys.stdin", io.StringIO(brief)), patch("sys.stdout", out), patch("sys.stderr", err), \
+                    patch("subprocess.Popen", MagicMock()) as started:
+                code = cli.main(["hand", "--start", *flags])
+            return code, out.getvalue() + err.getvalue(), started
+        code, said, started = start("routine")
+        self.assertEqual(code, 1)
+        self.assertIn("keeps this routine helper on Codex", said)
+        self.assertIn("started nothing", said)
+        started.assert_not_called()
+        self.goes = dict(self.AWAY)
+        code, said, started = start("colony-routine", "--description", "r12 export")
+        self.assertEqual(code, 0, said)
+        [path] = hand.folder(self.root).glob("h*.json")
+        job = json.loads(path.read_text())
+        self.assertEqual((job["program"], job["model"], job["effort"], job["tier"]), ("claude", "claude-opus-5-5", "high", "routine"))
+        self.assertEqual(job["prompt"], brief, "word for word")
+        self.assertEqual((job["description"], job["cwd"]), ("r12 export", os.getcwd()))
+        self.assertIn(f"Colony ran this routine helper on Claude Code (claude-opus-5-5 at high", said)
+        self.assertIn(f"as job {job['id']}", said)
+        self.assertIn("comes to you as a note", said)
+        self.assertIn(f"colony hand --stop {job['id']}", said)
+        self.assertEqual(started.call_args.args[0][-1], job["id"], "its run started, detached")
+        self.assertEqual(start("chores-ish")[0], 1, "no such tier")
+        # a tier whose last brief Claude refused is kept home, and the refusal is left for the start by name to use
+        path.write_text(json.dumps(dict(job, refused=True, state="failed", ended=board.now())))
+        code, said, _ = start("routine")
+        self.assertEqual(code, 1)
+        self.assertIn("Claude Code refused its last brief", said)
+        self.assertTrue(hand.excused(self.root, "routine"), "still there for the start by name")
+
+    def test_a_run_handed_to_claude_carries_the_pair_and_the_projects_permissions_and_reports(self):
+        claude = providers.get("claude")
+        for perms, mode in (("all", "bypassPermissions"), ("ask", "acceptEdits"), ("edits", "acceptEdits"),
+                            ("plan", "plan"), ("auto", "auto")):
+            cmd = claude.hand_command("claude-opus-5-5", "high", "/w", "/o.md", perms)
+            self.assertEqual(cmd[cmd.index("--permission-mode") + 1], mode, perms)
+        self.assertEqual(cmd[:2], ["claude", "-p"])
+        self.assertEqual(cmd[cmd.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+        self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "user", "none of colony's console hooks")
+        self.assertNotIn("--effort", claude.hand_command("m", None, "/w", "/o.md", "all"))
+        again = claude.hand_resume_command("claude-opus-5-5", "high", "/w", "/o.md", "all", "abc")
+        self.assertEqual(again[again.index("--resume") + 1], "abc")
+
+        job = hand.start(self.root, "routine", self.AWAY, {"prompt": "Build it.", "description": "Build"},
+                         str(self.root), popen=MagicMock())
+        seen, session = {}, "0b5c7d1e-1111-4222-8333-944455556666"
+
+        def run(cmd, stdin, stdout, stderr, text, cwd, env):
+            seen.update(cmd=cmd, cwd=cwd, env=env)
+            stdout.write(json.dumps({"type": "system", "subtype": "init", "session_id": session}) + "\n"
+                         + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 900}]}})
+                         + "\n" + json.dumps({"type": "result", "is_error": False, "result": "Built it; tests pass.",
+                                              "session_id": session}) + "\n")
+            stdout.flush()
+            proc = MagicMock(returncode=0)
+            proc.stdin.write = lambda brief: seen.setdefault("brief", brief)
+            return proc
+        with patch.object(board, "project_settings", lambda root: ({"permissions": "edits"}, {})):
+            done = hand.run(self.root, job["id"], popen=run)
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(seen["cwd"], str(self.root))
+        self.assertTrue(seen["brief"].endswith("Build it."))
+        self.assertIn("AGENTS.md", seen["brief"], "the project's instructions, named for its own program")
+        self.assertEqual(claude.hand_session((hand.folder(self.root) / f"{job['id']}.progress.log").read_text()), session)
+        note = board.notes(self.root)[-1]["text"]
+        self.assertIn("which colony ran on Claude Code (claude-opus-5-5)", note)
+        self.assertIn("Built it; tests pass.", note)
+        long = "\n".join(l for l in hand.tail(hand.folder(self.root) / f"{job['id']}.progress.log").splitlines())
+        self.assertTrue(all(len(l) < 420 for l in long.splitlines()), "a stopped run's last lines are cut short")
+
+
 class LedgerTest(unittest.TestCase):
     def test_a_programs_spend_is_priced_by_model(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
@@ -451,14 +807,66 @@ class LedgerTest(unittest.TestCase):
             tokens._add_model(state, hour, "claude", "claude-opus-5-5", 1_000_000, 10_000_000, 1_000_000, 100_000)
             tokens._add_model(state, hour, "codex", "gpt-6.2-sol", 1_000_000, 0, 0, 1_000_000)
             tokens._save(state)
-            self.assertAlmostEqual(tokens.dollars("claude", hour - 10), 4 + 4 + 5 + 2)
+            # Opus 5.5's cache reads at a twentieth of input, every Claude write at the one-hour rate (twice input)
+            self.assertAlmostEqual(tokens.dollars("claude", hour - 10), 4 + 2 + 8 + 2)
             self.assertAlmostEqual(tokens.dollars("codex", hour - 10), 1 + 8)
             self.assertEqual(tokens.dollars("claude", hour - 10, model="fable"), 0)
+
+    def test_cache_reads_are_priced_by_model_and_writes_at_the_one_hour_rate(self):
+        # R203: before, every read cost a tenth of input and Claude's writes 1.25 times it (the five-minute rate)
+        prices = {"claude-fable-5-2": (8, 40), "claude-opus-5-5": (4, 20), "claude-haiku-5-5": (0.1, 0.5),
+                  "gpt-6.2-sol": (1, 8)}
+        reads, write = (0, 1_000_000, 0, 0), (0, 0, 1_000_000, 0)
+        with patch.object(selection.bench, "token_price", prices.get):
+            tokens._PRICES.clear()
+            self.assertAlmostEqual(tokens.price("claude", "claude-fable-5-2", reads), 8 * 0.1 / 4, msg="a quarter of before")
+            self.assertAlmostEqual(tokens.price("claude", "claude-opus-5-5", reads), 4 * 0.1 / 2, msg="half of before")
+            self.assertAlmostEqual(tokens.price("claude", "claude-haiku-5-5", reads), 0.1 * 0.1, msg="another model: as before")
+            self.assertAlmostEqual(tokens.price("claude", "claude-opus-5-5", write), 4 * 2)
+            self.assertAlmostEqual(tokens.price("codex", "gpt-6.2-sol", (1_000_000, 1_000_000, 1_000_000, 1_000_000)),
+                                   1 + 0.1 + 1 + 8, msg="another program's model prices as before")
+        tokens._PRICES.clear()
+
+    def test_figures_kept_in_the_old_prices_are_fitted_again_from_the_ledger_once(self):
+        prices = {"claude-opus-5-5": (4, 20), "claude-fable-5-2": (8, 40)}
+        now = time.time()
+        hour = int(now) // 3600 * 3600
+        resets = hour + 3 * 86400                                    # the week began four days ago
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
+                patch.object(selection.bench, "token_price", prices.get), \
+                patch.object(pool, "week", lambda key: (50, resets) if key == "claude" else (None, None)):
+            tokens._PRICES.clear()
+            state = {"files": {}, "hours": {}, "v": 3}
+            tokens._add_model(state, hour - 2 * 86400, "claude", "claude-opus-5-5", 0, 10_000_000, 1_000_000, 0)
+            tokens._add_model(state, hour - 86400, "claude", "claude-fable-5-2", 0, 10_000_000, 0, 0)
+            tokens._save(state)
+            usage.folder().mkdir(parents=True, exist_ok=True)
+            pool._path().write_text(json.dumps({"claude": {"dollars": 999.0, "at": now, "used": 50}}))
+            (usage.folder() / "weeks.jsonl").write_text(
+                json.dumps({"p": "claude", "at": now - 3600, "used": 49, "resets_at": resets}) + "\n"
+                + json.dumps({"p": "claude", "at": now - 15 * 86400, "used": 99, "resets_at": resets - 14 * 86400}) + "\n")
+            (usage.folder() / "own-weeks.json").write_text(json.dumps({"claude": {
+                "fable": {"first": now - 30 * 86400, "last": now - 3600, "dollars": 500.0},
+                "opus": {"first": now - 30 * 86400, "last": now - 15 * 86400, "dollars": 700.0}}}))
+            spent = 10 * 4 * 0.05 + 4 * 2 + 10 * 8 * 0.025          # $2 of Opus reads, $8 of its writes, $2 of Fable's
+            rows = {r[1]: r for r in pool.refit()}
+            self.assertEqual(rows["what claude's week holds"][2:4], (999.0, round(spent * 100 / 50, 2)))
+            self.assertEqual(rows["what claude's fable week held"][2:4], (500.0, 2.0))
+            self.assertEqual(rows["what claude's opus week held"][2:4], (700.0, None), "its counts are gone: left")
+            self.assertIn("no longer holds", rows["what claude's opus week held"][4])
+            self.assertEqual(json.loads(pool._path().read_text())["claude"]["dollars"], 999.0, "a dry run writes nothing")
+            pool.refit(write=True)
+            self.assertEqual(json.loads(pool._path().read_text())["claude"]["dollars"], round(spent * 100 / 50, 2))
+            self.assertEqual(usage.own_weeks()["claude"]["fable"]["dollars"], 2.0)
+            self.assertEqual(usage.own_weeks()["claude"]["opus"]["dollars"], 700.0)
+            again = pool.refit(write=True)
+            self.assertTrue(all(r[2] == r[3] for r in again if r[3] is not None), "a second run changes nothing")
+        tokens._PRICES.clear()
 
     @patch.dict(os.environ, COLONY_BOARD_HOME="/nonexistent-colony-test-home")
     def test_claude_consoles_get_the_helper_hook_beside_the_shell_one(self):
         entries = providers.hook_entries(providers.get("claude"))["PreToolUse"]
-        self.assertEqual({e["matcher"] for e in entries}, {"Bash", "Agent|Task"})
+        self.assertEqual({e["matcher"] for e in entries}, {"Bash", "Agent|Task", "SendMessage"})
         self.assertEqual(providers.get("codex").hand_command("m", "low", "/w", "/o", "plan")[:2], ["codex", "exec"])
 
 

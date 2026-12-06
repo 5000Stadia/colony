@@ -182,7 +182,9 @@ def frozen(root, now=None):
             rows[key] = dict(mine, tell=None)
             _frozen_path().write_text(json.dumps(rows, indent=1))
             return "told to carry on"
-    shown = providers.of(root).elapsed(console.screen(name))
+    program = providers.of(root)
+    screen = console.screen(name)
+    shown = program.elapsed(screen) if program.classify(screen) == "working" else None
     proc = _process(name) if shown else None
     if not shown or not proc or not talk:
         _timers.pop(key, None)
@@ -206,7 +208,6 @@ def frozen(root, now=None):
             _frozen_path().write_text(json.dumps(rows, indent=1))
             return "the person told"
         return None
-    program = providers.of(root)
     # What runs the turn apart from the console (Codex's app host) is stopped too if it froze; one that still
     # answers keeps its turn, the console is only reconnected to it, and nothing needs saying.
     stopped = program.unfreeze(root)

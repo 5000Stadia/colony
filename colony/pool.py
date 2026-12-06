@@ -37,6 +37,7 @@ SMOOTH = 5                          # points added to used and pace both, so the
 CEILING = 98                        # percent of a week past which no helper goes to a program that, past its limit, runs
                                     # on the person's credits: what it runs lands below usage.CREDIT_STOP and the limit
 ENDING = 0.01                       # how dear a week the person resets once it is used up weighs: nearly nothing
+SETTLE = 3600                       # how long a drop in a week's use stands unanswered before it counts as a cut
 RESET_DROP = 10                     # points a week's use must fall below its mark to show the person's reset: a reset
                                     # starts it near 0, and readings from two sources can differ by a few points
 
@@ -59,6 +60,48 @@ def week(key):
     return w.get("used"), w.get("resets_at")
 
 
+def began(key, now=None, resets=None):
+    """When a program's week began and its use then, (time, percent): its reset less a week, unless the program cut
+    the week back since (a reading RESET_DROP points or more below the one before, its reset unchanged): then that
+    reading, and a model with a week of its own inside it starts again with it. On Nov 28 Claude's week fell from 59%
+    to 10% at 2:41 PM, Fable's own week reset with it, and counted from the week's start Fable's spend before the cut
+    shut the person's conversations out of a week that had spent $4. A drop counts once the next reading agrees or
+    none has gone back on it for an hour: on Dec 6 one reading of Claude's week came as 0% between 43% and 44%,
+    counted as a cut it put the week's whole worth at $77, and every helper went to Codex while Claude's week was
+    marked to be used up. (None, None) without a reading. resets: of a week other than this one, by when it reset."""
+    from . import usage
+    resets = resets or week(key)[1]
+    if not resets:
+        return None, None
+    start, now = (resets - WEEK, 0), now or time.time()
+    try:
+        lines = (usage.folder() / "weeks.jsonl").read_text().splitlines()
+    except OSError:
+        return start
+    prev = pending = None
+    for raw in lines:
+        try:
+            x = json.loads(raw)
+        except ValueError:
+            continue
+        if x.get("p") != key or not isinstance(x.get("used"), (int, float)):
+            continue
+        same = abs((x.get("resets_at") or 0) - resets) <= 3600 and start[0] < x.get("at", 0) <= now
+        if pending and same:
+            low, high = pending
+            if x["used"] <= high["used"] - RESET_DROP:          # the next reading agrees: the week was cut back
+                start = (low["at"], low["used"])
+            pending, prev = None, x                             # else back where it was: the low one was a misreading
+            continue
+        if same and prev and abs((prev.get("resets_at") or 0) - resets) <= 3600 and x["used"] <= prev["used"] - RESET_DROP:
+            pending = (x, prev)
+            continue
+        prev = x
+    if pending and now - pending[0]["at"] >= SETTLE:            # a drop no reading has gone back on for an hour stands
+        start = (pending[0]["at"], pending[0]["used"])
+    return start
+
+
 def _early_path():
     return board.home() / "usage" / "early.json"
 
@@ -79,8 +122,11 @@ def early(key, now=None):
     used, resets = week(key)
     if used is None:
         return True
-    if used < m.get("used", 0) - RESET_DROP or (resets and m.get("resets_at") and resets > m["resets_at"] + 3600) or (
-            m.get("resets_at") and m["resets_at"] <= now):
+    moved = (resets and m.get("resets_at") and resets > m["resets_at"] + 3600) or (
+        m.get("resets_at") and m["resets_at"] <= now)
+    # a fall in its use is the reset only once it holds (began): one misread 0% would take the mark off for good
+    cut = used < m.get("used", 0) - RESET_DROP and (began(key, now)[0] or 0) >= m.get("at", now)
+    if moved or cut:
         mark_early(key, False)
         return False
     return True
@@ -116,6 +162,67 @@ def mark_early(key, on=True, now=None, full=False):
     _early_path().write_text(json.dumps(marks))
 
 
+def _priorities_path():
+    return board.home() / "usage" / "nest-priorities.json"
+
+
+def _priorities():
+    try:
+        return json.loads(_priorities_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def prefer_nest(name, key, until=None, now=None):
+    """Set or clear a temporary provider preference for a single nest."""
+    from . import nest
+    if name not in nest.nests():
+        raise ValueError(f"No nest named {name!r}.")
+    mark = None
+    if key != "off":
+        clock = time.time() if now is None else now
+        if key not in providers.PROVIDERS or not providers.usable(providers.get(key)):
+            raise ValueError(f"Program {key!r} is not available.")
+        if until is None or until <= clock:
+            raise ValueError("Give a future end time for the nest's preference.")
+        used, resets = week(key)
+        if used is None or not resets:
+            raise ValueError(f"No reading of {providers.get(key).label}'s week yet.")
+        mark = dict(program=key, used=used, resets_at=resets, until=min(until, resets))
+    with board.board_lock("nest-priorities"):
+        marks = _priorities()
+        if mark:
+            marks[name] = mark
+        else:
+            marks.pop(name, None)
+        board.save_json(_priorities_path(), marks)
+    return mark
+
+
+def priority(root, now=None):
+    """The temporary (nest, program) preference, ending at the deadline or at a reset."""
+    from . import nest
+    marks = _priorities()
+    if not marks:
+        return None
+    name = nest.nest_of(root)
+    mark = marks.get(name)
+    if not mark:
+        return None
+    clock = time.time() if now is None else now
+    key = mark["program"]
+    used, resets = week(key)
+    reset = (used is not None and used < mark["used"] - RESET_DROP) or (resets and resets > mark["resets_at"] + 3600)
+    if clock < mark["until"] and not reset:
+        return name, key
+    with board.board_lock("nest-priorities"):
+        current = _priorities()
+        if current.get(name) == mark:
+            current.pop(name)
+            board.save_json(_priorities_path(), current)
+    return None
+
+
 def holds(key, now=None):
     """What a program's whole week holds, in dollars at API prices: what it has spent since its week began over the
     percent used. Kept as last estimated while too little of the week is used to tell; None before any estimate.
@@ -124,13 +231,84 @@ def holds(key, now=None):
     now = now or time.time()
     used, resets = week(key)
     saved = _load()
-    if used and used >= FLOOR and resets and resets > now:
-        spent = tokens.dollars(key, resets - WEEK, now)
+    since, base = began(key, now)
+    if used and used - base >= FLOOR and resets and resets > now:
+        spent = tokens.dollars(key, since, now)
         if spent > 0:
-            saved[key] = {"dollars": round(spent * 100 / used, 2), "at": now, "used": used}
+            saved[key] = {"dollars": round(spent * 100 / (used - base), 2), "at": now, "used": used}
             _path().parent.mkdir(parents=True, exist_ok=True)
             _path().write_text(json.dumps(saved))
     return (saved.get(key) or {}).get("dollars")
+
+
+def refit(write=False, now=None):
+    """R203, once: the dollars kept fitted to the old cache prices (what a program's week holds, holds.json; what a
+    model's own week held at a run-out, usage's own-weeks.json), fitted again in today's prices from the ledger's
+    counts behind them. Each is fitted from the counts afresh, not scaled, so a second run changes nothing. One whose
+    counts the ledger no longer holds (it keeps tokens.KEEP), or whose week can't be told, is left, and says why.
+    write: save what changed; else only say it. [(file, what, before, after or None, why)]."""
+    from . import tokens, usage
+    now = now or time.time()
+    state = tokens.load()
+    ledger, kept_from = state.get("models", {}), state.get("looked", now) - tokens.KEEP    # older hours are dropped
+
+    def spend(key, since, until, name=None):
+        out = 0.0
+        for k, v in ledger.items():
+            hour, prog, model = k.split("|", 2)
+            if prog == key and int(hour) + 3600 > since and int(hour) <= until and (not name or usage.matches(name, model)):
+                out += tokens.price(prog, model, v)
+        return out
+
+    def covered(key, since):
+        return int(since) // 3600 * 3600 >= kept_from
+
+    rows, saved = [], _load()
+    for key, v in saved.items():
+        what, before, (used, resets) = f"what {key}'s week holds", v.get("dollars"), week(key)
+        since, base = began(key, v.get("at"))
+        if not (resets and resets - WEEK <= v.get("at", 0) < resets and since is not None):
+            rows.append(("holds.json", what, before, None, "estimated in an earlier week: the next estimate replaces it"))
+        elif v.get("used", 0) - base < FLOOR:
+            rows.append(("holds.json", what, before, None, "too little of the week used then to estimate"))
+        elif not covered(key, since):
+            rows.append(("holds.json", what, before, None, "the ledger no longer holds the start of its week"))
+        else:
+            after = round(spend(key, since, v["at"]) * 100 / (v["used"] - base), 2)
+            rows.append(("holds.json", what, before, after, "from the ledger, its week to the estimate"))
+            v["dollars"] = after
+    own = usage.own_weeks()
+    readings = []
+    try:
+        for raw in (usage.folder() / "weeks.jsonl").read_text().splitlines():
+            try:
+                readings.append(json.loads(raw))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    for key, names in own.items():
+        for name, v in names.items():
+            if not v.get("dollars"):
+                continue
+            what, last = f"what {key}'s {name} week held", v.get("last", 0)
+            resets = next((x.get("resets_at") for x in readings if x.get("p") == key and x.get("resets_at")
+                           and x["resets_at"] - WEEK <= last < x["resets_at"]), None)
+            since = began(key, last, resets)[0] if resets else None
+            if since is None:
+                rows.append(("own-weeks.json", what, v["dollars"], None, "no reading of the program's week then"))
+            elif not covered(key, since):
+                rows.append(("own-weeks.json", what, v["dollars"], None, "the ledger no longer holds the start of its week"))
+            else:
+                after = round(spend(key, since, last, name), 2)
+                rows.append(("own-weeks.json", what, v["dollars"], after, "from the ledger, its week to the run-out"))
+                v["dollars"] = after
+    if write:
+        if any(r[0] == "holds.json" and r[3] is not None for r in rows):
+            _path().write_text(json.dumps(saved))
+        if any(r[0] == "own-weeks.json" and r[3] is not None for r in rows):
+            (usage.folder() / "own-weeks.json").write_text(json.dumps(own))
+    return rows
 
 
 def pressure(key, now=None):
@@ -138,15 +316,34 @@ def pressure(key, now=None):
     room it has left. Above 1 it runs out early (dearer); below 1 some of it goes unused at the reset (cheaper), down to
     nearly nothing in its last minutes with room left. Not its use against an even pace: on Nov 20 Claude's week, 99%
     used a minute from its reset, weighed even by that, and a build went to a Codex week 81% used with six days to go.
-    None without a reading."""
+    In its last day it is weighed by turbo's forecast, its last three hours' rate, as turbo judges it: a week on course
+    to leave room weighs nearly nothing, like one the person resets early, since the reset takes what is left. By the
+    whole week's rate it misread one whose busiest projects had moved off (Nov 26: Claude's week 91% used, a day from
+    its reset, rising a point a day, weighed as running out, and the builds turbo would wake there went elsewhere).
+    None without a reading. A week past its reset, before a reading of the next, is a whole week, none of it used:
+    weighed as one at an even pace (Dec 1: in the minutes between Codex's turnover and its next reading, a project's
+    builds stayed on a Claude week 98% used, the fresh Codex week read as unmeasured)."""
+    from . import turbo
     now = now or time.time()
     used, resets = week(key)
-    if used is None or not resets or resets <= now:
+    if used is None or not resets:
         return None
+    if resets <= now:
+        return 1.0
     if early(key, now):
         return ENDING
+    left = resets - now
+    per_hour = turbo.rate(key, now) if left <= turbo.STRETCH else None
+    if per_hour is not None:
+        course = max(0, per_hour) * left / turbo.HOUR          # what it is on course to use before its reset
+        # a week with no room to leave is weighed by what it will use, never less than the margin a build needs:
+        # with no recent use, 99.8% six hours out weighed 0, cheapest of all (a review, Nov 27)
+        return (ENDING if used + course < 100 - turbo.margin(left)
+                else max(course, turbo.margin(left)) / max(100 - used, 0.5))
     pace = 100 * min(1, max(0, (now - (resets - WEEK)) / WEEK))
-    rate = (used + SMOOTH) / (pace + SMOOTH)        # its rate so far against an even pace
+    since, base = began(key, now)                   # since a cut back, its rate since the cut
+    run = 100 * min(1, max(0, (now - since) / WEEK))
+    rate = (max(0, used - base) + SMOOTH) / (run + SMOOTH)    # its rate so far against an even pace
     return rate * (100 - pace) / max(100 - used, 0.5)
 
 
@@ -193,6 +390,8 @@ def kept(key, now=None):
     left = (resets or 0) - now
     if not 0 < left <= turbo.STRETCH:
         return f"its week is past the {RESERVE}% kept for second opinions until its last day" if used >= RESERVE else None
+    if 100 - used < turbo.margin(left):
+        return "its week is all but used: a build would run out partway, before its reset"
     per_hour = turbo.rate(key, now)
     if per_hour is not None and used + per_hour * max(0, left - turbo.GUARD) / turbo.HOUR >= 100:
         return "what runs there now will use up its week before its reset"
@@ -205,17 +404,23 @@ def room(root, key, now=None):
     return not _shut(root, key, now)
 
 
-def _shut(root, key, now=None):
-    """Why a project's helper may not go to a program, in a few words, or None."""
+def _limited(root, key):
+    """Why nothing new starts on a program for a project by the person's word, or None: its week past the project's
+    week limit for it (R168)."""
     from . import usage
-    p = providers.PROVIDERS.get(key)
-    if not p or not providers.usable(p):
-        return "it isn't usable here"
     used, _ = week(key)
     limit = usage.week_limits(root).get(key, 100)
     if limit < 100 and used is not None and used >= limit:
         return f"its week is past this project's limit for it ({limit:g}%)"
-    return kept(key, now)
+    return None
+
+
+def _shut(root, key, now=None):
+    """Why a project's helper may not go to a program, in a few words, or None."""
+    p = providers.PROVIDERS.get(key)
+    if not p or not providers.usable(p):
+        return "it isn't usable here"
+    return _limited(root, key) or kept(key, now)
 
 
 def _measured(value):
@@ -227,18 +432,52 @@ def choose(root, tier, now=None):
     """The program and pair a project's helper tier runs on this time: its own program's pick, unless another program's
     pick for the tier is at least as smart (within Auto's tolerance) and takes less of its week, pace weighed in.
     {program, model, effort, why}; at home, `passed` says why each other program wasn't taken ({program: words}). A
-    tier the project chose its own model for stays its own."""
-    from . import intelligence, selection
+    tier the project chose its own model for stays its own. Its own program past the project's week limit for it
+    (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
+    A week marked for early reset can take a comparable helper before the weeks' costs are measured."""
+    from . import intelligence, selection, usage
     home = providers.key(providers.of(root))
     mine = selection.helper(root, tier)
     out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={})
     if tier not in CROSS or mine.get("own") or (selection.pin_of(root, tier) or {}).get("model"):
         return out
-    score, cost = _measured(mine)
-    base = (holds(home, now), pressure(home, now))
-    if None in (score, cost, *base) or not base[0]:
+    limited = _limited(root, home)
+    if limited:
+        # the person's week limit for its own program: nothing new starts there, so the tier goes to the first other
+        # program with room, at its own pick, whatever the price (Dec 1: a project's helper went to Claude, kept for
+        # Codex by the person's word); with none, it stays, and the project's hold is the bar (usage.check)
+        for key in providers.PROVIDERS:
+            if key == home:
+                continue
+            shut = _shut(root, key, now)
+            if shut:
+                out["passed"][key] = shut
+                continue
+            try:
+                theirs = selection.auto(key, tier)
+            except selection.Unavailable:
+                out["passed"][key] = "it has no pick for the tier"
+                continue
+            return dict(program=key, model=theirs["model"], effort=theirs.get("effort"),
+                        why=f"{providers.get(home).label}'s {limited.replace('its week', 'week')}, so nothing new starts there")
         return out
-    price, best = cost / base[0] * base[1], None
+    score, cost = _measured(mine)
+    if score is None:
+        return out
+    if preferred := priority(root, now):
+        name, key = preferred
+        if not _shut(root, key, now) and not usage.builds_stop(key, now):
+            try:
+                candidate = mine if key == home else selection.auto(key, tier)
+            except selection.Unavailable:
+                candidate = None
+            rating, _ = _measured(candidate)
+            if rating is not None and rating >= score - intelligence.TOLERANCE:
+                return dict(program=key, model=candidate["model"], effort=candidate.get("effort"),
+                            why=f"{name}'s temporary provider preference")
+    capacity, pace = holds(home, now), pressure(home, now)
+    price = cost / capacity * pace if capacity and None not in (cost, pace) else None
+    best = None
     for key in providers.PROVIDERS:
         if key == home:
             continue
@@ -252,26 +491,70 @@ def choose(root, tier, now=None):
             out["passed"][key] = "it has no pick for the tier"
             continue
         s, c = _measured(theirs)
-        h, pr = holds(key, now), pressure(key, now)
-        if None in (s, c, h, pr) or not h:
-            out["passed"][key] = "its week isn't measured yet"
+        if s is None:
+            out["passed"][key] = "its pick isn't measured yet"
             continue
         if s < score - intelligence.TOLERANCE:
             out["passed"][key] = f"its pick for the tier is less smart ({s:.1f} to {score:.1f})"
             continue
+        label = providers.get(key).label
+        early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
+                     f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)
+        choice = dict(program=key, model=theirs["model"], effort=theirs.get("effort"))
+        h, pr = holds(key, now), pressure(key, now)
+        if price is None or not h or None in (c, pr):
+            if early_why and not early(home, now):
+                return dict(choice, why=early_why)
+            out["passed"][key] = (f"{providers.get(home).label}'s week cost isn't measured yet" if price is None else
+                                    "its week cost isn't measured yet")
+            continue
         p = c / h * pr
         if p >= price:
-            out["passed"][key] = ("at its pace so far its week would run out before its reset" if pr > 1 and pr > base[1]
+            out["passed"][key] = ("at its pace so far its week would run out before its reset" if pr > 1 and pr > pace
                                   else "the same work takes more of its week")
             continue
         if best is None or p < best[0]:
-            label = providers.get(key).label
-            best = (p, dict(program=key, model=theirs["model"], effort=theirs.get("effort"),
-                            why=f"{label}'s week is to be used up before the person resets it, and its pick for the "
-                                f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else
-                                f"{label}'s pick for the tier scores {s:.1f} to {score:.1f} and takes "
-                                f"{100 * p / price:.0f}% as much of its week, pace weighed in"))
+            best = p, dict(choice, why=early_why or
+                           f"{label}'s pick for the tier scores {s:.1f} to {score:.1f} and takes "
+                           f"{100 * p / price:.0f}% as much of its week, pace weighed in")
     return best[1] if best else out
+
+
+def choose_second_review(root, usual, first_provider, now=None):
+    """Prefer a comparable routine pick on a different program from the first review."""
+    from . import intelligence, selection, usage
+    if usual["program"] != first_provider:
+        return usual
+    home = providers.key(providers.of(root))
+    try:
+        mine = selection.helper(root, "routine")
+    except selection.Unavailable:
+        return usual
+    if mine.get("own") or (selection.pin_of(root, "routine") or {}).get("model"):
+        return usual
+
+    def pick(program):
+        return mine if program == home else selection.auto(program, "routine")
+
+    try:
+        base = pick(usual["program"])
+    except selection.Unavailable:
+        return usual
+    score, _ = _measured(base)
+    if score is None or not selection.same(base, usual):
+        return usual
+    for program in providers.PROVIDERS:
+        if program == first_provider or _shut(root, program, now) or usage.builds_stop(program, now):
+            continue
+        try:
+            alternate = pick(program)
+        except selection.Unavailable:
+            continue
+        rating, _ = _measured(alternate)
+        if rating is not None and abs(rating - score) <= intelligence.TOLERANCE:
+            return dict(program=program, model=alternate["model"], effort=alternate.get("effort"),
+                        why="a comparable model on a different provider from the first review")
+    return usual
 
 
 def placing(root, now=None, subject="A new build here starts"):
@@ -280,11 +563,12 @@ def placing(root, now=None, subject="A new build here starts"):
     from . import hand, usage
     now = now or time.time()
     home = providers.of(root)
-    if not hand.caught(home):
-        return f"{subject} on {home.label}, its own program: colony can't move a {home.label} project's helpers."
+    if not hand.caught(home, root):
+        return (f"{subject} on {home.label}, its own program: colony can't move a {home.label} project's helpers"
+                + (" at this project's permissions." if hand.caught(home) else "."))
     got = choose(root, "routine", now)
     here = providers.get(got["program"]).label
-    if got["program"] != providers.key(home):
+    if got["program"] != providers.key(home) or got["why"] != "its own program":
         return f"{subject} on {here} now: {got['why']}."
     others = []
     for key, why in (got.get("passed") or {}).items():
@@ -301,7 +585,7 @@ def board_line(now=None):
     from . import hand, selection
     for root in board.projects():
         try:
-            if (root.exists() and hand.caught(providers.of(root)) and not selection.helper(root, "routine").get("own")
+            if (root.exists() and hand.caught(providers.of(root), root) and not selection.helper(root, "routine").get("own")
                     and not (selection.pin_of(root, "routine") or {}).get("model")):
                 return placing(root, now, subject="New builds start")
         except Exception:

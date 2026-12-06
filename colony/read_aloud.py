@@ -53,11 +53,12 @@ JS = r"""
     button { all:initial; box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
       -webkit-tap-highlight-color:transparent; touch-action:manipulation; font:15px system-ui, sans-serif }
     button:focus-visible { outline:3px solid ${FILL}; outline-offset:2px }
-    .bar, .aim, .hint, .box, .tab { background:#fbfaf7; color:#1e1d1a; box-shadow:0 2px 10px rgba(0,0,0,.22) }
+    .bar, .aim, .hint, .box, .tab, .home { background:#fbfaf7; color:#1e1d1a; box-shadow:0 2px 10px rgba(0,0,0,.22) }
     .tab { display:none; width:24px; height:64px; border-radius:12px 0 0 12px } .row.left .tab { border-radius:0 12px 12px 0 }
     .row.tucked > :not(.tab) { display:none !important } .row.tucked .tab { display:inline-flex } .row.on .tab { background:${FILL}; color:#fff }
     .bar { display:none; align-items:center; gap:2px; padding:3px; border-radius:24px } .bar button { width:40px; height:40px; border-radius:50%; color:inherit }
     .on .bar { display:flex } .bar .speed { width:auto; min-width:46px; padding:0 6px; border-radius:20px; font:600 14px system-ui, sans-serif }
+    .home { height:44px; padding:0 14px; border-radius:22px; font:600 15px system-ui, sans-serif; color:${FILL} } .on .home { display:none }
     .aim { width:44px; height:44px; border-radius:50%; color:#1e1d1a } .aim.alone { width:52px; height:52px } .aim.now { background:${FILL}; color:#fff }
     .play { position:relative; width:52px; height:52px; border-radius:50%; background:${FILL}; color:#fff;
       box-shadow:0 2px 10px rgba(0,0,0,.28) }
@@ -80,10 +81,10 @@ JS = r"""
     .box .acts .to select { all:initial; min-width:0; flex:1; font:600 16px system-ui, sans-serif; color:inherit; padding:8px 0;
       text-overflow:ellipsis; overflow:hidden; white-space:nowrap; cursor:pointer }
     .box .acts .send { background:${FILL}; color:#fff }
-    @media (prefers-color-scheme: dark) { .bar, .aim, .hint, .box, .tab { background:#24231f; color:#ecebe6 }
+    @media (prefers-color-scheme: dark) { .bar, .aim, .hint, .box, .tab, .home { background:#24231f; color:#ecebe6 }
       .box textarea { background:#1a1916; color:#ecebe6; border-color:rgba(255,255,255,.2) }
       .hint button, .box .acts button { background:rgba(255,255,255,.1) } }
-  </style><div class="row"><div class="bar">
+  </style><div class="row"><button type="button" class="home" aria-label="Back to Colony">‹ Colony</button><div class="bar">
     <button type="button" class="back" aria-label="Back a part">${ICON.back}</button>
     <button type="button" class="next" aria-label="Next part">${ICON.next}</button>
     <button type="button" class="speed"></button>
@@ -103,6 +104,12 @@ JS = r"""
   button.setAttribute('aria-label', 'Read this page aloud in ' + NAME + '’s voice');
   if (!READ || HOME) { button.remove(); aim.classList.add('alone'); }
   if (!POINT || HOME || (!PAGE && !BOARD)) aim.remove();
+  // back to the board (the person, Nov 26: an app opened from it had no way back there). The board opens apps and pages
+  // in a tab of their own, so closing it is back where they were; one a page may not close (moved on in it) goes to the
+  // project's page. An app's bar comes through the relay, from the app's own address: there the board's is BOARD.
+  const home = $('.home'), BACK = (BOARD || BASE) + '/?' + QUERY;
+  if (HOME || (!BOARD && me && me.src.includes('/__colony/'))) home.remove();
+  else home.addEventListener('click', () => { try { window.close(); } catch (e) {} setTimeout(() => { location.href = BACK; }, 300); });
   (document.body || document.documentElement).appendChild(host);
 
   // --- reading aloud (R173)

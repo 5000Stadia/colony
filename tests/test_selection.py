@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -329,8 +330,12 @@ class GoalSliderTest(BoardBase):
     def test_preview_has_seven_positions_and_does_not_change_accepted_choices(self):
         before=selection.read()
         page=board.auto_balance_fields(self.root)
-        self.assertEqual(page.count('data-balance='),7)
-        self.assertIn('Use colony setting',page)
+        self.assertEqual(re.findall(r"data-balance='(\d)'[^>]*><p><strong>([^<]+)", page),
+                         [('0', 'Intelligence +3'), ('1', 'Intelligence +2'), ('2', 'Intelligence +1'),
+                          ('3', 'Balanced'), ('4', 'Economy +1'), ('5', 'Economy +2'), ('6', 'Economy +3')])
+        self.assertIn("aria-valuetext='Balanced'", page)
+        self.assertIn('Use Colony default',page)
+        self.assertIn("href='/settings#default-intelligence'>Edit Colony default</a>", page)
         self.assertIn('adoption',page)
         self.assertEqual(selection.read(),before)
         models=board.models_page(board.registry())
@@ -341,10 +346,61 @@ class GoalSliderTest(BoardBase):
 
     def test_global_balance_changes_inherited_but_not_overridden_projects(self):
         board.project_settings(self.root, {'auto_balance':'0'})
-        board.set_setting('auto_balance','6')
+        with patch.object(self.bench, 'write_helpers', wraps=self.bench.write_helpers) as write:
+            board.set_setting('auto_balance','6')
+        write.assert_called_once_with(self.other)
         self.assertEqual(selection.main(self.root)['effort'],'max')
         self.assertEqual(selection.main(self.other)['effort'],'medium')
         self.assertEqual(selection.read()['accepted']['codex:main']['evidence']['balance'],6)
+
+    def test_chart_highlights_the_auto_pair_at_every_stop_with_role_restrictions(self):
+        from colony import intelligence, usage
+        with patch.object(usage, 'scarce', return_value=['gpt-6-astra']):
+            page = board.auto_balance_fields(self.other)
+            points = [p for p in intelligence.pairs(self.bench.standings()) if p['family'] == 'codex' and p['cost']]
+            panels = re.split(r"<div data-balance='\d'", page)[1:]
+            self.assertEqual(len(panels), 7)
+            for level, panel in enumerate(panels):
+                board.set_setting('auto_balance', str(level))
+                for role in ('main', *self.bench.TIERS):
+                    dot = re.search(rf"<tr data-family='codex' data-role='{role}' data-pick='(\d+)'", panel)
+                    choice = selection.auto('codex', role, self.other)
+                    self.assertEqual(selection.pair(points[int(dot[1])]), selection.pair(choice))
+            with patch.object(self.bench, 'standings', return_value=[]):
+                page = board.auto_balance_fields(self.other)
+                self.assertIn('graph needs a measured Intelligence Index and cost per task', page)
+                self.assertNotIn("<circle", page)
+
+    def test_saved_default_reports_launches_and_excludes_overrides_and_stopped_consoles(self):
+        from colony import console
+        from subprocess import CompletedProcess
+        roots = [self.root, self.other]
+        names = [console.session_name(r) for r in roots]
+        for root, name in zip(roots, names):
+            console._started(name, console.fingerprint(root), models=console.model_fingerprint(root))
+        live = CompletedProcess([], 0, ''.join(n + ' 0\n' for n in names))
+        original = console.subprocess.run
+        def run(cmd, *args, **kwargs):
+            if cmd[:3] == ['tmux', 'list-panes', '-a']:
+                return live
+            return original(cmd, *args, **kwargs)
+        with patch.object(console.subprocess, 'run', side_effect=run):
+            def status():
+                return board.intelligence_status(board.registry())
+            self.assertIn('2 of 2 consoles up to date', status())
+            board.project_settings(self.root, {'permissions': 'plan'})
+            self.assertIn('2 of 2 consoles up to date', status())
+            board.set_setting('auto_balance', '6')
+            self.assertIn('0 of 2 consoles up to date', status())
+            self.assertIn(f'{self.other.name} · Waiting for reload', status())
+            console._started(names[1], console.fingerprint(self.other))   # matching legacy launch
+            self.assertIn('1 of 2 consoles up to date', status())
+            board.project_settings(self.root, {'auto_balance': '2'})
+            self.assertIn('1 of 1 console up to date', status())
+            console._started(names[1], 'earlier-launch')
+            self.assertIn('Awaiting confirmation at reload', status())
+            live.stdout = names[1] + ' 1\n'
+            self.assertIn('No running consoles use this default', status())
 
     def test_scoped_new_model_approval_is_invalidated_when_slider_changes(self):
         board.set_setting('model_adoption','ask')
@@ -450,6 +506,38 @@ class FourthTierTest(BoardBase):
             cli.cmd_models(argparse.Namespace(what=None, args=[], why=None))
         self.assertEqual([line.split()[0] for line in out.getvalue().splitlines()[:4]], ['routine', 'step-up', 'chores', 'rote'])
         self.assertIn('Helpers run at four tiers (routine, step-up, chores, rote)', ' '.join((board.GUIDES / 'helpers.md').read_text().split()))
+
+    def test_models_rejects_an_unavailable_pair_and_can_reset_an_old_one(self):
+        import argparse
+        import contextlib
+        import io
+        from colony import cli
+
+        def models(what=None, *args):
+            out, errors = io.StringIO(), io.StringIO()
+            with patch.object(board, 'root_of', return_value=self.root), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                status = cli.cmd_models(argparse.Namespace(what=what, args=list(args), why=None))
+            return status, out.getvalue(), errors.getvalue()
+
+        selection.reconcile()
+        for model, effort in (('gpt-6.1-sol', 'low'), ('claude-opus-5-5', 'ultra')):
+            with self.subTest(model=model, effort=effort):
+                status, _, errors = models('set', 'chores', model, effort)
+                self.assertEqual(status, 2)
+                self.assertIn('Claude Code', errors)
+                self.assertIn(model, errors)
+                self.assertNotIn('chores', self.bench.plan(self.root))
+
+        self.bench.set_plan(self.root, 'chores', 'gpt-6.1-sol', 'low')
+        status, out, errors = models()
+        self.assertEqual(status, 2)
+        self.assertIn('chores', errors)
+        self.assertIn('gpt-6.1-sol', errors)
+        self.assertIn('routine', out)
+        self.assertIn('rote', out)
+        self.assertEqual(models('reset', 'chores')[0], 0)
+        self.assertEqual(models()[0], 0)
 
     def test_turbo_leaves_rote_and_chores_unboosted(self):
         from colony import intelligence, turbo

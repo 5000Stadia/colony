@@ -40,9 +40,10 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
   };
   const queued=()=>page.evaluate(()=>({auto:colonyPlayer.auto(),held:colonyPlayer.autoPaused(),mode:colonyPlayer.mode(),
     waiting:colonyPlayer.state().waiting,reading:colonyPlayer.state().reading,sounds:fixtureSaid.length}));
+  // at rest the pill shows by itself: the follow button beside it went with the front page's change (R200)
   const layout=async()=>{
-    const pill=await page.locator('.cppill').boundingBox(),sw=await page.locator('.cpfollowidle').boundingBox();
-    assert(sw&&sw.x+sw.width<=pill.x+2&&pill.x-(sw.x+sw.width)<=8,'the follow switch stays immediately left of the pill');
+    const pill=await page.locator('.cppill').boundingBox();
+    assert(pill&&pill.width>0,'the pill shows at rest');assert.equal(await page.locator('.cpfollowidle').count(),0);
   };
   try{
     await page.goto(base+'/fixture/reading-chat');await page.locator('.cppill').waitFor();await openMenu();await menuButton(pause,'Pause Auto');

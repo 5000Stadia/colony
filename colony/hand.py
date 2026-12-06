@@ -1,7 +1,9 @@
 """A helper handed to another program (R169): where pool.choose finds another program does a tier's work better for
-what it costs of its week, the agent's own start of the helper (Claude Code's Agent tool, by the tier's name) is
-caught before it runs, and the same brief, word for word, runs on that program in the same folder. The agent is
-told at once, as it would be of a background helper, and the report comes to it as a note when the run ends.
+what it costs of its week, the agent's own start of the helper (by the tier's name) is caught before it runs, and the
+same brief, word for word, runs on that program in the same folder. The agent is told at once, as it would be of a
+background helper, and the report comes to it as a note when the run ends. Each program's start is read through its
+provider (helper_start); where it hands colony no readable brief (R202), the start is refused with the one command
+that runs it there, `colony hand --start TIER`, the brief on stdin.
 
 A project's own helper definitions (any name but colony's tiers) are its choice, and run as they are. A start that
 asked for a worktree of its own gets one here too (R183): beside colony's records, on a branch named for the job.
@@ -34,59 +36,141 @@ PREAMBLE = ("You are a helper for this project's agent, which handed you the tas
             "agent's. Do the task within its brief; your final message is your report to the agent.\n\nThe task:\n\n")
 
 
+REVIEW_FIRST = "_paired_review_1"
+REVIEW_SECOND = "_paired_review_2"
+
+
+def _review_choice(root, tier, description, usual, now=None):
+    if tier != "routine" or not description or not description.endswith(REVIEW_SECOND):
+        return usual
+    first = description.removesuffix(REVIEW_SECOND) + REVIEW_FIRST
+    for row in reversed(board.read(root, "job-starts.jsonl")):
+        if (isinstance(row, dict) and row.get("description") == first and row.get("tier") == "routine"
+                and row.get("program") in providers.PROVIDERS):
+            from . import pool
+            return pool.choose_second_review(root, usual, row["program"], now)
+    return usual
+
+
 def tiers(provider):
     """{helper name: tier} for a program's colony tiers."""
     from . import bench
     return {provider.helper_name(t): t for t in bench.TIERS if provider.helper_name(t)}
 
 
-def caught(provider):
-    """Whether colony catches a program's own start of a helper (the hook below): only then can its builds be placed."""
-    return any(c == "colony hand --hook" for _, c in provider.tool_hooks.get("PreToolUse", []))
+def caught(provider, root=None):
+    """Whether colony catches a program's own start of a helper (the hook below): only then can its builds be placed.
+    For a project (root), also whether a start caught there can run on another program at its permissions."""
+    if not any(c.split(" --console")[0] == "colony hand --hook" for _, c in provider.tool_hooks.get("PreToolUse", [])):
+        return False
+    return root is None or provider.hands_out(board.project_settings(root)[0].get("permissions") or "ask")
 
 
 def folder(root):
     return Path(root) / ".board" / "hands"
 
 
-def hook(stdin=None, stdout=None):
+def _pair(choice):
+    return choice["model"] + (f" at {choice['effort']}" if choice.get("effort") else "")
+
+
+def told(tier, choice, job, instead=True):
+    """What the agent is told of a helper colony started on another program: where, why, and how it reports."""
+    where = (f"in a worktree of its own, {job['cwd']} (branch {job['branch']})" if job.get("branch")
+             else f"in {job['cwd']}")
+    return (f"Colony ran this {tier} helper on {providers.get(choice['program']).label}"
+            + (" instead" if instead else "") + f" ({_pair(choice)}; {choice['why']}), {where}, as job {job['id']}. "
+            "It is running now, like a background helper: carry on with other work, and its report comes to you as a "
+            f"note when it ends (to stop it sooner: colony hand --stop {job['id']}). Don't start the helper again for "
+            "this task.")
+
+
+def elsewhere(tier, choice, given):
+    """Why a start whose brief colony can't read is refused, and the one command that runs it where it goes."""
+    import shlex
+    own = given.get("isolation") == "worktree"
+    cmd = (f"colony hand --start {tier}" + (" --worktree" if own else "")
+           + (f" --description {shlex.quote(given['description'])}" if given.get("description") else ""))
+    return (f"Colony runs this {tier} helper on {providers.get(choice['program']).label} this time ({_pair(choice)}; "
+            f"{choice['why']}), but can't read its brief from here, so it didn't start it. Start it there with the "
+            f"same brief, word for word, on stdin, in one command:\n\n{cmd} <<'BRIEF'\n<the brief>\nBRIEF\n\n"
+            + ("" if own else "Add --worktree if it should work in a worktree of its own. ")
+            + "It then runs like a background helper, and its report comes to you as a note. Don't spawn the helper "
+            "again for this task.")
+
+
+def hook(stdin=None, stdout=None, console=None):
     """The PreToolUse hook on starting a helper: where the tier goes to another program this time, the start is
-    refused with what happens instead, and the run begins there. Any error lets the helper start as usual."""
+    refused with what happens instead, and the run begins there; where its brief can't be read, the refusal gives the
+    command that runs it there. Any error lets the helper start as usual. console: the program whose hook this is
+    (else the project's), for one that answers in JSON even where it lets a call through."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
-    out = ""
+    try:
+        quiet = "{}" if console and providers.get(console).HOOK_NEEDS_JSON else ""
+    except Exception:
+        quiet = ""
+    out = quiet
     try:
         payload = json.loads(stdin.read() or "null") or {}
-        given = payload.get("tool_input") or {}
         root = board.root_of(payload.get("cwd") or ".")
-        home = providers.of(root)
-        tier = tiers(home).get(given.get("subagent_type"))
-        if tier and given.get("prompt") and (root / ".board").is_dir() and given.get("isolation") != "remote":
-            from . import pool
-            choice = pool.choose(root, tier)
-            if choice["program"] == providers.key(home) or excused(root, tier):
-                noted(root, payload, tier, given, home)
+        home = providers.get(console) if console else providers.of(root)
+        given = home.helper_start(payload) or {}
+        tier = tiers(home).get(given.get("name"))
+        readable = given.get("prompt") is not None
+        if (tier and (given.get("prompt") or not readable) and (root / ".board").is_dir()
+                and given.get("isolation") != "remote"):
+            from . import pool, worknotes
+            choice = _review_choice(root, tier, given.get("description"), pool.choose(root, tier))
+            notes = worknotes.for_start(root, tier, given.get("description"), given.get("prompt"))
+            if notes and readable:
+                given = dict(given, prompt=worknotes.brief_with(given["prompt"], notes))
+            if choice["program"] == providers.key(home) or not caught(home, root) or excused(root, tier):
+                noted(root, payload, tier, given, home, notes=notes and notes[0])
+                if notes and readable:
+                    # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
+                    out = home.helper_brief(payload, given["prompt"]) or quiet
             else:
-                job = start(root, tier, choice, given, payload.get("cwd") or str(root))
-                label = providers.get(choice["program"]).label
-                where = (f"in a worktree of its own, {job['cwd']} (branch {job['branch']})" if job.get("branch")
-                         else f"in {job['cwd']}")
-                why = (f"Colony ran this {tier} helper on {label} instead ({choice['model']}"
-                       + (f" at {choice['effort']}" if choice.get("effort") else "") + f"; {choice['why']}), "
-                       f"{where}, as job {job['id']}. It is running now, like a background helper: carry on "
-                       "with other work, and its report comes to you as a note when it ends (to stop it sooner: "
-                       f"colony hand --stop {job['id']}). Don't start the helper again for this task.")
+                why = (told(tier, choice, start(root, tier, choice, given, payload.get("cwd") or str(root)))
+                       if readable else elsewhere(tier, choice, given))
                 out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                          "permissionDecisionReason": why}})
     except Exception:
-        out = ""
+        out = quiet
     if out:
         print(out, file=stdout, flush=True)
     return 0
 
 
-def noted(root, payload, tier, given, home):
+def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None):
+    """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
+    for a program whose start hands colony no readable brief. (what to tell the agent, whether it started)."""
+    from . import pool
+    root, home = Path(root), providers.of(root)
+    named = tiers(home)
+    tier = named.get(tier, tier)                       # its helper's name does too
+    if tier not in named.values():
+        return f"No helper tier {tier!r} here: one of {', '.join(named.values())}.", False
+    if not brief.strip():
+        return "No brief: give the helper's brief on stdin, word for word.", False
+    choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
+    away = choice["program"] != providers.key(home)
+    shut = away and not caught(home, root)
+    if not away or shut or excused(root, tier, now, use=False):   # the start by name it asks for uses the refusal up
+        why = (choice["why"] if not away else
+               "at this project's permissions a run on another program can't be started from here" if shut else
+               f"{providers.get(choice['program']).label} refused its last brief")
+        return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
+                f"as usual, by its name ({home.helper_name(tier)}).", False)
+    from . import worknotes
+    notes = worknotes.for_start(root, tier, description, brief)
+    brief = worknotes.brief_with(brief, notes) if notes else brief
+    given = {"prompt": brief, "description": description or "", "isolation": "worktree" if worktree else None}
+    return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
+
+
+def noted(root, payload, tier, given, home, notes=None):
     """A helper starting at home, noted for its record (R191): the pair it runs at, which its transcript doesn't say
-    in full (Claude Code writes no effort there)."""
+    in full (Claude Code writes no effort there), and the item whose running notes it was given (R206)."""
     from . import selection
     try:
         pair = selection.helper(root, tier) or {}
@@ -94,23 +178,25 @@ def noted(root, payload, tier, given, home):
         pair = {}
     board.append(root, "job-starts.jsonl", {"use": payload.get("tool_use_id"), "at": board.now(), "tier": tier,
                                             "program": providers.key(home), "model": pair.get("model"),
-                                            "effort": pair.get("effort"), "description": given.get("description") or ""})
+                                            "effort": pair.get("effort"), "description": given.get("description") or "",
+                                            **({"notes": notes} if notes else {})})
 
 
 REFUSED_FOR = 6 * 3600              # how long a refusal holds the tier's next start at home
 
 
-def excused(root, tier, now=None):
+def excused(root, tier, now=None, use=True):
     """Whether this start of the tier runs at home because the other program refused its last brief (a project's
     report, Nov 25: Codex refused a code review's brief as a cybersecurity risk, and the same start by the tier's name
-    would have been handed there again). The refusal is used up by the start it excuses."""
+    would have been handed there again). The refusal is used up by the start it excuses; with use False, only read."""
     now = time.time() if now is None else now
     for path in sorted(folder(root).glob("h*.json"), reverse=True) if folder(root).is_dir() else []:
         try:
             job = json.loads(path.read_text())
             if (job.get("refused") and not job.get("excused") and job.get("tier") == tier
                     and now - board.epoch(job.get("ended") or job["at"]) < REFUSED_FOR):
-                path.write_text(json.dumps(dict(job, excused=board.now())))
+                if use:
+                    path.write_text(json.dumps(dict(job, excused=board.now())))
                 return True
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -188,8 +274,9 @@ def end(proc):
 
 def tail(path, lines=30):
     """The run's last lines of progress, for a run that ended before its report."""
-    try:
-        return "\n".join(path.read_text(errors="replace").strip().splitlines()[-lines:])
+    try:        # each line cut short: a program that logs JSON events writes whole files' contents on one line
+        return "\n".join(line if len(line) <= 400 else line[:400] + " ..."
+                         for line in path.read_text(errors="replace").strip().splitlines()[-lines:])
     except OSError:
         return ""
 
@@ -270,6 +357,12 @@ def start(root, tier, choice, given, cwd, popen=None):
         (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"]], stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=log, start_new_session=True,
                                     env=dict(os.environ, COLONY_PROJECT=str(root)))
+    if tier == "routine" and job["description"].endswith(REVIEW_FIRST):
+        try:
+            board.append(root, "job-starts.jsonl", dict(at=job["at"], tier=tier, program=job["program"],
+                         description=job["description"], handed=job["id"]))
+        except OSError:
+            pass                              # a missing record must not repeat a launch already handed over
     return job
 
 
@@ -359,7 +452,7 @@ def run(root, ident, popen=None, resume=False):
     def launch(cmd, brief):
         with open(progress, "a") as said:
             proc = (popen or subprocess.Popen)(cmd, stdin=subprocess.PIPE, stdout=said, stderr=said, text=True,
-                                               cwd=job["cwd"], env=dict(os.environ, COLONY_HAND=ident))
+                                               cwd=job["cwd"], env=dict(os.environ, **p.hand_env(), COLONY_HAND=ident))
         proc.stdin.write(brief)
         proc.stdin.close()
         return proc
@@ -402,6 +495,7 @@ def run(root, ident, popen=None, resume=False):
     word.unlink(missing_ok=True)
     hold_word.unlink(missing_ok=True)
     said = _since(progress, start_at)
+    p.hand_report(said, answer)                         # its final message, from a program that can't write it itself
     session = job.get("session") or p.hand_session(said)
     if error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
         paused, error = "its program's usage limit stopped it", None

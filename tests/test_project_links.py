@@ -89,7 +89,7 @@ class ProjectLinksTest(fixtures.BoardBase):
                                                "question": "Keep the old export?"})
         self.serve()
         pages = []
-        for path in ("/", "/projects", "/needs-you", "/?n=plants&view=chat", "/?n=plants&view=library",
+        for path in ("/", "/needs-you", "/?n=plants&view=chat", "/?n=plants&view=library",
                      "/?n=plants&view=roadmap", "/open?n=plants&f=brief.md&pin=" + pin["id"]):
             status, _, page = self.fetch(path)
             self.assertEqual(status, 200, path)

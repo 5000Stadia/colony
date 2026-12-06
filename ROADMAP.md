@@ -24,20 +24,13 @@ new models on its own, keeps itself current, and never gets in the way of the wo
 - One colony, not silos: projects talk directly (asks, replies, nests with a shared vision), one project's
   output can be another's input, and each stays coherent with the others and with the person's direction over
   the long run.
-- Work for others too: the person can build custom workflow software for their own customers, each one its own
-  project from a base primed for it; the customer uses theirs as a web app over Tailscale, hosted by the person
-  or on the customer's own computers, and when they ask "can we change x or y", it goes through to the project's
-  agent working on it and comes back updated.
 - Wiser with every project: what one project shows works, measured, becomes guidance for all, so each new
   project starts smarter than the last; and the colony can tell whether its own changes made the work better or
   worse, not only that each seemed a good idea.
-- A research department built in: the agent writing an item, who sees its need best, flags it for research, and
-  one restrained guide is ready when the item starts. The guides evolve like a field's textbook from edition 1 to
-  edition 30: when an item that used one finishes, its agent is asked whether what it found belongs in the guide, and
-  a light model weaves that into the one section it fits, so the guides grow with the agents without making them
-  token-hungry; the worthy ones ship with colony for everyone. An item flagged for research where a guide exists
-  does both, for thoroughness and to keep the guide; and a guide is used where it has shown it pays and skipped
-  where it doesn't, with the reason known.
+- Research at the moment it pays: the agent writing an item, who sees its need best, flags it for research; when
+  the item starts, colony puts its question back to the agent in one line, and the agent researches for itself
+  before it designs. What one project finds that another could reuse is kept in one research library every
+  project shares, with a date to look again.
 - Intelligence where it counts: the smartest model for judgement, effort by role, two fresh views at costly
   decisions; no extra spend without substantial gain. The person's subscriptions are one pool: models are scaled
   across every program by their cost and intelligence return, and work is handed from one program to another where
@@ -97,8 +90,8 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R26 A fresh reader for finished work about to leave the person's hands
 - [x] R27 A non-code goal end to end
 - [x] R29 Whether long-form work needs more than one agent
-- [~] R184 Finished work sorted by default — what the agent's own check settles is done on that check; a notable change only the person's eye or use can settle ends at their try; every project's default, the person's direction, Nov 22 (related: R86, R154); on hold: built and live Nov 22, its live check waits two weeks of sign-offs, on a wake (Sun Dec 6)
-- [~] R185 Nestmates hear the person's answers — a project in a nest is told once how many answers the person gave on its nestmates' boards since it last read them, and reads them with one command; nothing is sent per answer; the person's choice, Nov 23 (gate ge3324567) (related: R93, R148); on hold: built and live Nov 23, its live check waits two weeks of use, on a wake (Sun Dec 6)
+- [~] R184 Finished work sorted by default — agents finish what their own checks settle and bring the person the changes that need their judgment; live since Nov 22 (related: R86, R154); on hold: the Dec 6 reading found some routine checks still reaching the person
+- [x] R185 Nestmates hear the person's answers — one count and one command to read. Checked in use across four projects on Dec 6 (related: R93, R148)
 
 ## M2 — The board: every project on one page
 
@@ -116,11 +109,12 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R101 A weakened test is caught and owned
 - [x] R119 HTTPS for the board and for projects' own servers, shared through Tailscale
 - [x] R121 Colony comes back by itself after the machine restarts — the board survives a reboot with no one at the keyboard; confirmed on real reboots 2026-11-02 (related: R142, R120)
-- [~] R120 After the drive upgrade, reassess memory and the machine's configuration — done on the new 2 TB drive and 40 GB; 3400 failed the memory test, a clean pass at the speed kept is left, the person's (related: R121)
+- [x] R120 After the drive upgrade, reassess memory and the machine's configuration — done on the new 2 TB drive and 40 GB; the memory at 3200, left untested by the person's choice (3400 failed the memory test) (related: R121)
 - [x] R122 Timed wakes
 - [x] R123 The player as the unheard line
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
+- [x] R204 History reaches back across every project
 - [x] R134 Pause a project, and resume it
 - [x] R135 The project band
 - [x] R136 Active states drawn apart, helpers as dots, and the band ordered by them
@@ -141,6 +135,18 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R109 Tokens spent, on colony's Overview
 - [x] R110 The player reads every project in turn, each named, each in its own voice
 - [x] R112 A message box over every page, tied to a project
+- [x] R200 The board judged as the person's end of the harness, and what each project is on at a glance
+- [x] R216 Working on right now at the top of each roadmap (related: R200, R19)
+- [x] R217 Roadmap references by title on screen and aloud (related: R216, R164, R173)
+- [x] R218 Visual reports in HTML, easy to read on a phone and find again (related: R126, R140)
+- [x] R219 Skip to the next agent reply in one tap (related: R123, R151)
+- [x] R220 Show which consoles have picked up the saved default intelligence (related: R69)
+- [x] R221 Preview the intelligence and cost selected by the balance slider (related: R69, R220)
+- [x] R222 Estimate slider costs from the last 100 agent turns (related: R221, R191)
+- [x] R224 Compare estimated costs using each provider's last 100 turns (related: R222)
+- [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
+- [x] R209 This computer at a glance: CPU, memory and disk, each split by project, colony itself, everything else and free, live
+- [x] R212 Replies taken out of the read-aloud line, one or a run of earlier ones — with twenty waiting they often want only the newest few, and the line has only Clear for all of it; the person's ask, Nov 30
 
 ## M3 — The monitor: acting for the person
 
@@ -155,6 +161,8 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R90 A quieter monitor
 - [x] R93 Nests and the steward
 - [x] R111 Digests for the steward
+- [x] R210 A daily maintenance check, no model
+- [~] R223 Reply once or use the reserve during safe pause — let the person talk to a paused project or choose a small, interruptible task for the remaining subscription allowance (related: R134, R180, R183); on hold: waiting for a provider control that can restrict a turn or task to included usage
 
 ## M4 — Colony on its own board
 
@@ -182,7 +190,6 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R126 Overview, Roadmap, Library and Showcase
 - [x] R128 Pictures, PDFs and tables in Chat open full screen
 - [x] R129 What the person asked colony-codex directly during Claude's pause
-- [~] R130 One native Codex repair connection for the installation — the person can repair colony from the ChatGPT app when the board is down; waits on their one-time pairing (related: R125)
 - [x] R127 Migrate and go
 - [x] R165 Backup built in: where colony keeps a nightly copy of itself is a setting, and colony makes the copy
 - [x] R166 Setup without an interview: what a new board's person still has to choose stays on the front page until set or skipped, and colony offers what it can find out itself (their answer to gate g83cf4403; related: R125, R165, R152)
@@ -239,17 +246,27 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R153 Model data from Artificial Analysis's new free list: only the models colony weighs, no page reading
 - [x] R81 Turbo
 - [x] R83 Turbo's end returns each project to its usual posture
-- [~] R169 Two subscriptions as one pool — models scaled across Claude and Codex by return, helpers handed to the other program where that pays, never a live conversation (related: R168, R69); the person's conversations run on Fable while its week has room (Nov 21); on hold: built and live, its checks wait on helpers reaching Codex once its week has room and on the live week to about Nov 28, each on a wake
-- [~] R182 Each week used to the full by its reset — as a reset nears, every project with queued work is turned up, the next items started early, so the week ends all but used and work carries on across it; the person's ask, Nov 20 (related: R169, R81); on hold: built and live, its live check waits on Claude's reset Fri Nov 27 (and Codex's, Tue Dec 1, if its turbo is on), on a wake
-- [~] R183 New work placed on the program with more room — every build colony starts for a project goes to whichever of Claude and Codex has more of its week left, a week's last day used whole; the projects' hand-set program rules retire (related: R169, R182); on hold: built and live Nov 23, its live check waits on Claude's reset Fri Nov 27 (Codex's week turned over early, Nov 24 evening; next Tue Dec 1), each on a wake
-- [~] R189 One project, one agent, any program — a project's own agent runs on whichever program the pool picks by intelligence, cost and each week, switching only at a week spent, where the move pays, never back and forth (switches made tactical at the person's direction, Nov 25); one card, Inbox and mailbox per project, the per-program copies merged back; the agent uses other families on purpose for contrast; the person's idea, Nov 24, approved: build it, trialled on one project first; until then every lead stays on Claude and Codex is used through builds; begun Nov 24 at the person's ask: copies fold back (colony lead --fold), all of them once Codex's week is reset, the pool's choice at each refresh dropped Nov 25 at the person's direction; built Nov 25 at the person's ask: a week that holds a project moves its agent to a program with room instead of halting it (one project moved that evening) (related: R169, R183)
+- [~] R169 Two subscriptions as one pool — models scaled across Claude and Codex by return, helpers handed to the other program where that pays, never a live conversation (related: R168, R69); the person's conversations run on Fable while its week has room (Nov 21); read Nov 28: both weeks ended above 90%, handed builds needed no more rework than the rest, and the share spent before the first edit didn't rise; on hold: December 4 reading found one Fable step-up turn and nine lead follow-ons before marked-only conversations took effect, with the December 7 follow-up on a wake (w514bc6)
+- [x] R182 Each week used to the full by its reset — the person closed the automatic-push trial as built on December 4 (related: R169, R81)
+- [x] R183 New work placed on the program with more room
+- [x] R202 A Codex-led project's helpers can go to Claude
+- [x] R203 Claude's cache priced as it is written and read
+- [~] R189 One project, one agent, any program — a project's own agent runs on whichever program the pool picks by intelligence, cost and each week, switching only at a week spent, where the move pays, never back and forth (switches made tactical at the person's direction, Nov 25); one card, Inbox and mailbox per project, the per-program copies merged back; the agent uses other families on purpose for contrast; the person's idea, Nov 24, approved: build it, trialled on one project first; until then every lead stays on Claude and Codex is used through builds; begun Nov 24 at the person's ask: copies fold back (colony lead --fold), all of them once Codex's week is reset, the pool's choice at each refresh dropped Nov 25 at the person's direction; built Nov 25 at the person's ask: a week that holds a project moves its agent to a program with room instead of halting it (one project moved that evening); on hold: the trial's reading, with the moves' week reading Dec 2 (wake w313b5d) (related: R169, R183)
 - [x] R190 Past a limit on credits, the person's setting: stop (the default) or use them; and every pause keeps the work: a build paused in its own conversation and carried on at the reset, an agent told mid-turn to stop at a safe point, a turn still at work at the limit stopped with its conversation kept; the person's ask, Nov 24 (related: R169, R182)
-- [~] R191 Each job's cost and outcome on record — for every helper job: program, model, effort, the item it served, its usage, time at work against time waiting, each week left at its start, and how it turned out (accepted, corrected and by whom, or redone); two projects' agents asked for it apart, and the person agreed, Nov 25; on hold: built and live, its check waits on a week of jobs (one ran by Nov 25 evening, one project paused until Nov 27), Dec 2 (related: R169, R183, R192)
-- [~] R192 A trial of risk tags, with earlier step-up — work at the high end of precision needed or of complexity starts on step-up with its cases first and a separate review; step up at the first evidence of trouble; measured against R191's records; the person agreed, Nov 25, after R191 (related: R191, R169)
-- [~] R193 A conversation refreshed before its quiet outlasts the cache — a Claude lead at 120k tokens or more, quiet 50 minutes, is refreshed while its one-hour cache still holds it, so the wake that ends the quiet writes back a small conversation; a third of one project's cost, simulated on a week; the person's ask, Nov 25 (related: R144, R191)
-- [~] R194 Each project's own notes on how models do — where a helper's work plainly shows its model strong or weak at a kind of task, the agent says so in a line on the job's outcome; colony keys it to the model and hands the notes back beside the tiers at each session start, so a choice isn't repeated blind; the person's idea, Nov 25 (related: R191, R192)
+- [x] R191 Each job's cost and outcome on record (related: R169, R183, R192)
+- [x] R192 A trial of risk tags, followed by one-turn step-up (related: R191, R169)
+- [x] R225 Prefer different providers for two planned review passes (related: R169, R183, R192)
+- [x] R193 A conversation refreshed before its quiet outlasts the cache — a Claude lead at 120k tokens or more, quiet 50 minutes, is refreshed while its one-hour cache still holds it, so the wake that ends the quiet writes back a small conversation; a third of one project's cost, simulated on a week; the person's ask, Nov 25; read Nov 28: a wake after a quiet writes about half; leads waiting on helpers now reached too (related: R144, R191)
+- [~] R194 Each project's own notes on how models do — where a helper's work plainly shows its model strong or weak at a kind of task, the agent says so in a line on the job's outcome; colony keys it to the model and hands the notes back beside the tiers at each session start, so a choice isn't repeated blind; the person's idea, Nov 25; on hold: its reading, Dec 9 (related: R191, R192)
 - [~] R195 One answer to whether a project is busy — what runs for it now (its console mid-turn, helpers on screen and on the other program, background commands, items in flight), kept in one place and read by every notice that depends on it: the idle nudge, the leftovers notice, carry-on, the board's label, the restart's wait; five notices got it wrong over Nov 23-24, each found by a project's report; the person's yes, Nov 25 (gate g3b444e50), with the improvement shown, not only tests passing; built Nov 26, on hold: its live reading, Dec 10 (related: R183, R189)
 - [x] R196 A lead switches between items, by the week: back to the program chosen once its week has room, off a week ahead of running out; finished items show their use
+- [x] R197 The roadmap toward the vision carries on past an approved version — an approval no longer ends the work by default: the lead plans and starts its next version from the approved work, and stops only where the person pauses it, at what is theirs to decide, at a usage pause, or when no approved work is left (then it asks them what comes next)
+- [x] R198 A version the agent's own checks settled carries on without a sign-off — a version with no item at [?] is accepted on its checks when presented, and the roadmap carries on (R197); one holding an item at [?], or sent back by the person, still waits on them; a project idled overnight on a working feature's sign-off, the person's question, Nov 26 (roadmap/R198.md) (related: R197)
+- [x] R199 Every card that waits on the person ends in the one question it needs them for — a decision, a question in the console, a version to review and a try each carry one sentence ending in a question mark, a yes or no where it can be, else the choice and what decides it; the card is the brief and that question its last line; the person's direction, Nov 26 (roadmap/R199.md) (related: R186, R198)
+- [x] R201 A version waiting on the person's review lets the next one start meanwhile — starting the next sets the review aside, its card, receipt and answers as they were; newer work built on top no longer takes it off the Inbox (a changed file shown, or an item reopened, still does); an approval lets the version under way carry on, and corrections asked of one set aside start once that one is presented. The person's yes, Nov 27. (roadmap/R201.md) (related: R197, R198, R199)
+- [x] R205 A helper's conversation kept to a useful size
+- [~] R206 An item's running notes, shared by every helper on it — the Dec 2 reading confirmed that helpers use the notes and leads carry selected points at close. On hold while the notes exceed their one-minute reading target (related: R205)
+- [x] R207 Quiet mail between agents: a low-priority note waits for the next turn
 
 ## M9 — Consulting at decisions costly to change: the most insight per dollar
 
@@ -257,6 +274,10 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R57 colony consult
 - [x] R58 Gates carry the consultants' points, each accepted or rejected by the person
 - [x] R59 The rule in every project's instructions, with examples of costly decisions
+- [~] R211 The architect: the strongest model reads a plan before it is built, and a phase once it is — every way the strongest model comes in today is the lead's own call, and a lab cannot see its costliest misses; the person's idea, Nov 30: by finished items with substance, never the calendar, and none for a plain task list; on hold: built and live Nov 30, its first reading taken up; the two-week trial's reading, Mon Dec 14, on a wake (related: R192, R169)
+- [x] R213 The strongest model at chosen moments only
+- [x] R214 With its next turn: a low-priority choice for the person's messages and their Needs you answers — it waits for the agent's next turn of any kind instead of starting one; replaces R213's hold for the strongest; the person's ask, Nov 30 (related: R213)
+- [x] R215 The strongest model by money at stake — one plan reading when what a project spent since its last reading passes a level, in place of the architect's count rules and clock; a look at the two items it names before they are built; trouble widened; two brakes; every third reading also on the workhorse; the person's yes to the proposal, Nov 30 (related: R211, R213, R214)
 
 ## M10 — Connections: outside services every project can use, safely
 
@@ -264,7 +285,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 ## M11 — Wiser colony: what one project learns, the next one starts with
 
-The person, 2026-10-25, asked: "How do you propose we can improve the wiser per project evolution? Would we have shared lessons for like actions? Would we have a research department subagents that were doing research would reference in conjunction with ?" To the proposal (gate g6e6733): "Add it, start with lessons and the research library". Agent's reading: a lesson is worth most at the moment of the action it is about, the way the hold rule rides in each connection, not in a document read once. Lessons come from evidence colony already keeps (declines, ratings, gate answers, redone work), counted by the steward, and the person adopts each with a tap. Research done once is kept for every project, with a date to look again. No standing research agents.
+The person, 2026-10-25, asked: "How do you propose we can improve the wiser per project evolution? Would we have shared lessons for like actions? Would we have a research department subagents that were doing research would reference in conjunction with ?" To the proposal (gate g6e6733): "Add it, start with lessons and the research library". Agent's reading: a lesson is worth most at the moment of the action it is about, the way the hold rule rides in each connection, not in a document read once. Lessons come from evidence colony already keeps (declines, ratings, gate answers, redone work), counted by the steward, and the person adopts each with a tap. Research done once is kept for every project, with a date to look again. No standing research agents. Nov 26: agents adopt their own lessons, and the person can retire any (R200).
 Measure: adopted lessons the mistake came back despite · count: colony lesson --recurred
 - [x] R104 Lessons tied to the action they're for
 - [x] R105 A shared research library
@@ -274,22 +295,20 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R146 Knowing whether colony's changes helped — a warning system read from what colony already records: outcomes, friction and cost kept apart, labels with evidence, a frozen ruler, exposure marked; shaped with colony-codex; builds after Friday's reset (related: R131, R144)
 - [x] R147 Research in a locked room — one standard way any agent or helper researches the open web: prompt in, text out, a profile per provider, an OS sandbox that sees only its workspace, every call logged, output screened before an agent with tools reads it; Q Branch its first user; builds after Friday's reset (related: R75, R131)
 - [x] R148 Dev mode: projects report where colony's shape gets in their way
-- [~] R171 History kept by section, with a one-line ledger — each project's conversations cut at their compactions, each section stored whole in colony's home and titled in one line by a light model; `colony history` lists, opens and searches it, named after each compaction; done items show created, started and finished (related: R144, R146); on hold: built, tested and live, and a fresh agent with history and git answered all of a blind six-question test; check 4, that quiet projects' conversations outlast Claude Code's 30-day cleanup, waits on its wake (Wed Dec 2)
-- [~] R187 A finished item asks what came to light late — one sentence at an item's end: where something surfaced late, by luck or through someone else, and a few minutes' change to how the work is checked would have shown it at once, the change is made then; a tidying look weighed against it; the person's idea, Nov 23, shaped by a project's answer (related: R139, R184)
+- [x] R171 History kept by section, with a one-line ledger (related: R144, R146)
+- [~] R187 A finished item asks what came to light late — one sentence at an item's end: where something surfaced late, by luck or through someone else, and a few minutes' change to how the work is checked would have shown it at once, the change is made then; a tidying look weighed against it; the person's idea, Nov 23, shaped by a project's answer; on hold: its reading, Dec 7 (wake wc4c9d7) (related: R139, R184)
 
 - [x] R137 Waiting costs nothing
 - [x] R138 A helper never wakes its lead just to say it is still waiting
 - [x] R139 When a cleanup pass pays — the per-project check; its first pass (the roadmap) measured: paid back in about 2.75 weeks
-- [~] R144 Topics closed as they end — the agent closes each topic as the conversation moves on (`colony topic-closed`, settled or parked), and colony clears it from context at the next pause, with a relevance-steered summary; reminded at two sizes; watched live, not blind-tested (the person's call) (related: R139, R143)
+- [x] R144 Topics closed as they end
 - [x] R143 A small roadmap
 - [x] R132 A bar for a creative item, picked by the person from real examples
 - [x] R140 Guidance arrives at its moment
 - [x] R141 Questions in flight only for the unforeseen
 
-## M12 — Work for customers: custom workflow software, one project per customer
+## M12 — After the audit: friction on record, and the Inbox
 
-- [ ] R149 What colony needs for a first customer's project — on hold: waits for the business project's first client to show what colony must build (the person, Nov 3: the business project takes it from there). Built as a real one shows it: the customer reaching only their app over Tailscale, their change requests reaching the project's agent, each customer walled off from the person's own projects and data; split decided 2026-11-07: the person's business project keeps the business and the customer's app, colony builds the bridge; the request box's contract agreed with that project 2026-11-07 (v1); the release yes and the walls sharpened 2026-11-09 (a yes no agent could write, the signer under its own account, walls at the operating system); then starting a project from a base, the walls and the bridge, as its first customer needs them (related: R147, R94)
-- [x] R155 Are colony, the business project and the books project growing into one another? A report, not a plan — three assessments written apart, joined and presented with every difference named: they share a way of working, not a product; keep each whole and join at a few named points; nothing planned and no items opened in any project (related: R149)
 - [x] R156 An audit of colony as a whole: what makes it effective, what gets in the way, and whether any part should be built differently. A short report, not a plan — the core is sound and well used (plain files, lasting consoles, one seam between programs, decisions with defaults, mail, the plan); what weighs on it is one file doing three jobs, instructions said in several places, and adding faster than checking what pays. Proposed, not built: split the big file, a pass of subtraction on the texts, count before building and once after (related: R131, R154)
 - [x] R157 A commit chained to a piped test run is turned back
 - [x] R158 `colony friction`: the friction on record in one list, run on demand, for a reading across reports — no model run, no words in any agent's context, nothing runs it by itself (related: R146, R148)
@@ -304,10 +323,11 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R173 A play button on every project page: one tap reads the page in the project's voice (related: R164, R172)
 - [x] R186 A decision's card is its own one-page report: the situation, each option for and against, and the agent's recommendation
 - [x] R188 The Inbox in two: Needs you apart from Ready to try
+- [~] R226 A try card the person can use from their phone — the guidance agents follow to write a try card, rewritten from the 15 of 42 send-backs (Nov 10 – Dec 5) that were about reaching the try rather than the work: a dead or stale link, no way in, sign-in off, the thing not findable from where the link lands; in place of a second walk before sending, by the person's direction (Dec 6); tested blind against today's wording (related: R170, R186)
 
 ## M6 — Later
 
-- [ ] R177 A hairline usage meter per provider, always in view, as an option — the person's design, Nov 19; waits for them
+- [x] R177 A hairline usage meter per provider, always in view, as an option
 - [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
 - [ ] R179 Connections with keys out of the agents' reach, before the first mail or task connector — a project's report, Nov 19; proposed, waits for the person (related: R174)
 - [ ] R118 Programs reached other than through tmux

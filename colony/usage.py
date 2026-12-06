@@ -71,10 +71,25 @@ def _codex_live():
     return None
 
 
+_files = {}
+
+
 def codex(home=None):
     """Codex's limits, from the newest session file that reports them, across every Codex home colony runs (each
     project's own, and the person's): its rate limits are the account's, whichever home wrote them. Only each file's
-    end is read, since sessions grow large."""
+    end is read, since sessions grow large. Across every home, looked for at most every half minute, as codex_live
+    asks: a page asks three times, and each look dated every session file (4,700 of them, 2 s a look, Nov 29)."""
+    if home:
+        return _codex(home)
+    key, t = str(board.home()), time.time()
+    if key in _files and t - _files[key][0] < 30:
+        return _files[key][1]
+    got = _codex(None)
+    _files[key] = (t, got)
+    return got
+
+
+def _codex(home):
     from .providers import get
     homes = [Path(home)] if home else [Path(get("codex").config_home()),
                                         *(h for h in board.codex_homes().glob("*") if h.is_dir())]
@@ -115,8 +130,7 @@ def _credits(c):
     """Whether, past its limit, the program carries on on the person's credits: its report says they have some. PROVIDER:
     Codex reports {has_credits, balance} (its server: hasCredits), and on Oct 31 and Nov 13 to 19 it ran on, drawing
     them, with no question asked."""
-    c = c or {}
-    return bool(c.get("has_credits") or c.get("hasCredits"))
+    return bool(c.get("has_credits") or c.get("hasCredits")) if c else None
 
 
 def on_credits(key):
@@ -134,16 +148,18 @@ def credits_setting():
 def stops_short(key, now=None):
     """Whether colony stops a program's work short of its limit: past it, the program would run on the person's
     credits, they have set colony not to spend them, and no --full mark says they reset it right there."""
-    from . import pool
-    return on_credits(key) and credits_setting() == "stop" and not pool.full(key, now)
+    return stop_point(key, now) == CREDIT_STOP
 
 
-def stop_point(key, now=None):
+def stop_point(key, now=None, *, credits=None):
     """The share of a window at which a program's builds pause (hand.py): its credit stop where colony stops short of
     the person's credits; none where it carries on on them; else the limit itself, where the program stops them."""
-    if stops_short(key, now):
-        return CREDIT_STOP
-    return None if on_credits(key) else 100
+    from . import pool
+    if credits is None:
+        credits = on_credits(key)
+    if not credits:
+        return 100
+    return CREDIT_STOP if credits_setting() == "stop" and not pool.full(key, now) else None
 
 
 def builds_stop(key, now=None, margin=0):
@@ -356,6 +372,33 @@ def paused():
         return json.loads((folder() / "paused.json").read_text())
     except (OSError, ValueError):
         return {}
+
+
+def turn_hold(root, *, key=None, now=None):
+    """Why a new board-triggered turn must wait at the provider limit or credit stop."""
+    from . import providers
+    provider = providers.get(key) if key else providers.of(root)
+    key = providers.key(provider)
+    clock = time.time() if now is None else now
+    latest = reading(key) or {}
+    held = paused().get(str(root), {})
+    if held.get("provider") != key:
+        held = {}
+    credits = latest.get("credits")
+    point = stop_point(key, clock, credits=bool(held.get("credits")) if credits is None else credits)
+    if point is None:
+        return ""
+    saved = {w: v for w, v in (held.get("windows") or {}).items() if not v.get("program")}
+    windows = saved | latest.get("windows", {})
+    blocking = [(w, v) for w, v in windows.items() if v.get("used") is not None and v["used"] >= point
+                and (not v.get("resets_at") or v["resets_at"] > clock)]
+    if not blocking:
+        return ""
+    window, v = max(blocking, key=lambda entry: entry[1].get("resets_at") or float("inf"))
+    why = f"{provider.label} is at {v['used']:g}% of its {window} usage limit"
+    if point == CREDIT_STOP:
+        why += " and Credits is set to Stop"
+    return why + (f". Resets {when(v['resets_at'])}." if v.get("resets_at") else ". Waiting for a usage reset.")
 
 
 def week_lifted(prov, week, held, latest):
@@ -661,7 +704,7 @@ def _week_spend(key, name, clock):
             return None
         ids = [m for m, label in providers.available(providers.PROVIDERS[key]) if matches(name, m, label)]
         ids = [m for m in ids if not any(o != m and o in m for o in ids)]    # an id inside another counts once
-        return sum(tokens.dollars(key, resets - pool.WEEK, clock, model=m) for m in ids) or None
+        return sum(tokens.dollars(key, pool.began(key, clock)[0], clock, model=m) for m in ids) or None
     except Exception:
         return None
 
@@ -899,8 +942,9 @@ def at_finish(root, clock=None, times=None):
     """Where a project's agent goes as it finishes an item (R196), as (program, why) or None to stay. "back": to the
     program the person chose, once its week has LASTING points left before it would hold the agent. "ahead": off a
     week that, at its program's pace of the last three hours, would reach this project's hold before the agent's next
-    finish, where that hold would not be waited out (WAIT_OUT), onto the week with the most left. Never onto a week it
-    was moved off, before that week resets."""
+    finish, where that hold would not be waited out (WAIT_OUT), onto the week with the most left; never off a week
+    the person marked to be used up for their reset (pool.early). Never onto a week it was moved off, before that week
+    resets."""
     from . import pool, providers, turbo
     clock = clock or time.time()
     key, pref = providers.key(providers.of(root)), board.preferred(root)
@@ -913,8 +957,11 @@ def at_finish(root, clock=None, times=None):
                 and used is not None and cap(k) - used >= LASTING
                 and not (left.get("from") == k and (left.get("until") or clock + 1) > clock))
 
-    if pref != key and open_to(pref):
+    priority = pool.priority(root, clock)
+    if pref != key and open_to(pref) and (not priority or priority[1] != key):
         return pref, "back"
+    if pool.early(key, clock):
+        return None                # the person resets this week as soon as it is used up: nothing is moved off to spare it
     used, resets = pool.week(key)
     rate = turbo.rate(key, clock)
     if used is None or not rate or rate <= 0:
@@ -952,7 +999,10 @@ def between(clock=None):
         except Exception:
             continue
         key = providers.key(providers.of(p))
-        if got and go(p, got[0], key, got[1]):
+        if got:
+            if not go(p, got[0], key, got[1]):
+                now[str(p)] = sorted(set(done) - new)    # a context refresh can hold the move until the next pass
+                continue
             board.add_note(p, None, finish_word(p, key, *got), author="colony", quiet=True)
             asked.append((p, got[0]))
     if now != was:

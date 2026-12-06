@@ -118,15 +118,17 @@ def raised(balance):
     return max(0, position(balance) - RAISE)
 
 
-def note(label, resets_at, deeper=False, research="", stretch=False, early=False):
+def note(label, resets_at, deeper=False, research="", stretch=False, early=False, home=""):
     """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work. In a
     week's last stretch, also: start the next approved items now, where the project's rules allow. A week the person
-    resets as soon as it is used up (early) has its room until then."""
+    resets as soon as it is used up (early) has its room until then. A project whose agent runs on another program
+    (home) is told its builds go there."""
     until = ("until the person resets it, as soon as it is used up: use what your work needs, nothing held back"
              if early else f"until it resets {usage.when(resets_at)}")
-    parts = [f"{label} has spare capacity this week, {until}. Finish or continue your "
-             "current item first: what follows comes alongside it or after it, never instead of it, and changes no "
-             "item's scope."]
+    parts = [f"{label} has spare capacity this week, {until}."
+             + (f" You stay on {home}; the builds you start go to {label} now, as colony places them." if home else "")
+             + " Finish or continue your current item first: what follows comes alongside it or after it, never "
+             "instead of it, and changes no item's scope."]
     if deeper:
         parts.append("Go deeper on your queued work within its agreed scope: prepare upcoming items, tests, reviews, "
                      "prior-art passes, parallel helpers on separate files, each committing only its own paths. Nothing "
@@ -154,10 +156,10 @@ def options(root):
 
 def queued(root):
     """Work queued for this project's agent: an item of its own to do or under way in a milestone (never Later, nor
-    a heading no version takes), and within the version under way where there is one."""
+    a heading no version takes, nor one its words put on hold), and within the version under way where there is one."""
     from . import progress
     me, version, aside = str(Path(root).resolve()), progress.current(root), progress.unscheduled(root)
-    return any(i["state"] in ("todo", "doing") and i.get("owner", me) == me and i["id"] not in aside
+    return any(i["state"] in ("todo", "doing") and not i.get("held") and i.get("owner", me) == me and i["id"] not in aside
                and (not version or i["id"] in version["items"]) for i in board.items(board.roadmap(root)).values())
 
 
@@ -300,7 +302,7 @@ def picks(root):
     for role in ("main", "routine"):
         if (selection.pin_of(root, role) or {}).get("model"):
             continue                                            # the person's pin is theirs, turbo or not
-        every = selection.open_to(role, bench.standings(), spare=True)   # a model's own week, asked of it
+        every = selection.open_to(role, bench.standings())
         ceiling = max((x["score"] for x in intelligence.pairs(every)), default=None)
         entries = [x for x in every if x["model"] not in state["rejected"] and (not ask_first or x["model"] in state["approved"])]
         ident = selection.key(family, role, selection.scope(root))
@@ -525,9 +527,9 @@ def tick(now=None):
             done.append((key, "on"))
         state[key] = rec = dict(rec, **p, at=now)
         rec.setdefault("projects", {})
-        for root in [r for r in roots if providers.key(providers.of(r)) == key]:
+        for root, cross in turned(roots, key, now):
             try:
-                done += visit(state, rec, root, key, now, paused)
+                done += visit(state, rec, root, key, now, paused, cross)
             except Exception as err:                    # one project's trouble never stops turbo for the rest
                 trouble(err)
         rec["projects"] = {r: m for r, m in rec["projects"].items() if m}
@@ -535,22 +537,45 @@ def tick(now=None):
     return done
 
 
-def visit(state, rec, root, key, now, paused):
+def builds_here(root, key, now=None):
+    """Whether a project whose agent runs on another program places its new builds on this one now (R183), so this
+    program's week is spent through them."""
+    from . import hand, pool
+    home = providers.of(root)
+    if providers.key(home) == key or not hand.caught(home, root):
+        return False
+    try:
+        return pool.choose(root, "routine", now)["program"] == key
+    except Exception:                                   # unsure where its builds go: it stays its own program's
+        return False
+
+
+def turned(roots, key, now=None):
+    """The projects a program's turbo looks after, as (root, cross): those whose agent runs on it, and, with cross,
+    those with queued work whose builds it takes now. Nov 27: a week at 94% four hours before its reset was left at
+    'no queued work' while two projects led on the other program, with work queued, started their builds on it."""
+    return [(r, False) if providers.key(providers.of(r)) == key else (r, True) for r in roots
+            if providers.key(providers.of(r)) == key or wanted(r) and builds_here(r, key, now)]
+
+
+def visit(state, rec, root, key, now, paused, cross=False):
     """One project while its program's turbo is on: what turbo did for it now. Its note is quiet: turbo wakes the
     console itself, only at a moment it has checked, and lets a note that still waits go once the project is held, no
     longer turned up, or its console stopped, so nothing else ever types it in later. An agent that said there's
     nothing worth doing hears no more until its roadmap changes shape. Research advice runs apart from the agent and
-    wakes nothing."""
+    wakes nothing. A project that only builds here (cross) keeps its agent's models: its agent runs elsewhere."""
     from . import bench
     mine, done = rec["projects"].setdefault(str(root), {}), []
     opts = options(root)
     if mine.get("boost") and not opts["turbo_models"]:
         release(state, [root], lambda: mine.update(boost={}))      # unticked: they go, by the idle reload
     from . import selection
-    gone = [r for r, v in (mine.get("boost") or {}).items() if not selection.opened(r, v["model"], spare=True)]
+    gone = [r for r, v in (mine.get("boost") or {}).items() if not selection.opened(r, v["model"])]
     if gone:    # a model's own week ran out of room: back to the usual model, for the rest of the episode
         release(state, [root], lambda: [mine["boost"].pop(r) for r in gone])
     want = {} if str(root) in paused else wanted(root, opts)
+    if cross:
+        want.pop("models", None)
     boost = want.get("models") and "boost" not in mine
     wake = ((want.get("deeper") or want.get("research"))
             and due(mine.get("noted"), now, now if rec.get("early") else rec["resets_at"])
@@ -585,7 +610,8 @@ def visit(state, rec, root, key, now, paused):
     if ((pending and not mine.get("woke")) or (wake and not pending)) and ready(root, snap) and settled(root):
         if not pending:
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
-                                                want.get("research", ""), rec.get("stretch"), rec.get("early")),
+                                                want.get("research", ""), rec.get("stretch"), rec.get("early"),
+                                                providers.of(root).label if cross else ""),
                                author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))
@@ -674,11 +700,18 @@ def line(key, now=None, named=True):
 def project_line(root):
     """What turbo does for a project now, in a line."""
     key = providers.key(providers.of(root))
-    rec = load().get(key) or {}
+    state = load()
+    rec = state.get(key) or {}
+    cross = not rec.get("on") and next((k for k, r in state.items() if k != key and isinstance(r, dict) and r.get("on")
+                                        and str(root) in (r.get("projects") or {})), None)
+    if cross:
+        key, rec = cross, state[cross]                  # its builds spend that program's week (turned)
     label = providers.get(key).label
     if not rec.get("on"):
         return f"Turbo is off for {label} now" + (f" ({rec['why']})." if rec.get("why") else ".")
     want, mine = wanted(root), (rec.get("projects") or {}).get(str(root)) or {}
+    if cross:
+        want.pop("models", None)
     if not want:
         return f"Turbo is on for {label}, but this project has no queued work or research topic, so it isn't turned up."
     up = "; ".join(f"{role} {v['model']}" + (f" at {v['effort']}" if v.get("effort") else "")
@@ -729,8 +762,10 @@ def report(now=None):
         rec = load().get(key) or {}
         if not rec.get("on"):
             continue
-        for root in [r for r in board.projects() if r.exists() and providers.key(providers.of(r)) == key]:
+        for root, cross in turned([r for r in board.projects() if r.exists()], key, now):
             want = wanted(root)
+            if cross:
+                want.pop("models", None)
             snap = console.snapshot(root, lines=4)
             why = "no queued work or research topic" if not want else held(root, snap)
             mine = (rec.get("projects") or {}).get(str(root)) or {}
@@ -740,8 +775,8 @@ def report(now=None):
                      else f"; last note {stamp(mine['noted'])}" if mine.get("noted")
                      else f"; its note waits for its console, now {work.of(root, snap=snap).busy or snap['state']}, to "
                           "sit idle and untouched" if nudged and not ready(root, snap) else "")
-            out.append(f"  {root.name}: " + (f"left be: {why}" if why else ", ".join(WORDS[k] for k in want) + noted)
-                       + advised(root))
+            out.append(f"  {root.name}" + (f" (on {providers.of(root).label}, its builds here)" if cross else "") + ": "
+                       + (f"left be: {why}" if why else ", ".join(WORDS[k] for k in want) + noted) + advised(root))
     try:
         err = json.loads((board.home() / "turbo-error.json").read_text())
         if time.time() - err["at"] < DAY:

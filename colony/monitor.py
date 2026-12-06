@@ -11,6 +11,7 @@ What the person should hear of its own work it tells them in a notice on the boa
 
 The module keeps its old name (it once also ran the steward, retired in R152).
 """
+import hashlib
 import json
 import os
 import threading
@@ -40,11 +41,14 @@ class Watcher:
         self.discovered = time.time() if os.environ.get("COLONY_CONSOLE_CMD") else 0   # tests look for nothing
         self.usage_checked = self.current_checked = self.discovered
         self.idle_since = {}
+        self.drafts = {}
         self.signin_observed = self.discovered
+        self.maintain_looked = self.discovered  # the daily maintenance check, asked after every few minutes (R210)
         self.reads_kept = time.time()        # what sessions read, first kept two minutes in (cleanup.update)
         self.history_kept = time.time()      # each project's history, first kept fifteen minutes in (history.kick)
 
     def events(self):
+        from . import outbox
         try:
             from . import warning_signs
             warning_signs.check()               # R146: the records read again every few hours, in the background
@@ -55,6 +59,7 @@ class Watcher:
             reports.check()                     # R150: a status report on the person's schedule, if they set one
         except Exception:
             pass
+        drafts, left = {}, {}
         for p in board.projects():
             if not p.exists():
                 continue
@@ -72,23 +77,41 @@ class Watcher:
                 weakened.check(p)               # a commit that weakens its tests without saying why, put to its agent
                 from . import research
                 research.check(p)               # R159: a flagged item started: its agent is told to look and research
+                from . import worknotes
+                worknotes.check(p)              # R206: an item done: its notes looked over for what lasts, once
+                from . import architect
+                architect.check(p)              # R215: the strongest model reads a plan by money at stake
             except Exception:
                 pass
             snap = console.snapshot(p, lines=4)
-            if snap["state"] == "needs you":
+            if not snap.get("scrolled") and (snap["state"] == "idle" or snap.get("resting")) and not board.paused(p):
+                if draft := console.draft(console.session_name(p)):
+                    key = str(p)
+                    mark = hashlib.sha256(draft.encode()).digest()
+                    now = time.time()
+                    old, since = self.drafts.get(key, (None, now))
+                    since = since if mark == old else now
+                    drafts[key] = mark, since
+                    if now - since >= outbox.LEFT_FOR:
+                        left[key] = since
+            if snap["state"] == "needs you" and not snap.get("scrolled"):
                 # the person put it on the board as it is set up: a new session's start-up questions (its folder's
                 # trust, its permission mode, Remote Control, hooks) are answered so it runs that way; and where they
                 # set its sessions to do everything unasked, a tool's permission question its program still asks
                 name = console.session_name(p)
-                screen = console.screen(name)
-                keys = (providers.starting(providers.of(p), screen, fresh=console.age(name) < STARTUP_WINDOW)
-                        if board.registry()["settings"]["trust"] else None) \
-                    or (providers.approving(providers.of(p), screen)
-                        if board.project_settings(p)[0].get("permissions") == "all" else None) \
-                    or providers.keeping_goal(providers.of(p), screen)
-                if keys:
-                    console.press(name, keys)
-                    continue
+                provider = providers.of(p)
+                with console._typing(name, wait=0) as mine:
+                    if mine:
+                        screen = console.screen(name)
+                        if provider.classify(screen) == "needs you":
+                            keys = (providers.starting(provider, screen, fresh=console.age(name) < STARTUP_WINDOW)
+                                    if board.registry()["settings"]["trust"] else None) \
+                                or (providers.approving(provider, screen)
+                                    if board.project_settings(p)[0].get("permissions") == "all" else None) \
+                                or providers.keeping_goal(provider, screen)
+                            if keys:
+                                console.press(name, keys)
+                                continue
             # A project not seen before counts as off, so one already waiting (a new folder's trust question,
             # a question left while the board was down) is reported, not taken as where it always was.
             before, now = self.states.get(str(p), "off"), snap["state"]
@@ -103,8 +126,15 @@ class Watcher:
             self.states[str(p)] = now
             # it comes to the front of the board's list, and stays while working: at work as its dot shows it, helpers or
             # background commands running behind an idle screen included (an idle-looking one sat left of one at work)
-            back = board.seen(snap).get("behind") if now != "working" else ""
-            self.at_work(p, now == "working" or bool(back), behind=bool(back))
+            back = board.seen(snap, p).get("behind") if now != "working" else ""
+            self.at_work(p, now == "working" or bool(back), behind=bool(back), publish=False)
+            try:
+                from . import supply
+                supply.observe(p, now == "working" or bool(back), snap)    # R182: what limits its week, on change
+            except Exception:
+                pass
+        self.drafts = drafts
+        board.working_now(getattr(self, "stirring", {}), getattr(self, "behind", ()), drafts=left)
 
     def mail(self):
         with self.mail_lock:
@@ -140,11 +170,12 @@ class Watcher:
         letters = [m for m in incoming if not m['delivered_at'] and not m.get('quiet')]
         asks = [m for m in incoming if m['delivered_at'] and m['ask'] and not m['answer']]
         # A quiet note waits for the next turn, except to a sleeping console (R142): any message wakes it, and once
-        # woken it is told, as for any note (the person, 2026-11-01: "Sending any message in colony should wake")
+        # woken it is told, as for any note (the person, 2026-11-01: "Sending any message in colony should wake").
+        # Not one the person left for its next turn (low, R214): they chose that it wake no one, a sleeper included
         from . import hibernate
         opened = board.open_notes(p)
         if hibernate.asleep(p):
-            self.woke_for.update(n['id'] for n in opened if not n['delivered_at'] and n.get('quiet'))
+            self.woke_for.update(n['id'] for n in opened if not n['delivered_at'] and n.get('quiet') and not n.get('low'))
         notes = [n for n in opened if not n['delivered_at'] and (not n.get('quiet') or n['id'] in self.woke_for)
                  and not vision.is_update(n)]
         waiting = {m['id'] for m in letters} | {n['id'] for n in notes}
@@ -208,7 +239,7 @@ class Watcher:
             delayed(known, retry=not (known['code'] == 'usage-pause' and urgent), replies=state != 'working')
         if state == 'working' or (not known and state != 'off'):
             mail.report(p, [m for m in asks if m['delivery']['status'] == 'reply-delayed'], 'handed')
-        if known and (known['code'] == 'project-paused'  # held words must not start a sleeping console, even urgent mail
+        if known and (known['code'] in ('project-paused', 'usage-limit')  # these hold even urgent mail
                       or (known['code'] == 'usage-pause' and not urgent)
                       or (known['code'] != 'usage-pause' and state != 'off')):
             return woke_starting                  # retain the safe pause's existing nonurgent guard
@@ -237,11 +268,12 @@ class Watcher:
             delayed({'code': 'console-draft', 'reason': 'recipient console has unsent input; the queued message waits'},
                     retry=False, replies=False)
             return woke_starting
+        at_prompt = state == 'idle' or snap.get('resting', False)  # the lead can take mail while helpers work
         now = time.time()
         for i in resume:
             if now - self.nudged_at.get(i, now) > RENUDGE:
                 self.nudged.discard(i)
-        if state == 'idle' and not known:
+        if at_prompt and not known:
             unclaimed = [m for m in letters if m['id'] in self.nudged
                          and now - self.nudged_at.get(m['id'], now) > RENUDGE]
             if unclaimed:
@@ -250,7 +282,7 @@ class Watcher:
                 self.nudged.difference_update(m['id'] for m in unclaimed)
         if waiting <= self.nudged:
             return woke_starting
-        if state != 'idle' and not ((urgent or resume) and state == 'working'):
+        if not at_prompt and not ((urgent or resume) and state == 'working'):
             return woke_starting
         starting = console.age(name) < STARTUP_WINDOW
         if starting and woke_starting:
@@ -287,7 +319,8 @@ class Watcher:
             if p not in board.projects() or not p.exists():
                 board.finish_closing(p)               # taken off some other way: nothing to land any more
                 continue
-            delivered = any(n["id"] == row["note"] and n["delivered_at"] for n in board.notes(p))
+            delivered = any(n["id"] == row["note"] and (n["delivered_at"] or n.get("addressed_at"))
+                            for n in board.notes(p))
             state = console.snapshot(p, lines=1)["state"]
             self.close_idle[path] = self.close_idle.get(path, 0) + 1 if delivered and state == "idle" else 0
             if board.close_ready(p, state, self.close_idle[path]):
@@ -304,6 +337,16 @@ class Watcher:
             return
         self.discovered = time.time()
         threading.Thread(target=self.models_daily, daemon=True).start()
+
+    def maintain(self):
+        """The daily maintenance check (R210): once a night, with no model and no tokens, in a thread of its own that
+        nothing it raises leaves; its last run kept in maintenance.json, so a restart doesn't run it again."""
+        from . import maintenance
+        if time.time() - self.maintain_looked < maintenance.LOOK:
+            return
+        self.maintain_looked = time.time()
+        if maintenance.due() and not maintenance.running():
+            threading.Thread(target=maintenance.daily, daemon=True).start()
 
     def signin(self):
         """Cached token-free native status plus current console failures."""
@@ -546,6 +589,10 @@ class Watcher:
             from . import history
             history.kick()                          # each project's history kept by section and titled (R171)
         self.models()
+        try:
+            self.maintain()
+        except Exception:
+            pass
         self.usage()                                # the safe pause, its waking at the reset, and turbo
         self.current()                              # a switch or an update reaches its consoles
         try:
@@ -558,7 +605,7 @@ class Watcher:
         audit.kick()                                # a connection an agent added is audited
         self.events()                               # each project's own checks, start-up prompts, the board's order
 
-    def at_work(self, p, working, behind=False):
+    def at_work(self, p, working, behind=False, publish=True):
         seen = getattr(self, "stirring", None)
         if seen is None:
             seen = self.stirring = {}
@@ -571,7 +618,8 @@ class Watcher:
             seen[str(p)] = time.time()
         elif not working:
             seen.pop(str(p), None)
-        board.working_now(seen, back)                 # written only as it changes, or each minute
+        if publish:
+            board.working_now(seen, back)
 
     def run(self):
         mine = board.home()          # the board it was started for: its home changed under it, it stops

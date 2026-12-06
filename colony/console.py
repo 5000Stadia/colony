@@ -39,7 +39,7 @@ def token():
 COMMAND = os.environ.get("COLONY_CONSOLE_CMD")      # set only to replace the provider's CLI (tests, demos)
 
 
-def command(label, root=None):
+def command(label, root=None, *, main=None):
     """How the project's provider starts its agent, with the project's settings (falling back to the global ones),
     back in the conversation it was last in, if it had one. label: the session's title in its program's app, where
     it has one (PROVIDER: Claude's Remote Control)."""
@@ -49,7 +49,7 @@ def command(label, root=None):
     selection.migrate(root)
     s = board.project_settings(root)[0] if root else board.registry()["settings"]
     s = {k: v for k, v in s.items() if k not in board.TURBO}        # what turbo means for it isn't how it starts
-    s = dict(s, **selection.pair(selection.main(root)))
+    s = dict(s, **selection.pair(main or selection.main(root)))
     # PROVIDER: resuming needs the provider to say which conversation its hooks ran in (conversation()) and to
     # take resume= in command(); one that doesn't simply starts fresh after a restart.
     resume = last_conversation(root) if root else None
@@ -319,14 +319,24 @@ def ensure(root, name=None, settle=0):
         # COLONY_CONSOLE marks the session as the board's, so its hooks record its conversation and no other.
         # COLONY_PROJECT says which project it is, where two share a folder; it works in that project's folder.
         extra = [a for k, v in providers.of(root).console_env.items() for a in ("-e", f"{k}={v}")]
+        # TMPDIR: a temp folder of its own, so what its tools leave in temp is known as the project's, counted to it
+        # and swept by the daily check (R210); where it can't be had, the system's
+        from . import maintenance
+        tmp = maintenance.temp_dir(root, make=True)
+        extra += ["-e", f"TMPDIR={tmp}"] if tmp else []
+        from . import selection
+        main = None if COMMAND else selection.main(root)
+        launch = command(Path(root).name, root, main=main)
+        fp = fingerprint(root, launch=launch)
+        models = model_fingerprint(root, main) if main else None
         subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(board.workdir(root)), "-x", "200", "-y", "50",
                         "-e", f"COLONY_CONSOLE={name}", "-e", f"COLONY_PROJECT={Path(root)}", *extra,
-                        contained(lingers(command(Path(root).name, root)), name),
+                        contained(lingers(launch), name),
                         # in the same breath, before the program can end: if it does, its screen stays to be read
                         ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"],
                        check=True)
         subprocess.run(["tmux", "set-option", "-t", name, "status", "off"], capture_output=True)
-        _started(name, fingerprint(root), providers.key(providers_of(root)), at=began)
+        _started(name, fp, providers.key(providers_of(root)), at=began, models=models)
         scrollable(name, providers_of(root))
         from . import hibernate
         hibernate.clear(root)                       # started again for whatever reached it: awake (R142)
@@ -367,16 +377,27 @@ def unscroll(name):
 
 # ---------------------------------------------------------------- staying current: reloading a stale console
 
-def fingerprint(root):
+def fingerprint(root, *, launch=None):
     """What a console was started with: its launch command (less the conversation it resumes) and the files
     its program reads only at start (see the provider's startup_files). A change means a reload would differ."""
+    cmd = launch if launch is not None else command(Path(root).name, root)
+    cmd = re.sub(r" (--)?resume \S+", "", cmd)
+    return _with_startup_files(root, cmd)
+
+
+def model_fingerprint(root, main=None):
+    """The effective main model and effort, program and helper definitions loaded at launch."""
+    from . import providers, selection
+    chosen = selection.pair(main or selection.main(root))
+    return _with_startup_files(root, json.dumps([providers.key(providers.of(root)), chosen], sort_keys=True))
+
+
+def _with_startup_files(root, seed):
     import hashlib
     from . import board, providers
-    cmd = command(Path(root).name, root)
-    cmd = re.sub(r" (--)?resume \S+", "", cmd)
     p = providers.of(root)
     files = [f for f in p.startup_files(board.workdir(root)) if f.exists()]
-    h = hashlib.sha256(cmd.encode())
+    h = hashlib.sha256(seed.encode())
     for f in sorted(files):
         h.update(f.read_bytes())
     return h.hexdigest()[:16]
@@ -403,8 +424,44 @@ def _record(change):
         tmp.replace(path)
 
 
-def _started(name, fp, program=None, at=None):
-    _record(lambda have: have.__setitem__(name, {"fingerprint": fp, "at": at or time.time(), **({"program": program} if program else {})}))
+def _started(name, fp, program=None, at=None, models=None):
+    record = {"fingerprint": fp, "at": at or time.time()}
+    if program:
+        record["program"] = program
+    if models:
+        record["models"] = models
+    _record(lambda have: have.__setitem__(name, record))
+
+
+def model_rollout(roots):
+    """Running consoles inheriting the slider. Old start records can confirm only an exact full match."""
+    from . import board, selection
+    try:
+        starts = json.loads(_started_path().read_text())
+    except (ValueError, OSError):
+        starts = {}
+    try:
+        panes = subprocess.run(['tmux', 'list-panes', '-a', '-F', '#{session_name} #{pane_dead}'],
+                               capture_output=True, text=True)
+    except FileNotFoundError:
+        return
+    live = {line[:-2] for line in panes.stdout.splitlines() if line.endswith(' 0')}
+    for root in roots:
+        if not root.is_dir() or 'auto_balance' in board.project_settings(root)[1]:
+            continue
+        name = session_name(root)
+        if name not in live:
+            continue
+        record = starts.get(name) or {}
+        state = 'unconfirmed'
+        try:
+            if record.get('models'):
+                state = 'current' if record['models'] == model_fingerprint(root) else 'waiting'
+            elif record.get('ran', record.get('fingerprint')) == fingerprint(root):
+                state = 'current'
+        except (OSError, selection.Unavailable):
+            pass   # An unreadable helper file or unavailable choice is not a confirmed launch.
+        yield root, state
 
 
 DISAGREE_CONFIRM = 120      # seconds a process reading must keep contradicting the start record before it counts
@@ -1025,24 +1082,24 @@ def _make_way(name):
     return record['text'] if _sent(name, record['text']) else None
 
 
-def type_into(name, text, wait=0, *, _purpose='system'):
+def type_into(name, text, wait=0, *, _purpose='system', _top=False):
     """Type a message into a session and send it, as if the person had; unless someone has a draft there, which
     is theirs to send, or its box isn't on screen (looked for up to `wait` seconds while it comes up): then nothing
     is typed, and False says so. Colony's own unsent line left there earlier is sent first, rather than mistaken for
     the person's draft, and then the message: sending only the leftover once lost the person's first message.
     True only once the message has left the box. Colony's own words never go to a project the person paused
-    (R134); theirs do."""
+    (R134); theirs do. `_top`: the person marked theirs for the strongest model (paste_into's `top`)."""
     if _purpose == 'system' and held(name):
         return False
     wait = _woken(name, wait, person=_purpose == 'person')
     if not running(name) or ready(name, wait) is None or asking(name):   # a choice on screen is the person's: colony's word waits
         return False
-    if _purpose == 'person':
-        _conversing(name)
     with _typing(name, PERSON_WAIT if _purpose == 'person' else 10) as mine:
         before = _make_way(name) if mine else None
         if before is None:
             return False
+        if _purpose == 'person':
+            _conversing(name, _top)
         if before and _purpose == 'system' and " ".join(before.split()) == " ".join(text.split()):
             return True                                  # it was this very line, left unsent earlier: now it is sent
         unscroll(name)
@@ -1071,13 +1128,14 @@ def _woken(name, wait, person=False):
     return max(wait, hibernate.WAKE_WAIT) if person and hibernate.woke_recently(name) else wait
 
 
-def _conversing(name):
+def _conversing(name, top=False):
     """The person's own words, about to go in: their conversation runs on the top model while its week has room
-    (conversing.py). Every path of theirs comes through here (paste_into, and type_into on their behalf); nothing
-    there ever stops the message."""
+    (conversing.py), by the setting every message of theirs or only one they marked for it (`top`). Every path of
+    theirs comes through here (paste_into, and type_into on their behalf), under the typing lock with the box cleared,
+    so the watcher can't switch the console back between this and the message; nothing there ever stops the message."""
     try:
         from . import conversing
-        conversing.delivering(name)
+        conversing.delivering(name, marked=top)
     except Exception:
         pass
 
@@ -1088,13 +1146,13 @@ def held(name):
     return any(session_name(root) == name for root in board.paused_projects())
 
 
-def paste_into(name, text, answer=False, wait=0):
+def paste_into(name, text, answer=False, wait=0, top=False):
     """Send the person's own message, as if they had pasted it into the session and pressed Enter: lines and
     all, in one piece (a bracketed paste where the program asks for one, as Claude Code does). A console still
     coming up is waited for, up to `wait` seconds. With a choice on screen, nothing goes into it: as `answer` (the
     person writing in Chat while it asks) the choice is put away and the message goes as their answer, a start-up
     question excepted; otherwise, or where it can't be put away, False. As type_into, True only once the message
-    has left the box."""
+    has left the box. `top`: the person marked it for the strongest model (Chat's Strongest, now: R213)."""
     wait = _woken(name, wait, person=True)
     if not running(name):
         return False
@@ -1102,13 +1160,13 @@ def paste_into(name, text, answer=False, wait=0):
     if asking(name) and not (answer and not _start_up(name) and dismissed(name)):
         return False
     if "\n" not in text:
-        return type_into(name, text, _purpose='person')
+        return type_into(name, text, _purpose='person', _top=top)
     if ready(name) is None:
         return False
-    _conversing(name)
     with _typing(name, PERSON_WAIT) as mine:
         if (_make_way(name) if mine else None) is None:
             return False
+        _conversing(name, top)
         unscroll(name)
         buf = f"colony-{secrets.token_hex(4)}"
         try:
@@ -1211,7 +1269,18 @@ BORDER = re.compile(r"^[\s│|╭╮╰╯─━┃┏┓┗┛]+|[\s│|╭╮�
 
 def snapshot(root, lines=6, name=None):
     """Its state, read off the screen as it is now, and its last lines: from the scrollback too when more are
-    asked for than the screen holds."""
+    asked for than the screen holds. Read once for the page being made (board.PAGE_READS)."""
+    from . import board
+    reads = board.PAGE_READS.get()
+    if reads is None:
+        return _snapshot(root, lines, name)
+    key = ("snapshot", str(root), lines, name)
+    if key not in reads:
+        reads[key] = _snapshot(root, lines, name)
+    return board.plain_copy(reads[key])
+
+
+def _snapshot(root, lines=6, name=None):
     name = name or session_name(root)
     if not running(name):
         from . import hibernate, providers
@@ -1238,6 +1307,8 @@ def snapshot(root, lines=6, name=None):
     marker = p.scrolled_marker
     out = {"state": p.classify(now), "lines": shown[-lines:], "scrolled": bool(marker and marker in now),
            "activity": p.activity(now)}
+    if out["state"] == "working" and p.resting(now):
+        out["resting"] = True                          # its turn over, its helpers still at work
     helping = p.helpers(root)                          # a program that lists no helpers on screen says them otherwise
     if helping is not None:
         out["helpers"] = helping

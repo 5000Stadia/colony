@@ -65,13 +65,12 @@ const assert = require('node:assert/strict');
     // a little scroll that leaves it in sight: still following
     await swipe(40); s=await look();
     assert.equal(s.following,true,'a scroll leaving the sentence in sight lets nothing go '+JSON.stringify(s));
-    assert.equal(s.pressed,'true');
-    // away, where it is out of sight: Follow lets go, the switch shows it off, the glow goes
+    const label=s.label; assert.equal(s.pressed,null,'an action, not a switch');
+    // away, where it is out of sight: Follow lets go and the glow goes; the button looks as it did
     const was=s.y; await swipe(1400); s=await look();
     assert(s.y>was+600,'the swipe scrolled the page '+JSON.stringify([was,s]));
     assert.equal(s.following,false,'scrolled away, it lets go '+JSON.stringify(s));
-    assert.equal(s.pressed,'false','and the switch says so '+JSON.stringify(s));
-    assert.match(s.label,/off/,'its label too');
+    assert.equal(s.label,label,'the button looks as it did: a tap goes back, whatever came before '+JSON.stringify(s));
     assert.equal(s.glow,null,'no glow left behind');
     // the reading goes on; the page stays where they are
     const here=s.y; await advance(13); await page.clock.runFor(1200); await page.waitForTimeout(150); s=await look();
@@ -79,7 +78,6 @@ const assert = require('node:assert/strict');
     // one tap: back to the sentence being heard, and following again
     await page.locator('#cplayer .cpbar .cpfollow').tap(); await page.clock.runFor(600); await page.waitForTimeout(200); s=await look();
     assert.equal(s.following,true,'one tap follows again '+JSON.stringify(s));
-    assert.equal(s.pressed,'true');
     assert.equal(s.glow,sentence(13),'the sentence being heard glows again '+JSON.stringify(s));
     assert(s.top>=0&&s.bottom<=s.h-60,'and is in sight '+JSON.stringify(s));
     await advance(14); await page.clock.runFor(600); await page.waitForTimeout(100); s=await look();
@@ -89,7 +87,6 @@ const assert = require('node:assert/strict');
     assert(s.y<before.y-100,'the swipe scrolled the page up '+JSON.stringify([before,s]));
     assert(before.bottom+(before.y-s.y)<s.h-60,'and the sentence heard would still show '+JSON.stringify([before,s]));
     assert.equal(s.following,false,'scrolled back, it lets go '+JSON.stringify(s));
-    assert.equal(s.pressed,'false','and the switch says so '+JSON.stringify(s));
     const back=s.y; await advance(15); await page.clock.runFor(1200); await page.waitForTimeout(150); s=await look();
     assert.equal(s.y,back,'the next sentence leaves the page where they went '+JSON.stringify(s));
     await page.locator('#cplayer .cpbar .cpfollow').tap(); await page.clock.runFor(600); await page.waitForTimeout(200); s=await look();

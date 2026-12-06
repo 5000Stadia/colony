@@ -151,6 +151,18 @@ class ContextTest(unittest.TestCase):
         self.task('task_complete'); context._cache.clear()
         self.assertEqual(context.tail(context.transcript(self.s))[-1]['text'], 'Here is the complete answer.')
 
+    def test_a_message_followed_by_another_before_any_reply_is_no_reason_to_wait(self):
+        u, a = (lambda t: dict(role='user', text=t)), (lambda t: dict(role='assistant', text=t))
+        snap = dict(exchanges=[[u('First ask.'), a('Done.')], [u('Could you look into this?')],
+                               [u('Use the other program for that.'), a('Looked into it there.')]])
+        self.assertEqual([m['text'] for m in context.tail(snap)],
+                         ['First ask.', 'Done.', 'Could you look into this?', 'Use the other program for that.', 'Looked into it there.'])
+        self.assertEqual(len(context.tail(snap, skip_pending=True)), 5, 'kept as said under native compaction too')
+        snap['exchanges'].append([u('And one more thing.')])
+        with self.assertRaisesRegex(ValueError, 'personal exchange has not completed'):
+            context.tail(snap)                   # what they said last still waits for its answer
+        self.assertEqual(len(context.tail(snap, skip_pending=True)), 5)
+
     def test_native_manual_compaction_turn_keeps_the_completed_scheduled_tail(self):
         words = 'Keep  exact\n\nΩ spacing. ' + ' x' * 2250
         self.task('task_started')
@@ -331,6 +343,21 @@ class ContextTest(unittest.TestCase):
         self.assertIn(f'to {room:,} bytes or fewer (it is 48)', str(refused.exception))
         self.assertIn('since the last pause hold', str(refused.exception))
         self.assertIn('next pause', context.close_topic(self.root, 'R8 settled.'), 'a line that fits the room is taken')
+
+    def test_a_topic_close_preserves_the_pending_provider_handoff(self):
+        from colony import pool
+        self.usage(400_000)
+        with patch.object(pool, 'agent_room', return_value=None):
+            original = context.move(self.root, 'claude')
+        for phase in ('due', 'requested', 'ready'):
+            with self.subTest(phase=phase):
+                expected = dict(original, phase=phase)
+                st = context.read(context.file(self.root))
+                st['job'] = expected
+                atomic_json(context.file(self.root), st)
+                with self.assertRaisesRegex(ValueError, 'handoff to Claude Code'):
+                    context.close_topic(self.root, 'The export is finished.')
+                self.assertEqual(context.read(context.file(self.root))['job'], expected)
 
     def test_a_compaction_run_from_a_subfolder_is_the_projects(self):
         sub = self.root / 'canvas'; (sub / '.git').mkdir(parents=True)          # its own repository, inside
@@ -528,6 +555,221 @@ class ContextTest(unittest.TestCase):
             self.assertEqual(context.on_prompt(self.root, 'codex', dict(prompt, session_id='late')), '',
                              'a late hook from the old program takes nothing')
 
+    def test_a_move_asked_mid_turn_waits_for_the_turn_and_no_refresh_takes_its_place(self):
+        # Nov 27: a move asked while the agent's turn ran was put off, never taken up again, and replaced by the
+        # next context refresh, so the agent stayed where it was
+        from colony import continuation, pool
+        board.project_settings(self.root, {'provider': 'codex'})
+        self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
+        self.usage(30_000)
+        for q in (patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True),
+                  patch.object(pool, 'agent_room', return_value=None), patch.object(console, 'reload'),
+                  patch.object(console, 'forget_conversation'), patch.object(board, 'deploy')):
+            q.start(); self.addCleanup(q.stop)
+        context.move(self.root, 'claude')
+        self.task('task_started')
+        self.message('user', 'Now its print view.')
+        self.usage(190_000)                                  # past the refresh threshold while the turn runs
+        for _ in range(2):
+            with patch.object(console, 'type_into', return_value=True) as typed:
+                context.tick(self.root)
+            typed.assert_not_called()
+        job = context.read(context.file(self.root))['job']
+        self.assertEqual((job['phase'], job.get('move_to')), ('due', 'claude'), 'it waits, still a move')
+        self.message('assistant', 'The print view is built.')
+        self.task('task_complete')
+        with patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        self.assertIn('Context carry-over', typed.call_args[0][1], 'the turn over, it goes')
+        self.assertEqual(context.read(context.file(self.root))['job'].get('move_to'), 'claude')
+
+    def out_of_room(self, codex, *, credits=False):
+        """A Codex-led project whose program answers no call any more (its console takes the words and answers
+        nothing), Claude Code's week with room, and the watcher's passes a minute apart on a clock of the test's own:
+        returns (passes, typed), passes(n) running n of them and saying whether the agent has moved."""
+        from colony import providers, usage
+        board.save_registry({'projects': [str(self.root)], 'settings': {'provider': 'codex', 'messaging': False}})
+        board.project_settings(self.root, {'provider': 'codex'})
+        clock = [time.time()]
+        weeks = {'codex': {'weekly': dict(codex, resets_at=clock[0] + 3 * 86400)},
+                 'claude': {'weekly': {'used': 20, 'resets_at': clock[0] + 5 * 86400}}}
+        typed = []
+        for q in (patch('time.time', side_effect=lambda: clock[0]),
+                  patch.object(usage, 'reading', side_effect=lambda k: {
+                      'at': clock[0], 'windows': weeks[k], 'credits': credits and k == 'codex'} if k in weeks else None),
+                  patch.object(providers, 'usable', return_value=True),
+                  patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False),
+                  patch.object(console, 'drafting', return_value=False), patch.object(console, 'busy', return_value=None),
+                  patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}),
+                  patch.object(console, 'type_into', side_effect=lambda name, text: typed.append(text) or True),
+                  patch.object(console, 'reload'), patch.object(console, 'forget_conversation'),
+                  patch.object(board, 'deploy')):
+            q.start(); self.addCleanup(q.stop)
+
+        def passes(n):
+            for _ in range(n):
+                usage.check()
+                context.tick(self.root)
+                clock[0] += 60
+            return board.project_settings(self.root)[0]['provider'] == 'claude'
+        return passes, typed
+
+    def new_session(self):
+        """The moved agent's first prompt on Claude Code: what its new conversation is handed."""
+        claude = Path(self.tmp.name) / '.claude' / 'projects' / 'p' / 'new.jsonl'
+        claude.parent.mkdir(parents=True)
+        claude.write_text(json.dumps(dict(type='user', message=dict(content='[colony] This project now runs on Claude Code.'))) + '\n')
+        start = dict(session_id='new-claude', transcript_path=str(claude), hook_event_name='SessionStart', source='startup',
+                     cwd=str(self.root))
+        self.assertEqual(context.on_prompt(self.root, 'claude', start), '')
+        context._cache.clear()
+        context.tick(self.root)
+        prompt = dict(start, hook_event_name='UserPromptSubmit')
+        prompt.pop('source')
+        return context.on_prompt(self.root, 'claude', prompt)
+
+    def test_a_week_spent_moves_the_agent_with_no_call_to_the_program_it_leaves(self):
+        # R189's promise ("Out of room"): the carry-over is built from the transcript, with no call to the outgoing
+        # model. Nov 30: as built, the move asked the outgoing agent for its carry-over, and a program at its limit
+        # never answers, so the project sat idle beside a program with room. Here Codex already refuses every call, a
+        # message of the person's waits for delivery and another went unanswered in the console: it moves at once,
+        # carrying the last carry-over it saved, the open work colony's records hold, and what may be cut off in flight.
+        (self.root / 'ROADMAP.md').write_text('# Roadmap\n\n## M1\n\n- [x] R1 invoice page\n- [~] R2 print view\n')
+        gate = board.add_gate(self.root, 'Should invoices carry the logo?', item='R2')
+        self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
+        self.message('user', 'Now its print view, with page numbers.')            # Codex refused it: no answer
+        self.task('task_complete'); self.usage(30_000)
+        st = dict(last=time.time(), carries={'exact-id': dict(text='Invoice page done; print view next, A4 only.',
+                                                              at='2026-11-30 09:00')})
+        atomic_json(context.file(self.root), st)
+        passes, typed = self.out_of_room({'used': 100})
+        note = board.add_note(self.root, None, 'Also add a print view to the invoice page.', author='person')
+        self.assertTrue(passes(3), f"moved off a spent week: {context.read(context.file(self.root)).get('job')}")
+        self.assertFalse([t for t in typed if 'Context carry-over' in t], 'nothing asked of a program that answers nothing')
+        [moved] = [e for e in board.read(self.root, 'context-history.jsonl') if e['status'] == 'moved']
+        self.assertIn("Codex's weekly usage limit is spent (100%)", moved['unasked'])
+        text = self.new_session()
+        self.assertLessEqual(len(text.encode()), context.OUTPUT_BUDGET)
+        for words in ('moved from Codex to Claude Code', 'Written by colony, not by the agent',
+                      "Codex's weekly usage limit is spent", '(2026-11-30 09:00):\nInvoice page done; print view next, A4 only.',
+                      'In progress: R2 print view', f"{gate['id']}: Should invoices carry the logo?",
+                      f"{note['id']} (not yet handed over): Also add a print view", 'cut off in flight',
+                      'git status and git log', 'Build the invoice page.', 'Now its print view, with page numbers.',
+                      'the exchange above had not completed when its program stopped answering'):
+            self.assertIn(words, text)
+        self.assertLess(text.index('Build the invoice page.'), text.index('Now its print view'), 'in their order')
+
+    def test_a_move_at_the_credit_stop_keeps_waiting_notes_without_asking_the_spent_provider(self):
+        self.message('user', 'Build the invoice page.')
+        self.message('assistant', 'Built; its tests pass.')
+        self.task('task_complete')
+        self.usage(30_000)
+        passes, typed = self.out_of_room({'used': 99}, credits=True)
+        note = board.add_note(self.root, None, 'Add a print view.', author='person')
+        self.assertTrue(passes(3))
+        self.assertFalse([t for t in typed if 'Context carry-over' in t])
+        text = self.new_session()
+        self.assertIn('Credits is set to Stop', text)
+        self.assertIn(f"{note['id']} (not yet handed over): Add a print view.", text)
+
+    def test_a_carry_over_asked_at_a_usage_hold_and_never_sent_moves_the_agent_after_the_wait(self):
+        # Claude Code's reading comes with its calls, so a program can refuse calls while its last reading shows room:
+        # held at the project's own limit for it, the carry-over is asked and never comes. After the wait, the move
+        # goes with colony's carry-over, where before it was put off and asked again, every quarter hour, for ever.
+        board.project_settings(self.root, {'week_pause': 'codex=90'})
+        self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
+        self.task('task_complete'); self.usage(30_000)
+        passes, typed = self.out_of_room({'used': 95})
+        self.assertFalse(passes(context.TIMEOUT // 60))
+        self.assertEqual(len([t for t in typed if 'Context carry-over' in t]), 1, 'asked once, as before')
+        self.assertTrue(passes(2), f"moved after the wait: {context.read(context.file(self.root)).get('job')}")
+        self.assertEqual(len([t for t in typed if 'Context carry-over' in t]), 1, 'never asked again')
+        text = self.new_session()
+        for words in ('sent no carry-over in the 15 minutes after it was asked', 'wrote no carry-over in that conversation',
+                      "Open in colony's records now:\n- Notes not yet acted on", 'cut off in flight', 'Build the invoice page.'):
+            self.assertIn(words, text)
+        self.assertNotIn('had not completed', text, 'its last exchange was answered')
+
+    def hook(self, prompt, session='exact-id'):
+        """What the delivery hook hands the agent with a prompt (colony notes --deliver), as its console would run it."""
+        import argparse, contextlib, io
+        from colony import cli
+        payload = dict(session_id=session, transcript_path=str(self.path), hook_event_name='UserPromptSubmit',
+                       prompt=prompt, cwd=str(self.root))
+        out = io.StringIO()
+        with patch.object(cli, '_hook_input', return_value=payload), \
+                patch.object(cli, '_console_hook_allowed', return_value=True), contextlib.redirect_stdout(out):
+            cli.cmd_notes(argparse.Namespace(deliver=True, session=False, console=None, item=None))
+        return out.getvalue()
+
+    def test_a_move_off_a_usage_hold_does_not_wait_for_a_note_the_same_hold_keeps_back(self):
+        # Nov 30: held at its usage limit with its week not spent, the agent idle and able to answer, a note of the
+        # person's waiting: the hold keeps the note from delivery and the move waited for the note, so it never asked
+        # for the carry-over. Now it asks as usual; the request takes nothing with it, and the note reaches the new
+        # session at its first prompt.
+        board.project_settings(self.root, {'week_pause': 'codex=90'})
+        self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
+        self.task('task_complete'); self.usage(30_000)
+        passes, typed = self.out_of_room({'used': 95})
+        note = board.add_note(self.root, None, 'Also add a print view to the invoice page.', author='person')
+        self.assertFalse(passes(2))
+        [asked] = [t for t in typed if 'Context carry-over' in t]
+        self.assertNotIn('print view', self.hook(asked), 'the carry-over request takes nothing with it')
+        self.assertFalse([n for n in board.notes(self.root) if n['id'] == note['id']][0]['delivered_at'])
+        job = context.read(context.file(self.root))['job']
+        reply = dict(self.payload, hook_event_name='Stop',
+                     last_assistant_message=f'<colony-carry id="{job["id"]}">Invoice page built; print view next.</colony-carry>')
+        self.assertTrue(context.carry_reply(self.root, 'codex', reply))
+        self.assertTrue(passes(1), 'moved, the note still waiting')
+        self.assertIn('Invoice page built; print view next.', self.new_session(), 'its own carry-over')
+        self.assertIn('Also add a print view', self.hook('[colony] This project now runs on Claude Code.', 'new-claude'),
+                      "the person's note, at the new session's first prompt")
+
+    def test_a_note_held_for_another_reason_still_holds_a_move_and_a_hold_still_holds_a_refresh(self):
+        from colony import mail, usage
+        for q in (patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False),
+                  patch.object(console, 'drafting', return_value=False),
+                  patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []})):
+            q.start(); self.addCleanup(q.stop)
+        board.add_note(self.root, None, 'Also add a print view to the invoice page.', author='person')
+        held = {str(self.root): {'provider': 'codex', 'window': 'weekly'}}
+        atomic_json(context.file(self.root), {'job': {'phase': 'due', 'move_to': 'claude'}})
+        self.assertFalse(context.safe(self.root), 'no usage hold: the note is delivered first, as today')
+        with patch.object(usage, 'paused', return_value=held), \
+                patch.object(mail, 'blocker', return_value={'code': 'project-paused', 'reason': 'the person paused it'}):
+            self.assertFalse(context.safe(self.root), "held for another reason (the person's pause): waited for")
+        with patch.object(usage, 'paused', return_value=held):
+            self.assertTrue(context.safe(self.root), 'held by the usage hold the move leaves: not waited for')
+            atomic_json(context.file(self.root), {'job': {'phase': 'due'}})
+            self.assertFalse(context.safe(self.root), 'a refresh that is not a move: held, as today')
+        self.assertIn('print view', self.hook('[colony] Context carry-over (1234567890abcdef).'),
+                      "a refresh's request is no move's: it hands notes over as today")
+
+    def test_quiet_mail_does_not_hold_a_refresh(self):
+        # Dec 2: quiet mail waits for the next turn, the due refresh waited for the mail, and turbo held the project for
+        # the refresh: nothing moved until the person typed
+        from colony import mail
+        for q in (patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False),
+                  patch.object(console, 'drafting', return_value=False),
+                  patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []})):
+            q.start(); self.addCleanup(q.stop)
+        atomic_json(context.file(self.root), {'job': {'phase': 'due'}})
+        quiet = {'id': 'm1', 'delivered_at': None, 'quiet': True}
+        with patch.object(mail, 'inbox', return_value=[quiet]):
+            self.assertTrue(context.safe(self.root), 'quiet mail is typed to no one: not waited for')
+        with patch.object(mail, 'inbox', return_value=[quiet, {'id': 'm2', 'delivered_at': None}]):
+            self.assertFalse(context.safe(self.root), 'mail that will be typed in is still handed over first')
+
+    def test_moving_a_project_to_a_folder_and_its_agent_to_a_program_run_their_own_code(self):
+        # Nov 27: a second cmd_move, for `colony program`, replaced the folder move's, so `colony move` ran the program
+        # move; no two commands may share a function name
+        import ast
+        tree = ast.parse((Path(__file__).parent.parent / 'colony' / 'cli.py').read_text())
+        names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+        from colony import cli
+        self.assertIsNot(cli.cmd_move, cli.cmd_program)
+
     def test_the_watchers_pass_refreshes_context(self):
         with patch.object(context, 'tick_all') as refresh, patch.object(monitor.Watcher, 'mail'), patch('colony.vision.observe_all'):
             watcher = monitor.Watcher(); watcher.tick(); refresh.assert_called_once()
@@ -628,6 +870,8 @@ class ContextTest(unittest.TestCase):
                 patch.object(mail, 'inbox', return_value=[]):
             self.assertTrue(context.safe(self.root))
             screen.return_value = {'state': 'working'}; self.assertFalse(context.safe(self.root))
+            screen.return_value = {'state': 'working', 'resting': True}
+            self.assertTrue(context.safe(self.root), 'its turn over, its helpers still at work: nothing to wait for')
             screen.return_value = {'state': 'idle'}
             paused.return_value = {str(self.root): {}}; self.assertFalse(context.safe(self.root))
             paused.return_value = {}
@@ -669,7 +913,7 @@ class ContextTest(unittest.TestCase):
         self.message('user', 'Keep the colour periwinkle. ' + 'Ω😀 and more. ' * 900)
         self.message('assistant', 'Starting. ' + 'step done; ' * 700 + 'All finished: the invoice is already sent.')
         self.usage()                                   # 125,000 of a 200,000 window: over the threshold
-        carry = 'Ω' * (context.CARRY_BUDGET // 2)      # the largest carry-over it takes
+        carry = 'Ω' * ((context.CARRY_BUDGET + context.CARRY_SLACK) // 2)      # the largest carry-over it takes
         with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into', return_value=True) as typed:
             context.tick(self.root)
             self.assertIn('Context carry-over', typed.call_args.args[1], 'not deferred: the carry-over is asked for')
@@ -750,10 +994,17 @@ class ContextTest(unittest.TestCase):
     def test_a_carry_over_too_large_is_deferred_in_the_history_with_its_size(self):
         self.state('requested')
         payload = dict(self.payload, hook_event_name='Stop',
-                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * 3001 + '</colony-carry>')
+                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * 3601 + '</colony-carry>')
         self.assertTrue(context.carry_reply(self.root, 'codex', payload))
         row = board.read(self.root, 'context-history.jsonl')[-1]
-        self.assertEqual((row['status'], row['reason']), ('deferred', 'Carry-over was empty or too large (3,001 bytes).'))
+        self.assertEqual((row['status'], row['reason']), ('deferred', 'Carry-over was empty or too large (3,601 bytes).'))
+
+    def test_a_carry_over_a_little_over_its_budget_is_taken(self):
+        self.state('requested')            # a project's, Nov 29: 3,028 and 3,019 bytes refused, each a turn lost
+        payload = dict(self.payload, hook_event_name='Stop',
+                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * 3028 + '</colony-carry>')
+        self.assertTrue(context.carry_reply(self.root, 'codex', payload))
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'ready')
 
 
 class WaitingTest(unittest.TestCase):
@@ -898,7 +1149,8 @@ class WaitingTest(unittest.TestCase):
             entries = json.loads(settings.read_text())["hooks"]["PreToolUse"]
             ours = {"matcher": "Bash", "hooks": [{"type": "command", "command": "colony context --hook wait --console claude"}]}
             hand = {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "colony hand --hook"}]}
-            self.assertEqual(entries, [mine, ours, hand])
+            resume = {"matcher": "SendMessage", "hooks": [{"type": "command", "command": "colony context --hook resume --console claude"}]}
+            self.assertEqual(entries, [mine, ours, hand, resume])
             claude._unhook(settings)
             self.assertEqual(json.loads(settings.read_text())["hooks"], {"PreToolUse": [mine]})
 
@@ -924,3 +1176,224 @@ class WaitingTest(unittest.TestCase):
             self.assertIn(ours, pre)
             self.assertTrue(any(e.get("matcher") == ".*request_user_input.*" for e in pre),
                             "the question hook stays beside it")
+
+
+class HelperCompactionTest(unittest.TestCase):
+    """R205: a helper's compaction waits for a clean moment past its size; a large finished helper isn't resumed."""
+
+    def setUp(self):
+        from colony import compaction
+        self.c = compaction
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.parent = self.dir / "s1.jsonl"
+        self.parent.write_text("")
+        (self.dir / "s1" / "subagents").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def helper(self, steps, agent="a1", finished=None):
+        """A helper transcript: steps are (tokens, tool name, input, result, is_error), or ("lead", text)."""
+        lines, n = [{"type": "user", "message": {"content": "Build it."}}], 0
+        for s in steps:
+            if s[0] == "lead":
+                lines.append({"type": "user", "message": {"content": s[1]}})
+                continue
+            n += 1
+            tokens, name, inp, result, error = s
+            lines.append({"type": "assistant", "message": {"id": f"m{n}", "usage": {"input_tokens": 2, "cache_read_input_tokens": tokens},
+                          "content": [{"type": "tool_use", "id": f"t{n}", "name": name, "input": inp}]}})
+            lines.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}",
+                          "content": result, "is_error": error}]}})
+        path = self.dir / "s1" / "subagents" / f"agent-{agent}.jsonl"
+        path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        if finished is not None:
+            path.with_name(f"agent-{agent}.meta.json").write_text(json.dumps({"agentType": "colony-routine", "finished": finished}))
+        return path
+
+    def ask(self, steps):
+        self.helper(steps)
+        return self.c.moment_hook({"transcript_path": str(self.parent), "agent_id": "a1", "agent_type": "colony-routine",
+                                   "trigger": "auto"}, home=self.dir)
+
+    def test_a_compaction_waits_below_its_size_and_mid_step_and_goes_ahead_past_the_ceiling(self):
+        code, out, err = self.ask([(200_000, "Bash", {"command": "git commit -m x"}, "[b 1a2b] x", False)])
+        self.assertEqual(2, code)
+        self.assertIn("clean moment", err)
+        self.assertEqual(2, self.ask([(400_000, "Read", {"file_path": "/x/a.py"}, "code", False)])[0])
+        self.assertEqual(2, self.ask([(400_000, "Bash", {"command": "pytest tests"}, "3 passed, 1 failed", False)])[0])
+        code, out, err = self.ask([(800_000, "Read", {"file_path": "/x/a.py"}, "code", False)])
+        self.assertEqual(0, code)
+        self.assertIn("word for word", out)
+        logged = [json.loads(x) for x in (self.dir / "compactions.jsonl").read_text().splitlines()]
+        self.assertEqual([False, False, False, True], [x["go"] for x in logged])
+
+    def test_it_goes_ahead_at_a_commit_a_passing_run_a_notes_write_or_a_new_round(self):
+        self.assertEqual(0, self.ask([(400_000, "Bash", {"command": "git -C /w commit -m x"}, "[b 1a2b] x\n 2 files changed", False)])[0])
+        self.assertEqual(0, self.ask([(400_000, "Bash", {"command": "python3 -m unittest tests.test_a"}, "Ran 4 tests\n\nOK", False)])[0])
+        self.assertEqual(0, self.ask([(400_000, "Write", {"file_path": "/tmp/s/r130-notes.md"}, "File created", False)])[0])
+        self.assertEqual(0, self.ask([(400_000, "Read", {"file_path": "/x/a.py"}, "code", False),
+                                      ("lead", "A review found two faults: fix them.")])[0])
+        self.assertEqual(2, self.ask([(400_000, "Bash", {"command": "git commit -m x"}, "nothing to commit, working tree clean", False)])[0])
+        out = self.ask([(400_000, "Bash", {"command": "git commit -m x"}, "[b 1a2b] x", False)])[1]
+        self.assertIn(str(self.dir / "s1" / "subagents" / "agent-a1.jsonl"), out)
+
+    def test_a_large_finished_helper_is_not_resumed_and_a_running_or_small_one_is(self):
+        def send(to="a1"):
+            return self.c.resume_guard({"tool_name": "SendMessage", "transcript_path": str(self.parent),
+                                        "tool_input": {"to": to, "message": "Fix the two findings."}}, home=self.dir)
+        self.helper([(600_000, "Bash", {"command": "ls"}, "x", False)], finished=True)
+        why = send()
+        self.assertIn("600k", why)
+        self.assertIn("fresh", why)
+        self.helper([(600_000, "Bash", {"command": "ls"}, "x", False)], finished=False)
+        self.assertIsNone(send())
+        self.helper([(120_000, "Bash", {"command": "ls"}, "x", False)], finished=True)
+        self.assertIsNone(send())
+        self.assertIsNone(send("nobody"))
+
+    def test_tier_helpers_carry_the_compaction_size_and_the_notes_and_waiting_lines(self):
+        from colony import providers
+        root = self.dir / "p"
+        root.mkdir()
+        providers.get("claude").write_helpers(root, {"routine": {"model": "claude-opus-5-5", "effort": "high"}})
+        text = (root / ".claude" / "agents" / "colony-routine.md").read_text()
+        self.assertIn(f"autoCompactWindow: {self.c.WINDOW}\n", text)
+        self.assertIn("notes file", text)
+        self.assertIn("one command that blocks", text)
+        self.assertIn(("SendMessage", "colony context --hook resume --console claude"),
+                      providers.get("claude").tool_hooks["PreToolUse"])
+
+
+class RunningNotesTest(unittest.TestCase):
+    """R206: helpers on a roadmap item share its running notes; colony starts them and names them to each."""
+
+    def setUp(self):
+        import io, subprocess
+        from colony import hand, pool, providers, selection, worknotes
+        self.io, self.hand, self.pool, self.providers, self.w = io, hand, pool, providers, worknotes
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = patch.dict(os.environ, COLONY_BOARD_HOME=self.tmp.name)
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = Path(self.tmp.name) / "proj"
+        (self.root / ".board").mkdir(parents=True)
+        (self.root / "ROADMAP.md").write_text("# P\n\n## M1 — First\n\n- [~] R7 The export — people ask for it\n"
+                                              "- [ ] R2 Something else\n")
+        subprocess.run(["git", "-C", str(self.root), "init", "-q"], check=True)
+        self.choice = {"program": "claude", "model": "claude-opus-5-5", "effort": "high", "why": "its own program"}
+        for target, name, value in ((board, "root_of", lambda path=".": self.root),
+                                    (providers, "of", lambda root: providers.PROVIDERS["claude"]),
+                                    (pool, "choose", lambda root, tier, now=None: self.choice),
+                                    (selection, "helper", lambda root, tier: {})):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def start(self, tier="colony-routine", description="Build the export", prompt="Build R7: the CSV export."):
+        out = self.io.StringIO()
+        self.hand.hook(self.io.StringIO(json.dumps({"tool_name": "Agent", "cwd": str(self.root), "tool_use_id": "t1",
+                       "tool_input": {"subagent_type": tier, "description": description, "prompt": prompt}})), out)
+        return out.getvalue()
+
+    def test_a_tier_helper_on_an_item_starts_with_its_notes_named_and_the_file_begun(self):
+        said = json.loads(self.start())["hookSpecificOutput"]
+        notes = self.root / ".board" / "worknotes" / "R7.md"
+        self.assertNotIn("permissionDecision", said, "the start is otherwise as the agent made it")
+        self.assertEqual(said["updatedInput"]["subagent_type"], "colony-routine")
+        brief = said["updatedInput"]["prompt"]
+        self.assertTrue(brief.startswith("Build R7: the CSV export.\n\nRunning notes for R7"), brief)
+        self.assertIn(str(notes), brief)
+        text = notes.read_text()
+        self.assertTrue(text.startswith("# Running notes: R7, The export\n"), text)
+        self.assertIn("reading it costs less than not knowing it", text)
+        self.assertIn("## Where it stands", text)
+        self.assertIn("/.board/worknotes/", (self.root / ".git" / "info" / "exclude").read_text(),
+                      "kept out of commits even where a project commits its .board/")
+        notes.write_text(text + "\n### Nov 28, build\n- the export's dates are UTC\n")
+        again = json.loads(self.start(prompt=brief))["hookSpecificOutput"]["updatedInput"]["prompt"]
+        self.assertEqual(again.count(str(notes)), 1, "named once")
+        self.assertIn("dates are UTC", notes.read_text(), "a file already begun is left as it is")
+        starts = [json.loads(x) for x in (self.root / ".board" / "job-starts.jsonl").read_text().splitlines()]
+        self.assertEqual(starts[-1]["notes"], "R7")
+
+    def test_codex_task_name_starts_the_items_notes_and_records_the_assignment(self):
+        self.choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="its own program")
+        payload = {"tool_name": "collaborationspawn_agent", "cwd": str(self.root), "tool_use_id": "t2",
+                   "tool_input": {"agent_type": "colony-routine", "task_name": "r7_export_review"}}
+        out = self.io.StringIO()
+        self.hand.hook(self.io.StringIO(json.dumps(payload)), out, console="codex")
+        self.assertEqual(json.loads(out.getvalue()), {})
+        self.assertTrue(self.w.path(self.root, "R7").is_file())
+        [start] = board.read(self.root, "job-starts.jsonl")
+        self.assertEqual(start["notes"], "R7")
+
+    def test_a_brief_naming_only_finished_items_gets_no_notes(self):
+        # Dec 6: an audit of other projects' records named their R-numbers; colony started notes for this project's
+        # finished items by the same numbers, and a helper wrote another project's findings into one
+        (self.root / "ROADMAP.md").write_text((self.root / "ROADMAP.md").read_text() + "- [x] R5 An old thing\n")
+        self.assertEqual(self.start(description="Audit Tide Chart's lost time",
+                                    prompt="Tide Chart's R5 took 13 days; explain R5 and its sends-back."), "")
+        self.assertFalse(self.w.path(self.root, "R5").exists())
+        said = json.loads(self.start(description="Audit", prompt="R5 then R7: build R7's export."))["hookSpecificOutput"]
+        self.assertIn("Running notes for R7", said["updatedInput"]["prompt"], "the open item it names, past a finished one")
+
+    def test_rote_helpers_and_starts_naming_no_item_are_left_alone(self):
+        self.assertEqual(self.start(tier="colony-rote"), "")
+        self.assertEqual(self.start(prompt="Tidy the README."), "")
+        self.assertEqual(self.start(tier="Explore"), "")
+        self.assertFalse((self.root / ".board" / "worknotes" / "R2.md").exists())
+
+    def test_a_brief_colony_hands_to_another_program_carries_the_line(self):
+        import subprocess
+        from unittest.mock import MagicMock
+        self.choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        real = subprocess.Popen
+        only_git = lambda cmd, *a, **kw: real(cmd, *a, **kw) if cmd[0] == "git" else MagicMock()   # the run: not started
+        with patch.object(self.hand, "caught", lambda provider, root=None: True), \
+                patch.object(self.hand, "excused", lambda root, tier, now=None, use=True: False), \
+                patch("subprocess.Popen", only_git):
+            said = json.loads(self.start())["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        job = json.loads(next(self.hand.folder(self.root).glob("*.json")).read_text())
+        self.assertIn(str(self.root / ".board" / "worknotes" / "R7.md"), job["prompt"])
+
+    def test_tier_helpers_are_told_the_folder_and_a_notes_write_is_a_clean_moment(self):
+        from colony import compaction
+        tiers = {t: {"model": "m", "effort": "high"} for t in ("routine", "rote")}
+        self.providers.get("claude").write_helpers(self.root, tiers)
+        self.providers.get("codex").write_helpers(self.root, tiers)
+        folder = str(self.w.folder(self.root.resolve()))
+        self.assertIn(folder + "/R#.md", (self.root / ".claude" / "agents" / "colony-routine.md").read_text())
+        self.assertIn(folder + "/R#.md", (self.root / ".codex" / "agents" / "colony-routine.toml").read_text())
+        self.assertNotIn("worknotes", (self.root / ".claude" / "agents" / "colony-rote.md").read_text())
+        entries = [{"type": "assistant", "message": {"usage": {"input_tokens": 400_000}, "content": [
+                       {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": folder + "/R7.md"}}]}},
+                   {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}]
+        self.assertEqual(compaction.decide(entries)[:2], (True, "just wrote its notes"))
+
+    def test_an_item_done_with_notes_kept_tells_its_lead_once_to_look_them_over(self):
+        road = self.root / "ROADMAP.md"
+        notes = lambda: [json.loads(x) for x in (self.root / ".board" / "notes.jsonl").read_text().splitlines()] \
+            if (self.root / ".board" / "notes.jsonl").exists() else []
+        self.w.check(self.root)
+        self.assertFalse(self.w.folder(self.root).exists(), "no notes yet: nothing to look at")
+        self.w.ensure(self.root, "R2")
+        p = self.w.ensure(self.root, "R7")
+        self.w.check(self.root)                                     # first look: what was done before isn't news
+        p.write_text(p.read_text() + "\n### Nov 28, build\n- the export's dates are UTC\n")
+        road.write_text(road.read_text().replace("[~] R7", "[x] R7").replace("[ ] R2", "[x] R2"))
+        self.w.check(self.root)
+        said = notes()
+        self.assertEqual([n["anchor"] for n in said], [{"item": "R7"}], "R2's notes hold only their head")
+        self.assertTrue(said[0]["quiet"])
+        self.assertIn(str(p), said[0]["text"])
+        self.assertIn("most of them end with it", said[0]["text"])
+        self.assertIn("(" + str(p) + ", 2 lines)", said[0]["text"])
+        road.write_text(road.read_text().replace("[x] R7", "[~] R7"))
+        self.w.check(self.root)
+        road.write_text(road.read_text().replace("[~] R7", "[x] R7"))
+        self.w.check(self.root)
+        self.assertEqual(len(notes()), 1, "once per item")

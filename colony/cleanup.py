@@ -11,7 +11,8 @@ A pass on a hotspot pays when its cost is below what it saves a week times the w
 finished item, by arithmetic on those records, the roadmap and git (no model):
   saved a week  = the hotspot's carried reading a week x the share a pass saves (start-up 30-50%, a file 10-30%)
   pass cost     = the share of its lines a pass touches (15-50%) x its lines x this project's input per changed line
-  payback weeks = pass cost / saved a week, taken at its worst (most cost, least saved)
+  payback weeks = pass cost / saved a week, taken at its worst (most cost, least saved, at the slower half of the
+                  window's pace: a burst of reading that has ended is no pace to count on)
 It speaks when even the worst case pays back within PAYBACK_MAX weeks and within the work still to come (open items,
 grown as this plan has been growing, at this project's pace), and the pass would save at least MIN_SAVED of the
 project's reading (below that, a quick payback is still not worth the person's attention). The findings
@@ -59,6 +60,7 @@ SHRINK = 0.10                # a hotspot this much smaller than when said: a pas
 MEASURE_AFTER = 7 * DAY      # a taken pass is measured on this much reading after it
 PASS_SPAN = 3 * DAY          # a pass is a seam's work: a shrink later than this after the answer has no cost of its own
 DOCS = (".md", ".txt", ".rst", ".org", ".adoc")
+INSTRUCTIONS = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md"}
 
 READ_CMD = re.compile(r"(?:^|[\s;&|(])(cat|sed|head|tail|nl|awk|less|wc|bat|jq)\b")
 SEARCH_CMD = re.compile(r"(?:^|[\s;&|(])(rg|grep|egrep|find|ls|tree|fd|git grep)\b")
@@ -280,6 +282,15 @@ def measure(data, now):
             rec[2] += s
     out["carried"] = out["tree"] + sum(v[1] for v in out["files"].values())
     out["weeks"] = (now - min(days)) / WEEK if days else 0
+    # the reading in each half of its span, so the worst case can take the slower half: a burst (one item's helpers,
+    # each reading the same brief, done in two days) is no pace to project forward (a project's report, Nov 28)
+    if days:
+        mid = now - out["weeks"] * WEEK / 2
+        out["halves"] = [{"files": {}, "weeks": out["weeks"] / 2} for _ in range(2)]
+        for d, v in days.items():
+            half = out["halves"][int(d + DAY / 2 >= mid)]["files"]
+            for f, (_, c, _) in v["files"].items():
+                half[f] = half.get(f, 0) + c
     return out
 
 
@@ -318,6 +329,9 @@ def assess(m, size, per_line, ahead, calib=1.0):
         if not lines:
             continue
         weeks, cost = payback(weekly, kind, lines, per_line, calib)
+        if m.get("halves"):                     # at worst, the reading goes on at its slower half's pace
+            slow = min(sum(h["files"].get(f, 0) for f in files) / max(h["weeks"], 1e-9) for h in m["halves"])
+            weeks = weeks[:2] + (payback(slow, kind, lines, per_line, calib)[0][2],)
         out.append({"key": key, "kind": kind, "files": files, "share": carried / m["carried"], "weekly": weekly,
                     "lines": lines, "tokens": toks, "weeks": weeks, "cost": cost,
                     "starts": max(m["files"][f][2] for f in files) / max(m["sessions"], 1),
@@ -361,7 +375,34 @@ def _state_path(root):
     return Path(root) / ".board" / "cleanup.json"
 
 
-def _size(root):
+def _editable(name, whole):
+    """Bytes a project can shorten in an instructions document that Colony wires."""
+    name = Path(name).name
+    if name not in INSTRUCTIONS:
+        return whole
+    from . import providers
+    text = whole.decode(errors="replace")
+    if name == "AGENTS.override.md" and text.startswith(providers.get("codex").OVERRIDE_MARK):
+        # The editable source is AGENTS.md. A pass on this generated copy would be undone by wiring.
+        return b""
+    own = providers.without_colony(text)
+    return own.encode() if own.strip() else b""
+
+
+def _instruction_shares(root, files):
+    """Estimate the editable part of past reads from the current split in a wired document."""
+    shares = {}
+    for f in files:
+        if Path(f).name in INSTRUCTIONS:
+            try:
+                whole = (Path(root) / f).read_bytes()
+            except OSError:
+                continue
+            shares[f] = min(1, len(_editable(f, whole)) / len(whole)) if whole else 0
+    return shares
+
+
+def _size(root, *, editable=False):
     def size(files):
         lines = toks = 0
         for f in files:
@@ -369,6 +410,8 @@ def _size(root):
                 b = (Path(root) / f).read_bytes()
             except OSError:
                 continue
+            if editable:
+                b = _editable(f, b)
             lines, toks = lines + b.count(b"\n"), toks + len(b) // 4
         return lines, toks
     return size
@@ -403,6 +446,8 @@ def wording(h, seam):
             if h["kind"] == "startup" else label(h["files"]))
     how = ("shorter, nothing said twice, what a session needs first up front" if docs
            else "split or trimmed so one change reads less of it, duplication cut")
+    if any(Path(f).name in INSTRUCTIONS for f in h["files"]):
+        how = "trim the project's own instructions, since the estimate counts those sections"
     best, mid, worst = h["weeks"]
     return (f"Cleanup check (colony's arithmetic on this project's reading, no model): {what} takes {h['share']:.0%} of this "
             f"project's reading, about {_short(h['weekly'])} tokens a week, re-reads counted. A pass on it alone ({how}) "
@@ -439,13 +484,14 @@ def _quiet(said, h, now):
     return abs(h["tokens"] - said["tokens"]) < RESAY * max(said["tokens"], 1)
 
 
-def shrunk_at(root, files, since, tokens):
+def shrunk_at(root, files, since, tokens, *, editable=False):
     """When the pass landed: the first commit since `since` whose files are SHRINK smaller than `tokens`, or None
     while the shrink is only in the working tree. Not the files' last commit: a file edited daily (the roadmap) has
     one, unrelated, before the pass is committed (seen Nov 2) and many after it."""
     for line in board.git(root, "log", "--reverse", f"--since={int(since)}", "--format=%H %ct", "--", *files).splitlines():
         sha, _, at = line.partition(" ")
-        toks = sum(len(board.git(root, "show", f"{sha}:{f}").encode()) // 4 for f in files)
+        docs = [(f, board.git(root, "show", f"{sha}:{f}").encode()) for f in files]
+        toks = sum(len(_editable(f, b) if editable else b) // 4 for f, b in docs)
         if toks <= (1 - SHRINK) * tokens:
             return int(at)
     return None
@@ -457,7 +503,7 @@ def pass_cost(hours, t0, t1):
     return sum(v * max(0, min(int(h) + 3600, t1) - max(int(h), t0)) / 3600 for h, v in hours.items())
 
 
-def _follow(root, past, data, size, now, state):
+def _follow(root, past, data, now, state):
     """What came of each suggestion: the person's answer to the gate citing it, a pass taken (it shrank), and once
     MEASURE_AFTER has passed, what the pass cost and saved, told to the agent once."""
     gates = None
@@ -465,6 +511,10 @@ def _follow(root, past, data, size, now, state):
         if "measured" in s:
             continue
         files, said_at = s["files"], board.epoch(s["at"])
+        editable = s.get("editable", False)
+        shares = _instruction_shares(root, files)
+        if not editable and all(shares.get(f, 1) == 0 for f in files):
+            continue  # An old recommendation may have named only generated documents.
         if "chose" not in s:
             gates = board.gates(root) if gates is None else gates
             names = [s["note"]] + [Path(f).name for f in files]
@@ -476,9 +526,9 @@ def _follow(root, past, data, size, now, state):
                     _log(root, s["chose"])
                     break
         if "taken" not in s:
-            _, toks = size(files)
+            _, toks = _size(root, editable=editable)(files)
             t0 = board.epoch(s["chose"]["answered"]) if s.get("chose", {}).get("answered") else said_at
-            t1 = shrunk_at(root, files, t0, s["tokens"]) if toks <= (1 - SHRINK) * s["tokens"] else None
+            t1 = shrunk_at(root, files, t0, s["tokens"], editable=editable) if toks <= (1 - SHRINK) * s["tokens"] else None
             if t1:
                 cost = pass_cost(data.get("hours", {}), t0, t1) if t1 - t0 <= PASS_SPAN else None   # shrunk in the
                 s["taken"] = {"type": "taken", "key": key, "when": t1, "cost": cost, "tokens": toks}  # course of other work:
@@ -488,7 +538,8 @@ def _follow(root, past, data, size, now, state):
             if not days:
                 continue
             span = (now - min(int(d) for d in days)) / WEEK
-            weekly = sum(v["files"].get(f, [0, 0, 0])[1] for v in days.values() for f in files) / span
+            weekly = sum(v["files"].get(f, [0, 0, 0])[1] * (shares.get(f, 1) if editable else 1)
+                         for v in days.values() for f in files) / span
             saved, cost = s["weekly"] - weekly, s["taken"]["cost"]
             got = {"type": "measured", "key": key, "before": s["weekly"], "after": weekly, "cost": cost,
                    "weeks": cost / saved if cost and saved > 0 else None, "estimate": s["cost"]}
@@ -528,14 +579,24 @@ def check(root, now=None):
     if not ledger.get("complete"):
         return None                                       # the transcripts aren't read up to date yet
     data = ledger["projects"].get(str(root)) or {}
-    size, past = _size(root), history(root)
-    _follow(root, past, data, size, now, state)
+    past = history(root)
+    _follow(root, past, data, now, state)
     m = measure(data, now)
+    # All reading still counts toward the total. Only the editable share can pay back a local cleanup pass.
+    shares = _instruction_shares(root, m["files"])
+    for f, share in shares.items():
+        if not share:
+            del m["files"][f]
+        else:
+            m["files"][f][1] *= share
+        for half in m.get("halves", []):
+            if f in half["files"]:
+                half["files"][f] *= share
     added, recent = growth(root)
     left = sum(1 for it in its.values() if it["state"] in ("todo", "doing"))
     first = board.git(root, "log", "--reverse", "--format=%ct").split("\n", 1)[0].strip()
     ahead = horizon(left, recent, added, now - int(first) if first.isdigit() else 0)
-    found = assess(m, size, per_line(m["input"], _lines_changed(root)), ahead, state.get("calib", 1.0))
+    found = assess(m, _size(root, editable=True), per_line(m["input"], _lines_changed(root)), ahead, state.get("calib", 1.0))
     pick = next((h for h in found if h["pays"] and not _quiet(past.get(h["key"]), h, now)), None)
     board.save_json(path, state)                          # with a measured pass's correction to the estimates
     if not pick:
@@ -550,5 +611,5 @@ def check(root, now=None):
     _log(root, {"type": "suggested", "key": pick["key"], "note": note["id"], "files": pick["files"],
                 "kind": pick["kind"], "share": pick["share"], "weekly": pick["weekly"], "tokens": pick["tokens"],
                 "lines": pick["lines"], "weeks": list(pick["weeks"]), "cost": pick["cost"], "horizon": ahead,
-                "seam": seam, "after": new[-1]})
+                "seam": seam, "after": new[-1], "editable": True})
     return pick

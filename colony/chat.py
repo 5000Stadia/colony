@@ -297,8 +297,9 @@ def claude_events(path):
     return out + [("queued", q.strip(), "") for q in queued if _said(q)]   # a compaction command, held to keep the order
 
 
-# `colony needs-you`: the agent telling the board its turn asks the person; plumbing, never shown as work
-NEEDS_YOU = re.compile(r"^\s*(?:\S*/)?colony\s+needs-you\s*$")
+# `colony needs-you "the question"`: the agent telling the board its turn asks the person; plumbing, never shown as
+# work (the question is the turn's last words, shown as its own)
+NEEDS_YOU = re.compile(r"^\s*(?:\S*/)?colony\s+needs-you(?:\s.*)?$", re.S)
 
 
 def codex_events(path):

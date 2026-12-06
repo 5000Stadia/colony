@@ -2,8 +2,8 @@
 to step up, cost per accepted result) is measured rather than estimated.
 
 A job is one helper's run: one a project's agent started on Claude Code (by a tier's name, or a helper of the
-project's own), one colony handed to Codex in its place (hand.py), or one a Codex agent spawned. All but its outcome
-is read from the programs' own records, so nothing is asked of the agent as it starts one:
+project's own), one colony handed to the other program in its place (hand.py), or one a Codex agent spawned. All but
+its outcome is read from the programs' own records, so nothing is asked of the agent as it starts one:
 - its program, model, effort and tier, from its transcript and its program's records of it;
 - the roadmap item it served: the first of the roadmap's R-numbers in its description, else the one its brief names
   most, unless the agent said another;
@@ -37,12 +37,14 @@ GAP = 600                               # seconds with nothing written, outside 
 DAYS = 7                                # how far back `colony jobs` looks by default
 FAR = 60 * 86400                        # how far back an item's jobs, or an id, are looked for
 BUCKET = 600                            # the agent's own cost is kept by ten minutes, to split among items
+PRICED = 2                              # the prices those are kept in (2: R203's cache rates by model): a transcript
+                                        # kept in others is read again
 OUTCOMES = ("accepted", "corrected", "redone")
 FINDERS = ("builder", "review", "live", "person")
 CODEX_WAITS = {"wait", "wait_agent", "sleep"}
 CLAUDE_WAITS = {"Monitor"}
 WAITING = re.compile(r"^\s*(?:timeout\s+\S+\s+)?(?:sleep\b|until\b|while\b[^\n]*\bsleep\b|flock\b|inotifywait\b)")
-ITEM = re.compile(r"\bR(\d+)\b", re.I)                # Codex agents name helpers r211_review
+ITEM = re.compile(r"\bR(\d+)\b", re.I)
 
 
 # ---------------------------------------------------------------- where its records are
@@ -347,12 +349,22 @@ def _starts(root):
         for raw in (Path(root) / ".board" / "job-starts.jsonl").read_text().splitlines():
             try:
                 x = json.loads(raw)
+                if x.get("handed"):
+                    continue                  # paired reviews also keep their handed start here for routing
                 out[x.get("use") or f"{x['at']}|{x.get('description')}"] = x
             except (ValueError, KeyError, TypeError):
                 continue
     except OSError:
         pass
     return out
+
+
+def _claude_meta(path):
+    try:
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
 
 
 def _agent_effort(root, name):
@@ -372,9 +384,9 @@ def _claude_jobs(root, roots, since, cache):
             try:
                 if f.stat().st_mtime < since:
                     continue
-                meta = json.loads(f.with_suffix(".meta.json").read_text()) if f.with_suffix(".meta.json").exists() else {}
-            except (OSError, ValueError):
-                meta = {}
+            except OSError:
+                continue
+            meta = _claude_meta(f)
             rec = _read(cache, f, read_claude)
             if not rec or not rec["at"]:
                 continue
@@ -390,25 +402,62 @@ def _claude_jobs(root, roots, since, cache):
     return out
 
 
-def _handed_jobs(root, since, cache):
+def _handed_records(root):
     from . import hand
-    out, folder = [], hand.folder(root)
-    for path in sorted(folder.glob("h*.json")) if folder.is_dir() else []:
+    for path in sorted(hand.folder(root).glob("h*.json")):
         try:
             job = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if isinstance(job, dict):
+            yield path, job
+
+
+def _handed_jobs(root, since, cache):
+    out = []
+    for path, job in _handed_records(root):
         at = board.epoch(job.get("at"))
         if not at or at < since:
             continue
-        rollout = _handed_rollout(root, job, cache)
-        rec = _read(cache, rollout, read_codex) if rollout else None
+        on_claude = job.get("program") == "claude"
+        rollout = _handed_transcript(root, job) if on_claude else _handed_rollout(root, job, cache)
+        rec = _read(cache, rollout, read_claude if on_claude else read_codex) if rollout else None
         rec = rec or dict(_blank(), at=at, ended=board.epoch(job.get("ended")) if job.get("ended") else None)
         out.append(dict(rec, id=job["id"], kind="handed", program=job.get("program") or "codex",
                         name=job.get("tier") or "helper", tier=job.get("tier"), description=job.get("description") or "",
                         effort=job.get("effort") or rec.get("effort"), model=job.get("model") or rec.get("model"),
                         path=str(rollout or path), running=job.get("state") in ("running", "paused"),
                         state=job.get("state"), named=_named(job.get("prompt")) or rec.get("named") or []))
+    return out
+
+
+def _handed_session(root, job):
+    """The conversation a handed job ran as: kept with the job once paused, else read from what its run printed."""
+    from . import hand
+    if job.get("session"):
+        return job["session"]
+    try:
+        return providers.get(job.get("program") or "codex").hand_session(
+            (hand.folder(root) / f"{job['id']}.progress.log").read_text(errors="replace")[:20000])
+    except OSError:
+        return None
+
+
+def _handed_transcript(root, job):
+    """A job handed to Claude Code (R202): its session's transcript, in the folder it ran in."""
+    session = _handed_session(root, job)
+    path = _claude_base() / _mangled(job.get("cwd") or "") / f"{session}.jsonl" if session else None
+    return path if path and path.exists() else None
+
+
+def _handed_claude(root):
+    """The transcripts of the project's jobs handed to Claude Code, which are no part of its own agent's."""
+    out = set()
+    for _, job in _handed_records(root):
+        if job.get("program") == "claude":
+            found = _handed_transcript(root, job)
+            if found:
+                out.add(found)
     return out
 
 
@@ -421,13 +470,7 @@ def _handed_rollout(root, job, cache):
         p = Path(found[job["id"]])
         if p.exists():
             return p
-    session = job.get("session")
-    if not session:
-        try:
-            session = providers.get(job.get("program") or "codex").hand_session(
-                (hand.folder(root) / f"{job['id']}.progress.log").read_text(errors="replace")[:20000])
-        except OSError:
-            session = None
+    session = _handed_session(root, job)
     path = _rollout(session) if session else None
     if not path:
         at = board.epoch(job.get("at")) or 0
@@ -441,12 +484,15 @@ def _handed_rollout(root, job, cache):
     return path
 
 
+def _codex_helper_threads(since=0):
+    return _threads("SELECT id, rollout_path, cwd, agent_role, agent_nickname, agent_path, model, reasoning_effort, "
+                    "source FROM threads WHERE source LIKE '%\"thread_spawn\"%' AND created_at >= ?", (int(since),))
+
+
 def _codex_jobs(root, roots, since, cache):
     from . import hand
     named, out = hand.tiers(providers.get("codex")), []
-    rows = _threads("SELECT id, rollout_path, cwd, agent_role, agent_nickname, agent_path, model, reasoning_effort, "
-                    "source FROM threads WHERE source LIKE '%\"thread_spawn\"%' AND created_at >= ?", (int(since),))
-    for _, ident, rollout, cwd, role, nick, agent, model, effort, source in rows:
+    for _, ident, rollout, cwd, role, nick, agent, model, effort, source in _codex_helper_threads(since):
         if _owner(cwd or "", roots) != Path(root) or not rollout or not Path(rollout).exists():
             continue
         rec = _read(cache, Path(rollout), read_codex)
@@ -482,6 +528,7 @@ def jobs(root, since=None, now=None):
     cache = {k: v for k, v in cache.items() if k in alive or k in ("rollouts", "lead", "roadmap") or Path(k).exists()}
     _save_cache(root, cache)
     said, known = outcomes(root), set(board.items(board.roadmap(root)))
+    times = board.item_times(root) or {}
     marks = _marks(root, cache)
     _save_cache(root, cache)
     by_thread = {t: j for j in found if (t := _thread_of(j))}
@@ -493,9 +540,14 @@ def jobs(root, since=None, now=None):
         j["parent"] = parent["id"] if parent else None
         doing = _doing_at(*marks, j["at"])
         given = item_of(j.get("description"), [], known)
-        guessed = item_of("", j.get("named"), known) or (next(iter(doing)) if len(doing) == 1 else None)
-        j["item"] = word.get("item") or given or (parent or {}).get("item") or guessed
-        j["item_sure"] = bool(word.get("item") or given or (parent or {}).get("item_sure"))
+        # From the brief, never an item finished before it began: a brief about other projects' records names their
+        # R-numbers, and this project's finished item by the same number did none of the work (Dec 6).
+        shut = {i for i, r in times.items() if r.get("state") == "done" and (r.get("at") or 0) <= j["at"]}
+        guessed = item_of("", j.get("named"), known - shut) or (next(iter(doing)) if len(doing) == 1 else None)
+        recorded = word.get("item")
+        j["item"] = recorded or given or (parent or {}).get("item") or guessed
+        j["item_sure"] = (word.get("item_sure", True) if recorded else
+                          bool(given or (parent or {}).get("item_sure")))
         j["outcome"] = word
         j["dollars"], j["waiting_dollars"] = price(j["program"], j["tokens"]), price(j["program"], j["waiting_tokens"])
         j["share"] = _share(j["program"], j["dollars"], now)
@@ -508,7 +560,8 @@ def item_of(description, named, known):
     """The roadmap item a job served, by what it was given: the first of the roadmap's R-numbers in its description,
     else the one its brief names most (named: those it names, in order; the first named, on a tie); None where it
     names none."""
-    for m in ITEM.finditer(description or ""):
+    # Task names like r211_review separate the item and the task with underscores.
+    for m in ITEM.finditer((description or "").replace("_", " ")):
         if f"R{m[1]}" in known:
             return f"R{m[1]}"
     named = [r for r in named or [] if r in known]
@@ -608,8 +661,8 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
     known = set(board.items(board.roadmap(root)))
     if item and item not in known:
         raise ValueError(f"{item} is not on the roadmap")
-    word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or job.get("item"), "why": why.strip(),
-            "at": board.now()}
+    word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or job.get("item"),
+            "item_sure": bool(item or job["item_sure"]), "why": why.strip(), "at": board.now()}
     if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
         word.update(note=note or before["note"], noted_at=time.time() if note else before.get("noted_at"),
                     model=job.get("model"), effort=job.get("effort"), program=job.get("program"), tier=job.get("tier"))
@@ -641,10 +694,11 @@ def _lead_files(root, roots):
     """The transcripts of the project's own agent: Claude Code's sessions in its folder, and Codex's conversations
     there (not the ones it spawned or colony handed it)."""
     out = []
-    m = _mangled(root)
+    m, handed = _mangled(root), None
     for folder in _claude_folders(root, roots):
         if folder.name == m:
-            out += [(f, "claude") for f in folder.glob("*.jsonl")]
+            handed = _handed_claude(root) if handed is None else handed
+            out += [(f, "claude") for f in folder.glob("*.jsonl") if f not in handed]
     here = str(board.workdir(root).resolve())
     for _, rollout in _threads("SELECT rollout_path FROM threads WHERE cwd = ? AND source NOT LIKE '%thread_spawn%' "
                                "AND source != 'exec'", (here,)):
@@ -665,9 +719,9 @@ def _lead_costs(root, roots, cache, since, split=False):
             size = f.stat().st_size
         except OSError:
             continue
-        st = kept.setdefault(str(f), {"at": 0, "buckets": {}, "seen": [], "model": None})
-        if size < st["at"]:
-            st.update(at=0, buckets={}, seen=[])
+        st = kept.setdefault(str(f), {"at": 0, "buckets": {}, "seen": [], "model": None, "priced": PRICED})
+        if size < st["at"] or st.get("priced") != PRICED:
+            st.update(at=0, buckets={}, seen=[], priced=PRICED)
         if size > st["at"]:
             with open(f, "rb") as fh:
                 fh.seek(st["at"])
@@ -717,23 +771,61 @@ def _lead_costs(root, roots, cache, since, split=False):
     return total
 
 
+def _working(road):
+    """The items a plan has in progress: at [~] and not on hold (one on hold is no one's work now)."""
+    return {i for i, it in board.items(road).items() if it.get("state") == "doing" and not it.get("held")}
+
+
+DETAILS = "roadmap"                                  # each item's details file beside the plan (lead.DETAILS)
+
+
+def _working_then(root, h):
+    """The items a committed version of the plan had in progress, judged by its own words: its lines and, for each
+    item at [~], its details file as committed then (a hold written only there held it: three such, Nov 3 to 26,
+    took weeks of the lead's turns on other work into their share, Dec 1)."""
+    road = board.roadmap(None, board.git(root, "show", f"{h}:ROADMAP.md"))
+    its = board.items(road)
+    doing = {iid for iid, it in its.items() if it["state"] == "doing"}
+    if not doing:
+        return doing
+    import subprocess
+    ask = "".join(f"{h}:{DETAILS}/{i}.md\n" for i in sorted(doing)).encode()
+    got = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=ask, capture_output=True).stdout
+    at = 0
+    for iid in sorted(doing):
+        end = got.find(b"\n", at)
+        if end < 0:
+            break
+        head, at = got[at:end].split(), end + 1
+        body = ""
+        if len(head) == 3 and head[1] == b"blob":
+            body, at = got[at:at + int(head[2])].decode(errors="replace"), at + int(head[2]) + 1
+        it = its[iid]
+        if board.item_held(it["text"] + "\n" + (it.get("desc") or ""), body):
+            doing.discard(iid)
+    return doing
+
+
 def _marks(root, cache):
     """Which items were in progress, by the roadmap's committed versions: [(time, [item ids])], oldest first, read
-    only for commits not read before; then the roadmap as it is now."""
-    kept = cache.setdefault("roadmap", {"commits": []})
+    only for commits not read before; then the roadmap as it is now. An item on hold has no share: held since Nov 3,
+    one took a sixth of a month of the lead's turns on other work, and the items really built took cents (Nov 30).
+    Each version is judged by its own words, its details files as committed then included: today's would hold the
+    days a now-held item was built. A commit to a details file alone is a version too (a hold written there)."""
+    for old in ("roadmap", "marks", "versions"):     # older readings counted scoped holds as whole-item holds
+        cache.pop(old, None)
+    kept = cache.setdefault("item_versions", {"commits": []})
     have = {h for h, _, _ in kept["commits"]}
-    log = board.git(root, "log", "--reverse", "--format=%H %ct", "--", "ROADMAP.md").split()
+    log = board.git(root, "log", "--reverse", "--format=%H %ct", "--", "ROADMAP.md", DETAILS).split()
     commits = list(zip(log[::2], log[1::2]))
     if any(h not in have for h, _ in commits):
         by = {h: (t, ids) for h, t, ids in kept["commits"]}
         for h, t in commits:
             if h not in by:
-                its = board.items(board.roadmap(root, board.git(root, "show", f"{h}:ROADMAP.md")))
-                by[h] = (int(t), sorted(i for i, it in its.items() if it.get("state") == "doing"))
+                by[h] = (int(t), sorted(_working_then(root, h)))
         kept["commits"] = [[h, *by[h]] for h, _ in commits]
     marks = [(t, set(ids)) for _, t, ids in kept["commits"]]
-    now = {i for i, it in board.items(board.roadmap(root)).items() if it.get("state") == "doing"}
-    return marks, now
+    return marks, _working(board.roadmap(root))
 
 
 def _doing_at(marks, now_doing, t):

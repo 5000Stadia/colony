@@ -4,7 +4,10 @@ at a time behind the console's typing lock, so none is lost and none goes ahead 
 at the console itself and left there, unchanged, while a message waits behind it is sent first with an Enter, as the
 person asked; one that runs a command (/, !, #) is theirs to send, and its message waits for them.
 
-Kept in the project's .board/outbox.json (private, never pushed): [{"id", "at", "text", "cc", "words", "why"}]."""
+A message the person marked for the strongest model (R213) keeps its mark ("top") while it waits, and goes in with it,
+carrying what the person left for the agent's next turn as it goes (parked.carried).
+
+Kept in the project's .board/outbox.json (private, never pushed): [{"id", "at", "text", "cc", "words", "why", "top"}]."""
 import fcntl
 import json
 import secrets
@@ -64,10 +67,12 @@ def _change(root, fn):
         return out
 
 
-def put(root, text, why, cc=(), words=""):
-    """A message to wait, behind any already waiting. Its record."""
+def put(root, text, why, cc=(), words="", top=False):
+    """A message to wait, behind any already waiting (`top`: marked for the strongest model). Its record."""
     row = {"id": secrets.token_hex(6), "at": time.time(), "text": text, "why": why,
            "cc": [str(c) for c in cc], "words": words}
+    if top:
+        row["top"] = True
     _change(root, lambda rows: rows.append(row))
     return row
 
@@ -113,7 +118,7 @@ def why_waiting(root, name):
 def deliver(root):
     """Each waiting message into the project's console in turn, while it takes them; it stops at the first it doesn't
     take, which then says why. The ones that went in, in order."""
-    from . import board, console
+    from . import board, console, parked, usage
     gone = []
     with _locked(root, wait=False) as mine:
         if not mine:
@@ -124,13 +129,19 @@ def deliver(root):
             if not rows:
                 return gone
             head = rows[0]
+            if why := usage.turn_hold(root):
+                if head["why"] != why or head.get("going"):
+                    _mark(root, head["id"], why=why, going=None, seen=None)
+                return gone
             from . import hibernate
             if not console.live(root) and not hibernate.asleep(root):   # asleep, the typing wakes it; stopped, it waits
                 _mark(root, head["id"], why=why_waiting(root, name))
                 return gone
             _mark(root, head["id"], going=True)
+            top = bool(head.get("top"))
+            text, ids = parked.carried(root, head["text"]) if top else (head["text"], [])
             try:
-                sent = console.paste_into(name, head["text"], answer=False, wait=0)
+                sent = console.paste_into(name, text, answer=False, wait=0, top=top)
             except Exception:
                 sent = False
             if not sent:
@@ -139,7 +150,9 @@ def deliver(root):
                 _left_there(root, name, head)
                 return gone
             _change(root, lambda rows: rows.remove(next(r for r in rows if r["id"] == head["id"])))
-            board.sent_on(root, head["text"], [Path(c) for c in head.get("cc", [])], head.get("words", ""))
+            if ids:
+                parked.taken(root, ids, "message")
+            board.sent_on(root, text, [Path(c) for c in head.get("cc", [])], head.get("words", ""))
             gone.append(head)
 
 

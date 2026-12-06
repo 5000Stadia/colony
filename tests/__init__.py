@@ -22,6 +22,12 @@ from colony import board as _board
 _board.PACKAGE_PROJECTS = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-test-projects-"))
 _atexit.register(_shutil.rmtree, _board.PACKAGE_PROJECTS, True)
 
+# Nor /tmp's own: a test's console gets its temp folder (TMPDIR, R210), and the daily check sweeps, in a folder of the
+# test process's, never the person's projects' scratch.
+from colony import maintenance as _maintenance
+_maintenance.TEMP = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-test-temp-")) / _maintenance.TEMP.name
+_atexit.register(_shutil.rmtree, _maintenance.TEMP.parent, True)
+
 
 def patience(seconds):
     """A wait a test allows real programs and threads, stretched while the machine is busy (up to four times): the

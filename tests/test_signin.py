@@ -381,8 +381,8 @@ class SigninTest(unittest.TestCase):
             supervisor = int(parent.stdout.readline())
             until = time.monotonic() + patience(2)
             ready = self.folder / 'native-ready'
-            while time.monotonic() < until and not ready.exists():
-                time.sleep(.01)
+            while time.monotonic() < until and not (ready.exists() and ready.read_text()):
+                time.sleep(.01)                       # the file exists a moment before its id is written (seen under load)
             self.assertTrue(ready.exists())
             child = int(ready.read_text())
             parent.kill()

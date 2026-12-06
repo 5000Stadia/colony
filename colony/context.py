@@ -16,7 +16,9 @@ from .codex_transfer import atomic_json
 SOFT = .60
 TAIL_EXCHANGES = 4
 TAIL_BUDGET = 5_000  # UTF-8 bytes are a conservative token upper bound for text
-CARRY_BUDGET = 3_000
+CARRY_BUDGET = 3_000   # what a carry-over is asked to fit
+CARRY_SLACK = 600      # taken past it: refused, one a few bytes over cost its turn and the refresh an hour (three of
+                       # some 600 by Nov 29, all under 100 bytes over); its overrun comes out of the tail's room
 OUTPUT_BUDGET = 9_000
 TIMEOUT = 15 * 60
 COOLDOWN = 3600
@@ -272,12 +274,16 @@ def retained(carry, summary):
 def tail(snapshot, budget=TAIL_BUDGET, skip_pending=False, source="the conversation's transcript"):
     if not skip_pending and (snapshot.get('turn') or snapshot.get('pending')):
         raise ValueError('The latest provider turn has not completed.')
-    chosen, size = [], 0
+    chosen, size, answered = [], 0, False
     for exchange in reversed(snapshot['exchanges']):
-        if not any(m['role'] == 'assistant' for m in exchange):
+        # Only what the person said last can be waiting for its answer. A message they followed with another before
+        # any reply has none of its own and never will: kept as said, no reason to wait (Nov 27: one such, two
+        # exchanges back, held a project's move to another program for hours after its turn had ended).
+        if not answered and not any(m['role'] == 'assistant' for m in exchange):
             if skip_pending:
                 continue  # Native compaction retains its current input; keep earlier complete exchanges.
             raise ValueError('The latest personal exchange has not completed.')
+        answered = True
         cost = sum(len(m['text'].encode()) + 64 for m in exchange)
         if size + cost > budget:
             if not chosen:
@@ -378,7 +384,7 @@ def carry_reply(root, key, payload):
         if not match:
             return False
         carry = match[1].strip()
-        if not carry or len(carry.encode()) > CARRY_BUDGET:
+        if not carry or len(carry.encode()) > CARRY_BUDGET + CARRY_SLACK:
             job.update(phase='deferred', reason=f'Carry-over was empty or too large ({len(carry.encode()):,} bytes).')
             st['retry_after'] = time.time() + COOLDOWN
             log(root, job, 'deferred', job['reason'])
@@ -417,7 +423,8 @@ def before_compact(root, key, payload):
             if (key == 'codex' and snap.get('turn') and snap.get('current') is None
                     and not snap.get('turn_input', True)):
                 tail_snap = dict(snap, turn=None)
-            recent = tail(tail_snap, skip_pending=job.get('automatic', False), source=s['path'])
+            over = max(0, len((job.get('carry') or '').encode()) - CARRY_BUDGET)
+            recent = tail(tail_snap, TAIL_BUDGET - over, skip_pending=job.get('automatic', False), source=s['path'])
         except ValueError as err:
             # Never interrupt a native emergency compaction. Keep the source recoverable.
             recent = []
@@ -509,6 +516,10 @@ def close_topic(root, note, parked=False):
     with locked(root):
         st = read(file(root)) or dict(last=time.time())
         job = st.get('job') or {}
+        if job.get('move_to') and job.get('phase') in LIVE + ('moving',):
+            label = providers.get(job['move_to']).label
+            raise ValueError(f'The handoff to {label} will carry this conversation at the next break. '
+                             'Close the topic after the handoff.')
         mine = job.get('session') == s['id']
         if mine and job.get('phase') in ('compacting', 'prepared', 'emitted', 'unknown'):
             ago = int((time.time() - started(job, time.time())) // 60)
@@ -611,10 +622,28 @@ def safe(root):
     leaving = (read(file(root)).get('job') or {}).get('move_to')
     # a pause holds a refresh, but not the move out of the program it holds the project on (R189): that move is
     # how its work goes on elsewhere, and the carry-over is one short turn on what that program has left
-    if console.snapshot(root, name=name, lines=1)['state'] != 'idle' or (str(root) in held and not (
+    # a turn over while its helpers still work is no turn to wait for: a lead that waits hours on them would otherwise
+    # pass its cache's hour, and the report that wakes it write the whole conversation back (R193, Nov 28)
+    screen = console.snapshot(root, name=name, lines=1)
+    if (screen['state'] != 'idle' and not screen.get('resting')) or (str(root) in held and not (
             leaving and leaving != held[str(root)].get('provider'))):
         return False
-    return not any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)) and not any(not m['delivered_at'] for m in mail.inbox(root))
+    if str(root) in held and (mail.blocker(root) or {}).get('code') == 'usage-pause':
+        # only a move gets here (above): it doesn't wait for what the same hold keeps from delivery, or it waits till
+        # the week resets (Nov 30); the carry-over request takes nothing with it (holds_delivery), and what was kept
+        # reaches the new session at its first prompt. Urgent mail the hold lets through is still waited for.
+        return not any(not m['delivered_at'] and m.get('urgent') for m in mail.inbox(root))
+    # quiet mail, like a quiet note, waits for the next turn and is typed to no one: waited for, it held the refresh,
+    # the refresh held the turn, and the project sat (Dec 2); a refresh's request hands it over, as it does notes
+    return not any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)) \
+        and not any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root))
+
+
+def holds_delivery(root, prompt):
+    """Whether a prompt is the carry-over request of a move (R189): it is answered with nothing else, so the notes and
+    mail not yet handed over wait for the new session's first prompt, where the move's carry-over is taken up too."""
+    job = read(file(root)).get('job') or {}
+    return bool(job.get('move_to') and job.get('id') and f"[colony] Context carry-over ({job['id']})" in (prompt or ''))
 
 
 def refreshing(root):
@@ -707,11 +736,13 @@ def tick(root):
         if window and tokens is not None and tokens < window * SOFT:
             st.pop('ineffective', None)
         reason = due(root, st, tokens, window, now, now - snap['call_at'] if snap.get('call_at') else None)
-        if unfinished and phase in ('due', 'ready') and not (phase == 'ready' and (carry_finishing(job, snap)
-                                                                         or job.get('closed'))):
+        mute = silent(root, job, s, now)
+        # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it)
+        if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not (
+                phase == 'ready' and (carry_finishing(job, snap) or job.get('closed'))):
             job.update(phase='deferred', reason=unfinished)
             log(root, job, 'deferred', unfinished)
-        elif phase == 'requested' and now - job['asked'] > TIMEOUT:
+        elif phase == 'requested' and now - job['asked'] > TIMEOUT and not mute:
             job.update(phase='deferred', reason='No fresh carry-over arrived; conversation left intact.')
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'])
@@ -730,6 +761,8 @@ def tick(root):
             # Recorded before anything is sent, so continuation stays held while the input becomes idle.
             job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', before=tokens, reason=reason)
         atomic_json(file(root), st)
+    if mute:
+        return _unasked(root, job, s, mute)          # R189, out of room: moved with no call to the program it leaves
     if job.get('phase') not in ('due', 'ready'):
         return
     if unfinished:
@@ -833,6 +866,113 @@ def move(root, to):
     return st['job']
 
 
+def silent(root, job, s, now):
+    """Why the program a move leaves can't be asked for its carry-over (R189, "Out of room"), or None: a window of its
+    usage is spent, its credit stop is in effect, or it never sent the carry-over when asked while usage-paused.
+    Only what colony already knows; nothing is sent to find out."""
+    from . import usage
+    if not job.get('move_to') or job.get('phase') not in ('due', 'requested', 'ready'):
+        return None
+    key, label = s['provider'], providers.get(s['provider']).label
+    if not (usage.on_credits(key) and usage.credits_setting() == 'use'):
+        for window, v in usage.read(key, raw=True).items():
+            if (v.get('used') or 0) >= 100 and not (v.get('resets_at') and v['resets_at'] <= now):
+                return f"{label}'s {window} usage limit is spent ({v['used']:g}%): it answers no call until it resets"
+    if why := usage.turn_hold(root, key=key, now=now):
+        return why
+    if (job['phase'] == 'requested' and now - job.get('asked', now) > TIMEOUT
+            and (usage.paused().get(str(root)) or {}).get('provider') == key):
+        return f'{label}, held at its usage limit, sent no carry-over in the {TIMEOUT // 60} minutes after it was asked'
+    return None
+
+
+def open_work(root, cap=1_200):
+    """The work colony's records hold open, in a few short lines: the items in progress, the person's open decisions,
+    a question put to them in the console, notes not yet acted on, mail that asks for an answer."""
+    from . import mail
+    short = lambda t, n=140: (lambda x: x if len(x) <= n else x[:n - 1].rstrip() + '…')(' '.join(str(t).split()))
+    groups = [('In progress', [f"{i} {short(it.get('text', ''))}" for i, it in board.items(board.roadmap(root)).items()
+                               if it.get('state') == 'doing']),
+              ("Decisions open on the person's list", [f"{g['id']}: {short(g['question'])}" for g in board.gates(root)
+                                                         if board.due(g)]),
+              ('Asked of the person in the console, unanswered', [short(a.get('question') or a['text'])
+                                                                   for a in board.asks(root)]),
+              ('Notes not yet acted on', [f"{n['id']} ({'handed over' if n['delivered_at'] else 'not yet handed over'}"
+                                          f"): {short(n['text'], 100)}" for n in board.open_notes(root)]),
+              ('Mail asking for your answer', [f"{m['id']} from {m.get('from')}" for m in mail.unanswered(root)])]
+    lines = [f'- {what}: ' + '; '.join(xs) for what, xs in groups if xs]
+    text = '\n'.join(lines) or '- Nothing open.'
+    return text if len(text.encode()) <= cap else _cut(text, cap - 80) + '… (more: colony notes, and the board)'
+
+
+def unasked_carry(root, s, saved, why):
+    """The carry-over colony writes for a move whose program can't be asked (R189): the last one its agent wrote in
+    that conversation, the work colony's records hold open, and plainly, what may have been cut off in flight."""
+    label = providers.get(s['provider']).label
+    return (f'[Written by colony, not by the agent, who could not be asked for one: {why}.]\n'
+            + (f"The last carry-over the agent wrote in that conversation ({saved.get('at') or 'time unknown'}):\n"
+               f"{saved['text']}\n" if saved.get('text') else 'The agent wrote no carry-over in that conversation.\n')
+            + "Open in colony's records now:\n" + open_work(root) + '\n'
+            + f'What may have been cut off in flight: whatever the agent began after that carry-over and the exchanges '
+            f'below do not show finished (a command or test run, a helper, a commit or push, a message sent) may have '
+            f'finished, half-finished or never run when {label} stopped answering. Check where each stands before '
+            'repeating or assuming it: git status and git log, colony jobs, the notes and mail on the board.')
+
+
+def unanswered_tail(snapshot, budget, source):
+    """The latest exchanges, as at a refresh, though the last turn never completed: its program stopped answering.
+    The exchange left without its end is kept too (the person's message waiting, it may be), marked as such."""
+    last = snapshot['exchanges'][-1] if snapshot['exchanges'] else None
+    unanswered = bool(last) and not any(m['role'] == 'assistant' for m in last)
+    if not last or not (unanswered or snapshot.get('turn') or snapshot.get('pending')):
+        return tail(snapshot, budget, source=source)
+    mark = dict(role='trimmed', text='[colony: the exchange above had not completed when its program stopped answering; '
+                                     'what it asked for may not have been done, or done only in part]')
+    room = budget - len(mark['text'].encode()) - 64
+    kept = []
+    if unanswered:
+        cost = sum(len(m['text'].encode()) + 64 for m in last)
+        kept = last if cost <= room // 2 else trim(last, room // 2, source)
+        room -= sum(len(m['text'].encode()) + 64 for m in kept)
+    earlier = tail(snapshot, room, skip_pending=True, source=source)
+    return earlier + kept + [mark]
+
+
+def _unasked(root, job, s, why):
+    """R189's move off a program that answers no call: no carry-over is asked of it, and nothing typed into its
+    console, so what waits to be delivered (the person's message) holds nothing: it reaches the new session at its
+    first prompt. What a move waits for still holds it: the person at its console, a turn at work, what runs out of
+    sight, a native goal not stopped."""
+    from . import continuation
+    name = seat(root)
+    if console.attached(name) or console.drafting(name):
+        return
+    if console.running(name) and console.snapshot(root, name=name, lines=1)['state'] == 'working':
+        return
+    if work.of(root, name=name).with_console:
+        return
+    if not continuation.hold(root, reason='context refresh'):
+        return defer(root, job, 'Native work did not stop; move postponed.')
+    snap = transcript(s)
+    with locked(root):
+        st = read(file(root))
+        job = st.get('job') or {}
+        if job.get('phase') not in ('due', 'requested', 'ready') or not job.get('move_to'):
+            return
+        if job['phase'] == 'ready' and job.get('carry'):
+            carry = job['carry']                            # its own, written just before its program stopped
+        else:
+            carry = unasked_carry(root, s, carries(st).get(s['id']) or {}, why)
+            job.update(written=board.now(), unasked=why)
+        try:
+            recent = unanswered_tail(snap, TAIL_BUDGET - max(0, len(carry.encode()) - CARRY_BUDGET), s['path'])
+        except ValueError as err:
+            recent, job['tail_deferred'] = [], str(err)
+        job.update(carry=carry, tail=recent, source=s['path'], asked=time.time(), phase='moving')
+        atomic_json(file(root), st)
+    return _move(root, job, s)
+
+
 def _move(root, job, s):
     from . import pool
     to = job['move_to']
@@ -850,7 +990,8 @@ def _move(root, job, s):
     board.project_settings(root, {'provider': to}, colony=True)    # the person's choice stays where it goes back to
     board.deploy(root)
     console.reload(root)
-    log(root, job, 'moved', f"from {providers.get(s['provider']).label} to {providers.get(to).label}")
+    log(root, job, 'moved', f"from {providers.get(s['provider']).label} to {providers.get(to).label}",
+        **({'unasked': job['unasked']} if job.get('unasked') else {}))
     first_word(root)                                # if its box isn't up yet, each tick tries again
 
 

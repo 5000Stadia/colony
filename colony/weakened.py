@@ -24,6 +24,9 @@ SKIPS = re.compile(r"@(pytest\.mark\.)?(skip|xfail)\b(?!if)|unittest\.skip\b(?!I
 # a pass forced: only these run, or a check that cannot fail
 FORCED = re.compile(r"\b(it|test|describe)\.only\(|^\s*assert\s+True\b|\bassert\(true\)|"
                     r"\|\|\s*true\b|\bsys\.exit\(0\)")
+# a document beside the tests is not one: a design spec closed and taken out read as a deleted test (a project's dev
+# report, Nov 26)
+DOCS = re.compile(r"\.(md|markdown|txt|rst|adoc)$", re.I)
 REASON = re.compile(r"\b(tests?|tested|testing|assert\w*|skip\w*|xfail)\b", re.I)
 MOST = 50                    # commits read at once, after a long gap
 TOLD = 5000                  # commits remembered as already put to an agent
@@ -34,13 +37,17 @@ def git(root, *args):
     return r.stdout if r.returncode == 0 else ""
 
 
+def is_test(path):
+    return bool(TESTS.search(path)) and not DOCS.search(path)
+
+
 def weakened(root, commit):
     """What the commit took from its tests, as plain facts ([] when nothing): assertions or tests out, skips in, files gone."""
     out, gone, lines, tests = [], [], {"+": [], "-": []}, set()
     for row in git(root, "show", "--format=", "-M", "--name-status", commit).splitlines():
         status, *paths = row.split("\t")
-        tests |= {x for x in paths if TESTS.search(x)}
-        if status == "D" and TESTS.search(paths[0]):
+        tests |= {x for x in paths if is_test(x)}
+        if status == "D" and is_test(paths[0]):
             gone.append(paths[0])
     if not tests:
         return out
@@ -53,7 +60,7 @@ def weakened(root, commit):
             elif line != "--- /dev/null":
                 path = line[6:]                         # a deleted file has no b/ side: its removed lines still count
             continue
-        if path and TESTS.search(path) and line[:1] in "+-":
+        if path and is_test(path) and line[:1] in "+-":
             lines[line[0]].append(line[1:])
     count = lambda pat, side: sum(bool(pat.search(x)) for x in lines[side])
     asserts = count(ASSERTS, "-") - count(ASSERTS, "+")

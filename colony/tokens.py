@@ -76,8 +76,8 @@ def _add_model(state, hour, prog, model, fresh, read, write, out):
 
 def dollars(prog, since, now=None, model=None):
     """What a program's sessions since a time would have cost at API prices (each model's from Artificial Analysis), all
-    models or those whose id contains model: how much of its work a subscription's week holds. Cache reads at a
-    tenth of input, Claude's cache writes at 1.25 times it. A model with no price counts nothing."""
+    models or those whose id contains model: how much of its work a subscription's week holds. Priced as price()
+    prices; a model with no price counts nothing."""
     now, total = now or time.time(), 0.0
     for k, v in load().get("models", {}).items():
         hour, p, m = k.split("|", 2)
@@ -90,18 +90,21 @@ def dollars(prog, since, now=None, model=None):
 _PRICES = {}                    # each model's price, looked up once a minute
 
 
-def price(prog, model, counts):
+def price(prog, model, counts, *, missing=0.0):
     """What tokens of a model ([new input, cache read, cache write, output]) cost at API prices, as a week is priced:
-    cache reads at a tenth of input, Claude's cache writes at 1.25 times it. A model with no price costs nothing."""
-    from . import bench
+    its cache reads and writes at its program's rates for it (providers.cache_rates; Claude's every write at the
+    one-hour rate, the kind its consoles write, as the ledger keeps one write count). A model with no price costs
+    nothing by default, or the supplied missing value."""
+    from . import bench, providers
     kept = _PRICES.get(model)
     if not kept or time.time() - kept[1] > 60:
         kept = _PRICES[model] = (bench.token_price(model) if model else None, time.time())
     if not kept[0]:
-        return 0.0
+        return missing
     pin, pout = kept[0]
+    r, w = (providers.PROVIDERS.get(prog) or providers.Provider()).cache_rates(model)
     fresh, read, write, out = [int(n or 0) for n in counts]
-    return (fresh * pin + read * pin * 0.1 + write * pin * (1.25 if prog == "claude" else 1) + out * pout) / 1e6
+    return (fresh * pin + read * pin * r + write * pin * w + out * pout) / 1e6
 
 
 def _where(cwd):
@@ -392,9 +395,11 @@ def _owner(cwd, roots, steward):
     return ("project", Path(best).name) if best else ("outside", "Outside colony")
 
 
-# How a program's limits weigh its tokens, as its prices do: (new input, cache read, cache write, output). A cache read
-# costs a tenth of new input; output several times it (Claude 5x, OpenAI's models 8x).
-WEIGHTS = {"claude": (1, 0.1, 1.25, 5), "codex": (1, 0.1, 1, 8)}
+# How a program's limits weigh its tokens, as its prices do: (new input, cache read, cache write, output). Per program,
+# as the hours by folder keep no model: Claude's at Opus 5.5's rates (its workhorse, 69% of its cache reads in the week
+# to Nov 30), a read a twentieth of new input and a write (one-hour) twice it; OpenAI's models a read a tenth. Output
+# several times new input (Claude 5x, OpenAI's models 8x).
+WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.1, 1, 8)}
 # a limit window's length, by the name its program reports it under
 SPANS = {"5-hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 
@@ -403,11 +408,11 @@ def spent(prog, since, now=None):
     """What each owner (project, colony itself, outside) spent of a program since a time, weighed as its limits weigh
     tokens: {owner: weight}. A window's start falls within an hour: the hour it falls in counts whole."""
     roots = [Path(p) for p in board.projects(board.registry())]
-    w, out = WEIGHTS.get(prog, (1, 0.1, 1, 5)), {}
+    w, out, steward, mine = WEIGHTS.get(prog, (1, 0.1, 1, 5)), {}, old_steward(), {}
     for k, v in load()["hours"].items():
         hour, p, cwd = k.split("|", 2)
         if p == prog and int(hour) + 3600 > since:
-            who = owner(cwd, roots, old_steward())
+            who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))   # each folder asked once
             who = ("colony", "Colony itself") if who[0] == "colony" else who
             out[who] = out.get(who, 0) + sum(a * b for a, b in zip(w, v))
     return out
@@ -418,14 +423,14 @@ def windows(now=None, prog=None):
     reads; for one program, prog."""
     now = now or time.time()
     roots = [Path(p) for p in board.projects(board.registry())]
-    steward = old_steward()
+    steward, mine = old_steward(), {}
     rows, reads, totals = {}, {w: 0 for w, _ in WINDOWS}, {w: 0 for w, _ in WINDOWS}
     for k, v in load()["hours"].items():
         hour, prog_, cwd = k.split("|", 2)
         if prog and prog_ != prog:
             continue
         prog_key, age, n = prog_, now - int(hour), sum(v)
-        who = owner(cwd, roots, steward)
+        who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))      # each folder asked once
         for w, span in WINDOWS:
             if age <= span:
                 for key in (("program", prog_key), who):

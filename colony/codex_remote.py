@@ -493,13 +493,19 @@ def flags(config):
     return [arg for k, v in config.items() for arg in ('-c', k + '=' + toml(v))]
 
 
+AT_REST = ('idle', 'notLoaded', 'systemError')   # a thread's states with no turn running (its other one: active)
+
+
 def idle(client):
+    """Whether no thread the host has loaded is running a turn. One that ended in a system error runs nothing and
+    stays that way (Nov 27: a helper's thread left so held its project's move to another program, as a turn still
+    running); a state this doesn't know counts as running."""
     cursor = None
     while True:
         result = client.call('thread/loaded/list', dict(cursor=cursor, limit=100))
         for tid in result['data']:
             thread = client.call('thread/read', {'threadId': tid, 'includeTurns': False})['thread']
-            if thread['status']['type'] not in ('idle', 'notLoaded'):
+            if thread['status']['type'] not in AT_REST:
                 return False
         cursor = result.get('nextCursor')
         if not cursor:
@@ -668,15 +674,12 @@ def launch(root, settings, resume=None):
     home = home_for(root)
     owned = read_json(home / 'colony-transfer.json').get('state') == 'published' or (home / 'colony-owned').exists()
     remote = settings.get('remote', True)
-    if not sys.platform.startswith('linux') or not supported_version(provider.version()):
-        report(home, root, 'local', UNTESTED + ', '.join(TESTED_VERSIONS))
-        if needs_check(provider.version()) and check_wanted(remote):
-            start_check()
-        return local(root, settings, resume, home if owned else source)
-    if not remote and not alive(home):
-        report(home, root, 'off')
-        return local(root, settings, resume, home if owned else source)
     try:
+        version = provider.version()
+        if not sys.platform.startswith('linux') or not supported_version(version):
+            if needs_check(version) and check_wanted(remote):
+                start_check()
+            raise RemoteError(UNTESTED + ', '.join(TESTED_VERSIONS))
         if not remote:
             if not drain(home):
                 raise RemoteError('Remote off is pending until the running app turn finishes')
@@ -742,7 +745,8 @@ def local(root, settings, resume, home):
     provider = providers.get('codex')
     args = shlex.split(provider.local_command(label(root), settings, resume, root))
     source = Path(os.environ.get('COLONY_CODEX_SOURCE_HOME') or provider.config_home()).resolve()
-    if home == home_for(root):
+    project_home = home_for(root)
+    if home == project_home:
         # Same persistent hook/helper configuration in embedded mode after remote off.
         extra = flags(overrides(root, home, settings))
         index = args.index('resume') if 'resume' in args else len(args)
@@ -751,6 +755,12 @@ def local(root, settings, resume, home):
     if '--no-daemon' in help_text:
         args.insert(1, '--no-daemon')
     env = environment(root, home, source)
+    # Local hooks use the same project thread record. A fresh console claims it on its first hook.
+    thread_file = project_home / 'colony-thread.json'
+    if resume:
+        atomic_json(thread_file, {'thread': resume})
+    else:
+        thread_file.unlink(missing_ok=True)
     os.execvpe(args[0], args, env)
 
 

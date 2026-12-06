@@ -107,28 +107,23 @@ def concrete(family, value):
     return dict(value, model=model, effort=effort)
 
 
-def open_to(role, entries, spare=False):
+def open_to(role, entries):
     """The evidence a role may choose from. A model with a week of its own, smaller than its program's (Fable inside
     Claude's), goes to the roles at the top of the scale only: priced in dollars it is the best buy at almost every
     level, so it would spread over everyday work and run out in days (Nov 13-16: in 3.4 days, 60% of Fable's week
-    went to main agents' everyday turns). Everyone else picks from the rest, with the ceiling theirs.
-    In a spare stretch (turbo's, while its program's week runs behind) the main agent may have it too, while that
-    model's own week also has room after the top roles' share: spare in a program's week is not in a model's own, so
-    the model's is asked (Nov 21: at 12% of its week Fable had spent 0.1%, and the person wants every model used by
-    its reset)."""
+    went to main agents' everyday turns). Everyone else picks from the rest, with the ceiling theirs, turbo or not:
+    let into main agents in turbo's spare stretches (Nov 21), it ran out in 3.8 days, 93% to main agents (Nov 20-24),
+    and the person's aim is a week's progress, which the next model's longer week buys (Nov 28)."""
     from . import usage
     if role in TOP:
         return entries
     scarce = {m for k in providers.PROVIDERS for m in usage.scarce(k)}
-    if spare and role == 'main' and scarce:
-        from . import conversing
-        scarce = {m for m in scarce if not conversing.room(model=m)}
     return [e for e in entries if e['model'] not in scarce]
 
 
-def opened(role, model, spare=False):
+def opened(role, model):
     """Whether a role may have a model now (open_to, for one)."""
-    return bool(open_to(role, [{'model': model}], spare))
+    return bool(open_to(role, [{'model': model}]))
 
 
 def pools(state, entries=None):
@@ -148,6 +143,12 @@ def pools(state, entries=None):
     return out
 
 
+def recommended(family, role, balance, by_role, blocked):
+    entries, ceiling = by_role[role]
+    chosen = concrete(family, bench.role_pick(family, role, entries, balance=balance, ceiling=ceiling, blocked=blocked))
+    return chosen if chosen and pair(chosen) not in blocked else None
+
+
 def recommendations(state):
     """Rank eligible evidence without changing the ledger; a rejection applies to all roles."""
     by_role = pools(state)
@@ -165,10 +166,8 @@ def recommendations(state):
                     continue
                 ident = key(family, role, root)
                 blocked = state['blocked'].get(ident, [])
-                entries, ceiling = by_role[role]
-                chosen = bench.role_pick(family, role, entries, balance=balance, ceiling=ceiling, blocked=blocked)
-                chosen = concrete(family, chosen)
-                if chosen and pair(chosen) not in blocked:
+                chosen = recommended(family, role, balance, by_role, blocked)
+                if chosen:
                     out[ident] = dict(chosen, scope=str(root)) if root else chosen
     return out
 
@@ -318,7 +317,7 @@ def auto(family, role, root=None):
     up = turbo.pick(root, family, role) if root else None
     from . import usage
     if (up and up['model'] not in state['rejected'] and pair(up) not in state['blocked'].get(ident, [])
-            and up['model'] not in usage.spent(family) and opened(role, up['model'], spare=True)):
+            and up['model'] not in usage.spent(family) and opened(role, up['model'])):
         chosen = concrete(family, up) or chosen          # turbo's stronger pick, latched for its episode
     return dict(chosen, own=False, why=chosen.get('why') or 'Benchmark recommendation')
 
@@ -441,10 +440,10 @@ def migrate(root=None):
     path.write_text(json.dumps(own, indent=2) + '\n')
 
 
-def pin_of(root, role):
+def pin_of(root, role, family=None):
     """What a seat would be pinned to: the project's own choice, else colony's; Auto where it holds no model."""
     settings = board.registry()['settings']
-    family = providers.key(providers.of(root))
+    family = family or providers.key(providers.of(root))
     if role == 'main':
         own = board.project_settings(root)[1] if root else {}
         return own if own.get('model') else settings if family == settings['provider'] else (settings.get('main_models') or {}).get(family)

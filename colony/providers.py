@@ -19,6 +19,30 @@ from pathlib import Path
 
 from .jsonl import read_line
 
+# What every tier helper is told, on either program (R205): a notes file a compaction or a fresh round can lean on,
+# and waiting that re-reads the conversation once, not at every check.
+HELPER_BODY = ("Do the task you are given within its brief, and hand in what you find and do. Keep a short notes file "
+               "for the task as you go, in a scratch folder outside what you commit, and name it in your report: what "
+               "you found, what you decided and why, and the exact commands that check the work with their last "
+               "results; a review writes each finding there as it finds it. Wait on a long run with one command that "
+               "blocks until it ends, not by checking it again and again.")
+
+
+def helper_body(root, tier):
+    """HELPER_BODY for a tier, where its tier shares an item's running notes (R206): their folder, by its full path,
+    for a helper whose brief can't be given its notes line (Codex's) and one in a worktree."""
+    from . import worknotes
+    if tier not in worknotes.NOTED:
+        return HELPER_BODY
+    return ("Do the task you are given within its brief, and hand in what you find and do. Where it serves a roadmap "
+            "item, that item's running notes, shared by everyone who works on it, are "
+            f"{worknotes.folder(Path(root).resolve())}/R#.md (your brief may name the file; their head says what goes "
+            "in; colony starts them, else start them yourself): read them before you start, keep them as you go, and "
+            "name them in your report. Otherwise keep a short notes file for the task, in a scratch folder outside "
+            "what you commit, and name it in your report: what you found, what you decided and why, and the exact "
+            "commands that check the work with their last results. A review writes each finding as it finds it. "
+            "Wait on a long run with one command that blocks until it ends, not by checking it again and again.")
+
 SOURCE = Path(__file__).resolve().parent.parent     # colony's own source folder, wherever it is now
 
 
@@ -280,6 +304,24 @@ class Provider:
         """The files of a project's own conversations with this program, oldest first."""
         return []
 
+    def metered_turns(self, path, effort=None, model=None):
+        """Finished turns in newest-first order: (end timestamp, identity, tokens by model and effort)."""
+        yield from ()
+
+    def kept(self, roots):
+        """What this program keeps on disk for each project's conversations, {root: [files or folders]} (R209)."""
+        return {r: self.transcripts(r) for r in roots}
+
+    def scratch(self, roots):
+        """The folders this program keeps each project's scratch in, {root: [folders]}, each folder's entries for the
+        daily check to sweep (maintenance.py, R210): none unless the program says."""
+        return {}
+
+    def live_scratch(self, root):
+        """The names of entries in its scratch folders that are the project's current conversation's (the one its
+        console runs or would resume): never due, however long untouched (R210; a project reuses its drafts there)."""
+        return set()
+
     forgets_after = None                # how long the program keeps a conversation after its last use; None: always
     cache_life = None                   # how long its prompt cache keeps a quiet lead's conversation, where that is
     #                                     known and fixed: a conversation quiet nearly that long is refreshed while
@@ -472,10 +514,16 @@ class Provider:
         same process means it froze, and the watcher restarts it (recovery.py)."""
         return None
 
+    def turn_started(self, path):
+        """When the current turn started according to its transcript, if the program records it."""
+        return None
+
     def unfreeze(self, root):
         """Before a frozen console restarts, stop what runs its turn outside the console's own process if that froze
         too; False when it still answers and was kept, so the turn goes on."""
         return True
+
+    screen_reports_background = True         # PROVIDER: false where the host or commands can work behind an idle prompt
 
     def busy(self, root, name):
         """Whether it is at work where its screen doesn't show it (background, a turn run elsewhere), or None."""
@@ -525,6 +573,11 @@ class Provider:
         """Its helpers at work, [{name, what, stats}], for a program that doesn't list them on its screen (None:
         its screen says them)."""
         return None
+
+    def resting(self, screen):
+        """Whether its own turn is over though helpers it started are still at work, a screen classify() reads as
+        working: what is typed now starts a new turn at once, so a refresh need not wait for the helpers (R193)."""
+        return False
 
     # --- its records
     def conversation(self, payload):
@@ -605,12 +658,44 @@ class Provider:
         """A handed helper's conversation, from what its run printed: an id hand_resume_command takes, or None."""
         return None
 
+    def hand_report(self, log, out):
+        """For a program that can't write a handed helper's final message to out itself: keep it there, from what its
+        run printed (log). Nothing where out is already written or it gave none."""
+        pass
+
+    def hand_env(self):
+        """What a handed helper's run needs in its environment beyond the runner's own (its sign-in): {name: value}."""
+        return {}
+
+    def helper_start(self, payload):
+        """An agent's start of one of its helpers, from the payload its PreToolUse hook is handed (hand.py):
+        {"name": the helper's name, "prompt": its brief (None where it can't be read), "isolation": "worktree" where
+        it asked for a worktree of its own, "description"}. None: not a helper's start."""
+        return None
+
+    def helper_brief(self, payload, prompt):
+        """What its start hook prints to start the helper with this brief in place of its own (R206's notes line),
+        or None where the program can't take a changed brief."""
+        return None
+
+    def hands_out(self, permissions):
+        """Whether a helper its agent starts can run on another program, in a project at these permissions (hand.py).
+        False where its hook can't read the brief, so its agent would start the run itself, from a shell that can't."""
+        return True
+
     interrupt_keys = ["Escape"]         # keys that stop a turn at work, keeping its conversation (None: no way to)
 
     def consult(self, brief, model, effort, project):
         """One fresh, stateless consultation: an empty folder, no settings or hooks, read-only; {"text", "cost",
         "usage", "error"} (colony consult). A program without it isn't offered as a consultant."""
         raise NotImplementedError
+
+    # --- what its prompt cache costs (tokens.price): a cache read and a cache write, each as a multiple of the input
+    # price of the model that read or wrote it
+    def cache_rates(self, model):
+        """(read, write) for a model: a tenth of the input price, and the input price itself, where the program says
+        no other."""
+        return (0.1, 1.0)
 
 
     # --- the research room (room.py): one locked-down pass, prompt in, text out
@@ -701,6 +786,10 @@ def shapes(provider):
 
 
 class ClaudeCode(Provider):
+    def metered_turns(self, path, effort=None, model=None):
+        from . import turn_usage
+        return turn_usage.claude(path, effort, model)
+
     label = "Claude Code"
     # Its queue, from its documentation (interactive mode, v2.1.281 on): Ctrl+X Ctrl+S sends what is queued now
     # (work that can go to the background goes on there), Up on the box's first line takes it back into the box.
@@ -727,9 +816,20 @@ class ClaudeCode(Provider):
     # cache, measured on two weeks of every project's transcripts (2026-11-01), nets about 11% of all colony spend;
     # projects whose helpers rarely wait lose 0.1-0.2% each. Leads already have the 1-hour cache.
     console_env = {"CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "1h"}
-    cache_life = 3600                   # PROVIDER: the leads' 1-hour cache (writes 2x the input price, reads 0.1x).
+    cache_life = 3600                   # PROVIDER: the leads' 1-hour cache (its prices: cache_rates).
     #                                     Codex has none here: its cache outlasted a quiet stretch unpredictably (half
     #                                     the calls after 20-60 minutes, a third after an hour; all rollouts, Nov 25)
+    # PROVIDER: Anthropic's listed cache prices (read Nov 28, R203), against the model's input price: a read 0.025x on
+    # Fable 5.2 and 5.1, 0.05x on Opus 5.5 and Sonnet 5.5, 0.1x on other models; a write 2x for the one-hour cache,
+    # 1.25x for the five-minute. Its consoles and helpers write the one-hour kind (console_env; 0.13% of a week's
+    # writes were five-minute, Nov 30), and colony's ledger keeps one write count: every write at the one-hour rate.
+    CACHE_READS = (("fable-5-2", 0.025), ("fable-5-1", 0.025), ("opus-5-5", 0.05), ("sonnet-5-5", 0.05))
+    CACHE_WRITE = 2.0
+
+    def cache_rates(self, model):
+        m = (model or "").lower()
+        return (next((r for k, r in self.CACHE_READS if k in m), 0.1), self.CACHE_WRITE)
+
     efforts = ["low", "medium", "high", "xhigh", "max"]
     mark = "❯"                                  # how it marks the highlighted option of a choice
     instructions = "CLAUDE.md"                  # the file it reads a project's instructions from
@@ -745,7 +845,9 @@ class ClaudeCode(Provider):
     # agent when it finishes.
     # PROVIDER: its helpers start through the Agent tool (Task in older versions): a colony tier going to another
     # program this time is caught there (hand.py).
-    tool_hooks = {"PreToolUse": [("Bash", "colony context --hook wait --console claude"), ("Agent|Task", "colony hand --hook")]}
+    # PROVIDER: SendMessage resumes a helper that has handed in, carrying its whole conversation (R205).
+    tool_hooks = {"PreToolUse": [("Bash", "colony context --hook wait --console claude"), ("Agent|Task", "colony hand --hook"),
+                                 ("SendMessage", "colony context --hook resume --console claude")]}
     SHELL_TOOLS, SHELL_BACKGROUND = ("Bash",), "run_in_background"
     WAIT_FREE = ("Waiting on a clock means coming back to check. Run it in the background and end your turn, and "
                  "you're woken when it finishes. Or wait inside one command until it's true: "
@@ -834,6 +936,59 @@ class ClaudeCode(Provider):
         from .migrate import claude_key
         folder = self.config_home() / 'projects' / claude_key(board.workdir(root))
         return sorted(folder.glob('*.jsonl'), key=lambda f: f.stat().st_mtime) if folder.is_dir() else []
+
+    def kept(self, roots):
+        """PROVIDER: Claude Code keeps a folder of conversations for each folder it ran in, its helpers' inside: each
+        to the project whose folder's key starts its name, the longest (a worktree inside a project has a key of its
+        own that starts with the project's; a project inside another, a longer one)."""
+        from . import board
+        from .migrate import claude_key
+        keys = sorted(((claude_key(board.workdir(r)), r) for r in roots), key=lambda x: -len(x[0]))
+        folder, out = self.config_home() / 'projects', {}
+        for d in (folder.iterdir() if folder.is_dir() else ()):
+            r = next((r for k, r in keys if d.name == k or d.name.startswith(k + '-')), None)
+            if r is not None:
+                out.setdefault(r, []).append(d)
+        return out
+
+    def scratch(self, roots):
+        """PROVIDER: Claude Code keeps its scratch (a session's scratchpad, its background commands' output) in
+        claude-UID/ under $CLAUDE_CODE_TMPDIR, else the system's temp folder ($TMPDIR, else /tmp), a folder for each
+        folder it ran in, named by that folder's key and holding a folder for each session. Under /tmp each goes to
+        the project whose key starts its name, the longest (as kept() does); under a project's own temp folder (its
+        consoles' TMPDIR, R210) every one is that project's."""
+        from . import board, maintenance
+        from .migrate import claude_key
+        keys = sorted(((claude_key(board.workdir(r)), r) for r in roots), key=lambda x: -len(x[0]))
+        mine, out = f'claude-{os.getuid()}', {}
+        shared = maintenance.TEMP.parent / mine            # /tmp's, beside colony's own
+        for d in (shared.iterdir() if shared.is_dir() else ()):
+            r = next((r for k, r in keys if d.name == k or d.name.startswith(k + '-')), None)
+            if r is not None and d.is_dir() and not d.is_symlink():
+                out.setdefault(r, []).append(d)
+        for r in roots:
+            own = maintenance.temp_dir(r) / mine
+            for d in (own.iterdir() if own.is_dir() and not own.is_symlink() else ()):
+                if d.name.startswith('-') and d.is_dir() and not d.is_symlink():
+                    out.setdefault(r, []).append(d)
+        return out
+
+    def live_scratch(self, root):
+        """PROVIDER: Claude Code names a session's scratch folder by its conversation's id: the one its hooks last
+        recorded for the project (context.session) and the one its console would resume (saved_conversation)."""
+        from . import console, context
+        ids = set()
+        try:
+            s = context.session(root) or {}
+            if s.get('provider') == 'claude' and s.get('id'):
+                ids.add(s['id'])
+        except Exception:
+            pass
+        try:
+            ids.add((console.saved_conversation(root, 'claude') or {}).get('conversation'))
+        except Exception:
+            pass
+        return {i for i in ids if i}
 
     # PROVIDER: what Claude Code wraps around a message that is not the person's or the agent's own words
     NOT_SAID = re.compile(r'<(system-reminder|local-command-stdout|local-command-caveat|command-message|command-args)>'
@@ -1067,6 +1222,65 @@ class ClaudeCode(Provider):
 
     HELPER_CALL = "start one by its name (the Agent tool's subagent_type)"
 
+    def helper_start(self, payload):
+        """PROVIDER: the Agent tool's input: subagent_type, prompt, isolation, description, all readable."""
+        given = payload.get("tool_input") or {}
+        return {"name": given.get("subagent_type"), "prompt": given.get("prompt") or "",
+                "isolation": given.get("isolation"), "description": given.get("description") or ""}
+
+    def helper_brief(self, payload, prompt):
+        """PROVIDER: PreToolUse's updatedInput, with no permission decision: the helper starts on this brief and
+        nothing else about the start changes (checked live on 2.1.332, Nov 28: the helper read the added line)."""
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(
+            payload.get("tool_input") or {}, prompt=prompt)}})
+
+    # PROVIDER: a helper handed to Claude Code from another program's project (hand.py) runs headless (-p), its brief
+    # on stdin, with the user's settings only: the project's would run colony's console hooks (notes delivered, turns
+    # recorded) for a helper. Nothing can ask, so the project's "ask" and "edits" are its acceptEdits: edits in its
+    # folder, anything else only where the person's own rules allow it. It writes its final message to no file:
+    # stream-json puts its session id in the log as it starts (for a pause at its limit) and its result at the end,
+    # kept at out by hand_report.
+    HAND_PERMISSIONS = {"ask": "acceptEdits", "edits": "acceptEdits", "auto": "auto", "all": "bypassPermissions",
+                        "plan": "plan"}
+
+    def _hand(self, model, effort, permissions, resume=None):
+        return [self.program, "-p", *(["--resume", resume] if resume else []), "--model", model,
+                *(["--effort", effort] if effort else []),
+                "--permission-mode", self.HAND_PERMISSIONS.get(permissions or "ask", "acceptEdits"),
+                "--setting-sources", "user", "--output-format", "stream-json", "--verbose"]
+
+    def hand_command(self, model, effort, cwd, out, permissions):
+        """PROVIDER: run in cwd by its runner (Claude Code takes no folder flag); see HAND_PERMISSIONS."""
+        return self._hand(model, effort, permissions)
+
+    def hand_resume_command(self, model, effort, cwd, out, permissions, session):
+        """PROVIDER: the same, carried on in its conversation by --resume, its word to go on on stdin."""
+        return self._hand(model, effort, permissions, resume=session)
+
+    def hand_session(self, log):
+        """PROVIDER: stream-json's first event (system init) names the session; so does each later one."""
+        m = re.search(r'"session_id"\s*:\s*"([0-9a-f-]{36})"', log or "")
+        return m.group(1) if m else None
+
+    def hand_report(self, log, out):
+        """PROVIDER: its final message is the last result event's result; one marked is_error is no report."""
+        out = Path(out)
+        if out.exists():
+            return
+        for line in reversed((log or "").strip().splitlines()):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "result":
+                if not d.get("is_error") and str(d.get("result") or "").strip():
+                    out.write_text(str(d["result"]))
+                return
+
+    def hand_env(self):
+        """PROVIDER: the long-lived sign-in where the person gave one, as its consoles get it; else its own sign-in."""
+        return {self.TOKEN_ENV: self.token()} if self.token() else {}
+
     # PROVIDER: Claude Code's long-lived sign-in (claude setup-token, on a subscription), so its consoles aren't
     # signed out every week or so; given to each as it starts, from a file only the person can read.
     TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -1191,7 +1405,7 @@ class ClaudeCode(Provider):
         """What Claude Code reads only when it starts, among what colony writes: the tier helpers."""
         return [root / ".claude" / "agents" / f"{self.helper_name(t)}.md" for t in self.HELPER_BRIEF]
     HELPER_BRIEF = {"routine": "ordinary work: building, editing, looking things up across files",
-                    "step-up": "work that has stalled, been retried or redone, or needs the strongest reasoning here",
+                    "step-up": "one turn of diagnosis where work has stalled, been retried or redone, or needs the strongest reasoning here: names the next step, builds nothing",
                     "chores": "simple work that takes minor discernment: small edits, short clear instructions, light checks",
                     "rote": "clear, mechanical tasks: copying, renaming, running a named command or test, simple lookups"}
 
@@ -1203,13 +1417,16 @@ class ClaudeCode(Provider):
         """A helper definition per tier in .claude/agents, so a helper runs at exactly its tier's model and effort
         (the Agent tool picks a model only by alias, and no effort). Rewritten when a tier changes; a tier colony
         can't fill leaves no file. Returns the files it changed."""
+        from . import compaction
         changed = []
         for tier, brief in self.HELPER_BRIEF.items():
             t = tiers.get(tier)
             changed += _keep(root / ".claude" / "agents" / f"{self.helper_name(tier)}.md", t and (
                 f"---\nname: {self.helper_name(tier)}\ndescription: Colony's {tier} tier: {brief}.\n"
                 f"model: {t['model']}\n" + (f"effort: {t['effort']}\n" if t.get("effort") else "")
-                + "---\n\nDo the task you are given within its brief, and hand in what you find and do.\n"
+                # PROVIDER: Claude Code's per-agent compaction size; colony's hook picks the moment (R205)
+                + f"autoCompactWindow: {compaction.WINDOW}\n"
+                + "---\n\n" + helper_body(root, tier) + "\n"
                 "<!-- written by colony from this project's tiers (colony models); edits here are replaced -->\n"))
         return changed
 
@@ -1597,9 +1814,11 @@ class ClaudeCode(Provider):
         is cut short, so its spinner counts too: "✻ Calculating…" while working, "✻ Worked for 3s" once done.
         Its spinner lines stay in the transcript once passed ("✻ Waiting for 2 background agents to finish"), so
         with the box on screen only the live one counts: the last unindented line above it."""
-        import re
         lines = screen.splitlines()
         box = self._box(lines)
+        low = "\n".join(self._menu_lines(lines, box)).lower()
+        if re.search(r"^\s*(?:❯\s+\d+\.|enter to (?:confirm|select)\b)", low, re.M):
+            return "needs you"                     # a live menu can leave a working line visible above it
         live = screen
         if box is not None:
             above = [l for l in lines[:box - 1] if l.strip() and not l[:1].isspace()]
@@ -1607,16 +1826,22 @@ class ClaudeCode(Provider):
         if "esc to interrupt" in screen.lower() or re.search(r"^\s*[✻✶✳✢✽·*+] \S[^\n]*?…", live, re.M) \
                 or re.search(r"waiting for \d+ background", live.lower()):     # its background agents are still at work
             return "working"
-        # A choice takes the typing box's place. While the box is there, "Do you want…" above it is the agent's
-        # own prose, a question for the person to answer by typing, so only what's below the box counts.
-        low = "\n".join(lines[box + 1:] if box is not None else lines).lower()
-        # (since late 2026 its start-up questions come unnumbered, "❯ No, exit / Yes, I accept", under "Enter to
-        # confirm": read as idle, a new machine's first console sat on its permission-mode warning unanswered)
-        if any(k in low for k in ("do you want", "trust this folder", "yes, proceed", "enter to select",
-                                  "enter to confirm")) \
-                or re.search(r"^\s*❯ \d+\.", low, re.M):
+        if any(k in low for k in ("do you want", "trust this folder", "yes, proceed")):
             return "needs you"
         return "idle"
+
+    def resting(self, screen):
+        """Its turn ended with helpers still at work: "✻ Waiting for 2 background agents to finish", the live line over
+        its box, and nothing working. A message typed then is taken at once, as each helper's report is (Nov 28: a
+        lead that waited hours on its helpers was never refreshed, and the report that woke it wrote its whole
+        conversation back to the cache). PROVIDER: Claude Code's end-of-turn line."""
+        import re
+        lines = screen.splitlines()
+        box = self._box(lines)
+        if box is None or "esc to interrupt" in screen.lower():
+            return False
+        above = [l for l in lines[:box - 1] if l.strip() and not l[:1].isspace()]
+        return bool(above) and bool(re.search(r"waiting for \d+ background", above[-1].lower()))
 
     def busy(self, root, name):
         """A turn can end with work still at work: a command it put in the background, which Claude Code runs through
@@ -1695,6 +1920,19 @@ class ClaudeCode(Provider):
                      and rule(lines[i - 1])
                      or re.match(r"^\s*[─━]{2,}\s*↑\s*\d+\s+more\s*[─━]{4,}", lines[i - 1]) and lines[i].strip()), None)
 
+    @staticmethod
+    def _menu_lines(lines, box):
+        """A modal replaces the composer or appears below its lower rule. Its history and draft can't be options."""
+        if box is None:
+            return lines
+        end = next((i for i in range(box + 1, len(lines)) if re.match(r"^\s*[─━]{4,}", lines[i])), len(lines))
+        below = lines[end + 1:]
+        footer = below if end < len(lines) else lines[box + 1:]
+        if not re.match(r"^\s*❯\u00a0", lines[box]) and not any(l.lstrip().startswith("❯") for l in below) \
+                and any(re.match(r"^\s*Enter to (?:confirm|select)\b", l, re.I) for l in footer):
+            return lines[box - 1:]                        # an unnumbered choice can sit immediately under a rule
+        return below
+
     def draft(self, screen):
         """What is typed in its box and not yet sent, read off a screen captured with its styles (tmux -e); ""
         when the box is empty (the greyed hint a fresh session shows there is dim, not a draft); None with no box."""
@@ -1757,18 +1995,12 @@ class ClaudeCode(Provider):
         draws a choice as a column of options, the highlighted one marked `❯`, under its question."""
         import re
         lines, mark = screen.splitlines(), self.mark
+        if mark == "❯":
+            lines = self._menu_lines(lines, self._box(lines))
         # the choice on screen is the lowest one, and a numbered option beats an earlier prompt in the history
         marked = [i for i, l in enumerate(lines) if re.match(rf"^\s*{mark}\s+\S", l)]
         cur = next((i for i in reversed(marked) if re.match(rf"^\s*{mark} \d+\.", lines[i])), marked[-1] if marked else None)
         if cur is None:
-            return None
-        # Physical wraps in the ruled typing box align like unnumbered options.
-        # A real menu can also open below a rule, but keeps its navigation footer.
-        box = self._box(lines) if mark == "❯" else None
-        end = next((i for i in range(box + 1, len(lines)) if re.match(r"^\s*[─━]{4,}", lines[i])), None) \
-            if box is not None else None
-        if end is not None and cur < end and not re.search(
-                r"Enter to (?:confirm|select)|↑/↓|Esc to cancel", "\n".join(lines[end + 1:]), re.I):
             return None
         col = lines[cur].index(mark) + 2
         if re.match(rf"^\s*{mark}\s+Submit\s*$", lines[cur]):          # a multi-select's Submit, highlighted once ticked:
@@ -1823,7 +2055,9 @@ class ClaudeCode(Provider):
         """PROVIDER: its /model picker, by its `s` (this session only). `/model <name>` typed whole would save the model
         as the person's default in its settings, so it is never typed; nor is a digit or Enter in the picker (Enter
         saves the default too). Arrows to the row whose name is `label`, `s`, and Enter only on its "Switch model?"
-        question (asked while the conversation is cached for the current model). Anything unexpected: Escape, False."""
+        question (asked while the conversation is cached for the current model). Anything unexpected: Escape while
+        the picker or its question is up, never otherwise (an Escape on a turn a task's notice began would interrupt
+        it), colony's own word taken back out of the box, False. Nothing is pressed once a turn has begun."""
         import re
         import subprocess
         import time
@@ -1853,20 +2087,29 @@ class ClaudeCode(Provider):
             said = re.findall(r"Set model to (.+?) for this session only", text)
             return bool(said) and said[-1].strip() == label
 
+        pressed = []                                                    # `s`, once pressed
+
         def give_up():
-            # Escape again only while the picker or its question is still up: twice on an empty box opens its rewind
+            # Escape only while the picker or its question is up: on a turn it interrupts, and twice on an empty box
+            # opens its rewind
             for _ in range(3):
-                console.press(name, ["Escape"])
-                time.sleep(0.3)
                 if not re.search(rf"{re.escape(self.PICKER)}|Switch model\?", console.screen(name)):
                     break
-            if console.draft(name) == "/model":                         # its own word left in the box: taken out
+                console.press(name, ["Escape"])
+                time.sleep(0.3)
+            left = console.draft(name)
+            if left == "/model" or (pressed and left == "s"):           # its own word left in the box: taken out
                 console.press(name, ["C-u"])
             return False
 
         console.unscroll(name)
         subprocess.run(["tmux", "send-keys", "-t", name, "-l", "/model"], check=True)
         time.sleep(self.enter_after)
+        left = console.draft(name)
+        if left != "/model" or self.classify(console.screen(name)) == "working":
+            if left == "/model":                                        # a turn began (a task's notice): its Enter
+                console.press(name, ["C-u"])                            # would queue /model; the word comes out
+            return False
         console.press(name, ["Enter"])                                  # runs the command: the picker, nothing saved
         screen = look(lambda s: s if "Select model" in s and self.PICKER in s else None)
         if not screen:
@@ -1886,6 +2129,7 @@ class ClaudeCode(Provider):
         if not look(lambda s: at(s) == hit):                            # the cursor on its row, before `s`
             return give_up()
         console.press(name, ["s"])
+        pressed.append("s")
         asked = look(lambda s: "set" if set_to(s) and self.PICKER not in s and "Switch model?" not in s
                      else "ask" if "Switch model?" in s else None)
         if asked == "ask":
@@ -1900,6 +2144,10 @@ class Codex(Provider):
     """OpenAI's Codex CLI: AGENTS.md and lifecycle hooks (Codex 0.154).
     Hooks travel with the console command and need review in /hooks before Codex runs them.
     See https://developers.openai.com/codex/hooks for the payload and output contracts."""
+
+    def metered_turns(self, path, effort=None, model=None):
+        from . import turn_usage
+        return turn_usage.codex(path, effort, model)
     label = "Codex"
     program, site = "codex", "https://developers.openai.com/codex"
     reports_cost = False                      # codex exec reports tokens, not dollars
@@ -1927,6 +2175,31 @@ class Codex(Provider):
             if (here is None or meta.get('cwd') == here) and self.own_session(meta):
                 out.append(f)
         return sorted(out, key=lambda f: f.stat().st_mtime)
+
+    _cwds = {}                          # a session file's folder, by its path: read once (kept, R209)
+
+    def kept(self, roots):
+        """PROVIDER: Codex keeps each session as a dated file: each to the project whose folder holds the one its
+        first record names, helpers' and one-shot runs' too (they are the project's disk); a project's own Codex home
+        is all its own."""
+        from . import board, codex_remote
+        folders = sorted(((str(board.workdir(r)), r) for r in roots), key=lambda x: -len(x[0]))
+        out = {}
+        for r in roots:
+            if (own := codex_remote.home_for(r)).is_dir():
+                out.setdefault(r, []).append(own)
+        for f in (self.config_home() / 'sessions').glob('*/*/*/*.jsonl'):
+            if str(f) not in self._cwds:
+                try:
+                    with f.open() as handle:
+                        self._cwds[str(f)] = (json.loads(handle.readline(1 << 20)).get('payload') or {}).get('cwd') or ''
+                except (OSError, ValueError):
+                    continue
+            cwd = self._cwds[str(f)]
+            r = next((r for d, r in folders if cwd == d or cwd.startswith(d + '/')), None)
+            if r is not None:
+                out.setdefault(r, []).append(f)
+        return out
 
     @staticmethod
     def own_session(meta):
@@ -2244,7 +2517,7 @@ class Codex(Provider):
                "--json", "-o", str(last), "-C", here, "-"]
         pin, pout = price or (0, 0)
         cost = lambda u: ((u.get("input_tokens", 0) - u.get("cached_input_tokens", 0)) * pin
-                          + u.get("cached_input_tokens", 0) * pin * 0.1 + u.get("output_tokens", 0) * pout) / 1e6
+                          + u.get("cached_input_tokens", 0) * pin * self.cache_rates(model)[0] + u.get("output_tokens", 0) * pout) / 1e6
         usage = {}
         try:
             proc = (popen or subprocess.Popen)(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -2366,6 +2639,7 @@ class Codex(Provider):
         return models + [(slug, label) for slug, label in (("gpt-6-sol", "GPT-6 Sol"), ("gpt-6-luna", "GPT-6 Luna"))
                          if slug in visible]
     mark = "›"
+    screen_reports_background = False
     instructions = "AGENTS.md"
     enter_after = 0.6       # typed text arriving at once reads to it as a paste, which swallows an Enter right after
     scrolled_marker = ""
@@ -2380,7 +2654,11 @@ class Codex(Provider):
     # PROVIDER: Codex matches its shell and unified exec (exec_command) as Bash, the command at tool_input.command
     # (learn.chatgpt.com/docs/hooks), nested calls from code mode too. Its sleep tool is left alone: it ends when news
     # arrives, so a long one is a free wait; the guidance asks for one long sleep rather than short ones.
-    tool_hooks = {"PreToolUse": [("Bash", "colony context --hook wait --console codex")]}
+    # PROVIDER: its helpers start through its spawn tool, whose full name carries a prefix (collaborationspawn_agent on
+    # Codex 0.172, Nov 27: a matcher of the short name alone, or its alias Agent, never fired; matchers are regexes):
+    # a colony tier going to another program this time is caught there (hand.py).
+    tool_hooks = {"PreToolUse": [("Bash", "colony context --hook wait --console codex"),
+                                 (".*spawn_agent", "colony hand --hook --console codex")]}
     SHELL_TOOLS, HOOK_NEEDS_JSON = ("Bash", "exec_command", "shell", "shell_command", "local_shell"), True
     WAIT_FREE = ("Waiting on a clock means coming back to check. Start the command and wait on its running cell, or "
                  "use one long sleep or wait_agent with a long timeout: both end when news arrives. Or wait inside one "
@@ -2396,8 +2674,10 @@ class Codex(Provider):
                 "`colony notes --deliver --console codex` and act on what it prints. Outside the matching board "
                 "console, explicitly choose the intended project before manual delivery; do not infer it from a shared folder.\n")
     # PROVIDER: only Codex has a native goal; colony progress sets and refreshes it (continuation.py).
-    GOAL = ("- As lead, establish the checkpoint's native goal and keep it aligned with the next agreed pause: when "
-            "you select the next bounded checkpoint, the goal refreshes automatically; do not wait for another /goal.\n")
+    # Nov 26, a project's report: a lead told to set its goal set it in its own words, which read as the person's, so
+    # the next version's goal could not replace it; colony sets each version's goal at the lead's first idle.
+    GOAL = ("- As lead, leave the native goal (/goal) to colony: it sets each version's goal when the version starts "
+            "and the next one's after it; one you set yourself reads as the person's.\n")
 
     def answers(self, run=None, timeout=PROBE_WAIT):
         from . import bench
@@ -2456,11 +2736,34 @@ class Codex(Provider):
         """What Codex reads only when it starts, among what colony writes: the tier overlays."""
         return [root / ".codex" / "agents" / f"{self.helper_name(t)}.toml" for t in self.HELPER_BRIEF]
 
+    def helper_start(self, payload):
+        """PROVIDER: its spawn tool's input (Codex 0.172, Nov 27): agent_type where the tiers are registered, as in
+        colony's consoles, fork_turns, task_name, and the brief as message, encrypted: it can't be read. The tier is
+        its agent_type, else a task name that begins with the tier (colony_routine_..., routine_...). The payload's own
+        agent_type, beside tool_input, is the agent making the call, not the one it starts."""
+        if not str(payload.get("tool_name") or "").endswith("spawn_agent"):
+            return None
+        given = payload.get("tool_input") or {}
+        task = str(given.get("task_name") or "")
+        name = given.get("agent_type")
+        if not name:
+            low = task.lower().replace("-", "_")
+            name = next((self.helper_name(t) for t in self.HELPER_BRIEF
+                         for w in (self.helper_name(t).replace("-", "_"), t.replace("-", "_"), t.replace("-", ""))
+                         if low == w or low.startswith(w + "_")), None)
+        return {"name": name, "prompt": None, "isolation": None, "description": task}
+
+    def hands_out(self, permissions):
+        """PROVIDER: its hook can't read the brief, so its agent starts the run itself (colony hand --start), from its
+        own shell: only one outside its sandbox can, which is the project's "all" (checked on Codex 0.172, Nov 27: in
+        its workspace sandbox the network and the other program's own folder are closed to a command)."""
+        return permissions == "all"
+
     HELPER_CALL = ("spawn one with agent_type set to its name, fork_turns \"none\", and a task_name that begins with "
                    "the item it serves (r109_pages); its model and effort come from it, and its task name is its id "
                    "for colony job")
     HELPER_BRIEF = {"routine": "Colony's routine tier: ordinary work, building, editing, looking things up across files",
-                    "step-up": "Colony's step-up tier: work that has stalled, been retried or redone, or needs the strongest reasoning here",
+                    "step-up": "Colony's step-up tier: one turn of diagnosis where work has stalled, been retried or redone, or needs the strongest reasoning here: names the next step, builds nothing",
                     "chores": "Colony's chores tier: simple work that takes minor discernment, small edits, short clear instructions, light checks",
                     "rote": "Colony's rote tier: clear, mechanical tasks, copying, renaming, running a named command or test, simple lookups"}
 
@@ -2481,7 +2784,7 @@ class Codex(Provider):
                 f"name = {json.dumps(self.helper_name(tier))}\n"
                 f"description = {json.dumps(self.HELPER_BRIEF[tier])}\n"
                 f"model = {json.dumps(t['model'])}\n" + (f"model_reasoning_effort = {json.dumps(t['effort'])}\n" if t.get("effort") else "")
-                + 'developer_instructions = "Do the task you are given within its brief, and hand in what you find and do."\n'))
+                + f"developer_instructions = {json.dumps(helper_body(root, tier))}\n"))
         return changed
 
 
@@ -2725,12 +3028,14 @@ class Codex(Provider):
 
     def classify(self, screen):
         """Codex shows "• Working (3s • esc to interrupt)" while it works, and a numbered choice marked `›`
-        (a trust question, an approval) when it needs the person; otherwise it waits at its `›` prompt."""
-        import re
-        if "esc to interrupt" in screen.lower() or re.search(r"^\s*• Working \(", screen, re.M):
+        (a trust question, an approval) when it needs the person; otherwise it waits at its `›` prompt.
+        PROVIDER: its live status line starts at the left edge; the same words indented are a command's output or a
+        reply quoting it (Dec 3: a lead that read another console's screen kept its last output on screen, and was
+        taken as working for 13 hours after its turn ended)."""
+        if re.search(r"^\s*› \d+\. ", self._menu_text(screen), re.M) and not self.viewing(screen):
+            return "needs you"                     # the working timer can remain on screen above the modal
+        if self._working_line(screen) or re.search(r"^(?:[•◦] .*esc to interrupt|• Working \()", screen, re.M | re.I):
             return "working"
-        if re.search(r"^\s*› \d+\. ", screen, re.M) and not self.viewing(screen):
-            return "needs you"
         return "idle"
 
     def _mine(self):
@@ -2789,20 +3094,29 @@ class Codex(Provider):
         except Exception:
             return False
 
+    def _working_line(self, screen):
+        """PROVIDER: Codex draws a timed activity above the composer and clips the interrupt hint on narrow panes."""
+        lines = screen.splitlines()
+        prompt = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("› ")), 0)
+        for line in reversed(lines[:prompt]):
+            if not line.strip().strip("─") or line.lstrip().startswith(("└ ", "│ ")):
+                continue
+            m = re.match(r"^[•◦] (?P<activity>.+? \((?P<time>(?:\d+h )?(?:\d+m )?\d+s) • "
+                         r"(?:esc to interrupt\)|(?P<hint>[a-z ]*)…))", line)
+            if m and "esc to interrupt".startswith(m["hint"] or ""):
+                return m
+            break
+        return None
+
     def elapsed(self, screen):
-        """The timer on its live working line, the one just above its `›` prompt: "• Working (5m 12s • esc to
-        interrupt)" gives "5m 12s". The same words quoted in a reply or a command's output are indented, or stand
-        above other lines, so they never count."""
-        import re
-        lines = [l for l in screen.splitlines() if l.strip()]
-        prompt = max((i for i, l in enumerate(lines) if l.startswith("› ")), default=None)
-        if not prompt:
-            return None
-        m = re.match(r"• Working \(((?:\d+h )?(?:\d+m )?\d+s) • esc to interrupt\)", lines[prompt - 1])
-        return m.group(1) if m else None
+        m = self._working_line(screen)
+        return m["time"] if m else None
 
     def activity(self, screen):
         import re
+        live = self._working_line(screen)
+        if live:
+            return {"line": live["activity"], "agents": []}
         m = None
         for m in re.finditer(r"^\s*• (Working \([^)]*\))", screen, re.M):
             pass
@@ -2878,7 +3192,7 @@ class Codex(Provider):
                     kin = [r for a in at for r in children.get(a, []) if r not in family]
                     family, at = family + kin, [r[0] for r in kin]
                 for _, _, updated, nick, role, agent, rollout in family:
-                    started = (updated or 0) > now - 2 * 86400 and self._turn_open(rollout)
+                    started = (updated or 0) > now - 2 * 86400 and self.turn_started(rollout)
                     if started:
                         mins = int(max(0, now - started) // 60)
                         out.append({"name": nick or role or "helper", "what": (agent or "").rsplit("/", 1)[-1].replace("_", " "),
@@ -3033,7 +3347,7 @@ class Codex(Provider):
                     out.append(("tool", _stamp_of(row), "shell", c, n / len(cmds)))
 
     @classmethod
-    def _turn_open(cls, rollout):
+    def turn_started(cls, rollout):
         """When a rollout's last turn started, while it has not ended (task_complete, turn_aborted); else None. Read as
         it grows: its newest MiB first (all of it, only when that holds no turn's start or end: a helper's long tool
         output can push its start back that far), then only what was added since."""
@@ -3055,6 +3369,13 @@ class Codex(Provider):
     # no question for the person: one is open while its heading is on screen with no prompt to type at below it.
     VIEWS = ("Select an agent to watch",)
 
+    @staticmethod
+    def _menu_text(screen):
+        """Only a choice below the current composer, or in place of it, can take its Enter."""
+        lines = screen.splitlines()
+        box = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r"^›(?!\s*\d+\.)", lines[i])), -1)
+        return "\n".join(lines[box + 1:])
+
     def viewing(self, screen):
         import re
         lines = screen.splitlines()
@@ -3062,14 +3383,24 @@ class Codex(Provider):
         return at is not None and not any(re.match(r"^\s*›(?!\s*\d+\.)", l) for l in lines[at + 1:])
 
     def choice(self, screen):
-        return None if self.viewing(screen) else ClaudeCode.choice(self, screen)
+        found = None if self.viewing(screen) else ClaudeCode.choice(self, self._menu_text(screen))
+        if found:
+            _, options, here = found
+            # The goal preview can fill the pane. Its title is above the preview, far from the options.
+            labels = [re.split(r"\s{2,}", o, maxsplit=1)[0] for o in options]
+            if labels == ["Resume goal", "Leave paused"] and GOAL_RESUME.search(screen):
+                return ["Resume paused goal?"], options, here
+        return found
 
     choose = ClaudeCode.choose
 
 
 # The questions a session asks as it starts, before any work: trusting its folder, confirming the permission
 # mode it was started with, Remote Control, its hooks. Mid-work prompts (run this command?) are not these.
-STARTUP = ("trust", "bypass permissions", "remote control", "hook", "approval mode", "full access")
+TRUST_QUESTION = re.compile(r"(?:Quick safety check: )?(?:Is this a project you created or one you trust|"
+                            r"Do you trust the contents of this directory|Trust this folder)\?", re.I)
+STARTUP_QUESTION = re.compile(r"(?:WARNING: Claude Code running in Bypass Permissions mode|"
+                              r"Enable (?:Remote Control|full access|hooks)\?|Confirm (?:your )?approval mode\?)", re.I)
 
 
 def starting(provider, screen, fresh=True):
@@ -3080,10 +3411,12 @@ def starting(provider, screen, fresh=True):
     found = provider.choice(screen)
     if not found:
         return None
-    about = (" ".join(found[0]) + " " + " ".join(found[1])).lower()
-    if not ("trust" in about or (fresh and any(k in about for k in STARTUP))):
+    question, options, _ = found
+    trust = any(TRUST_QUESTION.fullmatch(line) for line in question) or any(
+        re.fullmatch(r"(?:Yes, I trust|Trust) this folder\.?", option, re.I) for option in options)
+    if not (trust or (fresh and any(STARTUP_QUESTION.fullmatch(line) for line in question))):
         return None
-    yes = next((o for o in found[1] if re.match(r"(yes|accept|allow|enable|continue|trust)\b", o.lower())), None)
+    yes = next((o for o in options if re.match(r"(yes|accept|allow|enable|continue|trust)\b", o.lower())), None)
     return provider.choose(screen, yes) if yes else None
 
 
@@ -3094,18 +3427,23 @@ PERMISSION = re.compile(r"\bdo you want to (?:proceed|make this edit|create|allo
 
 
 # Codex's question on a conversation whose goal is paused, as it compacts or resumes: resume it, or leave it paused.
-# PROVIDER: Codex. Left on screen it held one seat's mail for over an hour (Nov 24).
-GOAL_RESUME = re.compile(r"\bresume paused goal\b", re.I)
+# PROVIDER: Codex. In a wide pane the centered dialog covers only part of the composer.
+# Its heading and Goal: preview line up even when the left end of the composer is still visible.
+GOAL_RESUME = re.compile(r"^[─━ \t]*Resume paused goal\?[─━ \t]*\n(?:[ \t]*\n)*(?:[› \t]*|[^\n]+[ \t]{2,})Goal:", re.M)
+
+
+def paused_goal_choice(provider, found):
+    return bool(isinstance(provider, Codex) and found and found[0] == ["Resume paused goal?"]
+                and [o.split("  ", 1)[0] for o in found[1]] == ["Resume goal", "Leave paused"])
 
 
 def keeping_goal(provider, screen):
     """The keys that answer 'Resume paused goal?' with 'Leave paused': a paused goal goes again only on purpose, by
     colony's continuation or the person, never by a question left on screen."""
     found = provider.choice(screen)
-    if not found or not GOAL_RESUME.search(" ".join(found[0])):
+    if not paused_goal_choice(provider, found):
         return None
-    leave = next((o for o in found[1] if o.lower().startswith("leave paused")), None)
-    return provider.choose(screen, leave) if leave else None
+    return provider.choose(screen, found[1][1])
 
 
 def approving(provider, screen):

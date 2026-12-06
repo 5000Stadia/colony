@@ -148,6 +148,27 @@ class ContinuationTest(unittest.TestCase):
         self.assertNotIn('pending', second)
         self.assertEqual(len(intents), 1)
 
+    def test_restore_shows_the_native_pause_and_current_checkpoint_without_resuming_it(self):
+        import io
+        from contextlib import redirect_stdout
+        from colony import cli
+        goal = self.own(state='paused', paused_by='context refresh')
+        payload = dict(session_id=self.tid, transcript_path=str(self.root / 'rollout.jsonl'),
+                       cwd=str(self.root), hook_event_name='SessionStart', source='compact')
+        with patch.object(cli, '_hook_input', return_value=payload), patch.object(context, 'in_project', return_value=True), \
+                patch.object(codex_remote, 'accepts_hook', return_value=True), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(['notes', '--deliver', '--session', '--console', 'codex']), 0)
+        line = out.getvalue()
+        self.assertIn('checkpoint M1 is active', line)
+        self.assertIn('native goal is paused', line)
+        self.assertIn('paused it for a context refresh', line)
+        progress.pause(self.root, True, by=self.root, why='Waiting for the release test')
+        self.assertIn('Waiting for the release test', continuation.session_line(self.root, self.tid))
+        goal.update(createdAt=23, objective='A personal objective')
+        self.assertNotIn('Colony paused it', continuation.session_line(self.root, self.tid))
+        self.assertEqual(continuation.session_line(self.root, 'old-session'), '')
+        self.assertEqual(self.client.setters(), [])
+
     def test_does_not_adopt_foreign_goal_even_with_matching_objective(self):
         for objective in ('A different personal goal', self.objective()):
             with self.subTest(objective=objective):
@@ -184,6 +205,68 @@ class ContinuationTest(unittest.TestCase):
             with self.subTest(words=words):
                 self.client.goals[self.tid] = dict(objective=words, status=status, createdAt=99)
                 self.assertTrue(self.reconcile()['foreign'], "the person's words, or one still running: left alone")
+
+    def test_a_finished_goal_in_its_agents_own_words_gives_way_to_a_version_started_after_it(self):
+        # Nov 26, a project's report: its lead set the version's goal in its own words; finished, it read as the
+        # person's, and the next version could not set its own until the lead adopted one by hand
+        lead.update(self.root, lambda g: g.update(members=[str(self.root)]))
+        started = board.now()
+        def nxt(g):
+            g['checkpoints'][0]['state'] = 'accepted'
+            g['checkpoints'].append(dict(id='M2', milestone='M2', outcome='Next', definition='R2 works', items=['R2'],
+                                         state='active', run=1, started_at=started))
+            g['active_checkpoint'] = 'M2'
+        lead.update(self.root, nxt)
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(plan.read_text().replace('- [~] R1', '- [x] R1'))
+        at = board.epoch(started)
+        self.client.goals[self.tid] = dict(objective='Finish R1 in my own words', status='complete', createdAt=at - 600)
+        result = self.reconcile()
+        self.assertNotIn('foreign', result)
+        [setter] = self.client.setters()
+        self.assertEqual((setter['objective'], setter['status']), (self.objective(), 'active'), 'the new version starts')
+        for created, status in ((at + 60, 'complete'), (at - 600, 'active')):
+            with self.subTest(created=created, status=status):
+                self.client.goals[self.tid] = dict(objective='A goal of the person’s', status=status, createdAt=created)
+                self.assertTrue(self.reconcile()['foreign'], 'set after the start, or still running: left alone')
+
+    def test_a_version_released_while_the_lead_is_busy_starts_on_its_first_idle(self):
+        # Nov 26, a project's report: the next version was released while its lead was busy; its finished goal, from the
+        # version before, was taken as settled for the new one, and no goal was ever set for it
+        lead.update(self.root, lambda g: g.update(members=[str(self.root)]))
+        self.own('complete')
+        self.assertTrue(self.objective().endswith(progress.LEAD_HANDOFF))
+        self.reconcile()
+        def nxt(g):
+            g['checkpoints'][0]['state'] = 'accepted'
+            g['checkpoints'].append(dict(id='M2', milestone='M2', outcome='Next', definition='R2 works', items=['R2'],
+                                         state='active', run=1))
+            g['active_checkpoint'] = 'M2'
+        lead.update(self.root, nxt)
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(plan.read_text().replace('- [~] R1', '- [x] R1'))
+        with patch.object(continuation, 'safe_arm', return_value=False):
+            result = continuation.tick(self.root, force=True)          # its turn ends, still busy
+            self.assertEqual(result['hold'], 'waiting for a free console to set the goal')
+            for _ in range(3):
+                continuation._last.clear()
+                continuation.tick(self.root)
+        self.assertEqual(self.client.setters(), [], 'nothing set while it is busy')
+        continuation.tick(self.root)
+        [setter] = self.client.setters()
+        self.assertEqual((setter['objective'], setter['status']), (self.objective(), 'active'), 'set at its first idle')
+        self.assertTrue(setter['objective'].endswith(progress.LEAD_HANDOFF))
+        self.client.calls.clear()
+        for _ in range(3):
+            continuation.tick(self.root)
+        self.assertEqual(self.client.setters(), [], 'and once')
+        lead.update(self.root, lambda g: g['checkpoints'][1].update(state='review'))
+        self.client.goals[self.tid]['status'] = 'complete'
+        continuation.tick(self.root, force=True)
+        self.client.calls.clear()
+        for _ in range(3):
+            continuation.tick(self.root)
+        self.assertEqual(self.client.calls, [], 'its own version finished: quiet again, no look each tick')
 
     def test_receipt_without_native_identity_cannot_claim_existing_goal(self):
         goal = self.own()
@@ -434,6 +517,82 @@ class ContinuationTest(unittest.TestCase):
         lead.update(self.root, lambda g: g['checkpoints'][0].update(run=2))
         self.reconcile()
         self.assertEqual(self.client.setters()[-1]['status'], 'active')
+
+    def test_an_idle_lead_gets_one_handoff_after_native_completion_before_presentation(self):
+        from colony import carryon
+        self.own('complete')
+        self.reconcile()
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(plan.read_text().replace('[~]', '[x]').replace('[ ]', '[x]'))
+        current = progress.current(self.root)
+        with patch.object(board, 'projects', return_value=[self.root]), \
+             patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}), \
+             patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False), \
+             patch.object(carryon.work, 'of') as work, patch.object(console, 'type_into', return_value=True) as send:
+            work.return_value.busy = False
+            carryon._idle.clear()
+            carryon.tick(now=1000)
+            self.client.goals[self.tid]['status'] = 'paused'
+            carryon.tick(now=1700)
+            send.assert_not_called()
+            self.client.goals[self.tid]['status'] = 'complete'
+            carryon.tick(now=1800)
+            send.assert_called_once()
+            self.assertIn(current['id'], send.call_args.args[1])
+            self.assertIn(progress.LEAD_HANDOFF, send.call_args.args[1])
+            self.assertEqual(self.client.setters(), [])
+            carryon._idle.clear()
+            carryon.tick(now=1900)
+            carryon.tick(now=2600)
+            send.assert_called_once()
+
+    def test_started_work_continues_past_inferred_order_but_obeys_written_dependencies_and_holds(self):
+        from colony import carryon
+        plan = self.root / 'ROADMAP.md'
+        template = '## M1 — Build\n- [ ] R1 Earlier work. On hold: waiting for materials\n- [~] R2 Next piece{}\n'
+        plan.write_text(template.format(''))
+        lead.update(self.root, lambda g: g['checkpoints'][0].update(items=['R2']))
+        self.assertEqual(carryon.startable(self.root), ['R2'])
+        self.assertEqual(self.reconcile()['last_status'], 'active')
+        for suffix in (' (after R1)', '. On hold: waiting for a sample'):
+            plan.write_text(template.format(suffix))
+            self.assertEqual(carryon.startable(self.root), [])
+            self.assertEqual(self.reconcile()['last_status'], 'paused')
+            plan.write_text(template.format(''))
+            self.assertEqual(self.reconcile()['last_status'], 'active')
+
+    def test_idle_lead_checks_inferred_order_once_after_acceptance(self):
+        from colony import carryon
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text('## M1 — Build\n- [x] R1 First version\n- [ ] R2 Supplies. On hold: delivery\n'
+                        '- [ ] R3 Instructions\n- [ ] R4 Assembly (after R2)\n### Later\n- [~] R5 Extra\n')
+        lead.update(self.root, lambda g: g['checkpoints'][0].update(state='accepted', items=['R1'], decided_at=board.now()))
+        lead.update(self.root, lambda g: g.pop('active_checkpoint'))
+        self.assertEqual(carryon.roadmap_work(self.root), ([], ['R3']))
+        with (patch.object(board, 'projects', return_value=[self.root]),
+              patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
+              patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+              patch.object(carryon.work, 'of') as work, patch.object(console, 'type_into', return_value=True) as send):
+            work.return_value.busy = False
+            carryon._idle.clear()
+            progress.pause(self.root, True)
+            carryon.tick(now=1000)
+            carryon.tick(now=1800)
+            send.assert_not_called()
+            progress.pause(self.root, False)
+            carryon.tick(now=1900)
+            send.assert_called_once()
+            self.assertIn('only recorded dependency for R3', send.call_args.args[1])
+            self.assertIsNone(progress.current(self.root))
+            carryon._idle.clear()
+            plan.write_text(plan.read_text() + '\n')
+            carryon.tick(now=2000)
+            carryon.tick(now=2800)
+            send.assert_called_once()
+            plan.write_text(plan.read_text().replace('[ ] R3', '[~] R3'))
+            carryon.tick(now=2900)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn('items that can start: R3', send.call_args.args[1])
 
     def test_context_hold_pauses_once_and_lifts_with_the_live_refresh_job(self):
         self.own()
@@ -971,11 +1130,13 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(again(400, reply=True), 'a reply since the last nudge: the waits start over')
 
     def test_the_watcher_resumes_work_on_every_pass(self):
+        # This checks dispatch within one pass. Unrelated background writers must not outlive its temporary board.
         with patch.object(recovery, 'tick_all') as resumed, patch.object(vision, 'observe_all'), \
                 patch.object(continuation, 'tick_all'), patch.object(context, 'tick_all'), \
                 patch.object(monitor.Watcher, 'mail'), patch.object(monitor.Watcher, 'models'), \
                 patch.object(monitor.Watcher, 'usage'), patch.object(monitor.Watcher, 'current'), \
-                patch.object(monitor.Watcher, 'events'):
+                patch.object(monitor.Watcher, 'events'), patch.object(monitor.Watcher, 'maintain'), \
+                patch.object(monitor.Watcher, 'signin'), patch('colony.tokens.update'):
             monitor.Watcher().tick()
             resumed.assert_called_once_with()
 
@@ -1255,6 +1416,16 @@ class FrozenTest(unittest.TestCase):
         self.assertIsNone(self.beat(t + recovery.FROZEN + 2), 'a pause starts the watch over')
         self.assertEqual(self.beat(t + 2 * recovery.FROZEN + 2), 'restarted')
 
+    def test_confirmation_resets_the_frozen_timer_even_with_its_working_line_still_visible(self):
+        t = 1791361623.0
+        self.beat(t)
+        before = self.screen
+        self.screen += "\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+        self.assertIsNone(self.beat(t + recovery.FROZEN))
+        self.screen = before
+        self.assertIsNone(self.beat(t + 2 * recovery.FROZEN), 'the timer starts over after the question')
+        self.assertEqual(self.restarted, [])
+
     def test_restarted_it_is_told_nothing_while_paused_and_a_console_back_frozen_is_restarted_again(self):
         t = 1791361623.0
         self.beat(t)
@@ -1307,6 +1478,17 @@ class FrozenTest(unittest.TestCase):
             busy['moved'] = False
             self.assertEqual(sorted(codex_remote.let_go(keep)), sorted([str(moved), str(frozen)]))
             self.assertNotIn(codex_remote.home_for(kept), drained, 'its project still runs on Codex: kept, console or not')
+
+    def test_a_thread_ended_in_a_system_error_is_at_rest_and_one_active_or_unknown_is_not(self):
+        class Host:
+            def __init__(self, states): self.states = states
+            def call(self, method, params):
+                if method == 'thread/loaded/list':
+                    return dict(data=list(self.states))
+                return dict(thread=dict(status=dict(type=self.states[params['threadId']])))
+        self.assertTrue(codex_remote.idle(Host(dict(lead='idle', helper='systemError', old='notLoaded'))))
+        self.assertFalse(codex_remote.idle(Host(dict(lead='idle', helper='active'))))
+        self.assertFalse(codex_remote.idle(Host(dict(lead='idle', helper='somethingNew'))), 'unknown counts as running')
 
     def test_codex_keeps_the_hosts_of_the_projects_on_it(self):
         codex = providers.get('codex')

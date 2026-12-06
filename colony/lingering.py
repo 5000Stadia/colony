@@ -15,6 +15,7 @@ transcripts; Codex's app-server children (on a pipe or a terminal of their own) 
 import os
 import re
 import time
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import board, console
@@ -23,13 +24,18 @@ QUIET = 2 * 3600             # seconds without CPU or output before it is named
 IDLE = 30 * 60               # the agent idle this long first: one waiting on a run it is watching is not interrupted
 EVERY = 5 * 60               # how often it looks
 STIR = 2.0                   # CPU seconds gained between looks that count as work (a resting server takes less)
+PROC = Path("/proc")
 _seen, _idle, _looked = {}, {}, [0.0]
+
+
+def _fields(pid):
+    return (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
 
 
 def _stat(pid):
     """(start time, CPU seconds so far) of a process, from /proc, or None once it is gone."""
     try:
-        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        f = _fields(pid)
         return int(f[19]), (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError):
         return None
@@ -52,7 +58,7 @@ def _pane(name):
 
 def _cmdline(pid):
     try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()
+        return (PROC / str(pid) / "cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()
     except OSError:
         return ""
 
@@ -176,10 +182,9 @@ def quiet(root, name, now, snap):
 
 # --- Left behind: what a console that has ended still runs.
 #
-# Every console runs in a systemd scope of its own (console.contained), and whatever its agent starts stays in that
-# scope however it was started (in the background, detached, in a session of its own); the scope outlives the console
-# while anything in it runs. So a console's scope with no console in it holds exactly what was left behind, whatever
-# program ran it: nothing to register, nothing read but /proc. What a program keeps on purpose past its console
+# A console's systemd scope (console.contained) normally keeps the processes it started, even detached ones. The
+# desktop can move a test browser's parent to an app scope while its children stay in the console's scope. Their
+# parent links and matching test profiles identify the split. What a program keeps on purpose past its console
 # (Provider.keeps: a Codex app host its restarted console reconnects to) is not left behind. Seen on two looks an hour
 # apart before it counts, so a console ending as colony looks is not one. A project's own are named to it once, as its
 # quiet work is; those of a project no longer on the board, or of no project colony can tell, are the person's:
@@ -189,18 +194,98 @@ LOOK = 3600                  # seconds between looks
 _left = {"at": 0.0, "seen": set(), "found": []}
 
 
+def _cgroup(file):
+    try:
+        return file.read_text().strip().splitlines()[-1].split(":", 2)[2]
+    except (OSError, IndexError):
+        return ""
+
+
 def _scopes():
-    """{scope's cgroup: [pids]} of this user's scopes made by systemd-run, from /proc."""
+    """{scope's cgroup: [pids]} for this user's console and desktop app scopes."""
     mine, out = f"/user@{os.getuid()}.service/", {}
-    for f in Path("/proc").glob("[0-9]*/cgroup"):
-        try:
-            cg = f.read_text().strip().splitlines()[-1].split(":", 2)[2]
-        except (OSError, IndexError):
-            continue
+    for f in PROC.glob("[0-9]*/cgroup"):
+        cg = _cgroup(f)
         unit = cg.rsplit("/", 1)[-1]
-        if mine in cg and unit.endswith(".scope") and unit.startswith(("run-", console.UNIT)):
+        if mine in cg and unit.endswith(".scope") and unit.startswith(("run-", console.UNIT, "app-")):
             out.setdefault(cg, []).append(int(f.parent.name))
     return out
+
+
+def _browser_profile(pid, *, child=False):
+    """A Chromium executable and its temporary test profile, as identified from /proc."""
+    proc = PROC / str(pid)
+    try:
+        exe = (proc / "exe").readlink()
+        if exe.name not in ("chrome", "chromium", "chrome-headless-shell"):
+            return None
+        cmd = (proc / "cmdline").read_bytes().decode(errors="replace").rstrip("\0")
+        # Chrome can rewrite argv as one space-delimited process title. Keep spaces in profile paths.
+        args = cmd.split("\0")[1:] if "\0" in cmd else re.split(r"\s+(?=--)", cmd)[1:]
+        worker = any(a.startswith("--type=") for a in args)
+        headless = exe.name == "chrome-headless-shell" or any(a == "--headless" or a.startswith("--headless=") for a in args)
+        if worker != child or not (child or headless):
+            return None
+        profile = next((Path(a.removeprefix("--user-data-dir=")) for a in args if a.startswith("--user-data-dir=")), None)
+        if profile is not None and profile.is_absolute():
+            profile = profile.resolve()
+            if any(base in profile.parents for base in (Path("/tmp"), Path("/var/tmp"))):
+                return exe, profile
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def _moved_browsers(scopes, protected):
+    """Browser roots and their app-scope processes, grouped by the console scope with matching children."""
+    apps, originals = {}, {}
+    for cg, pids in scopes.items():
+        unit = cg.rsplit("/", 1)[-1]
+        if unit.startswith(("run-", console.UNIT)):
+            originals[cg] = pids
+        elif match := re.fullmatch(r"app-.+-(\d+)\.scope", unit):
+            pid = int(match[1])
+            if pid not in pids or protected.intersection(pids):
+                continue
+            st, profile = _stat(pid), _browser_profile(pid)
+            if st and profile:
+                apps[pid] = (cg, pids, st[0], profile)
+    if not apps:
+        return {}
+
+    children, sources = defaultdict(list), defaultdict(set)
+    app_members = {cg: pids for cg, pids, _, _ in apps.values()}
+    for cg, pids in (originals | app_members).items():
+        for pid in pids:
+            try:
+                parent = int(_fields(pid)[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children[parent].append((cg, pid))
+            if cg in originals and parent in apps and _browser_profile(pid, child=True) == apps[parent][3]:
+                sources[parent].add(None if pid in protected else cg)
+
+    found = defaultdict(dict)
+    for pid, owners in sources.items():
+        if len(owners) != 1 or None in owners:
+            continue
+        original = next(iter(owners))
+        cg, pids, start, _ = apps[pid]
+        family, pending = set(), [pid]
+        while pending:
+            p = pending.pop()
+            if p in family:
+                continue
+            family.add(p)
+            pending.extend(child for scope, child in children[p] if scope in (original, cg))
+        procs = {}
+        for p in family.intersection(pids):
+            st = _stat(p)
+            if st and _cgroup(PROC / str(p) / "cgroup") == cg:
+                procs[p] = st
+        if procs.get(pid, (None,))[0] == start:       # the root still belongs to the app scope, with the same identity
+            found[original][pid] = procs
+    return found
 
 
 def _a_console(unit):
@@ -269,7 +354,6 @@ def left(seats=None, only=None):
     """What consoles that have ended left running: [{key, unit, root, what, more, rss, ports, since, cwd, pids}], one
     for each such scope. root: the project it was left by, while that is on the board (else None). only: that
     project's alone."""
-    from collections import Counter
     from . import work
     if seats is None:
         roots = list(board.projects())
@@ -277,10 +361,13 @@ def left(seats=None, only=None):
         seats = {"names": {console.session_name(p): p for p in roots},
                  # a folder two projects work in tells neither's apart: only a named scope says whose
                  "dirs": [(str(board.workdir(p)), p) for p in roots if shared[str(board.workdir(p))] == 1]}
-    panes, kept = _panes(), work.apart()
+    panes, kept, scopes = _panes(), work.apart(), _scopes()
+    moved = _moved_browsers(scopes, panes | kept)
     ports, out = None, []
-    for cg, pids in _scopes().items():
+    for cg, pids in scopes.items():
         unit = cg.rsplit("/", 1)[-1]
+        if not unit.startswith(("run-", console.UNIT)):
+            continue
         rest = [p for p in pids if p not in kept]
         if not rest or panes & set(pids):
             continue
@@ -297,12 +384,15 @@ def left(seats=None, only=None):
             continue
         if not _a_console(unit):
             continue
+        browsers = moved.get(cg, {})
+        procs = sorted(procs + [entry for tree in browsers.values() for entry in tree.items()], key=lambda x: x[1][0])
         ports = _ports() if ports is None else ports
         top = max(procs, key=lambda x: (bool(ports.get(x[0])), _rss(x[0])))[0]      # named by its server, else its largest
         cwd = _cwd(top)
         out.append({"key": f"left:{unit}", "unit": unit, "root": root, "what": _cmdline(top) or "?", "more": len(procs) - 1,
                     "rss": sum(_rss(p) for p, _ in procs), "ports": [a for p, _ in procs for a in ports.get(p, [])],
-                    "since": _since(procs[0][1][0]), "cwd": cwd, "pids": [[p, st[0]] for p, st in procs]})
+                    "since": _since(procs[0][1][0]), "cwd": cwd, "pids": [[p, st[0]] for p, st in procs],
+                    "browsers": sorted(browsers)})
     return out
 
 
@@ -369,8 +459,10 @@ def line(items, now):
         if i["kind"] == "left":
             more = f" and {i['more']} more" if i["more"] else ""
             on = f", listening on {', '.join(i['ports'])}" if i["ports"] else ""
+            roots = i.get("browsers", [])
+            browsers = (f", test browser PID{'s' if len(roots) > 1 else ''} " + ", ".join(map(str, roots))) if roots else ""
             return (f"`{board.short(' '.join(i['what'].split()), 80)}`{more} (pid {i['pids'][0][0]}, running {ago(i['since'])}, "
-                    f"{i['rss'] // 2**20} MB{on})")
+                    f"{i['rss'] // 2**20} MB{browsers}{on})")
         task = f", task {i['task']}" if i["task"] else ""
         return f"`{board.short(' '.join(i['what'].split()), 80)}` (no CPU or output for {ago(i['since'])}{task})"
     quiet = [i for i in items if i["kind"] != "left"]
@@ -399,7 +491,8 @@ def tick(now=None):
                 continue
             snap = console.snapshot(root, lines=4)
             items, state = quiet(root, name, now, snap), snap["state"]
-            items += [dict(g, kind="left") for g in behind if g["root"] == root]
+            items += [dict(g, kind="left", key=g["key"] + (":browsers" if g.get("browsers") else ""))
+                      for g in behind if g["root"] == root]
         except Exception:
             continue
         if state != "idle" or console.drafting(name) or console.attached(name):

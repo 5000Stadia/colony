@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import bench, board, console, consult, intelligence, monitor, providers, selection, supports, turbo, usage
+from colony import bench, board, console, consult, intelligence, jobs, monitor, providers, selection, supply, supports, turbo, usage, work
 from tests.test_board import ROADMAP, BoardBase
 
 DAY, HOUR = turbo.DAY, turbo.HOUR
@@ -222,6 +222,41 @@ class TurboTest(TurboBase):
         self.assertEqual(turbo.tick(self.now), [("claude", "on")])
         self.assertEqual(self.turbo_notes(), [])
         self.assertEqual(self.consulted, [], "nothing turned up: no research advice either")
+
+    def test_a_project_led_on_another_program_is_turned_up_where_its_builds_go(self):
+        from colony import hand, pool
+        codex = providers.get("codex")
+        self.patch(providers, "of", lambda root: codex)                       # its agent runs on Codex
+        self.patch(hand, "caught", lambda prov, root=None: True)
+        goes = {"program": "codex"}
+        self.patch(pool, "choose", lambda root, tier, now=None: dict(goes))
+        self.assertEqual(turbo.tick(self.now), [("claude", "on")], "its builds stay on Codex: Claude's turbo leaves it be")
+        self.assertEqual(self.turbo_notes(), [])
+        goes["program"] = "claude"
+        self.read_at(self.now + 60)
+        self.assertIn((self.root, "noted"), turbo.tick(self.now + 60))
+        [n] = self.turbo_notes()
+        self.assertIn("Claude Code has spare capacity this week", n["text"])
+        self.assertIn("You stay on Codex; the builds you start go to Claude Code now", n["text"])
+        self.assertNotIn("boost", self.mine(), "its agent runs on Codex: no stronger Claude models for its seats")
+        self.assertIn("(on Codex, its builds here): going deeper", turbo.report(self.now + 60))
+        self.assertIn("Turbo is on for Claude Code", turbo.project_line(self.root))
+
+    def test_a_codex_led_project_with_queued_work_counts_for_claudes_week_where_its_builds_go(self):
+        # R202, Nov 27: Claude's last day at 95% with turbo on, and the projects with work queued led on Codex, whose
+        # helper starts colony couldn't catch; now it does, with nothing patched to say so
+        from colony import pool
+        codex = providers.get("codex")
+        self.patch(providers, "of", lambda root: codex)
+        goes = {"program": "codex"}
+        self.patch(pool, "choose", lambda root, tier, now=None: dict(goes))
+        self.assertFalse(turbo.builds_here(self.root, "claude", self.now), "its builds stay on Codex")
+        goes["program"] = "claude"
+        self.assertTrue(turbo.builds_here(self.root, "claude", self.now))
+        self.assertIn((self.root, True), turbo.turned([self.root], "claude", self.now), "counted for Claude's week")
+        self.assertIn((self.root, "noted"), turbo.tick(self.now))
+        [n] = self.turbo_notes()
+        self.assertIn("You stay on Codex; the builds you start go to Claude Code now", n["text"])
 
     def test_an_idle_project_hears_at_once_then_daily_then_every_six_hours(self):
         board.project_settings(self.root, {"turbo_research": "on", "turbo_topic": "companion planting"})
@@ -776,7 +811,7 @@ class StrongerModelsTest(TurboBase):
         self.assertEqual({r: up[r] for r in ("step-up", "chores", "rote")}, {r: self.base[r] for r in ("step-up", "chores", "rote")},
                          "step-up is already at the ceiling; chores and rote are left unboosted")
         self.assertIn(f"model: {up['routine']['model']}", self.routine_file())
-        self.assertTrue(selection.main(self.root)["why"].startswith("Turbo: Intelligence + 1"))
+        self.assertTrue(selection.main(self.root)["why"].startswith("Turbo: Intelligence +2 while "))
         self.assertEqual(console.stale(self.root), "its settings or helper tiers changed",
                          "one reload is due, which the watcher makes only once the console sits idle and untouched")
         self.assertEqual(self.turbo_notes(), [], "the deeper work waits for the stronger models")
@@ -797,9 +832,8 @@ class StrongerModelsTest(TurboBase):
         console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
         self.assertIsNone(console.stale(self.root))
 
-    def test_a_model_with_its_own_week_goes_to_the_main_agent_only_while_that_week_has_room(self):
-        # Nov 21: 12% into its week Fable had spent 0.1% of it; the person wants every model used up by its reset
-        from colony import conversing
+    def test_a_model_with_its_own_week_stays_with_the_top_roles_even_in_turbo(self):
+        # Nov 21 let Fable into main agents in turbo's spare stretches; Nov 20-24 it ran out in 3.8 days, 93% to them
         fable = "claude-fable-5-2"
         models, levels = ["claude-opus-5-5", "claude-sonnet-5-5", fable], ["low", "medium", "high", "xhigh", "max"]
         self.patch(bench, "lineup", lambda: [("claude", m, m, levels) for m in models])
@@ -811,27 +845,28 @@ class StrongerModelsTest(TurboBase):
                                 ("claude-opus-5-5", "medium", 48.2, 2.5), ("claude-sonnet-5-5", "high", 50.0, 2.0),
                                 ("claude-sonnet-5-5", "low", 40.0, 0.8))])
         self.patch(usage, "scarce", lambda key: {fable: "Fable 5.2"} if key == "claude" else {})
-        room = {"left": True}
-        self.patch(conversing, "room", lambda now=None, model=None: room["left"] and model == fable)
         selection.reconcile()
         bench.write_helpers(self.root)
         self.assertNotEqual(self.seats()["main"]["model"], fable, "outside turbo it is the top roles' only")
         console._started(self.name, console.fingerprint(self.root))
         turbo.tick(self.now)
         up = self.seats()
-        self.assertEqual(up["main"]["model"], fable, "spare in both weeks: the main agent's turbo pick")
+        self.assertNotEqual(up["main"]["model"], fable, "and in turbo too: the main agent's pick is from the rest")
         self.assertNotEqual(up["routine"]["model"], fable, "routine work never has it")
+        self.assertIn(up["main"]["model"], ("claude-opus-5-5", "claude-sonnet-5-5"))
+        # a boosted model that comes to have a week of its own goes back, by the idle reload, and not again this episode
         console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
-        room["left"] = False
-        self.assertNotEqual(self.seats()["main"]["model"], fable, "its room gone: at once")
+        boosted = up["main"]["model"]
+        self.patch(usage, "scarce", lambda key: {fable: "Fable 5.2", boosted: "it"} if key == "claude" else {})
+        self.assertNotEqual(self.seats()["main"], up["main"], "its room gone: at once")
         self.read_at(self.now + 60)
         turbo.tick(self.now + 60)
         self.assertTrue(console.stale(self.root), "back by the idle reload")
-        room["left"] = True
+        self.patch(usage, "scarce", lambda key: {fable: "Fable 5.2"} if key == "claude" else {})
         self.read_at(self.now + 120)
         turbo.tick(self.now + 120)
-        self.assertNotEqual(self.seats()["main"]["model"], fable, "and not again this episode: no reload back and forth")
-        self.assertEqual(self.seats()["routine"], up["routine"], "turbo's other picks stay")
+        self.assertNotEqual(self.seats()["main"], up["main"], "and not again this episode: no reload back and forth")
+        self.assertNotEqual(self.seats()["routine"], up["routine"], "routine's boost on that model goes the same way")
 
     def test_unticked_mid_turbo_they_go_by_the_idle_reload_and_dont_come_back_that_episode(self):
         turbo.tick(self.now)
@@ -950,6 +985,137 @@ class StrongerModelsTest(TurboBase):
         with selection.transaction() as state:
             state["rejected"].append(up["main"]["model"])
         self.assertNotEqual(selection.pair(selection.main(self.root)), up["main"], "the person's rejection wins")
+
+
+class SupplyTest(TurboBase):
+    """R182 (a): each project's state, logged as it changes; and (b): what each week finished, and how it held."""
+
+    def setUp(self):
+        super().setUp()
+        supply.forget()
+        self.addCleanup(supply.forget)
+        self.why = {"held": "", "turbo": "", "queued": False}
+        self.reads = 0
+
+        def turbo_held(root, snap=None):
+            self.reads += 1
+            return self.why["turbo"]
+        self.patch(work, "held", lambda root: self.why["held"])
+        self.patch(turbo, "held", turbo_held)
+        self.patch(turbo, "queued", lambda root: self.why["queued"])
+
+    def lines(self):
+        try:
+            return [json.loads(x) for x in supply.path().read_text().splitlines()]
+        except OSError:
+            return []
+
+    def test_each_state_is_decided_from_what_colony_decided_and_the_first_in_order_wins(self):
+        d = supply.decide
+        self.assertEqual(d(True, "paused by the person", "waiting on the person", True), "working",
+                         "a turn its pause lets finish still spends the week")
+        self.assertEqual(d(False, "paused by the person"), "paused")
+        self.assertEqual(d(False, "paused at a usage limit"), "held")
+        self.assertEqual(d(False, "", "waiting on the person", True), "waiting", "turbo starts nothing behind a question")
+        self.assertEqual(d(False, "", "version waiting for human review"), "waiting")
+        self.assertEqual(d(False, "", "person paused"), "paused", "a shared version the person paused")
+        self.assertEqual(d(False, "", "usage pause"), "held")
+        self.assertEqual(d(False, "", "refreshing its context"), "working")
+        self.assertEqual(d(False, "", "", True), "queued")
+        self.assertEqual(d(False, "", "", False), "empty")
+
+    def test_a_line_only_when_the_state_changes_and_none_after_a_restart(self):
+        t = self.now
+        self.assertEqual(supply.observe(self.root, True, now=t), "working")
+        supply.observe(self.root, True, now=t + 4)
+        self.why["queued"] = True
+        self.assertEqual(supply.observe(self.root, False, now=t + 8), "queued")
+        supply.observe(self.root, False, now=t + 12)
+        self.why["held"] = "paused by the person"
+        self.assertEqual(supply.observe(self.root, False, now=t + 16), "paused")
+        self.assertEqual([(x["at"], x["state"]) for x in self.lines()],
+                         [(round(t, 1), "working"), (round(t + 8, 1), "queued"), (round(t + 16, 1), "paused")])
+        self.assertEqual({x["project"] for x in self.lines()}, {str(self.root)})
+        supply.forget()                                             # the board restarted
+        supply.observe(self.root, False, now=t + 20)
+        self.assertEqual(len(self.lines()), 3, "the same state after a restart writes nothing")
+
+    def test_queued_and_waiting_are_read_again_once_a_minute_at_rest_and_at_once_on_coming_to_rest(self):
+        t = self.now
+        self.why["queued"] = True
+        supply.observe(self.root, False, now=t)
+        self.why["turbo"] = "waiting on the person"
+        self.assertEqual(supply.observe(self.root, False, now=t + 4), "queued", "not read again within the minute")
+        self.assertEqual(self.reads, 1)
+        self.assertEqual(supply.observe(self.root, False, now=t + supply.REST_EVERY), "waiting")
+        supply.observe(self.root, True, now=t + 70)
+        self.why["turbo"] = ""
+        self.assertEqual(supply.observe(self.root, False, now=t + 72), "queued", "read at once on coming to rest")
+        self.assertEqual(self.reads, 3)
+
+    def test_the_watchers_pass_logs_each_project(self):
+        self.why["queued"] = True
+        self.state = {"state": "idle", "lines": []}
+        monitor.Watcher().events()
+        self.state = {"state": "working", "lines": []}
+        monitor.Watcher().events()
+        self.assertEqual([x["state"] for x in self.lines()], ["queued", "working"])
+
+    def test_hours_in_each_state_with_the_last_running_to_the_periods_end(self):
+        a, b, h = "/p/one", "/p/two", 3600
+        lines = [{"at": 0, "project": a, "state": "working"}, {"at": 2 * h, "project": a, "state": "waiting"},
+                 {"at": 5 * h, "project": a, "state": "queued"}, {"at": 3 * h, "project": b, "state": "empty"},
+                 {"at": 20 * h, "project": b, "state": "paused"}]
+        got = supply.hours(h, 10 * h, lines)
+        self.assertEqual(got.projects[a], {"working": 1, "waiting": 3, "queued": 5}, "the last runs to the end")
+        self.assertEqual(got.projects[b], {"empty": 7}, "nothing before its first line; a line after the end not counted")
+        self.assertEqual(got.total["working"], 1)
+        self.assertEqual(got.total["empty"], 7)
+        text = str(got)
+        self.assertIn("one", text)
+        self.assertRegex(text, r"all\s+1\.0\s+0\.0\s+0\.0\s+3\.0\s+5\.0\s+7\.0\s+16\.0")
+        supply.path().parent.mkdir(parents=True, exist_ok=True)
+        supply.path().write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.assertEqual(supply.hours(h, 10 * h).projects, got.projects, "read from the log")
+
+    def plan_at(self, t, marks, msg):
+        (self.root / "ROADMAP.md").write_text("# Roadmap\n\n## M1 — v1\n\n" + "".join(
+            f"- [{m}] {i} item {i}\n" for i, m in marks.items()))
+        self.git("add", "-A")
+        stamp = f"@{int(t)} +0000"
+        import subprocess
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg],
+                       env=dict(os.environ, GIT_COMMITTER_DATE=stamp, GIT_AUTHOR_DATE=stamp), check=True)
+
+    def test_each_week_its_items_finished_and_those_corrected_reopened_or_sent_back(self):
+        week, day = supply.WEEK, DAY
+        resets = 1_800_000_000
+        w1 = resets - 2 * week                          # the week ending at resets - week
+        base = {"R1": " ", "R2": " ", "R3": " ", "R4": " "}
+        self.plan_at(w1 - day, base, "plan")
+        self.plan_at(w1 + day, dict(base, R1="x", R2="x", R3="?", R4="~"), "R1 R2 done, R3 to try")
+        self.plan_at(w1 + 2 * day, dict(base, R1="x", R2="x", R3="~", R4="~"), "R3 not yet")
+        self.plan_at(w1 + 3 * day, dict(base, R1="x", R2="~", R3="x", R4="x"), "R2 reopened, R3 R4 done")
+        board.add_note(self.root, {"item": "R3"}, "Not yet, on R3: the list is empty.", author="person")
+        notes = board.read(self.root, "notes.jsonl")
+        notes[-1]["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(w1 + 1.5 * day))
+        (self.root / ".board" / "notes.jsonl").write_text("".join(json.dumps(n) + "\n" for n in notes))
+        board.append(self.root, "job-outcomes.jsonl", {"job": "j-late", "outcome": "corrected", "by": "person",
+                                                        "item": "R4", "why": "", "at": "2027-01-01T00:00:00Z"})
+        board.append(self.root, "job-outcomes.jsonl", {"job": "j-build", "outcome": "corrected", "by": "review",
+                                                        "item": "R1", "why": "", "at": "2027-01-01T00:00:00Z"})
+        started = {"j-late": w1 + 4 * day, "j-build": w1 + 0.5 * day}       # R1's correction came while it was built
+        self.patch(jobs, "jobs", lambda root, since=None, now=None: [{"id": k, "at": v} for k, v in started.items()])
+        out = supply.output([self.root], resets=resets)
+        [row] = [r for r in out.rows if r[0] == "plants"]
+        self.assertEqual(row[1], time.strftime("%b %-d", time.localtime(resets - week)))
+        self.assertEqual(row[2:6], [4, 1, 1, 1], "four finished: R4 corrected, R2 reopened, R3 sent back, R1 clean")
+        self.assertEqual(row[6], "3 (75%)")
+        text = str(out)
+        self.assertIn("finished", text.splitlines()[0])
+        self.assertIn("leaves no record", text, "what the records can't tell is said")
+        self.assertEqual(supply.week_end(resets - 1, resets), resets)
+        self.assertEqual(supply.week_end(resets, resets), resets + week)
 
 
 if __name__ == "__main__":

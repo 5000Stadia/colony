@@ -127,13 +127,14 @@ class ReportTest(BoardBase):
         self.assertIn("<span class='tag'>Recommended</span><b>Clay</b>", fern, "skipped by the writer: its agent's pick")
         self.assertIn("<span class='rstands'>the default</span>", fern, "the default is named on its own option, with no time it stands")
         self.assertNotIn("If you skip it", fern)
-        self.assertIn("Something else, or a question", fern, "and a box for anything else")
+        self.assertIn("A comment goes with whichever you tap, or send it alone", fern, "and a box for anything else, which goes with a tap")
         self.assertNotIn("Invented", html, "a ref the writer made up is dropped")
         self.assertIn(f"name='gate' value='{self.gate['id']}'", html, "the item the writer skipped can still be answered")
         self.assertIn(f"name='gate' value='{self.other['id']}'", html)
         self.assertEqual(html.count("<span class='num'>"), 2)
         self.assertIn("Building the water log.", html)
         self.assertIn("about 4¢", html)
+        self.assertNotIn("¢", board.catch_up_html(), "the front page's line names no price; Reports keeps it")
         self.assertEqual(rep["trigger"], "button")
 
     def test_an_answered_item_shows_its_answer_and_an_unreadable_reply_still_lists_every_item(self):
@@ -258,7 +259,7 @@ class ReportTest(BoardBase):
         page = urllib.request.urlopen(base + "/reports").read().decode()
         self.assertIn("Automatic: Off", page)
         self.assertIn("No reports yet", page)
-        self.assertIn("href='/reports'", page, "the menu links it")
+        self.assertIn("href='/reports'", board.catch_up_html(), "the front page links it")
         form = {"mode": "daily", "at_daily": "12:00", "at_hours": "08:00", "every": "4"} | {f"day{d}": "1" for d in range(5)}
         urllib.request.urlopen(urllib.request.Request(base + "/reports/schedule", data=urllib.parse.urlencode(form).encode()))
         self.assertEqual((reports.schedule()["mode"], reports.schedule()["days"]), ("daily", [0, 1, 2, 3, 4]))

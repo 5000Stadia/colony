@@ -13,11 +13,14 @@ serves is a gap in the path.
 
 Milestones `## M1 — name`, items `- [ ] R1 text`; `[~]` in progress, `[x]` done, `[?]` for what ends at the person's
 try (a notable change only their eye or use can settle, or what they asked to sign off): `colony ready R4 "what's
-ready" --check "how to see it"` marks it and puts it on their list, and their Not yet takes it back to `[~]`. The card
+ready" --check "how to see it" --ask "what their Approve answers"` marks it and puts it on their list, and their Not yet takes it back to `[~]`. The card
 follows the mark: to take one back off their list (another project's card holds the same try), set it to `[~]` or `[x]`
 and say why in its line. Only what is on their list waits on them (an item at `[?]`, a gate): a hold for their word
-written only into an item's line reaches no one, so make it a gate. Work outside the milestone's purpose goes under
-`## Later`.
+written only into an item's line reaches no one, so make it a gate. An item at `[~]` that only waits (a reading on a
+date, another's step) says `on hold: what, when` in its line: the board shows it as waiting, not as what the project
+is working on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
+the item's details if the hold was recorded there. Start the next approved checkpoint when work can proceed.
+Work outside the milestone's purpose goes under `## Later`.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and
 `(related: R5, R9)` for the 0-3 items that bear on it. Everything else about an item (the person's words, readings,
@@ -68,6 +71,11 @@ research then, before you design (`fresh-eyes.md`).
 ## Starting an item
 
 First decide the item's brief: its details file and its related items' — read those, nothing more.
+
+As you mark the item in progress, put a `## Summary` near the top of its details file. In one or two sentences,
+say what the whole item delivers and why it matters. This paragraph heads the project's Roadmap under
+**Working on right now** while the item is active. It follows the plan's dependencies, including `(after R2, R3)`
+at the end of an item's line.
 
 Tell the person as it starts, in Chat, in five short lines at most: what it is; why now; what it rests on or changes
 among the other items; what done looks like; what it will ask of them. They are the architect, you the builder: they

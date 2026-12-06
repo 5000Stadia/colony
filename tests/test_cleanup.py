@@ -169,6 +169,23 @@ class ArithmeticTest(unittest.TestCase):
         tiny = {"NOW.md": [1e6, 10e6, 20]}                                           # 1.6% of reading: 0.7% saved
         self.assertFalse(cleanup.assess(fake_measure(files=tiny, tree=600e6), size, 30_000, 50)[0]["pays"])
 
+    def test_a_burst_of_reading_in_one_half_of_the_window_is_no_pace_to_count_on(self):
+        files = {"NOW.md": [1e6, 60e6, 20]}
+        size = lambda fs: (450, 21_000)
+        even = dict(fake_measure(files=files, tree=600e6), halves=[{"files": {"NOW.md": 30e6}, "weeks": 1.0}] * 2)
+        self.assertTrue(cleanup.assess(even, size, 30_000, 50)[0]["pays"])
+        burst = dict(even, halves=[{"files": {}, "weeks": 1.0}, {"files": {"NOW.md": 60e6}, "weeks": 1.0}])
+        found = cleanup.assess(burst, size, 30_000, 50)[0]
+        self.assertFalse(found["pays"], "one item's helpers, all in its last days")
+        self.assertEqual(found["weeks"][1], cleanup.assess(even, size, 30_000, 50)[0]["weeks"][1], "the central case is the window's")
+        now = 1_800_000_000
+        days = {str(int(now - k * DAY) // DAY * DAY): {"input": 1, "sessions": 2, "tree": 0, "files": {"NOW.md": [1, 5, 1]}}
+                for k in range(14)}
+        days[str(int(now - 13 * DAY) // DAY * DAY)]["files"]["brief.md"] = [1, 99, 1]
+        m = cleanup.measure({"days": days}, now)
+        self.assertEqual(sum(h["files"]["NOW.md"] for h in m["halves"]), 70)
+        self.assertEqual([h["files"].get("brief.md", 0) for h in m["halves"]], [99, 0])
+
     def test_horizon_grows_with_the_plan_and_a_growing_plan_lasts_as_long_again(self):
         self.assertAlmostEqual(cleanup.horizon(10, 8, 4), 10 / 0.5 / 2)            # half an item added per item done
         self.assertAlmostEqual(cleanup.horizon(10, 8, 40), 10 / 0.2 / 2)           # growth counted at most 5x
@@ -239,6 +256,31 @@ class CheckTest(Base):
         self.finish("R3")
         self.assertIsNone(cleanup.check(self.root, now))
         self.assertEqual(self.notes(), [])
+
+    def test_generated_instructions_do_not_make_a_project_cleanup_pass_pay(self):
+        now = time.time()
+        self.ledger(now)
+        shared = "## This project is part of a colony\n" + ("Shared Colony guidance.\n" * 40)
+        (self.root / "AGENTS.md").write_text(shared)
+        (self.root / "CLAUDE.md").write_text(shared)
+        state = cleanup.load()
+        for day in state["projects"][str(self.root)]["days"].values():
+            day["files"] = {"AGENTS.md": [1e5, 500e6 / 14, 2], "CLAUDE.md": [1e5, 500e6 / 14, 2]}
+        board.save_json(cleanup.ledger_path(), state)
+        cleanup.check(self.root, now)
+        self.finish("R2")
+        self.assertIsNone(cleanup.check(self.root, now))
+        self.assertEqual(self.notes(), [])
+
+        own = "Use the garden's plot map first.\n" * 10
+        (self.root / "AGENTS.md").write_text(own + shared)
+        self.finish("R3", "R4", "R5")
+        pick = cleanup.check(self.root, now)
+        raw = cleanup.measure(state["projects"][str(self.root)], now)
+        self.assertEqual(pick["files"], ["AGENTS.md"])
+        self.assertEqual(pick["lines"], 10)
+        self.assertAlmostEqual(pick["weekly"], raw["files"]["AGENTS.md"][1] / raw["weeks"] * len(own) / len(own + shared))
+        self.assertIn("the project's own instructions", self.notes()[0]["text"])
 
     def test_the_persons_answer_a_taken_pass_and_its_measured_payback_are_kept(self):
         now = time.time()
@@ -322,6 +364,794 @@ class UpdateTest(Base):
         m = cleanup.measure(cleanup.load()["projects"][str(self.root)], now)
         self.assertEqual(m["files"]["docs/guide.md"][1], 300)                     # one more call carried it
         self.assertEqual(cleanup.load()["files"][str(other)]["root"], "")              # a session outside any project
+
+
+class SweepTest(Base):
+    """The daily maintenance check's scratch sweep (R210): a project's temp folder and Claude Code's scratch for it,
+    an entry due when nothing in it changed for days and no program is inside; removed only once the person allows."""
+
+    def setUp(self):
+        super().setUp()
+        from colony import maintenance
+        self.m = maintenance
+        temp = patch.object(maintenance, "TEMP", self.base / "tmp" / f"colony-{os.getuid()}")   # never /tmp's own
+        temp.start()
+        self.addCleanup(temp.stop)
+        (self.base / "tmp").mkdir()
+        self.now = time.time() + 10 * DAY           # what is written now is ten days old then (a ctime can't be set back)
+        self.temp = maintenance.temp_dir(self.root, make=True)
+        for name in ("old", "new", "busy"):
+            (self.temp / name).mkdir()
+            (self.temp / name / "f").write_bytes(b"x" * 9000)
+        os.utime(self.temp / "new" / "f", (self.now - DAY, self.now - DAY))      # touched a day ago
+        self.outside = self.base / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep").write_text("not the sweep's")
+        (self.temp / "away").symlink_to(self.outside)
+        from colony.migrate import claude_key
+        cc = self.base / "tmp" / f"claude-{os.getuid()}"
+        self.session = cc / claude_key(board.workdir(self.root)) / "s1"
+        (self.session / "scratchpad").mkdir(parents=True)
+        (self.session / "scratchpad" / "out").write_bytes(b"x" * 9000)
+        (cc / "-elsewhere" / "s2").mkdir(parents=True)          # another folder's: no project's
+        held = subprocess.Popen(["sleep", "60"], cwd=self.temp / "busy")   # a program working inside
+        self.addCleanup(held.wait)
+        self.addCleanup(held.kill)
+
+    def test_only_untouched_entries_with_no_program_inside_are_due_and_nothing_goes_while_removal_is_off(self):
+        got = self.m.sweep(self.now)
+        row = got["projects"][str(self.root)]
+        self.assertEqual(row["due"]["count"], 3, "old, the link (as itself) and Claude's old session")
+        self.assertGreaterEqual(row["due"]["bytes"], 18000)
+        self.assertEqual((row["freed"], got["removal"]), ({"bytes": 0, "count": 0}, 0))
+        for p in ("old", "new", "busy", "away"):
+            self.assertTrue(os.path.lexists(self.temp / p), f"{p}: nothing removed while the setting is off")
+        self.assertTrue(self.session.exists())
+        self.assertEqual(json.loads((board.home() / "maintenance.json").read_text())["due"], got["due"])
+        self.assertFalse(self.m.due(self.now + 60), "run tonight: not again until the next night")
+
+    def test_with_removal_on_only_the_due_entries_go(self):
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now)
+        self.assertEqual(got["freed"]["count"], 3)
+        self.assertEqual(got["due"]["count"], 0)
+        self.assertFalse(os.path.lexists(self.temp / "old"))
+        self.assertFalse(os.path.lexists(self.temp / "away"))
+        self.assertFalse(self.session.exists())
+        self.assertTrue((self.temp / "new" / "f").exists() and (self.temp / "busy" / "f").exists())
+        self.assertEqual((self.outside / "keep").read_text(), "not the sweep's", "a link's target is never followed")
+        self.assertTrue((self.base / "tmp" / f"claude-{os.getuid()}" / "-elsewhere" / "s2").exists())
+
+    def test_an_idle_project_that_finished_nothing_and_has_nothing_due_is_skipped(self):
+        from colony import hibernate
+        board.set_setting("scratch_clear", "3")
+        self.m.sweep(self.now)
+        (self.temp / "later").mkdir()                  # due by the next night, but the project did nothing since
+        with patch.object(hibernate, "last_turn", return_value=0.0):
+            self.m.sweep(self.now + DAY)
+            self.assertTrue((self.temp / "later").exists(), "skipped: no work at all")
+            self.assertEqual(self.m.state()["projects"][str(self.root)]["at"], self.now)
+            (self.root / "ROADMAP.md").write_text(PLAN.replace("- [ ] R2 Soil", "- [x] R2 Soil"))
+            self.m.sweep(self.now + 2 * DAY)
+        self.assertFalse((self.temp / "later").exists(), "an item finished since: swept")
+
+    def spares(self):
+        """An entry an open item's notes name, one holding a worktree with uncommitted work and one holding a clean
+        one (both of a repository elsewhere), and the session its console would resume."""
+        (self.temp / "evidence").mkdir()
+        (self.temp / "evidence" / "run.log").write_text("measured")
+        (self.root / "roadmap").mkdir()
+        (self.root / "roadmap" / "R2.md").write_text(f"# R2 Soil\n\nThe log: {self.temp / 'evidence' / 'run.log'}\n")
+        (self.root / "roadmap" / "R1.md").write_text(f"# R1 Seeds\n\n{self.temp / 'old'}\n")   # done: not a spare
+        for name in ("dirty", "clean"):
+            subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", "-b", name, str(self.temp / name / "wt")],
+                           check=True, capture_output=True)
+        (self.temp / "dirty" / "wt" / "draft.txt").write_text("not committed")
+        then = time.time() + 10 * DAY
+        self.now = then + DAY                     # the worktrees, just made, ten days old by then too
+        import json as _json
+        (board.home() / "conversations.json").write_text(_json.dumps({str(self.root): {
+            "conversation": "s1", "transcript": str(self.base / "t.jsonl"), "provider": "claude"}}))
+        (self.base / "t.jsonl").write_text(_json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+
+    def test_the_live_session_what_open_notes_name_and_uncommitted_worktrees_are_spared(self):
+        self.spares()
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now)["projects"][str(self.root)]
+        self.assertEqual({k: v["paths"] for k, v in got["spared"].items()},
+                         {"live": [str(self.session)], "cited": [str(self.temp / "evidence")],
+                          "dirty": [str(self.temp / "dirty")]})
+        self.assertTrue(self.session.exists() and (self.temp / "evidence" / "run.log").exists())
+        self.assertTrue((self.temp / "dirty" / "wt" / "draft.txt").exists())
+        self.assertFalse((self.temp / "clean").exists() or (self.temp / "old").exists(), "a clean worktree goes")
+        listed = subprocess.run(["git", "-C", str(self.root), "worktree", "list"], capture_output=True, text=True).stdout
+        self.assertNotIn(str(self.temp / "clean"), listed, "git's list put right after")
+        self.assertIn(str(self.temp / "dirty"), listed)
+
+    def test_the_agent_is_told_once_of_each_spared_path_while_removal_is_off_too(self):
+        from colony import mail
+        self.spares()
+        board.set_setting("messaging", "on")
+        self.m.sweep(self.now)
+        said = [m for m in mail.inbox(self.root) if m["from"] == "colony"]
+        self.assertEqual(len(said), 1)
+        self.assertTrue(said[0]["quiet"])
+        for p in (self.temp / "evidence", self.temp / "dirty"):
+            self.assertIn(str(p), said[0]["text"])
+        self.assertIn("R2's notes", said[0]["text"])
+        self.assertIn(".board/work/", said[0]["text"])
+        self.assertNotIn(str(self.session), said[0]["text"], "the live session is the agent's own: nothing to say")
+        self.m.sweep(self.now + DAY)
+        self.assertEqual(len([m for m in mail.inbox(self.root) if m["from"] == "colony"]), 1, "said once")
+        self.assertEqual(self.m.state()["told"][str(self.root)], sorted([str(self.temp / "dirty"), str(self.temp / "evidence")]))
+
+
+
+class ArchitectTest(unittest.TestCase):
+    """The architect (R211, R215): one plan reading due by money at stake, a look at the items it names, trouble on
+    one item; two brakes; every third plan reading compared with the workhorse. Never a model call to decide, never a
+    weaker stand-in. No model is called here."""
+    SEAT = {"program": "claude", "model": "claude-opus-5-5", "effort": "high"}
+
+    def setUp(self):
+        from colony import architect
+        self.a = architect
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        env = patch.dict(os.environ, {"COLONY_BOARD_HOME": str(self.base / "home"), "CLAUDE_CONFIG_DIR": str(self.base / "claude"),
+                                      "CODEX_HOME": str(self.base / "codex"), "COLONY_CODEX_SOURCE_HOME": str(self.base / "codex")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = self.base / "orchard"
+        (self.root / ".board").mkdir(parents=True)
+        board.save_registry(dict(roots=[], projects=[str(self.root)], settings={"messaging": False, "architect": True}))
+        for p in (patch.object(architect, "seat", return_value=dict(self.SEAT)),
+                  patch("colony.usage.spent", return_value={}),
+                  patch("colony.jobs.jobs", return_value=[])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.t0 = 1_800_000_000.0
+        self.answer = {"text": "1. Merge R3 and R4: both rebuild the same index (src/index.py).", "cost": 2.5,
+                       "usage": {"input_tokens": 9000}, "error": None}
+
+    def plan(self, *milestones):
+        """Each milestone a list of (id, mark, extra): mark ' ', '~' or 'x'."""
+        out = ["# Orchard", "", "## Vision", "", "An orchard that feeds the street.", ""]
+        for n, its in enumerate(milestones, 1):
+            out += [f"## M{n} — Part {n}", ""] + [f"- [{m}] {i} Step {i}{x}" for i, m, x in its] + [""]
+        (self.root / "ROADMAP.md").write_text("\n".join(out))
+
+    def items(self, a, b, mark=" ", extra=""):
+        return [(f"R{k}", mark, extra) for k in range(a, b + 1)]
+
+    def mark(self, iid, mark):
+        board.set_mark(self.root, iid, mark)
+
+    def seen_all(self, at=None):
+        """As after an answered plan reading long ago: every item now on the roadmap seen, every finished one counted."""
+        self.a.due(self.root, self.t0 if at is None else at)
+        st = self.a.state(self.root)
+        road = board.roadmap(self.root)
+        every = [i for m in road["milestones"] for i in m["items"]]
+        st.update(seen=[i["id"] for i in every], counted=[i["id"] for i in every if i["state"] in self.a.FINISHED],
+                  unseen=[], had_done=False, read=True, answered_at=self.t0 - 86400)
+        board.save_json(self.a.state_path(self.root), st)
+
+    def use(self, **dollars):
+        """What finished items used, as jobs.keep_use keeps it: half the agent's, half its helpers'."""
+        path = self.root / ".board" / "item-use.json"
+        kept = json.loads(path.read_text()) if path.is_file() else {}
+        for iid, d in dollars.items():
+            kept[iid] = {"lead": {"claude": d / 2}, "helpers": {"codex": d / 2}, "weeks": {}, "finished": self.t0, "read": self.t0}
+        path.write_text(json.dumps(kept))
+
+    def said(self, job, item, outcome):
+        board.append(self.root, "job-outcomes.jsonl", {"job": job, "outcome": outcome, "by": "review", "item": item,
+                                                      "why": f"{job} missed the edge", "at": board.now()})
+
+    def reply(self, nid, text):
+        board.append(self.root, "notes.jsonl", {"type": "addressed", "of": nid, "at": board.now(), "text": text})
+
+    def visit(self, at, answer=None):
+        with patch("colony.consult.ask", return_value=dict(answer or self.answer)) as ask:
+            rec = self.a.visit(self.root, now=at)
+        return rec, ask
+
+    def notes(self):
+        return [n for n in board.notes(self.root) if n.get("kind") == "architect"]
+
+    def test_a_fresh_plan_is_read_once_settled_then_again_only_past_the_level(self):
+        self.plan(self.items(1, 3))
+        self.assertIsNone(self.a.due(self.root, self.t0), "just laid out: it settles first")
+        what = self.a.due(self.root, self.t0 + self.a.SETTLE + 1)
+        self.assertEqual((what["kind"], what["items"], what["first"]), ("plan", ["R1", "R2", "R3"], True),
+                         "any fresh plan, however short")
+        rec, ask = self.visit(self.t0 + self.a.SETTLE + 1)
+        self.assertEqual(rec["kind"], "plan")
+        brief = ask.call_args[0][1]
+        for part in ("architect · orchard · one reading", "a plan before it is built", "An orchard that feeds the street.",
+                     "### M1 — Part 1 (sequence)", "R1 [todo] Step R1", "Read the plan as one thing, against the vision",
+                     "at most five points", "`Nothing to change.`", "End with one line of its own: `Before building: R4, R7`",
+                     "`Before building: none`", "its conversations with the person"):
+            self.assertIn(part, brief)
+        self.assertNotIn("What does the finished work show", brief, "nothing finished since a reading")
+        self.assertNotIn("← new to you", brief, "a first reading: all of it is new")
+        self.assertEqual(ask.call_args[0][0], "claude")
+        self.assertEqual(ask.call_args[0][2:4], ("claude-opus-5-5", "high"))
+        [note] = self.notes()
+        self.reply(note["id"], "taken up 1 of 1: merged")
+        later = self.t0 + 30 * 86400
+        self.assertIsNone(self.a.due(self.root, later), "read: nothing at stake, however long since")
+        [line] = self.a.visits(self.root)
+        for k in ("id", "at", "kind", "items", "model", "effort", "cost", "usage", "error", "notes", "stake", "named"):
+            self.assertIn(k, line)
+        self.assertEqual((line["cost"], line["error"]), (2.5, None))
+        # what the items finished since used: $199 none, $201 one
+        self.mark("R1", "x")
+        self.mark("R2", "x")
+        self.use(R1=99, R2=100)
+        self.assertIsNone(self.a.due(self.root, later + 1))
+        self.use(R2=102)
+        what = self.a.due(self.root, later + 2)
+        self.assertEqual((what["kind"], what["done"], what["first"], what["stake"]["dollars"]),
+                         ("plan", ["R1", "R2"], False, 201.0))
+        rec, ask = self.visit(later + 2)
+        brief = ask.call_args[0][1]
+        for part in ("what was finished since your last reading, and what is still to build",
+                     "R1 [done] Step R1   ← finished since your last reading",
+                     "What does the finished work show that the plan ahead hasn't taken in?"):
+            self.assertIn(part, brief)
+        self.assertIn("the 2 items finished since its last reading", self.notes()[-1]["text"])
+
+    def test_ten_new_unread_items_at_a_25_dollar_median_give_one(self):
+        self.plan(self.items(1, 3, "x") + self.items(4, 5))
+        self.use(R1=20, R2=25, R3=30)
+        self.seen_all()
+        self.plan(self.items(1, 3, "x") + self.items(4, 12))       # seven new: $175
+        self.a.due(self.root, self.t0)
+        self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE + 1))
+        self.plan(self.items(1, 3, "x") + self.items(4, 15))       # ten new: $250, settled first
+        self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE + 2))
+        what = self.a.due(self.root, self.t0 + 2 * self.a.SETTLE + 3)
+        self.assertEqual((what["kind"], what["items"], what["stake"]),
+                         ("plan", [f"R{k}" for k in range(6, 16)], {"dollars": 250.0, "spent": 0.0, "unseen": 10, "median": 25.0}))
+        rec, ask = self.visit(self.t0 + 2 * self.a.SETTLE + 3)
+        self.assertIn("R6 [todo] Step R6   ← new to you", ask.call_args[0][1])
+
+    def test_with_fewer_than_three_finished_the_colonys_median_stands_in(self):
+        other = self.base / "grove"
+        (other / ".board").mkdir(parents=True)
+        (other / ".board" / "item-use.json").write_text(json.dumps(
+            {f"R{k}": {"lead": {"claude": 40.0}, "helpers": {}} for k in range(1, 6)}))
+        board.save_registry(dict(roots=[], projects=[str(self.root), str(other)],
+                                 settings={"messaging": False, "architect": True}))
+        self.plan(self.items(1, 2, "x"))
+        self.use(R1=10, R2=0)
+        self.assertEqual(self.a.median(self.root), 40.0, "one here at $10, one kept at nothing: the colony's")
+        self.use(R2=12, R3=14)
+        self.assertEqual(self.a.median(self.root), 12.0)
+
+    def test_an_unsettled_plan_waits_until_one_of_its_items_starts(self):
+        self.plan(self.items(1, 8))
+        self.assertIsNone(self.a.due(self.root, self.t0))
+        self.plan(self.items(1, 9))                                    # still being laid out: the timer starts again
+        self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE - 60))
+        self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE + 1))
+        self.mark("R1", "~")
+        self.assertEqual(self.a.due(self.root, self.t0 + self.a.SETTLE + 2)["kind"], "plan")
+
+    def test_a_running_project_is_read_when_it_next_moves_and_one_read_before_never_again_first(self):
+        self.plan(self.items(1, 6, "x") + self.items(7, 15))
+        self.assertIsNone(self.a.due(self.root, self.t0), "no reading for what was finished before")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 10 * self.a.SETTLE), "its open plan waits until it moves")
+        self.assertEqual(self.a.state(self.root)["counted"], [f"R{k}" for k in range(1, 7)])
+        self.mark("R7", "~")
+        what = self.a.due(self.root, self.t0 + 10 * self.a.SETTLE + 1)
+        self.assertEqual((what["kind"], what["first"]), ("plan", True))
+        # a project read before (R211's phase reading on record), first seen by R215: read, so nothing until money
+        other = self.base / "grove"
+        (other / ".board").mkdir(parents=True)
+        self.root, kept = other, self.root
+        board.append(other, "architect.jsonl", {"id": "a1", "kind": "phase", "items": ["R1"], "error": None})
+        self.plan(self.items(1, 6, "x") + self.items(7, 15))
+        self.a.due(self.root, self.t0)
+        self.mark("R7", "~")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 60))
+        self.assertTrue(self.a.state(self.root)["read"])
+        # and one whose state was kept before R215 with an answered visit
+        board.save_json(self.a.state_path(self.root), dict(self.a._first(board.roadmap(self.root), self.t0),
+                                                           answered_at=self.t0 - 99, moved=True))
+        (other / ".board" / "architect.jsonl").unlink()
+        self.assertIsNone(self.a.due(self.root, self.t0 + 120))
+        # one kept before R215 that moved but was never read (R211 waited for eight unseen): read when it next moves
+        old = self.a._first(board.roadmap(self.root), self.t0)
+        old.update(moved=True, start={})
+        board.save_json(self.a.state_path(self.root), old)
+        self.assertIsNone(self.a.due(self.root, self.t0 + 180))
+        self.assertTrue(self.a.state(self.root)["had_done"], "not a fresh plan now")
+        self.mark("R8", "~")
+        self.assertEqual(self.a.due(self.root, self.t0 + 240)["first"], True)
+        self.root = kept
+
+    def test_a_reading_names_at_most_two_items_to_look_at_once_as_each_starts(self):
+        self.plan(self.items(1, 9))
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        (self.root / "roadmap" / "R4.md").write_text("# R4\n")
+        self.a.due(self.root, self.t0)
+        rec, _ = self.visit(self.t0 + self.a.SETTLE + 1,
+                            dict(self.answer, text="1. Merge R3 and R4.\n\nBefore building: R4, R99, R7, R8"))
+        self.assertEqual(rec["named"], ["R4", "R7"], "one not on the roadmap skipped, a third ignored")
+        [note] = self.notes()
+        self.assertIn("It asked to see R4, R7 before they are built: colony will bring the architect in as each starts.",
+                      note["text"])
+        self.assertIn(f'colony noted {note["id"]} "taken up N of M: …; left: … because …"', note["text"])
+        self.assertIsNone(self.a.due(self.root, self.t0 + 4000))
+        self.mark("R5", "~")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 4001), "not named: no look")
+        self.mark("R8", "~")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 4002), "the third named: ignored")
+        self.mark("R4", "~")
+        what = self.a.due(self.root, self.t0 + 4003)
+        self.assertEqual((what["kind"], what["items"], what["reading"]), ("look", ["R4"], rec["id"]))
+        look, ask = self.visit(self.t0 + 4003, dict(self.answer, text="1. R4's index needs a lock (src/index.py)."))
+        self.assertEqual(look["kind"], "look")
+        brief = ask.call_args[0][1]
+        for part in ("architect · orchard · one look", "named R4 as one to see before it is built", "## The item",
+                     "R4 [doing] Step R4", "Its details: roadmap/R4.md", f"What you said of the plan then: .board/architect/{rec['id']}.md",
+                     "Look: build nothing", "`Go.`", "At most three points", "An orchard that feeds the street."):
+            self.assertIn(part, brief)
+        self.assertNotIn("## The roadmap", brief)
+        self.assertIn("You started R4, which colony's architect asked to see before it is built", self.notes()[-1]["text"])
+        self.assertIsNone(self.a.due(self.root, self.t0 + 4004), "once")
+        self.mark("R4", " ")
+        self.mark("R4", "~")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 4005), "once an item, however it moves")
+        self.mark("R7", "~")
+        self.assertEqual(self.a.due(self.root, self.t0 + 4006)["items"], ["R7"])
+        go, _ = self.visit(self.t0 + 4006, dict(self.answer, text="Go."))
+        self.assertTrue(go["nothing"])
+        self.assertEqual(len(self.notes()), 2, "a look that says Go tells no one")
+
+    def come_back(self, iid):
+        """The item finished, then taken up again, each move seen by the board."""
+        for m in ("x", "~"):
+            self.mark(iid, m)
+            board.item_times(self.root)
+
+    def test_moved_counts_a_return_from_finished_to_doing_and_only_that(self):
+        recs = {}
+        for t, state in enumerate(("todo", "doing", "verify", "doing", "doing", "done", "todo", "doing"), 1):
+            recs = board.moved(recs, {"R1": {"state": state}}, t)
+            if t == 2:
+                self.assertNotIn("returns", recs["R1"], "first taken up: no return")
+            if t == 4:
+                self.assertEqual((recs["R1"]["returns"], recs["R1"]["returned_at"]), (1, 4))
+            if t == 6:
+                self.assertEqual((recs["R1"]["returns"], recs["R1"]["returned_at"]), (1, 4), "kept as it moves on")
+        self.assertEqual((recs["R1"]["returns"], recs["R1"]["returned_at"]), (1, 4), "done to todo to doing: not a return")
+        self.assertEqual(recs["R1"]["first"], 2)
+        recs = board.moved(recs, {"R1": {"state": "verify"}}, 12)
+        recs = board.moved(recs, {"R1": {"state": "doing"}}, 13)
+        self.assertEqual((recs["R1"]["returns"], recs["R1"]["returned_at"]), (2, 13))
+        old = {"R2": {"state": "done", "since": "", "at": 0, "worked": 0, "created": 0, "dated": 1}}
+        self.assertNotIn("returns", board.moved(old, {"R2": {"state": "doing"}}, 5, returns=False)["R2"],
+                         "the roadmap's history in git is never counted")
+        self.assertEqual(board.moved(old, {"R2": {"state": "doing"}}, 5)["R2"]["returns"], 1)
+        self.plan(self.items(1, 3))
+        board.item_times(self.root)
+        for m in ("x", "~", "?", "~"):
+            self.mark("R1", m)
+            board.item_times(self.root)
+        rec = board.item_times(self.root)["R1"]
+        self.assertEqual((rec["state"], rec["returns"]), ("doing", 2))
+        self.assertIn("started", rec)
+        self.assertNotIn("returns", board.item_times(self.root)["R2"])
+
+    def test_the_second_return_makes_a_diagnosis_due_once_and_the_third_once_more_leaving_the_plan_as_it_was(self):
+        from colony import parked
+        self.plan(self.items(1, 9))
+        self.seen_all()
+        board.item_times(self.root)
+        self.mark("R7", "~")
+        board.item_times(self.root)
+        self.come_back("R7")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 100), "one return: none")
+        self.come_back("R7")
+        before = {k: self.a.state(self.root)[k] for k in ("seen", "counted", "answered_at", "unseen")}
+        what = self.a.due(self.root, self.t0 + 120)
+        self.assertEqual((what["kind"], what["items"], what["returns"]), ("failure", ["R7"], 2))
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        (self.root / "roadmap" / "R7.md").write_text("# R7\n")
+        (self.root / ".board" / "worknotes").mkdir(parents=True, exist_ok=True)
+        (self.root / ".board" / "worknotes" / "R7.md").write_text("# notes\n")
+        parked.add(self.root, "Is the orchard on track?", now=self.t0)
+        rec, ask = self.visit(self.t0 + 120, dict(self.answer, text="1. Its check reads the wrong file (src/x.py)."))
+        self.assertEqual((rec["kind"], rec["items"], rec["returns"]), ("failure", ["R7"], 2))
+        brief = ask.call_args[0][1]
+        for part in ("one read-only diagnosis of one item that keeps coming back",
+                     "R7 has come back to in progress 2 times", "An orchard that feeds the street.",
+                     "## The item", "R7 [doing] Step R7", "Its details: roadmap/R7.md",
+                     "Its running notes, kept by everyone who worked on it: .board/worknotes/R7.md",
+                     "Diagnose: build nothing, and change no file.",
+                     "Why does this item keep failing its check, as far as the evidence shows?", "What is the next step?",
+                     "What are you unsure of, and what fact would settle it?", "at most three points",
+                     "its conversations with the person"):
+            self.assertIn(part, brief)
+        for part in ("## The roadmap", "Is the orchard on track?", "five points"):
+            self.assertNotIn(part, brief, "one item, not the plan; never the person's messages left for the agent")
+        self.assertEqual([m["text"] for m in parked.waiting(self.root)], ["Is the orchard on track?"])
+        note = self.notes()[-1]
+        self.assertIn("R7 has come back from finished to in progress 2 times, so colony's architect read it once", note["text"])
+        self.assertIn("Take up the next step it names, or say what it lacked.", note["text"])
+        self.assertIn("taken up N of M", note["text"])
+        self.assertIn(rec["notes"], note["text"])
+        st = self.a.state(self.root)
+        self.assertEqual({k: st[k] for k in before}, before, "what is seen and counted as they were")
+        self.assertEqual(st["diagnosed"], {"R7": 2})
+        self.assertIsNone(self.a.due(self.root, self.t0 + 180), "read at that count")
+        self.come_back("R7")
+        what = self.a.due(self.root, self.t0 + 240)
+        self.assertEqual((what["kind"], what["returns"]), ("failure", 3))
+        rec, _ = self.visit(self.t0 + 240, {"text": "", "cost": None, "error": "Timeout"})
+        self.assertIsNone(self.a.due(self.root, self.t0 + 241 + self.a.RETRY - 60), "a failed attempt: RETRY holds it")
+        self.assertEqual(self.a.due(self.root, self.t0 + 241 + self.a.RETRY)["kind"], "failure")
+        self.visit(self.t0 + 241 + self.a.RETRY)
+        self.assertEqual(self.a.state(self.root)["diagnosed"], {"R7": 3})
+
+    def test_two_corrected_jobs_on_one_item_give_one_diagnosis(self):
+        self.plan(self.items(1, 6))
+        self.seen_all()
+        self.mark("R5", "~")
+        self.said("j1", "R5", "corrected")
+        self.said("j2", "R4", "redone")
+        self.said("j3", "R5", "accepted")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 60), "one each: none")
+        self.said("j4", "R5", "redone")
+        what = self.a.due(self.root, self.t0 + 61)
+        self.assertEqual((what["kind"], what["items"], what["count"]), ("corrected", ["R5"], 2))
+        rec, ask = self.visit(self.t0 + 61)
+        brief = ask.call_args[0][1]
+        for part in ("one item whose helpers' work keeps needing correction",
+                     "said corrected or redone 2 times (the agent's word on each job): corrected (found by review), "
+                     "j1 missed the edge; redone (found by review), j4 missed the edge.",
+                     "Why does its work keep needing correction", "What is the next step?", "at most three points"):
+            self.assertIn(part, brief)
+        self.assertIn("Helper work on R5 has been said corrected or redone 2 times, so colony's architect read it once",
+                      self.notes()[-1]["text"])
+        self.said("j5", "R5", "corrected")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 62), "once an item for this cause")
+        self.assertEqual(self.a.state(self.root)["troubled"], {"corrected": ["R5"]})
+
+    def test_an_item_in_progress_at_five_times_the_median_gives_one_looked_at_hourly(self):
+        self.plan(self.items(1, 3, "x") + self.items(4, 6))
+        self.use(R1=10, R2=10, R3=12)
+        self.seen_all()
+        self.mark("R5", "~")
+        spent = {"R5": {"lead": {"claude": 40.0}, "helpers": {"codex": 20.0}}}
+        with patch("colony.jobs.item_use", return_value={"R5": {"lead": {"claude": 45.0}, "helpers": {}}}) as read:
+            self.assertIsNone(self.a.due(self.root, self.t0), "past four times the median, under the floor ($50): none")
+        self.assertEqual(read.call_args[0][1], ["R5"], "only what is in progress is read")
+        self.assertEqual(self.a.state(self.root)["wake"], self.t0 + self.a.HOURLY, "looked at again within the hour")
+        with patch("colony.jobs.item_use", side_effect=AssertionError("read again within the hour")):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 600))
+        with patch("colony.jobs.item_use", return_value=spent):
+            what = self.a.due(self.root, self.t0 + self.a.HOURLY)
+        self.assertEqual((what["kind"], what["items"], what["use"], what["median"]), ("costly", ["R5"], 60.0, 10.0))
+        rec, ask = self.visit(self.t0 + self.a.HOURLY)
+        brief = ask.call_args[0][1]
+        for part in ("one item costing far more than this project's others", "R5 is in progress and has used $60 so far",
+                     "past 4 times the $10 a finished item here takes at the median", "Why is it costing this much"):
+            self.assertIn(part, brief)
+        with patch("colony.jobs.item_use", return_value=spent):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 3 * self.a.HOURLY), "once an item for this cause")
+        self.mark("R5", "x")
+        self.mark("R6", "~")
+        with patch("colony.jobs.item_use", return_value={}):
+            self.a.due(self.root, self.t0 + 4 * self.a.HOURLY)
+
+    def test_an_item_on_hold_is_never_read_as_costly(self):
+        self.plan(self.items(1, 3, "x") + [("R4", "~", " — built; on hold: its reading, Dec 2"), ("R5", "~", "")])
+        self.use(R1=10, R2=10, R3=12)
+        self.seen_all()
+        with patch("colony.jobs.item_use", return_value={"R5": {"lead": {"claude": 1.0}, "helpers": {}}}) as read:
+            self.assertIsNone(self.a.due(self.root, self.t0 + self.a.HOURLY))
+        self.assertEqual(read.call_args[0][1], ["R5"], "the one on hold is not even read: what it gathers is other work")
+        with patch("colony.jobs.item_use", return_value={"R4": {"lead": {"claude": 130.0}, "helpers": {}}}):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 3 * self.a.HOURLY), "held past the line: no reading")
+
+    def test_trouble_comes_before_a_look_and_a_look_before_the_plan(self):
+        self.plan(self.items(1, 3, "x") + self.items(4, 20))
+        self.use(R1=25, R2=25, R3=25)
+        self.seen_all()
+        st = self.a.state(self.root)
+        st.update(named={"R4": "a0"}, seen=["R1", "R2", "R3", "R4", "R5"])
+        board.save_json(self.a.state_path(self.root), st)
+        self.mark("R4", "~")
+        self.said("j1", "R6", "corrected")
+        self.said("j2", "R6", "corrected")
+        self.a.due(self.root, self.t0)
+        at = self.t0 + self.a.SETTLE + 1
+        self.assertEqual(self.a.due(self.root, at)["kind"], "corrected")
+        self.visit(at)
+        self.assertEqual(self.a.due(self.root, at + 1)["kind"], "look")
+        self.visit(at + 1)
+        self.assertEqual(self.a.due(self.root, at + 2)["kind"], "plan")
+
+    def test_brakes_an_unanswered_note_holds_two_with_nothing_taken_up_stop_and_trouble_lifts(self):
+        self.plan(self.items(1, 3, "x") + self.items(4, 5))
+        self.use(R1=25, R2=25, R3=25)
+        self.seen_all()
+        clock = [self.t0]
+
+        def more(a, b):
+            """Nine new items, $225 at stake: due once settled."""
+            text = (self.root / "ROADMAP.md").read_text().rstrip("\n")
+            (self.root / "ROADMAP.md").write_text(text + "\n" + "\n".join(f"- [ ] R{k} Step R{k}" for k in range(a, b + 1)) + "\n")
+            clock[0] += 1
+            self.a.due(self.root, clock[0])
+            clock[0] += self.a.SETTLE + 1
+            return self.a.due(self.root, clock[0])
+
+        self.assertEqual(more(6, 14)["kind"], "plan")
+        rec, _ = self.visit(clock[0])
+        [note] = self.notes()
+        self.assertIsNone(more(15, 23), "the last note unanswered: held")
+        self.assertEqual(self.a.state(self.root)["wake"], clock[0] + self.a.HELD, "and looked at again")
+        self.reply(note["id"], "taken up 0 of 1: left: merging because the index differs")
+        clock[0] += 1
+        self.assertEqual(self.a.due(self.root, clock[0])["kind"], "plan", "answered: it goes")
+        self.visit(clock[0], dict(self.answer, text="Nothing to change."))
+        self.assertIsNone(more(24, 32), "two in a row with nothing taken up: stopped")
+        self.assertIsNone(self.a.due(self.root, clock[0] + 30 * 86400), "however long")
+        self.mark("R6", "~")
+        self.said("j1", "R6", "corrected")
+        self.said("j2", "R6", "redone")
+        clock[0] += 1
+        self.assertEqual(self.a.due(self.root, clock[0])["kind"], "corrected", "trouble goes on")
+        self.visit(clock[0])
+        clock[0] += 1
+        self.assertEqual(self.a.due(self.root, clock[0])["kind"], "plan", "a trouble reading lifts the stop")
+
+    def test_a_rewritten_vision_lifts_the_stop_and_makes_the_open_plan_new_again(self):
+        hold = " — built; on hold: its reading, Dec 2"
+        self.plan([(f"R{k}", "~", hold) for k in range(1, 3)] + self.items(3, 5, "x") + self.items(6, 14))
+        self.use(R3=25, R4=25, R5=25)
+        self.seen_all()
+        st = self.a.state(self.root)
+        st["plans"] = [{"id": "a1", "note": None, "nothing": True}, {"id": "a2", "note": None, "nothing": True}]
+        board.save_json(self.a.state_path(self.root), st)
+        road = (self.root / "ROADMAP.md").read_text()
+        (self.root / "ROADMAP.md").write_text(road.replace("An orchard that feeds the street.", "A vineyard that pays for itself."))
+        self.assertIsNone(self.a.due(self.root, self.t0), "new to it again: it settles first")
+        what = self.a.due(self.root, self.t0 + self.a.SETTLE + 1)
+        self.assertEqual((what["kind"], what["items"]), ("plan", [f"R{k}" for k in range(6, 15)]))
+        self.assertIn("R1", what["open"], "what is on hold stays in view as context, never what is at stake")
+        self.assertEqual(what["stake"]["unseen"], 9)
+
+    def test_every_third_plan_reading_also_goes_to_the_workhorse(self):
+        self.plan(self.items(1, 6))
+        calls = []
+
+        def ask(program, text, model, effort, root):
+            calls.append((program, model, text))
+            return dict(self.answer, text=f"1. From {model}.")
+        workhorse = {"model": "claude-sonnet-5", "effort": "medium"}
+        with patch("colony.consult.ask", side_effect=ask), patch("colony.selection.resolve", return_value=workhorse):
+            for k in range(3):
+                rec = self.a.visit(self.root, "plan", now=self.t0 + k)
+                if k == 1:
+                    before = self.a.state(self.root)
+        self.assertEqual([c[1] for c in calls], ["claude-opus-5-5"] * 3 + ["claude-sonnet-5"])
+        self.assertEqual(calls[-1][2], calls[-2][2], "the same brief")
+        self.assertEqual(len(self.notes()), 3, "one note to the lead a reading; none for the comparison")
+        line = self.a.visits(self.root)[-1]
+        self.assertEqual((line["compare_of"], line["model"], line["cost"], line["error"]), (rec["id"], "claude-sonnet-5", 2.5, None))
+        self.assertTrue(line["notes"].endswith(f"{rec['id']}-workhorse.md"))
+        self.assertIn("From claude-sonnet-5", Path(line["notes"]).read_text())
+        self.assertEqual(json.loads(self.a.count_path().read_text()), {"plans": 3})
+        st = self.a.state(self.root)
+        self.assertEqual(len(st["plans"]), 2)
+        self.assertEqual(st["plans"][-1]["id"], rec["id"], "the state is the strongest reading's alone")
+        self.assertNotEqual(before["plans"], st["plans"])
+        # a stopped program: the comparison is skipped, and logged so
+        with patch("colony.consult.ask", side_effect=ask), patch("colony.selection.resolve", return_value=workhorse), \
+                patch.object(self.a, "stopped", side_effect=[None, "at its stop"]):
+            board.save_json(self.a.count_path(), {"plans": 5})
+            self.a.visit(self.root, "plan", now=self.t0 + 9)
+        self.assertEqual(self.a.visits(self.root)[-1]["error"], "skipped: its program is at the point its builds pause")
+
+    def test_a_finished_plan_is_read_as_built(self):
+        self.plan(self.items(1, 3, "x") + self.items(4, 5))
+        self.use(R1=50, R2=50, R3=50)
+        self.seen_all()
+        self.mark("R4", "x")
+        self.mark("R5", "x")
+        self.use(R4=120, R5=90)
+        what = self.a.due(self.root, self.t0 + 60)
+        self.assertEqual((what["kind"], what["done"], what["open"]), ("plan", ["R4", "R5"], []))
+        rec, ask = self.visit(self.t0 + 60)
+        brief = ask.call_args[0][1]
+        for part in ("a finished plan, looked back on as built", "Every item is finished: the roadmap above is the plan as built",
+                     "Read the plan as built as one thing, against the vision",
+                     "What does the vision still lack that this plan has not given it?",
+                     "What was built here that the vision did not need?", "What should the next plan carry from this one",
+                     "at most five points"):
+            self.assertIn(part, brief)
+        self.assertNotIn("Before building", brief, "nothing left to build")
+        self.assertIn("your finished plan as built, against the vision", self.notes()[-1]["text"])
+
+    def test_a_reading_is_never_handed_the_messages_the_person_left_for_the_agents_next_turn(self):
+        # R214: they belong to the agent's own next turn, whichever model takes it, not to the architect's readings
+        from colony import parked
+        parked.add(self.root, "Should the orchard sell its apples?", now=self.t0 - 3600)
+        self.plan(self.items(1, 8))
+        self.a.due(self.root, self.t0)
+        rec, ask = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="Nothing to change.\nBefore building: none"))
+        brief = ask.call_args[0][1]
+        for part in ("Should the orchard sell its apples?", "To the person", "The person's messages to you"):
+            self.assertNotIn(part, brief)
+        self.assertTrue(rec["nothing"], "the Before building line is not part of the answer")
+        self.assertEqual(rec["named"], [])
+        self.assertNotIn("parked", rec)
+        self.assertEqual(self.notes(), [], "nothing to change: no note, whatever waits for the agent")
+        self.assertEqual([m["text"] for m in parked.waiting(self.root)], ["Should the orchard sell its apples?"])
+
+    def test_the_brief_names_where_the_persons_words_are_kept_only_where_they_are(self):
+        self.plan(self.items(1, 8))
+        what = {"kind": "plan", "items": ["R1"], "open": ["R1"]}
+        self.assertNotIn("own words are on record", self.a.brief(self.root, what))
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        (self.root / "roadmap" / "R1.words.md").write_text("their words")
+        (self.root / ".board" / "gates.jsonl").write_text("")
+        said = self.a.brief(self.root, what)
+        self.assertIn("roadmap/R#.words.md", said)
+        self.assertIn(".board/gates.jsonl", said)
+        self.assertNotIn("notes.jsonl", said)
+        self.assertIn("What you still lack, and the project's agent has, is its conversations with the person", said)
+
+    def test_a_program_at_the_point_its_builds_pause_gets_no_reading_and_no_consultant(self):
+        from colony import consult, providers
+        self.plan(self.items(1, 6))
+        self.mark("R1", "~")
+        self.assertEqual(self.a.due(self.root, self.t0 + 60)["kind"], "plan")
+        with patch("colony.usage.builds_stop", return_value="its week is at its stop"):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 61), "the person's credits are never what a reading draws")
+            self.assertIsNone(self.visit(self.t0 + 61)[0])
+        with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
+                patch.object(consult, "pick", side_effect=lambda k: ("m-" + k, "high", "why")), \
+                patch("colony.usage.builds_stop", side_effect=lambda k, *a, **kw: "at its stop" if k == "codex" else None):
+            who, note = consult.consultants()
+        self.assertEqual([w[0] for w in who], ["claude"])
+        self.assertIn("so one consultant", note)
+
+    def test_the_seat_is_the_strongest_across_programs_and_its_note_is_not_worded_as_the_persons(self):
+        from colony import providers
+        picks = {"claude": {"model": "tall", "effort": "max"}, "codex": {"model": "taller", "effort": "high"}}
+        scored = {"claude": {"tall": [{"index": 60, "effort": "high"}, {"index": 64, "effort": "max"}]},
+                  "codex": {"taller": [{"index": 66, "effort": "high"}, {"index": 50, "effort": "low"}]}}
+        with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
+                patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
+                patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})):
+            self.assertEqual(self.a.strongest(), {"program": "codex", "model": "taller", "effort": "high"})
+            scored["codex"]["taller"][0]["index"] = 61
+            self.assertEqual(self.a.strongest()["model"], "tall", "ranked at the effort each would run at")
+            with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"taller": 99} if key == "codex" else {}):
+                scored["codex"]["taller"][0]["index"] = 66
+                self.assertEqual(self.a.waits("claude", "tall", 1), 99)
+        said = board.render_notes([{"id": "n1", "author": "colony", "kind": "architect", "text": "x", "anchor": None}], "h")
+        self.assertIn("not the person's word", said)
+        self.assertNotIn("act on it as theirs", said)
+
+    def test_a_paused_project_the_setting_off_or_a_spent_strongest_model_give_none(self):
+        self.plan(self.items(1, 6))
+        self.mark("R1", "~")
+        with patch("colony.board.paused", return_value={"at": board.now(), "by": "person"}):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 60))
+        board.set_setting("architect", "off")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 60))
+        board.set_setting("architect", "on")
+        with patch("colony.usage.spent", return_value={"claude-opus-5-5": self.t0 + 9999}):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 60))
+            self.assertIsNone(self.visit(self.t0 + 60)[0])
+        scored = {"claude-opus-5-5": [{"index": 70}], "claude-fable-5-2": [{"index": 80}]}
+        with patch("colony.usage.spent", return_value={"claude-fable-5-2": self.t0 + 9999}), \
+                patch("colony.bench.scored", return_value=scored):
+            self.assertIsNone(self.a.due(self.root, self.t0 + 60))
+        with patch("colony.usage.spent", return_value={"claude-haiku-5": self.t0 + 9999}), \
+                patch("colony.bench.scored", return_value=dict(scored, **{"claude-haiku-5": [{"index": 40}]})):
+            self.assertEqual(self.a.due(self.root, self.t0 + 60)["kind"], "plan", "a weaker one spent holds nothing")
+
+    def test_the_note_names_the_notes_file_and_the_model_and_is_not_the_person_s(self):
+        self.plan(self.items(1, 8))
+        with patch("colony.consult.ask", return_value=dict(self.answer)):
+            rec = self.a.visit(self.root, "plan", now=self.t0)        # by hand: no setting, no timer
+        self.assertEqual(rec["items"], [f"R{k}" for k in range(1, 9)])
+        [note] = self.notes()
+        self.assertIn(rec["notes"], note["text"])
+        self.assertIn("claude-opus-5-5", note["text"])
+        self.assertIn(f"colony noted {note['id']} ", note["text"])
+        self.assertIn("It is a model's reading, not the person's word.", note["text"])
+        self.assertIn(note["author"], board.NOT_PERSON)
+        self.assertEqual(note["author"], "colony")
+        self.assertFalse(note.get("quiet"))
+        self.assertIn("Merge R3 and R4", Path(rec["notes"]).read_text())
+        self.assertEqual(rec["note"], note["id"])
+        with self.assertRaises(ValueError):
+            self.a.asked(self.root, "phase")
+
+    def test_nothing_to_change_tells_no_one(self):
+        self.plan(self.items(1, 8))
+        self.a.due(self.root, self.t0)
+        rec, _ = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="`Nothing to change.`\n"))
+        self.assertTrue(rec["nothing"])
+        self.assertEqual(self.notes(), [])
+        self.assertTrue(Path(rec["notes"]).is_file(), "logged and kept, not said")
+        self.assertIsNotNone(self.a.state(self.root)["answered_at"])
+
+    def test_a_failed_answer_retries_later_and_one_on_its_own_limit_waits_for_it(self):
+        self.plan(self.items(1, 8))
+        self.a.due(self.root, self.t0)
+        at = self.t0 + self.a.SETTLE + 1
+        rec, _ = self.visit(at, {"text": "", "cost": None, "error": "Timeout"})
+        self.assertEqual((rec["error"], rec["notes"]), ("Timeout", None))
+        self.assertEqual(self.notes(), [])
+        failed = self.a.state(self.root)["failed_at"]
+        self.assertIsNone(self.a.due(self.root, failed + self.a.RETRY - 1))
+        self.assertEqual(self.a.due(self.root, failed + self.a.RETRY + 1)["kind"], "plan")
+        with patch("colony.consult.own_limit", return_value="Opus"), patch("colony.usage.mark_spent") as marked, \
+                patch("colony.usage.repick"):
+            rec, _ = self.visit(failed + self.a.RETRY + 1, {"text": "", "cost": None, "error": "Opus limit reached"})
+        self.assertEqual(marked.call_args[0][:2], ("claude", "Opus"))
+        self.assertEqual(rec["limit"], "Opus")
+        self.assertEqual(self.a.state(self.root)["failed_at"], failed, "a spent model is waited for, not a failure")
+        self.assertEqual(len(self.a.visits(self.root)), 2, "attempts are logged too")
+
+    def settle(self):
+        for _ in range(500):
+            if not self.a._busy.locked():
+                return
+            time.sleep(0.01)
+        self.fail("the look never finished")
+
+    def test_check_costs_nothing_while_the_roadmap_stands_and_runs_a_due_visit_in_a_thread(self):
+        self.plan(self.items(1, 6, "x") + self.items(7, 9))
+        self.assertTrue(self.a.check(self.root))                      # first sight, looked at in a thread
+        self.settle()
+        self.assertIsNotNone(self.a.state(self.root))
+        with patch("colony.jobs.jobs", side_effect=AssertionError("read the jobs")), \
+                patch("colony.jobs.item_uses", side_effect=AssertionError("read the item use")), \
+                patch("colony.board.gates", side_effect=AssertionError("read the gates")), \
+                patch.object(self.a, "due", side_effect=AssertionError("looked again")):
+            for _ in range(3):
+                self.assertIsNone(self.a.check(self.root))
+        self.mark("R7", "~")
+        ran = []
+        with patch.object(self.a, "visit", side_effect=lambda root, what: ran.append(what)):
+            self.assertTrue(self.a.check(self.root))
+            self.settle()
+        self.assertFalse(self.a._busy.locked(), "the next reading may run")
+        [what] = ran
+        self.assertEqual(what["kind"], "plan")
+
+    def test_a_shared_roadmap_is_read_once_and_its_note_goes_to_the_declared_lead(self):
+        from colony import lead
+        helper = self.base / "orchard-helper"
+        (helper / ".board").mkdir(parents=True)
+        group = dict(id="g", canonical=str(self.root.resolve()), members=[str(self.root.resolve()), str(helper.resolve())],
+                     lead=str(helper.resolve()), generation=1, owners={}, assignments={}, checkpoints=[], goals={}, paused=False)
+        lead.location().parent.mkdir(parents=True, exist_ok=True)
+        lead.location().write_text(json.dumps({"g": group}))
+        self.plan(self.items(1, 8))
+        self.assertIsNone(self.a.check(self.root), "a member that does not lead it is spared")
+        self.assertIsNone(self.a.state(self.root))
+        what = {"kind": "plan", "items": [f"R{k}" for k in range(1, 9)], "open": [f"R{k}" for k in range(1, 9)]}
+        with patch("colony.consult.ask", return_value=dict(self.answer)) as ask:
+            rec = self.a.visit(helper, what, now=self.t0)
+        self.assertTrue(Path(rec["notes"]).is_relative_to(self.root), "kept beside the plan")
+        self.assertEqual([n["kind"] for n in board.notes(helper)], ["architect"])
+        self.assertEqual(self.notes(), [])
+        self.assertIsNotNone(self.a.state(self.root)["answered_at"])
 
 
 if __name__ == "__main__":

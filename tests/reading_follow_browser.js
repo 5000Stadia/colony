@@ -64,8 +64,10 @@ const fs = require('node:fs');
     await page.evaluate(() => fixtureSaid.find(x => x.text.includes('First part')).onend());
     await page.waitForFunction(() => colonyPlayer.state().reading.k === 'part2' && fixtureScrolls.length > 0);
     await page.waitForFunction(() => document.querySelector('[data-k=part2]').classList.contains('reading'));
-    // Tapped off: the reading goes on, and nothing moves or marks the page.
-    await page.locator('.cpbar .cpfollow').click(); assert.equal(await on(), false); await watch();
+    // A tap while it follows is the same tap: it goes on following (an action, never a switch turned off).
+    await page.locator('.cpbar .cpfollow').click(); assert.equal(await on(), true);
+    // Let go (as leaving or scrolling away does): the reading goes on, and nothing moves or marks the page.
+    await page.evaluate(() => colonyPlayer.setFollow(false, 'let go')); assert.equal(await on(), false); await watch();
     await page.evaluate(() => fixtureSaid.find(x => x.text.includes('Second part')).onend());
     await page.waitForFunction(() => colonyPlayer.state().reading.k === 'part3'); await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => fixtureScrolls.length), 0, 'off: no scroll at a new part');
@@ -103,6 +105,6 @@ const fs = require('node:fs');
     assert(page.url().endsWith('/fixture/reading-external'));
     assert.equal(await on(), true);
     assert.deepEqual(errors, []);
-    console.log('PASS follow by the switch: from anywhere when on, never when off, off when left by hand');
+    console.log('PASS follow: from anywhere while it follows, never once let go, let go when left by hand');
   } catch (e) { console.error('Page errors:', errors); console.error('Player:', await page.evaluate(() => ({url: location.href, state: window.colonyPlayer && colonyPlayer.state(), chat: !!document.getElementById('chat')}))); throw e; } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

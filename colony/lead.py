@@ -33,6 +33,23 @@ def records():
         return {}
 
 
+_SEEN = (None, None)        # the records as last parsed, with the bytes they came from
+
+
+def _current():
+    """The records for reading, parsed again only when the file's bytes changed: a page asks for its groups hundreds
+    of times (the front page 437, each parse of the whole file: 4 s of a page's CPU, Nov 29). Not to be changed."""
+    global _SEEN
+    try:
+        raw = location().read_bytes()
+    except FileNotFoundError:
+        return {}
+    seen = _SEEN
+    if seen[0] != raw:
+        seen = _SEEN = (raw, json.loads(raw))
+    return seen[1]
+
+
 @contextmanager
 def locked():
     location().parent.mkdir(parents=True, exist_ok=True)
@@ -49,7 +66,7 @@ def identity(root):
 
 def group(root):
     root = str(Path(root).resolve())
-    return next((deepcopy(g) for g in records().values() if root in g['members']), None)
+    return next((board.plain_copy(g) for g in _current().values() if root in g['members']), None)
 
 
 def info(root):
@@ -594,9 +611,12 @@ def start_item(root, item, *, actor=None):
         raise
     # Instructions/hooks stay at the logical agent's root; generated provider
     # configuration must never become an item change in the integration branch.
-    board.add_note(Path(responsible), {'item': item}, f"You own only {item}, in {workspace}. Read the canonical plan at "
-                   f"{plan_path(root)}. Colony syncs when you are engaged, to the last tested integration. "
-                   f"Propose plan changes to {Path(g['lead']).name}.", author='colony')
+    # A helper's brief only: the lead owns the plan (Nov 27: a lead's own item --start told it to propose plan changes
+    # to itself).
+    if responsible != g['lead']:
+        board.add_note(Path(responsible), {'item': item}, f"You own only {item}, in {workspace}. Read the canonical plan at "
+                       f"{plan_path(root)}. Colony syncs when you are engaged, to the last tested integration. "
+                       f"Propose plan changes to {Path(g['lead']).name}.", author='colony')
     return sync_item(root, item, actor=actor)
 
 
@@ -1019,8 +1039,8 @@ def role_text(root):
     g = info(root)
     mine = str(Path(root).resolve())
     if len(g['members']) == 1:
-        return (f"You are this project's agent. Read {plan_path(root)} and continue only the current completed version "
-                'to its human checkpoint.' if g['checkpoints'] else '')
+        return (f"You are this project's agent. Read {plan_path(root)}. Present the current checkpoint, then start "
+                "the next approved work when it is ready. Respect review and pause points." if g['checkpoints'] else '')
     jobs = [a for a in g['assignments'].values() if a['owner'] == mine and a['state'] in ('working', 'handback', 'testing', 'landing', 'deploying')]
     text = (f"One shared project; only {Path(g['lead']).name} is the lead. Canonical Vision and roadmap: "
             f"{plan_path(root)}. Never read/copy the roadmap in a helper branch. Ownership generation {g['generation']}.")

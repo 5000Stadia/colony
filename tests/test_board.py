@@ -81,6 +81,10 @@ class BoardBase(unittest.TestCase):
         auditing = patch.object(audit, 'start')       # nor starts a real audit (a fetch and a model) apart from it
         auditing.start()
         self.addCleanup(auditing.stop)
+        from colony import resources
+        measuring = patch.object(resources, 'base', return_value=None)   # nor reads this machine's own counters
+        measuring.start()
+        self.addCleanup(measuring.stop)
         secrets_home = os.environ.pop("COLONY_SECRETS_HOME", None)
         if secrets_home is not None:
             self.addCleanup(os.environ.__setitem__, "COLONY_SECRETS_HOME", secrets_home)
@@ -581,19 +585,92 @@ class BoardTest(BoardBase):
         self.assertIn("<span class='sdot msdot", m2)
         self.assertNotIn("msdot", page[page.index("id='ms-M3'"):dest])
         self.assertIn("<span class='jnow'>Now: reminders", m1)
-        self.assertEqual(re.findall(r"<span class='muted iid'>(R\d)</span>", m1), ["R3", "R2", "R1"], "in progress, to come, then the latest done first")
+        self.assertEqual(re.findall(r"<span class='ititle'>(.*?)</span>", m1), ["reminders", "water log", "add plants"],
+                         "in progress, to come, then the latest done first")
         self.assertLess(m1.index("Doing · 1"), m1.index("Done · 2"), "grouped, each by its title")
-        self.assertEqual(re.findall(r"<span class='muted iid'>(R\d)</span>", m2), ["R5", "R4"], "what started last goes to the top")
+        self.assertEqual(re.findall(r"<span class='ititle'>(.*?)</span>", m2), ["export", "sharing"], "what started last goes to the top")
         self.assertIn("<span class='badge gate'>1 waiting</span>", m1, "a decision waiting on its item, as the card showed it")
         self.assertIn("weekly is plenty", m1, "the item's notes, and a box for another")
         self.assertIn("action='/note'", m1)
-        self.assertIn("href='/item?n=plants&id=R3'>Open R3: its work, gates and full thread →</a>", m1)
+        self.assertIn("href='/item?n=plants&id=R3'>Open work, decisions and notes →</a>", m1)
         self.assertIn("<span class='jtook muted'><span class='timer running'", m1, "the time since it began, counting on")
-        self.assertIn("<span class='ititle'>water log</span> <span class='muted iid'>R2</span> <span class='timer' data-base='", m1, "done: its time holds")
-        self.assertNotIn("<span class='muted iid'>R1</span> <span class='timer", m1, "done before the board looked: no time to show")
+        self.assertIn("<span class='ititle'>water log</span> <span class='timer' data-base='", m1, "done: its time holds")
+        self.assertNotIn("<span class='ititle'>add plants</span> <span class='timer", m1, "done before the board looked: no time to show")
         self.assertIn("No items yet.", page[page.index("id='ms-M3'"):dest])
         self.assertIn("<script>", page[page.index("Completed"):], "timers count on in the page")
         self.assertEqual([board.took(x) for x in (30, 60 * 12, 60 * 130, 86400 + 3 * 3600)], ["<1m", "12m", "2h 10m", "1d 3h"])
+
+    def test_working_now_summarizes_active_items_and_nests_dependencies(self):
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        plan.write_text(
+            "# Roadmap\n\n## M1 — Build · menu\n"
+            "- [~] R1 Water meter\n"
+            "- [~] R2 Alerts (after R1)\n"
+            "- [~] R3 Export — Save readings to a file. This lets gardeners compare seasons. Check: open the file. (related: R1)\n"
+            "- [~] R4 Chart; on hold: the first season\n"
+            "- [?] R5 Forecast\n- [x] R6 Planting\n- [ ] R7 Weather\n"
+            "- [~] R8 Sensor tests\n"
+        )
+        details = self.root / "roadmap"
+        details.mkdir(exist_ok=True)
+        summary = "Measure every watering. Gardeners can see how much each bed needs."
+        (details / "R1.md").write_text(f"# Water meter\n\n## Summary\n\n{summary}\n\n## Tasks\n\nCheck the cable.\n")
+        (details / "R8.md").write_text("# Sensor tests\n\nOn hold: the sensor has not arrived.\n")
+        board.save_json(board.home() / "roadmap-summaries.json", {str(self.root): {
+            "R1": {"title": "Water meter", "summary": "An earlier meter summary."},
+            "R2": {"title": "Alerts", "summary": "Warn gardeners before their beds dry out."},
+            "R3": {"title": "A different item", "summary": "An old summary for a different project item."},
+        }})
+        page = board.render(board.registry(), 0, "roadmap")
+        active = page.split("<section class='card working-now'", 1)[1].split("</section>", 1)[0]
+        self.assertLess(page.index("Working on right now"), page.index("<h2 id='roadmap'>"))
+        self.assertIn(summary, active)
+        self.assertIn("Warn gardeners before their beds dry out.", active)
+        self.assertNotIn("An earlier meter summary.", active)
+        self.assertNotIn("An old summary", active)
+        self.assertIn("Save readings to a file. This lets gardeners compare seasons.", active)
+        self.assertRegex(active, r"id=R1'.*?<ul><li><a [^>]*id=R2'.*?</li></ul></li><li><a [^>]*id=R3'")
+        self.assertIn("id=R1'>Water meter</a>", active)
+        self.assertIn("id=R2'>Alerts</a>", active)
+        for excluded in ("Check the cable", "Check: open the file", "Chart", "Forecast", "Planting", "Weather", "Sensor tests"):
+            self.assertNotIn(excluded, active)
+        self.assertEqual(re.findall(r"id=(R\d+)'", active), ["R1", "R2", "R3"])
+        plan.write_text(plan.read_text().replace("- [~]", "- [x]"))
+        page = board.render(board.registry(), 0, "roadmap")
+        self.assertIn("No roadmap items in progress.", page)
+
+    def test_an_item_on_hold_shows_as_waiting_never_as_what_the_project_is_working_on(self):
+        """Nov 26: items built and waiting on a dated reading stayed at [~], so a project's line and the Roadmap's "Now"
+        named them as its current work, their dots pulsing, while its agent worked on none. Its words hold it."""
+        board.track(self.root)
+        road = ("# Roadmap\n\nA tool for my plants.\n\n## M1 — v1\n\n- [x] R1 add plants\n"
+                "- [~] R2 water log; on hold: its reading, Dec 2\n- [~] R3 reminders\n- [ ] R4 sharing\n")
+        (self.root / "ROADMAP.md").write_text(road)
+        its = board.items(board.roadmap(self.root))
+        self.assertEqual([i for i in its if its[i]["held"]], ["R2"])
+        self.assertEqual(board.at_work(self.root), "R3 reminders", "the one under way, with no +1 for the one on hold")
+        page = board.render(board.registry(), 0, "roadmap")
+        m1 = page[page.index("id='ms-M1'"):]
+        self.assertIn("<span class='jnow'>Now: reminders</span>", m1)
+        self.assertIn("<i class='jd held' title='water log'></i>", m1, "a still dot, not a pulse")
+        self.assertIn("<details class='item held'><summary><i class='jd held' title='on hold'></i>", m1)
+        self.assertLess(m1.index("Doing · 1"), m1.index("On hold · 1"))
+        self.assertLess(m1.index("On hold · 1"), m1.index("To come · 1"))
+        (self.root / "ROADMAP.md").write_text(road.replace("- [~] R3 reminders", "- [~] R3 reminders, parked"))
+        self.assertEqual(board.at_work(self.root), "next R4 sharing", "nothing under way: the next to come")
+        page = board.render(board.registry(), 0, "roadmap")
+        self.assertNotIn("class='jnow'", page)
+        self.assertNotIn("class='jms live", page, "no milestone glows as live for items on hold")
+        (self.root / "ROADMAP.md").write_text(road.replace("- [~] R3 reminders", "- [~] R3 reminders, parked")
+                                              .replace("- [ ] R4 sharing", "- [ ] R4 sharing, on hold: the person's word"))
+        self.assertEqual(board.at_work(self.root), "nothing under way · 3 on hold")
+        from colony import turbo
+        self.assertFalse(turbo.queued(self.root), "work on hold isn't queued work for the week's push")
+        (self.root / "ROADMAP.md").write_text(road.replace("- [~] R3 reminders", "- [~] R3 reminders; items on hold "
+                                                           "stay quiet, settled or parked topics close"))
+        self.assertEqual(board.at_work(self.root), "R3 reminders; items on hold stay quiet, settled or parked topics close",
+                         "an item that only mentions holds is still under way")
 
     def test_an_items_details_file_is_its_full_text_on_the_board(self):
         """R143: the line is the item's title; roadmap/R#.md beside the plan holds its full text, shown as Markdown."""
@@ -606,12 +683,12 @@ class BoardTest(BoardBase):
                          "related names others to read; nothing waits on them")
         page = board.render_item(board.registry(), 0, "R3")
         self.assertIn("No description yet", page, "without a details file nothing changes")
-        self.assertIn("Related: <a href='/item?n=plants&id=R1'>R1 add plants</a>, "
-                      "<a href='/item?n=plants&id=R2'>R2 water log</a>", page)
+        self.assertIn("Related: <a href='/item?n=plants&id=R1'>add plants</a>, "
+                      "<a href='/item?n=plants&id=R2'>water log</a>", page)
         (self.root / "roadmap").mkdir()
         (self.root / "roadmap" / "R3.md").write_text("# Reminders\n\nThe person: **weekly** is plenty.\n\n- check: after R1\n")
         page = board.render_item(board.registry(), 0, "R3")
-        self.assertIn("<h1>R3 — reminders</h1>", page, "the short line stays the title")
+        self.assertIn("<h1>reminders</h1>", page, "the short line stays the title")
         self.assertIn("The person: <strong>weekly</strong> is plenty.", page)
         self.assertIn("<li>check: after <a class='itemref' href='/item?n=plants&id=R1'", page, "its item numbers named and linked")
         self.assertNotIn("No description yet", page)
@@ -638,6 +715,12 @@ class BoardTest(BoardBase):
         every[str(self.root)] = {i: {"state": r["state"], "since": ""} for i, r in times.items()}   # an older board's record
         (board.home() / "items.json").write_text(json.dumps(every))
         self.assertIn("first", board.item_times(self.root)["R3"], "an older record is read again from the history")
+        every = json.loads((board.home() / "items.json").read_text())
+        every[str(self.root)] = {i: {k: v for k, v in r.items() if k != "dated"} for i, r in every[str(self.root)].items()}
+        (board.home() / "items.json").write_text(json.dumps(every))
+        board.item_times(self.root)                                 # kept before dating, nothing moved since: dated once
+        with patch.object(board, "history_times", side_effect=AssertionError("the history read again")):
+            board.item_times(self.root)                             # and kept (it was read every pass, Nov 29)
         page = board.render(board.registry(), 0, "roadmap")
         self.assertIn(f"<span class='jtook muted'><span class='timer running' data-base='0' data-starts='{times['R3']['first']:.0f}'>", page,
                       "a milestone's line: the calendar since its first item was taken up, not the items' sum")
@@ -831,6 +914,43 @@ class ServingTest(BoardBase):
             self.addCleanup(p.stop)
         self.certs = True
 
+    def test_an_app_is_named_to_be_told_apart_and_a_settled_try_asks_for_its_app_off(self):
+        # a project's report, Nov 28: seven tiles cut after the same first words read alike, and three outlived their tries
+        from colony import cli
+        board.track(self.root)
+
+        def serve(*a):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                cli.main(["serve", *a])
+            return out.getvalue()
+        with patch.dict(os.environ, {"COLONY_PROJECT": str(self.root)}):
+            said = serve("8766", "--name", "Harbor Tides (your own board)")
+            self.assertIn("it reads 'Harbor Tides…'", said)
+            self.assertIn("in 12 characters or fewer", said)
+            self.assertIn("one served for a try comes off when the try is settled (colony serve 8766 --off", said)
+            said = serve("8767", "--name", "Harbor Tides fresh setup")
+            self.assertIn("same word as 'Harbor Tides (your own board)'", said)
+            said = serve("8767", "--name", "Empty board")
+            self.assertNotIn("same word", said)
+            self.assertNotIn("it reads", said, "a name its tile shows whole")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        approve = lambda iid: urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{httpd.server_address[1]}/approve", data=urllib.parse.urlencode(dict(p=0, item=iid)).encode()))
+        try:
+            approve("R2")
+            apps = [n for n in board.notes(self.root) if n.get("kind") == "apps"]
+            self.assertEqual(len(apps), 1)
+            self.assertTrue(apps[0]["quiet"])
+            self.assertIn("'Harbor Tides (your own board)' (:8766), 'Empty board' (:8767)", apps[0]["text"])
+            self.assertIn("colony serve PORT --off", apps[0]["text"])
+            self.serving.remove(self.root)
+            approve("R1")
+            self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "apps"]), 1, "none served: no note")
+        finally:
+            httpd.shutdown()
+
     def test_each_project_that_serves_gets_an_https_port_of_its_own_kept_and_let_go_with_it(self):
         # the person, via Bookflow: "Yes: turn it on, Colony builds shared https serving", "without any friction
         # whatsoever on install, it should just work out of the box"
@@ -840,6 +960,12 @@ class ServingTest(BoardBase):
         self.assertEqual(self.serving.add(self.root, 8766), "https://colony.tail1.ts.net:8443/")
         self.assertEqual(self.serving.add(other, 5000), "https://colony.tail1.ts.net:8444/", "a port of its own")
         self.assertEqual(self.serving.add(self.root, 8766), "https://colony.tail1.ts.net:8443/", "asked again: the same address")
+        # the origin is said apart from the address: a browser's Origin never ends in "/" (a project's report, Nov 27)
+        from colony import cli
+        out = io.StringIO()
+        with patch.dict(os.environ, {"COLONY_PROJECT": str(self.root)}), redirect_stdout(out):
+            cli.main(["serve", "8766"])
+        self.assertIn("your external origin, for Origin checks and trusted-origin lists, is https://colony.tail1.ts.net:8443 (", out.getvalue())
         # a project served three boards side by side, and its one address moved to each in turn: each its own now
         self.assertEqual(self.serving.add(self.root, 8767), "https://colony.tail1.ts.net:8445/", "a second port, a second address")
         self.assertEqual(self.now, {8443: 8766, 8444: 5000, 8445: 8767}, "the first still served where it was")
@@ -928,8 +1054,11 @@ class ServingTest(BoardBase):
         self.assertIn("no command to start it", got[1])
         self.assertEqual([n for r in (self.root, other) for n in board.notes(r) if not n.get("onboarding")], [],
                          "no agent is told: none has a part in it")
-        s.add(self.root, 8767)                             # two sites, and an address that is neither
-        self.assertIn("several sites", s.tapped(self.root, "https://colony.tail1.ts.net:8500/")[1])
+        s.add(self.root, 8767)
+        retired = s.add(self.root, 8768)
+        s.remove(self.root, 8768)                          # a known old address and two possible replacements
+        self.assertIn("several sites", s.tapped(self.root, retired)[1])
+        custom = "https://colony.tail1.ts.net:8500/preview?mode=phone#sample"
         s.add(other, 5000)                                 # served again: the command is kept; "" forgets it
         self.assertEqual(s.records()[str(other.resolve())], [{"port": 5000, "https": 8444, "start": "run-it"}])
         s.add(other, 5000, start="")
@@ -959,6 +1088,9 @@ class ServingTest(BoardBase):
             ask(opener.address(0, mine))
         self.assertEqual(down.exception.code, 503)
         self.assertIn("no command to start it", down.exception.read().decode())
+        with self.assertRaises(urllib.error.HTTPError) as sent:
+            ask(opener.address(0, custom))
+        self.assertEqual((sent.exception.code, sent.exception.headers["Location"]), (303, custom))
 
     def test_the_board_itself_is_served_at_443_while_remote_access_is_on(self):
         self.assertIsNone(self.serving.ensure_board(8791), "remote access off: nothing served")
@@ -1021,6 +1153,22 @@ class ConsoleTest(BoardBase):
                    f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
                    f"Origin: {origin}\r\n\r\n").encode())
         return s, s.recv(4096).decode(errors="replace")
+
+    def test_a_page_looks_at_each_console_once(self):
+        # Nov 29: the front page looked at 18 consoles 52 times, each look a run of tmux, slow on a loaded machine
+        looks = []
+        with patch.object(console, "_snapshot", side_effect=lambda root, lines=6, name=None:
+                          looks.append(root) or {"state": "idle", "lines": []}):
+            token = board.PAGE_READS.set({})
+            try:
+                console.snapshot(self.root)["lines"].append("changed by its reader")
+                self.assertEqual(console.snapshot(self.root), {"state": "idle", "lines": []}, "a reader's change stays its own")
+            finally:
+                board.PAGE_READS.reset(token)
+            self.assertEqual(len(looks), 1, "one look for the page")
+            console.snapshot(self.root)
+            console.snapshot(self.root)
+            self.assertEqual(len(looks), 3, "outside a page, each look is fresh")
 
     def test_the_console_answers_only_this_page_with_its_token(self):
         board.track(self.root)
@@ -1329,6 +1477,12 @@ class ChatTest(BoardBase):
         self.assertIn("<img src='/open?n=plants&f=.board/uploads/gap.png'", html.unescape(said), "through the opener, as every file link (R126)")
         self.assertIn("href='/open?n=plants&f=report.pdf' target='_blank' rel='noopener'>📄 the report</a>", html.unescape(said))
         self.assertIn("![this](/etc/hostname)", said, "outside the project: left as words")
+        # a relative link to a markdown document there showed as its raw words (the person, Nov 30): it opens, as a PDF does
+        (self.root / "design").mkdir(exist_ok=True)
+        (self.root / "design" / "plan.md").write_text("# Plan\n")
+        said = board.chat_prose("Read [the plan](design/plan.md), not [this](design/gone.md).", 0, self.root)
+        self.assertIn("href='/open?n=plants&f=design/plan.md' target='_blank' rel='noopener'>📄 the plan</a>", html.unescape(said))
+        self.assertIn("[this](design/gone.md)", said, "nothing there: left as words, never a dead link")
         self.assertIsNone(board.chat_file(0, self.root, "../../etc/hostname"))
         self.assertIsNone(board.chat_file(0, self.root, "/etc/hostname"))
         self.assertTrue(board.chat_file(0, self.root, str(self.root / "report.pdf")))
@@ -1399,21 +1553,38 @@ class ChatTest(BoardBase):
         # listening with text on, the player's box stands in for the page's (which is hidden): ↩ goes to the box shown,
         # and that box sends the reply's first words too
         self.assertIn("body.gcon #composer { display:none }", board.CSS)
-        self.assertIn("const theirs = !!(P && P.reply && P.reply(key, said));", board.CHAT)
-        self.assertIn("if (!theirs) { answering(said); ta.focus(); }", board.CHAT)
-        self.assertIn("reply(key, text) { if (gc.hidden) return false;", board.PLAYER)
+        self.assertIn("const theirs = !!(P && P.reply && P.reply(key, said, source));", board.CHAT)
+        self.assertIn("addressChanged(); answering(said, source); ta.focus();", board.CHAT)
+        self.assertIn("reply(key, text, source) { if (gc.hidden) return false;", board.PLAYER)
         self.assertIn("const sent = (re ? '(Replying to: \"' + re.words + '\")\\n' : '') + text;", board.PLAYER)
-        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys}, dest))", board.PLAYER)
+        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how}, dest))", board.PLAYER)
+
+    def test_a_try_at_the_end_of_the_chat_is_named_as_the_bar_names_it(self):
+        # the person, Nov 30: Needs you · 1 in Chat while the bar's Needs you showed none; it was a try, which the bar
+        # counts under Ready to try (R188, R208)
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log"))
+        board.mark_ready(self.root, "R2", "The water log is built.", "Open it and add a day.")
+        self.assertEqual(board.card_counts(self.root), (0, 1))
+        feed = board.chat_feed("0", self.root)
+        self.assertIn("<details class='needs try' data-k='needs'><summary><span class='sdot'></span>Ready to try · 1</summary>", feed,
+                      "quiet, as in the bar, and in its icon's colour")
+        self.assertIn(".chat details.needs.try { border-color:var(--try); background:var(--try-bg) }", board.CSS)
+        self.assertNotIn("Needs you ·", feed)
+        board.add_gate(self.root, "Email or SMS first?", why="the reminder order")
+        self.assertEqual(board.card_counts(self.root), (1, 1))
+        self.assertIn("<details class='needs' data-k='needs'><summary><span class='sdot needs-you'></span>Needs you · 1 · Ready to try · 1"
+                      "</summary>", board.chat_feed("0", self.root), "what needs them leads: its colour")
 
     def test_what_the_agent_needs_of_the_person_ends_the_chat_each_answered_in_place(self):
         board.track(self.root)
         from colony import hours
         board.add_gate(self.root, "Email or SMS first?", why="the reminder order", default="email first")
         feed = board.chat_feed("0", self.root)
-        self.assertIn("Needs you · 1", feed)
+        self.assertIn("<span class='sdot needs-you'></span>Needs you · 1</summary>", feed)
         self.assertIn("action='/answer'", feed)
         self.assertIn("<span class='tag'>Recommended</span>email first</button>", feed, "the default, one tap away")
-        self.assertIn("Something else, or a question…", feed)
+        self.assertIn("A comment goes with whichever you tap, or send it alone…", feed)
         self.assertIn("name='reply' value='1'", feed, "typed in its box, the agent judges answer or question")
         g = board.add_gate(self.root, "Which pot?", options=["clay", "plastic"], recommended="plastic")
         feed = board.chat_feed("0", self.root)
@@ -1594,7 +1765,7 @@ class ChatTest(BoardBase):
         for sort in ("data-s='recent' aria-pressed='false'>Recent", "data-s='nest' aria-pressed='false'>Nest A–Z",
                      "data-s='name' aria-pressed='false'>Project A–Z"):
             self.assertIn(sort, listing)
-        self.assertIn("href='/projects'>All projects page ›", listing)
+        self.assertNotIn("All projects page", listing, "All projects is the front page now")
         self.assertIn("localStorage.setItem('bandsort'", board.CHIPS)
         self.assertIn("h.textContent = last || 'In no nest'", board.CHIPS)
         self.assertIn("bandRecent(st.recent)", board.POLL)
@@ -1911,8 +2082,7 @@ class ChatTest(BoardBase):
                 r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stderr[:600])
 
-    def test_a_long_part_is_skipped_through_by_its_sections(self):
-        # found by the person, Nov 25: a long reply with no commands in it was one part, and ⏭ skipped all of it
+    def test_long_replies_still_buffer_short_clips_in_sections(self):
         node = shutil.which("node")
         if not node:
             self.skipTest("no node here to run it")
@@ -1936,8 +2106,7 @@ class ChatTest(BoardBase):
         self.assertTrue(all(len(s) <= 600 for s in texts[2:]), "between sentences, none over the length")
         self.assertTrue(all(s.endswith(".") for s in texts))
         self.assertEqual(" ".join(" ".join(c) for _, c in cut).split(), long.split(), "every word, in order, once")
-        self.assertTrue(all(len(c[0]) < 200 for _, c in cut), "each begins with a short clip, so a skip to it starts at once")
-        self.assertIn("const on = startsOf(N, N.j).find((x) => x > N.piece); if (on !== undefined) return step(N.j, on);", js)
+        self.assertTrue(all(len(c[0]) < 200 for _, c in cut), "each section begins with a short clip")
 
     def test_each_voices_sample_is_made_once_and_kept_for_good(self):
         from colony import voice
@@ -1990,6 +2159,26 @@ class ChatTest(BoardBase):
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0]["text"], "Review R93")
         self.assertEqual(turns[0]["items"], [("step", "exec(git log -3)"), ("say", "Three findings.")])
+
+    def test_chat_keeps_a_codex_turns_working_time_when_the_screen_redraws(self):
+        board.track(self.root)
+        path = Path(self.tmp.name) / "rollout.jsonl"
+        started = "2026-10-19T10:00:00Z"
+        path.write_text(json.dumps(dict(type="event_msg", timestamp=started, payload={"type": "task_started"})) + "\n")
+        activity = {"line": "Working (4m 34s • esc to interrupt)", "agents": []}
+        snap = {"state": "working", "lines": [], "activity": activity}
+        with patch("colony.context.session", return_value={"provider": "codex", "id": "s", "path": str(path)}), \
+                patch.object(console, "snapshot", return_value=snap):
+            feed = board.chat_feed("0", self.root)
+            self.assertIn(f"data-work-start='{board.epoch(started):.3f}'", feed)
+            self.assertNotIn("4m 34s", feed)
+            activity["line"] = None
+            self.assertEqual(board.chat_feed("0", self.root), feed)
+            with path.open("a") as rollout:
+                rollout.write(json.dumps(dict(type="event_msg", payload={"type": "task_complete"})) + "\n")
+            self.assertNotIn("data-work-start", board.chat_feed("0", self.root))
+            snap["state"] = "idle"
+            self.assertNotIn("chatlive", board.chat_feed("0", self.root))
 
     def test_chat_holds_the_latest_turns_and_an_unchanged_feed_is_not_sent_again(self):
         # a long day's forty turns, sent whole every few seconds, made a page the person's phone kept reloading
@@ -2158,6 +2347,20 @@ class ChatTest(BoardBase):
         got = board.live_paths(drawn, 0, self.root)
         self.assertTrue(got.startswith("<button>Open design/mocks/sale.html</button><a href='/x'>design/mocks/sale.html</a><code><a href="),
                         "a button's words and a link stay as they are; a path written as code opens: " + got)
+        # a question whose words link a file of the project: the link is its words, and the card opens that file
+        said = ("The tab is now on the [workshop page](design/mocks/sale.html) as style 1, and [the old one](design/mocks/gone.html) "
+                "is gone. " + "More about it. " * 30 + "\n\nWhich style do you want?")
+        drawn = board.ask_html(said, self.root)
+        self.assertRegex(drawn, r"on the <a href='/open\?[^']*f=design/mocks/sale\.html[^']*'[^>]*>workshop page</a> as style 1")
+        self.assertIn(", and the old one is gone", drawn, "a link to nothing there is its words")
+        self.assertNotIn("](", drawn)
+        self.assertEqual(board.card_link(self.root, "", said), ("file", ("design/mocks/sale.html", "workshop page")))
+        self.assertRegex(board.open_html(0, self.root, board.card_link(self.root, "", said)),
+                         r"href='/open\?[^']*f=design/mocks/sale\.html[^']*' target='_blank' rel='noopener' title='design/mocks/sale\.html'>Open “workshop page” →</a>")
+        self.assertIn("Its card opens design/mocks/sale.html, the first file of the project its words link to",
+                      board.opens_line(self.root, "", said))
+        self.assertEqual(board.card_link(self.root, "", "See https://x.example/a then [it](design/mocks/sale.html)")[0], "url",
+                         "the first of an address and a linked file")
 
     def test_a_markdown_table_and_a_quote_in_a_reply_show_as_such(self):
         said = board.chat_prose("Here:\n\n| Project | Who takes it |\n|---|---|\n| Novel | `wc -w` **count** |\n\n> 31,200 words\n\nAfter.")
@@ -2322,6 +2525,21 @@ class HintTest(BoardBase):
         self.assertEqual([k for k, _, _ in hints.open_hints(self.root)], ["later-done:M6"], "a new vision: open again")
 
 
+    def test_an_item_long_in_progress_is_a_hint_unless_it_is_on_hold(self):
+        from colony import hints
+        plan = ("## Vision\nGrow plants well.\n\n## M1 — Build\n- [~] R1 a\n- [~] R2 b; on hold: its reading, Dec 9\n"
+                + "".join(f"- [x] R{n} done\n" for n in range(3, 8)))
+        (self.root / "ROADMAP.md").write_text(plan)
+        week = time.time() - 7 * 86400
+        kept = {f"R{n}": {"state": "done", "since": "2026-11-01T00:00:00Z", "at": week, "worked": 20 * 60, "dated": 1}
+                for n in range(3, 8)}
+        kept.update({i: {"state": "doing", "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(week)), "at": week,
+                         "worked": 0, "dated": 1} for i in ("R1", "R2")})
+        board.save_json(board.home() / "items.json", {str(self.root): kept})
+        self.assertEqual([(k, t) for k, _, t in hints.hints(self.root) if k.startswith("long:")],
+                         [("long:R1", "R1: marked in progress 7 days (usual: 20 min).")],
+                         "the one on hold waits by its own words; a usual under an hour reads in minutes, not 0 h")
+
 class CarryOnTest(BoardBase):
     def test_no_nudge_while_its_helpers_or_background_work_run(self):
         """Its helpers tell it when they end: a carry-on nudge meanwhile only wakes it for nothing."""
@@ -2455,12 +2673,32 @@ class CarryOnTest(BoardBase):
         (self.root / "ROADMAP.md").write_text(
             "## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold\n  On hold: waits on the person's look.\n- [ ] R7 next\n")
         (self.root / "roadmap").mkdir(exist_ok=True)
-        (self.root / "roadmap" / "R6.md").write_text("# R6 the foothold\n\nThe checklist.\n")
+        (self.root / "roadmap" / "R6.md").write_text("# R6 the foothold\n\n## Off hold (Dec 1)\nThe previous test passed.\n")
+        self.assertEqual(carryon.startable(self.root), ["R7"], "an old release in the details cannot undo the plan's hold")
         self.assertEqual(carryon.startable(self.root), ["R7"], "the hold is in the plan, under the line: read there too")
         (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold\n- [ ] R7 next\n")
         self.assertEqual(carryon.startable(self.root), ["R6", "R7"])
         (self.root / "roadmap" / "R6.md").write_text("# R6 the foothold\n\nOn hold: waits on the person's look.\n")
         self.assertEqual(carryon.startable(self.root), ["R7"], "and in its details file, as before")
+        self.assertTrue(board.items(board.roadmap(self.root))["R6"]["held"], "held for every reader, not carry-on alone")
+        from colony import turbo
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold\n")
+        self.assertFalse(turbo.queued(self.root), "work its details file holds is no queued work to wake it for")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold\n- [ ] R7 next\n")
+        (self.root / "roadmap" / "R6.md").write_text("# R6 the foothold\n\nThe checklist.\n")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold. On hold: "
+                                              "the person's word, Oct 31. Off hold Nov 20; queued after the current work.\n- [ ] R7 next\n")
+        self.assertEqual(carryon.startable(self.root), ["R6", "R7"],
+                         "the last word stands: a hold released later in its words is work to start (Nov 27)")
+        self.assertFalse(board.items(board.roadmap(self.root))["R6"]["held"], "nor drawn as held")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold. Off hold "
+                                              "Nov 20. On hold: the person's look, Dec 2.\n- [ ] R7 next\n")
+        self.assertEqual(carryon.startable(self.root), ["R7"], "held again after its release")
+        self.assertIn("the person's look, Dec 2", board.hold_words(board.items(board.roadmap(self.root))["R6"]),
+                      "and the hold it shows is the one that stands")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R6 the foothold. "
+                                              "No longer on hold: the look came back.\n- [ ] R7 next\n")
+        self.assertEqual(carryon.startable(self.root), ["R6", "R7"])
 
     def test_a_restart_of_the_board_does_not_wake_it_again_and_an_item_the_person_parked_is_not_work_to_start(self):
         from colony import carryon
@@ -2637,6 +2875,60 @@ class LingeringTest(BoardBase):
                 self.assertTrue(L.stop("left:run-u5.scope", wait=0.2))
             self.assertEqual(killed, [21, 31], "only what is still the process listed")
             self.assertEqual(L.unowned(), [])
+
+    def test_ended_console_includes_test_browsers_that_moved_to_desktop_scopes(self):
+        from colony import lingering as L, work
+        board.track(self.root)
+        proc = Path(self.tmp.name) / "proc"
+        app = f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/"
+        name = console.session_name(self.root)
+        ended = f"colony-{name}-100.scope"
+        active = f"colony-{name}-200.scope"
+        profile = str(Path(self.tmp.name) / "browser profile")
+        exe = "/usr/bin/chrome"
+
+        def process(pid, parent, unit, *args, flat=False):
+            home = proc / str(pid)
+            home.mkdir(parents=True)
+            (home / "cgroup").write_text(f"0::{app}{unit}\n")
+            (home / "stat").write_text(f"{pid} (chrome) S {parent} " + "0 " * 17 + str(pid))
+            sep = " " if flat else "\0"
+            (home / "cmdline").write_text(sep.join((exe, *args)) + "\0")
+            (home / "exe").symlink_to(exe)
+
+        process(21, 1, "app-example.Chromium-21.scope", "--headless", f"--user-data-dir={profile}", flat=True)
+        process(22, 21, ended, "--type=zygote", f"--user-data-dir={profile}", flat=True)
+        process(23, 21, "app-example.Chromium-21.scope", "--type=utility", f"--user-data-dir={profile}")
+        process(31, 1, "app-example.Chromium-31.scope", "--headless", f"--user-data-dir={profile}-other")
+        process(32, 31, ended, "--type=zygote", f"--user-data-dir={profile}")
+        process(41, 1, "app-example.Chromium-41.scope", "--headless", f"--user-data-dir={profile}-active")
+        process(42, 41, active, "--type=zygote", f"--user-data-dir={profile}-active")
+        process(43, 41, ended, "--type=zygote", f"--user-data-dir={profile}-active")
+        process(51, 1, "app-example.Chromium-51.scope", "--headless", f"--user-data-dir={profile}-kept")
+        process(52, 51, ended, "--type=zygote", f"--user-data-dir={profile}-kept")
+        process(61, 1, "app-example.Chromium-61.scope", f"--user-data-dir={profile}-gui")
+        process(62, 61, ended, "--type=zygote", f"--user-data-dir={profile}-gui")
+
+        killed = []
+
+        def kill(pid, sig):
+            killed.append(pid)
+            (proc / str(pid) / "stat").unlink()
+
+        with patch.object(L, "PROC", proc, create=True), patch.object(L, "_panes", return_value={42}), \
+                patch.object(work, "apart", return_value={51, 52}), patch.object(L, "_rss", return_value=2**20), \
+                patch.object(L, "_ports", return_value={21: ["127.0.0.1:8812"], 31: ["127.0.0.1:8813"]}), \
+                patch.object(L.os, "kill", side_effect=kill):
+            groups = L.left(only=self.root)
+            self.assertEqual(len(groups), 1)
+            leftover = groups[0]
+            self.assertEqual((leftover["unit"], leftover["root"]), (ended, self.root))
+            self.assertEqual(leftover["pids"], [[p, p] for p in (21, 22, 23, 32, 43, 62)])
+            self.assertEqual(leftover["browsers"], [21])
+            self.assertEqual(leftover["ports"], ["127.0.0.1:8812"])
+            self.assertIn("test browser PID 21", L.line([dict(leftover, kind="left")], time.time()))
+            self.assertTrue(L.stop(leftover["key"], wait=0, group=leftover))
+        self.assertEqual(killed, [21, 22, 23, 32, 43, 62])
 
     def test_a_project_coming_off_the_board_stops_what_its_consoles_left_running(self):
         # the person: "Should we make sure that archive automatically closes running elements"
@@ -2882,6 +3174,14 @@ class GlanceTest(BoardBase):
         self.assertEqual(claude.classify(waited + foot), "idle", "nor when what came after it isn't a spinner")
         self.assertEqual(claude.classify("● Done.\n✻ Waiting for 1 background agent to finish\n  ⎿  Tip: /agents\n" + foot),
                          "working", "the live spinner sits just above the box")
+        # its turn is over though: a refresh need not wait for its helpers (R193)
+        self.assertTrue(claude.resting("● Done.\n✻ Waiting for 1 background agent to finish\n  ⎿  Tip: /agents\n" + foot))
+        self.assertTrue(claude.resting("● R130 is done.\n✻ Waiting for 2 background agents to finish\n" + foot))
+        self.assertFalse(claude.resting(waited + "\n✻ Baked for 38m 16s · done 3:29 PM\n" + foot), "a passed wait is history")
+        self.assertFalse(claude.resting("✻ Waiting for 2 background agents to finish\n" + foot.replace("1 shell", "esc to interrupt")),
+                         "a turn still at work is no rest")
+        self.assertFalse(claude.resting("✻ Calculating… (12s · ↓ 1k tokens)\n" + foot))
+        self.assertFalse(claude.resting("✻ Waiting for 2 background agents to finish\n"), "no box, nowhere to type")
         self.assertEqual(claude.classify("✻ Calculating… (12s · ↓ 1k tokens)\n  ⎿  ☐ fix the bug\n" + foot), "working")
         asked = f"  Do you want sales orders written up as a spec row?\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on · …\n  ● main"
         self.assertEqual(claude.classify(asked), "idle", "its own question above the typing box is for the person to type to")
@@ -2899,6 +3199,9 @@ class GlanceTest(BoardBase):
         self.assertEqual(claude.choose(multi, "county"), ["Down", "Enter"])
         self.assertEqual(claude.classify(f"❯ fix the bug\n\n● Editing.\n{dialog}"), "needs you",
                          "a choice takes the box's place; a past prompt above doesn't hide it")
+        self.assertEqual(claude.classify("✻ Checking… (3s · esc to interrupt)\n" + dialog), "needs you",
+                         "an active confirmation takes priority over working text still on screen")
+        self.assertEqual(claude.classify(dialog + "\n" + foot), "idle", "the live composer is back")
         rule = "─" * 60
         fruit = (f"❯ [colony] You have mail from another project.\n{rule}\n←  ☐ Fruit  ✔ Submit  →\n\n"
                  "Which fruits should I pack for the trip tomorrow?\n\n❯ 1. [ ] Apples\n         crisp and sweet\n"
@@ -2933,9 +3236,34 @@ class GlanceTest(BoardBase):
         self.assertEqual(codex.classify(idle), "idle")
         self.assertEqual(codex.classify(working), "working")
         self.assertEqual(codex.activity(working)["line"], "Working (1s • esc to interrupt)")
+        for status, child in (("Checking the changes (9m 46s • esc to interru…", ""),
+                              ("Waiting for background terminal (9m 46s • es…", "  └ python -m unittest…\n")):
+            narrow = f"◦ {status}\n{child}\n────────────\n› Ask Codex to do anything\n────────────\n{foot}"
+            self.assertEqual(codex.classify(narrow), "working")
+            self.assertEqual(codex.elapsed(narrow), "9m 46s")
+            self.assertEqual(codex.activity(narrow)["line"], status)
+            self.assertEqual(codex.classify(narrow.replace("────────────\n›", "• Finished the checks.\n›")), "idle")
+        # Dec 3: a lead's turn ended with another console's screen as its last command's output; read as its own
+        # spinner, it showed working for 13 hours and its mail waited. Indented, the words are output, not its status.
+        ended = ("• Ran colony screen 'Tide Chart'\n  └ [working]\n"
+                 "    ◦ Working (25m 05s • esc to interrupt) · 2 background terminals running\n\n"
+                 "• I created Tide Chart in the Harbor nest.\n\n  Worked for 32m 54s • Dec 3 at 11:15 AM\n\n"
+                 f"────────────\n› Ask Codex to do anything\n────────────\n{foot}")
+        self.assertEqual(codex.classify(ended), "idle")
+        self.assertEqual(codex.classify("• An example of the old status display:\n\n"
+                                        "  • Working (5m 12s • esc to interrupt)\n\n  The operation has finished.\n\n"
+                                        f"› Ask Codex to do anything\n{foot}"), "idle", "quoted in a finished reply")
+        self.assertEqual(codex.classify(ended.replace("\n\n────────────\n›", "\n\n• Working (2s • esc to interrupt)\n\n"
+                                                      "↳ queued: and the next thing\n────────────\n›")), "working",
+                         "its own live line still counts with something drawn between it and the box")
         self.assertEqual(codex.classify(trust), "needs you")
         self.assertEqual(codex.choice(trust)[1:], (["Yes, continue", "No, quit"], 0))
         self.assertEqual(codex.choose(trust, "No"), ["Down", "Enter"])
+        approval = "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently"
+        self.assertEqual(codex.classify(working + "\n" + approval), "needs you")
+        self.assertEqual(codex.choice(working + "\n" + approval)[0][-1], "Would you like to run the following command?")
+        self.assertEqual(codex.classify(approval + "\n› Ask Codex to do anything"), "idle")
+        self.assertIsNone(codex.choice(approval + "\n› Ask Codex to do anything"))
         # its subagent picker, opened by the agent, is drawn as a choice: no question for the person while it is open
         picker = ("    ASSISTANT_MESSAGE_PHASES [{'phase': 'commentary', 'status':\n    +64 lines (^t to view transcript)\n"
                   "Subagents\nSelect an agent to watch. alt+← previous, alt+→ next.\n"
@@ -3271,6 +3599,10 @@ class GlanceTest(BoardBase):
         self.assertIn("<form id='opts' method='post' action='/options'></form>", page)
         for field in ("safe_pause", "permissions", "lan", "auto_balance"):
             self.assertRegex(page, f"form='opts'[^>]* name='{field}'")
+        self.assertLess(page.index("id='default-intelligence'"), page.index("id='set-models'"))
+        balance = page.split("<section id='default-intelligence'")[1].split("</section>")[0]
+        self.assertIn("form='opts' type='range' name='auto_balance'", balance)
+        self.assertIn("<button form='opts'>Save</button>", balance)
         self.assertIn("name='on' value='claude' checked", page)
         self.assertIn("off, but 1 project still run on it (plants)", page, "unticking breaks nothing that runs")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
@@ -3476,11 +3808,13 @@ class GlanceTest(BoardBase):
         out = self.cli("notes", "--deliver", "--session").stdout
         self.assertIn("Your helpers (subagents) run at four tiers", out, "handed over at every session start")
         for when in ("routine for ordinary work", "chores for simple work that takes minor discernment",
-                     "rote for clear, mechanical tasks", "step-up when the work struggles"):
+                     "rote for clear, mechanical tasks", "step-up for one turn where the work struggles"):
             self.assertIn(when, " ".join(out.split()), "each tier with when to use it")
         self.assertIn("(claude-haiku-4-5-20251001) at its default effort, as the `colony-rote` helper", out)
         self.assertIn("routine: Opus 5.5 (claude-opus-5-5) at high effort, as the `colony-routine` helper (this project's choice)", out)
-        self.assertIn("hand it to the step-up helper with a tight brief", out)
+        self.assertIn("the routine helper carries on from that", " ".join(out.split()), "back to the workhorse")
+        self.assertIn("A fault whose cause and fix are plain to whoever found it, they fix, with no step-up",
+                      " ".join(out.split()), "a dropped pen is picked up, not escalated")
         self.cli("models", "reset", "routine")
         self.assertIn("effort: medium", (self.root / ".claude" / "agents" / "colony-routine.md").read_text())
         self.assertNotIn('claude-new-6', dict(providers.available(providers.get('claude'))))
@@ -3506,6 +3840,19 @@ class GlanceTest(BoardBase):
         time.sleep(1)
         self.assertEqual(console.snapshot(self.root, lines=100)["lines"][0], "row 21", "from the scrollback")
         self.assertEqual(console.snapshot(self.root, lines=2)["lines"], ["row 119", "row 120"])
+
+    def test_a_console_has_its_projects_own_temp_folder(self):
+        from colony import maintenance
+        board.track(self.root)
+        said = Path(self.tmp.name) / "tmpdir"
+        console.COMMAND = f"sh -c 'echo $TMPDIR > {said}; sleep 30'"
+        console.ensure(self.root)
+        for _ in range(100):
+            if said.exists() and said.read_text().strip():
+                break
+            time.sleep(0.05)
+        self.assertEqual(said.read_text().strip(), str(maintenance.temp_dir(self.root)), "what its tools leave is its (R210)")
+        self.assertEqual(os.stat(maintenance.temp_dir(self.root)).st_mode & 0o777, 0o700)
 
     def test_peek_reads_back_the_conversation_where_the_screen_keeps_no_scrollback(self):
         board.track(self.root)
@@ -3654,6 +4001,21 @@ class MonitorTest(BoardBase):
             continuation.tick(self.root)
         self.assertEqual(heard, ["closing"], "and its continuation is held while it closes")
 
+    def test_close_acknowledged_in_the_requesting_turn_needs_no_second_delivery(self):
+        state = {"state": "working", "lines": []}
+        console.snapshot = lambda *a, **kw: dict(state)
+        self.assertEqual(board.close_project(self.root), "closing")
+        self.assertEqual(board.on_now(self.root)[0][0][0], "Closing")
+        [note] = [n for n in board.notes(self.root) if n.get("kind") == "close"]
+        board.append(self.root, "notes.jsonl", dict(type="addressed", of=note["id"], at=board.now(), text="Landed"))
+        w = monitor.Watcher()
+        w.close()
+        state["state"] = "idle"
+        w.close()
+        self.assertIn(self.root, board.projects())
+        w.close()
+        self.assertNotIn(self.root, board.projects())
+
     def test_a_cancelled_close_is_withdrawn_and_a_closing_project_takes_no_new_work_and_reopens_from_a_projects_folder(self):
         state = {"state": "working"}
         console.snapshot = lambda root, lines=6, name=None: {"state": state["state"], "lines": []}
@@ -3736,6 +4098,8 @@ class MonitorTest(BoardBase):
         self.assertEqual(providers.starting(codex, cx.replace("› 1. Yes", "  1. Yes").replace("  2. No", "› 2. No")), ["Up", "Enter"],
                          "yes, wherever the highlight is: never No")
         self.assertIsNone(providers.starting(claude, "Do you want to make this edit?\n ❯ 1. Yes\n   2. No"), "never a mid-work prompt")
+        command = " Bash command\n  ls trust-hooks.json\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+        self.assertIsNone(providers.starting(claude, command), "words in a command cannot grant start-up permission")
         bypass = ("WARNING: Claude Code running in Bypass Permissions mode\n\n ❯ 1. No, exit\n   2. Yes, I accept\n")
         self.assertEqual(providers.starting(claude, bypass), ["Down", "Enter"], "its permission mode, as set up: never exit")
         self.assertIsNone(providers.starting(claude, bypass, fresh=False), "only as it starts")
@@ -3757,7 +4121,7 @@ class MonitorTest(BoardBase):
 
     def test_a_permission_question_is_answered_where_the_person_set_sessions_to_do_everything(self):
         claude = providers.get("claude")
-        rm = (" Bash command\n   rm -rf ws && sed -e 's#a#$LIBS#' f\n │ Dangerous rm operation not ruled out — the shell may "
+        rm = ("✻ Checking… (1m 3s · esc to interrupt)\n Bash command\n   rm -rf ws && sed -e 's#a#$LIBS#' f\n │ Dangerous rm operation not ruled out — the shell may "
               "read this command differently than it was parsed\n ⚠ Claude Code will automatically block this request in "
               "1:24, to avoid holding up an unattended session\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n")
         self.assertEqual(providers.approving(claude, rm), ["Enter"])
@@ -3767,7 +4131,7 @@ class MonitorTest(BoardBase):
                  "   4. Chat about this\n")
         self.assertIsNone(providers.approving(claude, asked), "a question the agent put to the person waits for them")
         self.assertIsNone(providers.approving(claude, "Is this a project you trust?\n ❯ 1. Yes\n   2. No, exit"))
-        console.snapshot = lambda root, lines=6, name=None: {"state": "needs you", "lines": []}
+        console.snapshot = lambda root, lines=6, name=None: {"state": claude.classify(rm), "lines": []}
         pressed, saved = [], (console.screen, console.press)
         console.screen = lambda name: rm
         console.press = lambda name, keys: pressed.append(keys)
@@ -3777,8 +4141,39 @@ class MonitorTest(BoardBase):
             board.project_settings(self.root, {"permissions": "edits"})
             monitor.Watcher().tick()
             self.assertEqual(pressed, [["Enter"]], "anything less: it waits for the person")
+            [waiting] = [w for w in board.waiting_items(self.root) if w["kind"] == "choice"]
+            self.assertEqual(waiting["options"], ["Yes", "No"])
         finally:
             console.screen, console.press = saved
+
+    def test_an_unsent_console_draft_surfaces_and_clears_without_having_to_send_a_message(self):
+        from colony import outbox
+        w = monitor.Watcher()
+        now = time.time()
+        snap = {"state": "idle", "lines": []}
+        console.snapshot = lambda *a, **kw: snap
+        with patch.object(console, "draft", return_value="Private draft") as draft, \
+                patch.object(console, "press") as press, patch.object(monitor.time, "time", return_value=now) as clock:
+            w.events()
+            self.assertFalse(board.cards(self.root))
+            clock.return_value += outbox.LEFT_FOR - 1
+            draft.return_value = "Private edited draft"
+            w.events()
+            clock.return_value += 1
+            w.events()
+            self.assertFalse(board.cards(self.root), "editing it restarts the wait")
+            clock.return_value += outbox.LEFT_FOR - 1
+            w.events()
+            [card] = board.cards(self.root)
+            html = board.moment_html(0, self.root, card, "/")
+            self.assertIn("unsent draft in its console", html)
+            self.assertIn("Open its console", html)
+            self.assertNotIn("Private edited draft", html)
+            self.assertEqual(outbox.waiting(self.root), [])
+            draft.return_value = ""
+            w.events()
+            self.assertFalse(board.cards(self.root), "sending or clearing it removes the card")
+            press.assert_not_called()
 
     def test_a_handed_helpers_run_is_no_leftover_of_the_console_that_started_it(self):
         # Nov 24: a run two hours into its checks was named "left running by consoles of yours that have since ended"
@@ -3801,12 +4196,25 @@ class MonitorTest(BoardBase):
                   "  2. Leave paused  Keep it paused; use /goal resume later\n\n  enter select · esc back\n")
         self.assertEqual(providers.keeping_goal(codex, screen), ["Down", "Enter"])
         self.assertIsNone(providers.keeping_goal(codex, "Is this a project you trust?\n› 1. Yes\n  2. No, exit"))
+        # The narrow console puts a clipped goal preview between its title and its wrapped options.
+        screen = ("──  Resume paused goal?                       ──\n›   Goal: Check the garden report.\n"
+                  + "    A line of the long goal preview.\n" * 18 + "    [… 39 lines]\n"
+                  + "  › 1. Resume goal   Mark it active and\n                     continue when idle\n"
+                    "    2. Leave paused  Keep it paused; use /goal\n    enter select · esc back\n")
+        self.assertEqual(codex.choice(screen)[0], ["Resume paused goal?"])
+        self.assertEqual(providers.keeping_goal(codex, screen), ["Down", "Enter"])
+        self.assertIsNone(providers.keeping_goal(codex, screen.replace("Resume paused goal?", "Which version?")))
+        self.assertIsNone(providers.keeping_goal(codex, screen.replace("1. Resume goal", "1. Delete goal")))
+        screen = screen.replace("›   Goal:", "› Ask Codex to do anything                  Goal:")
+        self.assertEqual(providers.keeping_goal(codex, screen), ["Down", "Enter"])
         board.project_settings(self.root, {"permissions": "edits", "provider": "codex"})
         console.snapshot = lambda root, lines=6, name=None: {"state": "needs you", "lines": []}
         pressed, saved = [], (console.screen, console.press)
         console.screen = lambda name: screen
         console.press = lambda name, keys: pressed.append(keys)
         try:
+            self.assertFalse(any(w["kind"] in ("choice", "screen") for w in board.waiting_items(self.root)))
+            self.assertFalse(pressed, "reading the Inbox never changes the goal")
             monitor.Watcher().tick()
             self.assertEqual(pressed, [["Down", "Enter"]], "whatever the permissions")
         finally:
@@ -4284,7 +4692,7 @@ class SettingsTest(BoardBase):
             board.track(self.root)
             board.add_gate(self.root, "Which pot size?", options=["small", "large"], recommended="large")
             page = opener.open(f"http://127.0.0.1:{port}/").read().decode()
-            self.assertIn("<h1>Projects</h1>", page, "every project")
+            self.assertIn("<h1 class='vh'>Overview</h1>", page, "every project")
             section = page.split("class='hproj'")[1]
             self.assertRegex(section, r"<b class='project-label'[^>]*>plants</b>")
             self.assertIn("Which pot size?", section, "what it needs, under it, answered there")
@@ -4844,6 +5252,19 @@ class MailWakeTest(BoardBase):
         w.mail()
         self.assertEqual(self.started, [self.root], "a project that isn't running is started for its mail")
 
+    def test_a_send_that_colony_fails_says_whether_anything_was_queued(self):
+        # Nov 29: a send met colony's code mid-change (AttributeError), and its sender couldn't tell whether to resend
+        from unittest.mock import patch
+        before = len(mail.messages(self.root))
+        with patch.object(mail, "address", side_effect=AttributeError("no plain_copy")):
+            with self.assertRaisesRegex(RuntimeError, "not sent, nothing was queued.*again is safe"):
+                mail.send("plants", "hello")
+        self.assertEqual(len(mail.messages(self.root)), before, "and nothing was")
+        with patch.object(mail, "blocker", side_effect=AttributeError("mid-change")):
+            with self.assertRaisesRegex(RuntimeError, r"m\w+: message is queued, so don't send it again"):
+                mail.send("plants", "hello")
+        self.assertEqual(len(mail.messages(self.root)), before + 1, "the one that went is there once")
+
     def test_an_ask_the_sender_set_is_kept_though_one_point_says_no_reply_is_needed(self):
         text = "1. Settle the import format.\n2. Change the label.\n3. No reply needed on this unless a point is wrong."
         m = mail.send("plants", text, ask=True)
@@ -4880,6 +5301,20 @@ class MailWakeTest(BoardBase):
         mail.send("plants", "stop: the export format changed", urgent=True)
         w.mail()
         self.assertEqual(len(self.typed), 1, "urgent mail is typed in even mid-turn")
+
+    def test_mail_reaches_the_lead_while_background_helpers_are_running(self):
+        rule = "─" * 48
+        self.screen = f"✻ Waiting for 1 background agent to finish\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on"
+        provider = providers.get("claude")
+        snap = {"state": provider.classify(self.screen), "resting": provider.resting(self.screen), "lines": []}
+        self.assertEqual(snap["state"], "working")
+        self.assertTrue(snap["resting"])
+        watcher = monitor.Watcher()
+        mail.send("plants", "Can you check the export?")
+        with patch.object(console, "snapshot", return_value=snap):
+            watcher.mail()
+            watcher.mail()
+        self.assertEqual(self.typed, ["[colony] You have mail from another project in the colony."])
 
     def test_a_safe_paused_project_wakes_at_the_reset_whatever_its_screen_seems_to_say(self):
         from colony import usage
@@ -5140,6 +5575,28 @@ class MailWakeTest(BoardBase):
         self.assertEqual(mail.messages(source)[0]["delivery"]["status"], "handed")
         self.assertEqual(len([n for n in board.notes(source) if n.get("kind") == "mail-delivery"]), 1)
 
+    def test_even_urgent_mail_waits_at_the_credit_stop_without_waking_the_console(self):
+        from colony import usage
+        board.project_settings(self.root, {"provider": "codex", "safe_pause": "100"})
+        source, _ = self.source_message()
+        reading = {"credits": True, "windows": {"weekly": {"used": 99, "resets_at": time.time() + 7200}}}
+        watch = monitor.Watcher()
+        with patch.object(usage, "reading", lambda key: reading if key == "codex" else None):
+            with patch.object(mail, "sender", return_value=(source, "shop")):
+                urgent = mail.send("plants", "urgent direction", urgent=True)
+            self.state["state"] = "off"
+            watch.mail()
+            self.assertEqual(self.started, [])
+            self.state["state"] = "idle"
+            watch.mail()
+            self.assertEqual(self.typed, [])
+            self.assertEqual(mail.inbox(self.root)[-1]["id"], urgent["id"])
+            copy = next(r for r in mail.messages(source) if r["id"] == urgent["id"])
+            self.assertEqual(copy["delivery"]["code"], "usage-limit")
+            reading["windows"]["weekly"]["used"] = 0
+            watch.mail()
+        self.assertEqual(len(self.typed), 1)
+
     def test_healthy_start_waits_normally_and_only_one_new_console_is_nudged_per_look(self):
         source, message = self.source_message()
         board.add_note(source, None, "Please continue", author="person")
@@ -5280,20 +5737,68 @@ class NeedsYouTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
-    def test_a_refused_reply_says_why_and_its_question_stays(self):
-        board.record_ask(self.root, "u1", "Export is done. Which format do you want?")
-        console.paste_into = lambda name, text, answer=False, wait=0: False
+    def test_what_is_written_in_a_decisions_box_goes_with_whichever_answer_is_tapped(self):
+        # the person, 2026-11-27: a tap sent only its option, and what they had written in the box was lost
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?",
+                                                "options": ["Keep it", "Drop it"]})
+        gate = next(g for g in board.gates(self.root) if g["id"] == "g1")
+        card = board.gate_body(self.root, 0, gate, "/inbox")
+        self.assertIn("A comment goes with whichever you tap", card, "the box says so before anything is written")
+        self.assertIn("noteBox(f, gate)", board.ANSWERS, "a tap takes up its own decision's box")
+        self.assertIn("'+ your comment'", board.ANSWERS, "and while the box holds words, each tap says they go with it")
+        self.assertIn("button.choice[data-with]::after", board.CSS)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
-            with self.assertRaises(urllib.error.HTTPError) as got:
-                self.post(httpd.server_address[1], "/reply", p=0, text="CSV please\nand a PDF", back="/monitor")
-            self.assertEqual(got.exception.code, 409)
-            self.assertIn("Not sent", got.exception.read().decode(), "the page says why, beside what was typed")
-            self.assertIn("asked in its console", board.needs_you(board.registry()), "the question is still theirs")
+            port = httpd.server_address[1]
+            self.post(port, "/answer", p=0, gate="g1", text="Keep it", comment="but rename it to old-export", back="/inbox")
+            said = next(n["text"] for n in board.notes(self.root) if (n.get("anchor") or {}).get("gate") == "g1")
+            self.assertIn("Keep it\nTheir comment with it: but rename it to old-export", said)
+            gate = next(g for g in board.gates(self.root) if g["id"] == "g1")
+            self.assertEqual((gate["answer"], gate["comment"]), ("Keep it", "but rename it to old-export"))
+            self.assertIn("Your comment with it: but rename it to old-export", board.gate_body(self.root, 0, gate, "/inbox"))
+            # a file attached in the box goes with the tap too, kept in the project
+            board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g2", "at": board.now(), "question": "Which logo?",
+                                                    "options": ["Round", "Square"]})
+            cut = "----colonytest"
+            data = "".join(f"--{cut}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+                           for k, v in (("p", "0"), ("gate", "g2"), ("text", "Round"), ("back", "/inbox"))).encode()
+            data += (f"--{cut}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sketch.png\"\r\n"
+                     f"Content-Type: image/png\r\n\r\n").encode() + b"PNGDATA" + f"\r\n--{cut}--\r\n".encode()
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/answer", data=data,
+                                                          headers={"Content-Type": f"multipart/form-data; boundary={cut}"}))
+            said = next(n["text"] for n in board.notes(self.root) if (n.get("anchor") or {}).get("gate") == "g2")
+            self.assertRegex(said, r"Round\nTheir comment with it: Attached: \S+sketch\.png")
+            kept = Path(said.split("Attached: ")[1].split()[0])
+            self.assertEqual(kept.read_bytes(), b"PNGDATA")
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_a_blocked_console_keeps_the_reply_to_its_original_question(self):
+        ask = board.record_ask(self.root, "u1", "Which format do you want?")
+        words = "CSV please\nand a PDF"
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        form = dict(p=0, ask=ask["id"], text=words, back="/monitor")
+        with patch.object(console, "paste_into", return_value=False) as paste:
+            self.post(httpd.server_address[1], "/reply", **form)
+            self.assertEqual(board.asks(self.root), [], "the reply has been saved")
+            newer = board.record_ask(self.root, "u2", "Which label should it carry?")
+            self.post(httpd.server_address[1], "/reply", **form)
+            paste.assert_called_once()
+        [note] = [n for n in board.open_notes(self.root) if n["author"] == "person"]
+        self.assertEqual(note["anchor"], {"ask": ask["id"]})
+        self.assertEqual(note["words"], words)
+        self.assertFalse(note.get("quiet"), "Now will wake the agent as soon as it can take the note")
+        self.assertFalse(board.answers_ask(note), "delivery won't clear a later question")
+        fresh, _ = board.deliver(self.root)
+        self.assertIn(note["id"], [n["id"] for n in fresh])
+        self.assertIn('Their reply to your question: "Which format do you want?"', note["text"])
+        self.assertTrue(note["text"].endswith(words))
+        self.assertEqual([a["id"] for a in board.asks(self.root)], [newer["id"]])
 
 
 class ConsoleSurvivalTest(BoardBase):
@@ -5566,6 +6071,78 @@ class ReaderTest(BoardBase):
             return r.status, r.read().decode()
         except urllib.error.HTTPError as err:
             return err.code, err.read().decode()
+
+    def test_chat_file_and_line_links_open_the_reader_and_heading_links_land_at_the_section(self):
+        board.track(self.root)
+        doc = self.root / "studio notes.md"
+        doc.write_text("# Notes\n\n## The second part\n\nOpen this paragraph.\n")
+        outside = self.root.parent / "outside.md"
+        outside.write_text("Not in the project.")
+        text = (f"Read [the line](<{doc}:4>), [the same line](studio%20notes.md:4), "
+                f"[the section](studio%20notes.md#the-second-part), or [outside]({outside}:4).")
+        page = html.unescape(board.chat_prose(text, 0, self.root))
+        hrefs = re.findall(r"href='([^']+)'", page)
+        reader = "/open?n=plants&f=studio%20notes.md"
+        self.assertEqual(hrefs, [reader, reader, reader + "#the-second-part"])
+        self.assertIn("or outside.", page)
+        self.serve()
+        status, _, body = self.fetch(hrefs[2])
+        self.assertEqual(status, 200)
+        self.assertIn("<h2 id='the-second-part'>The second part</h2>", body)
+
+    def test_html_reports_open_from_chat_showcase_and_library_with_their_relative_assets(self):
+        from colony import opener, pins, showcase
+        project = self.root.parent / "Garden Plans"
+        project.mkdir()
+        board.track(project)
+        folder = project / "reports" / "May review"
+        folder.mkdir(parents=True)
+        report = folder / "index.html"
+        report.write_text('<link rel="stylesheet" href="styles.css"><script src="view.js"></script><img src="../rose.svg">')
+        (folder / "styles.css").write_text("img { max-width: 100% }")
+        (folder / "view.js").write_text("document.title = 'May review';")
+        (folder.parent / "rose.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        (folder / "notes.md").write_text("# Review notes")
+        outside = project.parent / "unrelated.txt"
+        outside.write_text("outside the project")
+        (folder / "unrelated.txt").symlink_to(outside)
+
+        rel = report.relative_to(project).as_posix()
+        pin = pins.add(project, rel, "May review")
+        entry = showcase.add(project, "May review", "Compare the flower beds", link=rel)
+        chat = html.unescape(board.chat_prose(f"[May review](<{rel}>)", 0, project))
+        links = [re.search(r"href='([^']+)'", chat)[1], opener.pin_link(0, project, pin)[0], opener.entry_link(0, project, entry)[0]]
+        self.serve()
+        project_id = board.ident(project)
+        location = f"/open/{project_id}/reports/May%20review/index.html"
+        for link in links:
+            status, headers, _ = self.fetch(link, follow=False)
+            self.assertEqual((status, headers["Location"]), (303, location))
+        _, headers, _ = self.fetch(links[0] + "&option=two", follow=False)
+        self.assertEqual(headers["Location"], location + "?option=two")
+        status, headers, page = self.fetch(location + "?option=two")
+        self.assertEqual((status, headers["Content-Security-Policy"]), (200, "sandbox allow-scripts"))
+        self.assertIn("window.colony={send:", page)
+        for url, original in ((links[0] + "&download=1", report), (location + "?download=1", report),
+                              (urllib.parse.urljoin(location, "notes.md?download=1"), folder / "notes.md")):
+            with urllib.request.urlopen(self.base + url) as attachment:
+                self.assertTrue(attachment.headers["Content-Disposition"].startswith("attachment;"))
+                self.assertEqual(attachment.read(), original.read_bytes())
+        for asset in ("styles.css", "view.js", "../rose.svg"):
+            status, headers, data = self.fetch(urllib.parse.urljoin(location, asset))
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], pins.content_type(asset))
+            self.assertEqual(data, (folder / asset).read_text())
+        self.assertIn("<h1 id='review-notes'>", self.fetch(urllib.parse.urljoin(location, "notes.md"))[2])
+        self.assertEqual(self.fetch(urllib.parse.urljoin(location, "unrelated.txt"))[0], 404)
+        self.assertEqual(self.fetch(location.replace(project_id, "missing"))[0], 404)
+        other = self.root / project.name
+        other.mkdir()
+        board.track(other)
+        (other / rel).parent.mkdir(parents=True)
+        (other / rel).write_text("<h1>Second garden</h1>")
+        other_key = board.projects().index(other)
+        self.assertIn("Second garden", self.fetch(f"/open?p={other_key}&f={urllib.parse.quote(rel)}")[2])
 
     def test_the_opener_formats_only_what_a_phone_shows_badly_and_nothing_outside_the_project(self):
         from colony import opener
@@ -5884,6 +6461,38 @@ class AskTest(BoardBase):
         path.write_text("\n".join(lines) + "\n")
         return {"transcript_path": str(path)}
 
+    def test_a_question_or_decision_ends_in_the_one_question_it_needs_the_person_for(self):
+        # (R199) the person, Nov 26: a card saying only that it needs them leaves unclear what they decide
+        board.track(self.root)
+        for said in ((), ("Look at the export.",), ("Keep the old column? Or drop it?",), ("x" * 300 + "?",)):
+            r = self.hook("needs-you", *said)
+            self.assertEqual(r.returncode, 2, said)
+            self.assertIn("one sentence ending in '?'", r.stderr)
+        self.assertFalse((self.root / ".board" / "needs-you").exists(), "refused: the turn isn't marked")
+        asked = "Should the export keep the old column for last year's reports?"
+        self.assertEqual(self.hook("needs-you", asked).returncode, 0)
+        t = self.transcript(("user", "tidy the export"),
+                            ("assistant", f"The old column feeds last year's reports.\n\n**{asked}**"))
+        self.hook("turn", payload=t)
+        [a] = board.asks(self.root)
+        self.assertEqual(a["question"], asked)
+        card, shown = "".join(board.waiting_on(0, self.root, "/")), board.e(asked)
+        self.assertEqual(card.count(shown), 1, "said at the turn's end, shown once")
+        self.assertLess(card.index("feeds last year"), card.index(shown), "the brief, then the question")
+        self.assertLess(card.index(shown), card.index("Your reply goes to its console"), "last, above the reply")
+        # a decision's question is one sentence too: the situation goes in --why
+        r = self.hook("gate", "Grass now or in order? It sits in M9.")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("gate", [w["kind"] for w in board.waiting_items(self.root)])
+        self.assertEqual(self.hook("gate", "Grass now, ahead of the people?", "--why", "It sits in M9.").returncode, 0)
+
+    def test_an_abbreviation_s_period_ends_no_sentence_in_the_one_question(self):
+        for asked in ("Does Mr. Smith approve?", "Send it via the U.S. Postal Service?", "Ask Dr. Lee, e.g. Monday?"):
+            self.assertEqual(board.one_question(asked), asked)
+        for two in ("Look at the export. Is it right?", "Keep it? Or drop it?"):
+            with self.assertRaisesRegex(ValueError, "more than one sentence"):
+                board.one_question(two)
+
     def test_a_gate_settled_in_conversation_is_recorded_by_the_agent_and_stops_waiting(self):
         board.track(self.root)
         gid = self.hook("gate", "Keep the old column?").stdout.split()[1]
@@ -5901,7 +6510,7 @@ class AskTest(BoardBase):
                             ("assistant", "Two options. Keep the old column? Or drop it?"))
         self.hook("turn", payload=t)
         self.assertEqual(board.asks(self.root), [], "a question mark alone asks nothing: the agent says so")
-        self.assertIn("will wait on the person", self.hook("needs-you").stdout)
+        self.assertIn("will wait on the person", self.hook("needs-you", "Keep the old column?").stdout)
         self.hook("turn", payload=t)
         self.hook("turn", payload=t)                                   # the same turn again: no second entry
         [a] = board.asks(self.root)
@@ -5937,6 +6546,30 @@ class MilestoneTest(BoardBase):
 
 
 class ReadyTest(BoardBase):
+    def test_a_try_ends_in_what_its_approve_answers_and_the_answer_carries_it(self):
+        # (R199) the person, Nov 26: unclear what they decide, and later why it was or wasn't approved
+        board.track(self.root)
+        run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
+                                        text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
+        r = run("ready", "R2", "You can log each watering.", "--check", "Water a plant, then look at its page.")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--ask", r.stderr)
+        self.assertNotIn("[?] R2", (self.root / "ROADMAP.md").read_text(), "refused: not on their list")
+        asked = "Does each plant's page show when it is next due?"
+        self.assertEqual(run("ready", "R2", "You can log each watering.", "--check", "Water a plant, then look at its page.",
+                             "--ask", asked).returncode, 0)
+        card, shown = "".join(board.waiting_on(0, self.root, "/")), board.e(asked)
+        self.assertLess(card.index("Water a plant"), card.index(shown), "the brief, then the question")
+        self.assertLess(card.index(shown), card.index(">Approve<"), "last, above its answer")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/approve",
+                                                          data=urllib.parse.urlencode(dict(p=0, item="R2")).encode()))
+        finally:
+            httpd.shutdown()
+        self.assertIn(f"approved R2 (asked: {asked})", board.notes(self.root)[-1]["text"], "the record says what was approved")
+
     def test_what_is_ready_reads_as_a_plain_request_and_approving_tells_the_agent(self):
         board.track(self.root)
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 Water log (spec row 5; built) — design/specs/5-log.md"))
@@ -5945,7 +6578,7 @@ class ReadyTest(BoardBase):
         self.assertNotIn("spec row", html_, "without the agent's words, at least not its working notes")
         run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
                                         text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
-        run("ready", "R2", "You can log each watering and see when each plant is due.", "--check", "Water a plant in the app, then look at its page.")
+        run("ready", "R2", "You can log each watering and see when each plant is due.", "--check", "Water a plant in the app, then look at its page.", "--ask", "Does it work as you expect?")
         html_ = "".join(board.waiting_on(0, self.root, "/"))
         self.assertIn("see when each plant is due", html_)
         self.assertIn("Water a plant in the app", html_)
@@ -5956,9 +6589,10 @@ class ReadyTest(BoardBase):
         post = lambda **f: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/approve", data=urllib.parse.urlencode(f).encode()))
         try:
             post(p=0, item="R2", verdict="not-yet", text="the dates are in the wrong format")
-            self.assertIn("Not yet, on R2: the dates", board.notes(self.root)[-1]["text"])
+            self.assertIn("Not yet, on R2 (asked: Does it work as you expect?): the dates are in the wrong format. R2 is back",
+                          board.notes(self.root)[-1]["text"])
             self.assertEqual(board.moments(self.root), [], "not yet: back with the agent, off the list at once")
-            run("ready", "R2", "The dates read as you asked.")
+            run("ready", "R2", "The dates read as you asked.", "--ask", "Does it work as you expect?")
             self.assertEqual(len(board.moments(self.root)), 1, "ready again: back on the list")
             post(p=0, item="R2", text="")
             self.assertIn("The person approved R2", board.notes(self.root)[-1]["text"])
@@ -5980,7 +6614,7 @@ class ReadyTest(BoardBase):
         self.commit("onboarded")
         # colony's guidance changed in its own section: colony's change, never the item's loose work
         guide.write_text(guide.read_text() + "- A new line of colony's guidance.\n")
-        out = run("ready", "R2", "You can log each watering.")
+        out = run("ready", "R2", "You can log each watering.", "--ask", "Does it work as you expect?")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("from [~] to [?], committed", out.stdout)
         self.assertNotIn("not committed", out.stdout)
@@ -5991,7 +6625,7 @@ class ReadyTest(BoardBase):
         plan = self.root / "ROADMAP.md"
         plan.write_text(plan.read_text().replace("- [ ] R3 reminders", "- [~] R3 reminders, by text"))
         guide.write_text(guide.read_text().replace("The project's own words.", "The project's own words, changed."))
-        out = run("ready", "R3", "A reminder comes by text.")
+        out = run("ready", "R3", "A reminder comes by text.", "--ask", "Does it work as you expect?")
         self.assertNotIn("committed.", out.stdout.split("\n")[0])
         self.assertIn("2 tracked files not committed", out.stdout)
         self.assertIn("- [?] R3 reminders, by text", plan.read_text())
@@ -6016,13 +6650,13 @@ class ReadyTest(BoardBase):
         run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
                                         text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
         # said ready while still marked in progress: the mark follows, so the person's list has it
-        out = run("ready", "R2", "You can log each watering.")
+        out = run("ready", "R2", "You can log each watering.", "--ask", "Does it work as you expect?")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("- [?] R2 water log", plan.read_text())
         self.assertIn("from [~] to [?]", out.stdout)
         self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["verify:R2"])
         # an item not on the plan: refused, and nothing recorded that no one would see
-        out = run("ready", "R99", "Something else.")
+        out = run("ready", "R99", "Something else.", "--ask", "Does it work as you expect?")
         self.assertEqual(out.returncode, 2)
         self.assertIn("isn't on your plan", out.stderr)
         self.assertNotIn("R99", board.ready_notes(self.root))
@@ -6036,7 +6670,7 @@ class ReadyTest(BoardBase):
             self.assertEqual(board.waiting_items(self.root), [])
             self.assertIn("- [~] R2 water log", plan.read_text())
             self.assertIn("back at [~] in your plan", board.notes(self.root)[-1]["text"])
-            self.assertEqual(run("ready", "R2", "The dates read as you asked.").returncode, 0)
+            self.assertEqual(run("ready", "R2", "The dates read as you asked.", "--ask", "Does it work as you expect?").returncode, 0)
             self.assertIn("- [?] R2 water log", plan.read_text())
             self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["verify:R2"])
         finally:
@@ -6728,6 +7362,10 @@ class UsageTest(BoardBase):
         rates["claude"] = 4.0
         self.assertEqual(usage.at_finish(self.root, now, times), ("codex", "ahead"),
                          "two and a half hours to its limit, four to its next finish: it moves now, between items")
+        from colony import pool
+        with patch.object(pool, "early", side_effect=lambda k, now=None: k == "claude"):
+            self.assertIsNone(usage.at_finish(self.root, now, times),
+                              "the person resets Claude's week once it is used up: nothing is moved off to spare it")
         weeks["claude"]["weekly"].update(resets_at=now + 4 * 3600)
         self.assertIsNone(usage.at_finish(self.root, now, times), "its week resets soon after: the hold is waited out")
         weeks["claude"]["weekly"].update(resets_at=now + 3 * 86400)
@@ -6750,13 +7388,15 @@ class UsageTest(BoardBase):
             usage.between()
             self.assertEqual(weighed, [], "nothing finished, nothing weighed")
             times["R2"]["state"] = "verify"
+            with patch.object(usage, "go", return_value=False):
+                self.assertEqual(usage.between(), [], "a refresh can temporarily hold the move")
             self.assertEqual(usage.between(), [(self.root, "codex")])
             self.assertEqual(asked, [("codex", "ahead")])
             self.assertIn("Between items: moved", [n["text"] for n in board.open_notes(self.root)])
             times["R4"] = {"state": "done", "at": 4}
             with patch.object(usage, "paused", return_value={str(self.root): {"provider": "claude"}}):
                 usage.between()
-            self.assertEqual(len(weighed), 1, "a week's hold holds it: the move at a week spent is the one that applies")
+            self.assertEqual(len(weighed), 2, "a week's hold holds it: the move at a week spent is the one that applies")
 
     def test_moves_between_items_and_at_a_week_spent_never_go_back_and_forth_within_a_week(self):
         # R196's check: whatever the readings and the limits, no two moves without a reset of the week returned to
@@ -8614,15 +9254,15 @@ class NoHoursTest(HoursBase):
         self.assertLess(taps.index("<b>Clay</b>"), taps.index("<b>Plastic</b>"))
         self.assertIn("<button class='choice yours'>Choose for me, now and for questions like this</button>", taps)
         self.assertIn(clay, board.gate_body(self.root, 0, g, "/"))
-        # an item's number in a tap's words has its name beside it, once; what the tap sends is the option's own words
+        # Each tap shows the roadmap titles and submits the original option.
         (self.root / "ROADMAP.md").write_text("## M1 — Pots\n- [ ] R3 Repot the fern\n- [ ] R4 Feed it\n")
         board.add_gate(self.root, "When?", options=["After R3", "Before R3"], recommended="After R3",
                        sides={"After R3": {"for": "R3 frees the shelf R4 needs"}})
         numbered = next(x for x in board.gates(self.root) if x["question"] == "When?")
         drawn = board.gate_choices(0, numbered, "/", self.root)
-        self.assertIn("<b>After R3 · Repot the fern</b><span class='rpro'>+ R3 frees the shelf R4 · Feed it needs</span>", drawn)
+        self.assertIn("<b>After Repot the fern</b><span class='rpro'>+ Repot the fern frees the shelf Feed it needs</span>", drawn)
         self.assertIn("name='text' value='After R3'>", drawn)
-        self.assertIn("<b>Before R3</b>", drawn)
+        self.assertIn("<b>Before Repot the fern</b>", drawn)
         self.assertIn("The choices: Clay, recommended. For: breathes, so roots don't rot. Against: dries out in two days. "
                       "Plastic. Against: holds water at the roots. Leave it. Why Clay: rot is what a fern doesn't come "
                       "back from.", board.gate_spoken(g))
@@ -8898,13 +9538,13 @@ class DailyPageTest(HoursBase):
             page = board.render(board.registry(), 0)
         self.assertNotIn("view=today", page, "Today is Overview now")
         landed = page.split("Since you were last here")[1].split("</ul>")[0]
-        self.assertIn("<a href='/item?n=plants&id=R2'>R2</a> water log", landed, "since the last look on an earlier day")
-        self.assertIn("R2 water log keeps a year", landed)
+        self.assertIn("<a href='/item?n=plants&id=R2'>water log</a>", landed, "since the last look on an earlier day")
+        self.assertIn("water log</a> keeps a year", landed)
         self.assertNotIn("a phone app", landed, "it landed before that look")
         self.assertEqual(self.NUM.findall(page), [("1", "Which reminders first?"), ("2", "Rename the project?"),
                                                   ("3", "Keep the old export?")], "in the order each became theirs")
         queue = page.split("<h3>Queue</h3>")[1]
-        self.assertIn("<a href='/item?n=plants&id=R3'>R3</a> reminders", queue)
+        self.assertIn("<a href='/item?n=plants&id=R3'>reminders</a>", queue)
         self.assertNotIn("R9", queue, "Later waits for the person")
         self.assertNotIn("add plants", queue)
         numbers = re.search(r"name='n' value='([^']+)'", page).group(1)
@@ -8969,6 +9609,54 @@ class InboxTest(HoursBase):
     def top(self):
         from colony import inbox
         return inbox.html(board.registry())
+
+    def test_a_projects_chip_shows_its_cards_alone_in_its_part(self):
+        # R200, the person (Nov 26): filter tabs by project, to flip quickly to the one they're answering
+        from colony import inbox
+        shop = Path(self.tmp.name) / "shop"
+        shop.mkdir()
+        board.track(shop)
+        with self.clock(9):
+            board.add_gate(self.root, "Email or SMS?", options=["Email", "SMS"])
+        with self.clock(10):
+            board.add_gate(shop, "Open on Sundays?")
+        with self.clock(11):
+            board.add_gate(self.root, "Weekly or daily?", default="weekly")
+        with self.clock(12):
+            page, reg = self.top(), board.registry()
+            self.assertIn("<a class='inchip on' href='/inbox'>All<span class='badge'>3</span></a>", page)
+            self.assertIn("href='/inbox?n=plants'><i></i>plants<span class='badge'>2</span></a>", page)
+            self.assertIn("href='/inbox?n=shop'><i></i>shop<span class='badge'>1</span></a>", page)
+            mine = inbox.html(reg, 1, "needs", "shop")
+            self.assertIn("Open on Sundays?", mine)
+            self.assertNotIn("Email or SMS?", mine)
+            self.assertIn("<a class='inchip on' href='/inbox?n=shop'>", mine)
+            self.assertIn("<input type='hidden' name='back' value='/inbox?n=shop'>", mine, "an answer comes back to the chip")
+            theirs = inbox.html(reg, 2, "needs", "plants")
+            self.assertIn("Weekly or daily?", theirs)
+            self.assertIn("<option value='2' selected>2 of 2 · plants</option>", theirs, "the way through is the chip's")
+            self.assertIn("<input type='hidden' name='n' value='plants'>", theirs)
+            self.assertIn("<a class='instep' href='/inbox?n=plants' aria-label='Previous card'>", theirs)
+            self.assertIn("<input type='hidden' name='back' value='/inbox?n=plants&amp;at=2'>", theirs)
+            self.assertIn("data-base='/inbox?n=plants'", theirs, "the next card after an answer is the chip's too")
+            self.assertIn("<a class='intab needs on' href='/inbox'><svg", theirs, "a part's tab opens on every project")
+            self.assertNotIn("inchips", inbox.html(reg, 1, "try"), "no chips over one project's cards, or none")
+            self.assertIn("Nothing from shop is ready to try.", inbox.html(reg, 1, "try", "shop"))
+
+    def test_two_projects_whose_folders_share_a_name_keep_their_own_chips(self):
+        from colony import inbox
+        shops = [Path(self.tmp.name) / where / "shop" for where in ("north", "south")]
+        for shop, question in zip(shops, ("Open on Sundays?", "Open on Mondays?")):
+            shop.mkdir(parents=True)
+            board.track(shop)
+            board.add_gate(shop, question)
+        reg = board.registry()
+        page = inbox.html(reg)
+        for shop in shops:
+            self.assertIn(f"href='{inbox.where(1, 'needs', str(shop))}'><i></i>shop<span class='badge'>1</span></a>", page)
+        north = inbox.html(reg, 1, "needs", str(shops[0]))
+        self.assertIn("Open on Sundays?", north)
+        self.assertNotIn("Open on Mondays?", north, "choosing one shows its cards alone")
 
     def test_one_card_at_a_time_oldest_first_across_projects_and_the_next_follows_an_answer(self):
         shop = Path(self.tmp.name) / "shop"
@@ -9172,7 +9860,7 @@ class InboxTest(HoursBase):
                 for card in cards[:3]:
                     self.assertEqual(card.count("class='go'"), 1, "one link: its own, or else the live site")
                 live.append("https://box.example.ts.net:8445/")
-                self.assertIn("&view=library'>Open its links →</a>", inbox.card(inbox.stack(board.registry())[0]),
+                self.assertIn("&view=library'>Open its live sites →</a>", inbox.card(inbox.stack(board.registry())[0]),
                               "with several live addresses, its links: the board, not a guess")
                 self.assertIn("Its card opens this project's links", board.opens_line(self.root, "", "Add a day."))
                 library = board.library_html(0, self.root)
@@ -9240,7 +9928,7 @@ class InboxTest(HoursBase):
             # (R188) sign-offs alone hold nothing: they are Ready to try, apart from what needs the person
             self.assertIn("<p class='muted'>Nothing needs you. <a href='/inbox?tab=try'>2 ready to try →</a></p>", self.top())
             page = inbox.html(board.registry(), 1, "try")
-            self.assertIn("<div class='intabs' data-tab='try'>", page)
+            self.assertIn("<div class='intabs' data-tab='try' data-base='/inbox?tab=try'>", page)
             self.assertEqual(page.count(">https://plants.example/log</a>"), 1, "one already a link is not made one twice")
             self.assertIn("<option value='1' selected>1 of 2 · plants</option>", page)
             self.assertIn("<input type='hidden' name='tab' value='try'>", page, "the picker stays in its part")
@@ -9248,10 +9936,12 @@ class InboxTest(HoursBase):
             self.assertIn("href='/inbox?tab=try&at=2' aria-label='Next card'", page)
             side = board.sidebar(board.registry(), 0)
             self.assertIn("id='badge-0' title='waiting on you' hidden>0<", side, "nothing beside the project needs them")
-            self.assertIn("title='needs you, in every project' hidden>0<", side)
-            self.assertIn("id='badge-try' class='badge try' title='ready to try, in every project'>2<", side,
-                          "the Inbox link says what is ready to try, quietly (it said 5 over an Inbox of 11)")
-            self.assertIn("class='needsbtn calm' id='needs-chip' href='/inbox' title='Inbox'>", side, "and it doesn't glow")
+            self.assertIn("<a class='inkind needs none' id='inbox-needs' href='/inbox' title='Needs you' aria-label='Needs you: 0'>",
+                          side, "the Inbox's way in shows at 0 too (R200), dim, with no bubble and no glow (R208)")
+            self.assertIn("<span id='badge-all' class='bubble' hidden>0</span>", side)
+            self.assertIn("<a class='inkind try' id='inbox-try' href='/inbox?tab=try' title='Ready to try' aria-label='Ready to try: 2'>"
+                          "<span class='inico'>" + board.INBOX_ICONS["try"] + "<span id='badge-try' class='bubble'>2</span>", side,
+                          "what is ready to try has an icon and bubble of its own, opening its part (it said 5 over an Inbox of 11)")
             self.assertIn("<span class='badge try' title='ready to try'>2</span>", board.needs_you(board.registry()),
                           "the list's count for the project too")
             self.assertIn("<input name='text' placeholder='Add a note (optional), then either'><span class='both'>", page,
@@ -9280,8 +9970,9 @@ class InboxTest(HoursBase):
             self.assertEqual(([x["group"][0]["kind"] for x in needs], [x["keys"] for x in tries]), (["gate"], [["verify:R2"]]))
             top = self.top()
             self.assertIn("<b>Email or SMS?</b>", top, "the Inbox opens on what needs them")
-            self.assertIn("<a class='intab on' href='/inbox'>Needs you<span class='badge gate'>1</span></a>"
-                          "<a class='intab' href='/inbox?tab=try'>Ready to try<span class='badge'>1</span></a>", top)
+            self.assertIn(f"<a class='intab needs on' href='/inbox'>{board.INBOX_ICONS['needs']}Needs you<span class='badge gate'>1</span></a>"
+                          f"<a class='intab try' href='/inbox?tab=try'>{board.INBOX_ICONS['try']}Ready to try<span class='badge try'>1</span></a>",
+                          top, "each part its icon and colour, as in the bar (R208)")
             self.assertNotIn("The water log is built.", top)
             self.assertNotIn("Nothing waits on these", top)
             tried = inbox.html(board.registry(), 1, "try")
@@ -9290,8 +9981,9 @@ class InboxTest(HoursBase):
             self.assertNotIn("Email or SMS?", tried)
             side = board.sidebar(board.registry(), 0)
             self.assertIn("id='badge-0' title='waiting on you'>1<", side)
-            self.assertIn("class='needsbtn' id='needs-chip' href='/inbox' title='Inbox'>", side, "it glows: a decision waits")
-            self.assertIn("title='ready to try, in every project'>1<", side)
+            self.assertIn("<a class='inkind needs' id='inbox-needs' href='/inbox' title='Needs you' aria-label='Needs you: 1'>", side,
+                          "lit: a decision waits")
+            self.assertIn("<span id='badge-try' class='bubble'>1</span>", side)
             port = self.server()
             got = urllib.request.urlopen(f"http://127.0.0.1:{port}/inbox/feed?tab=try").read().decode()
             self.assertIn("The water log is built.", got, "the address keeps the part")
@@ -9311,17 +10003,17 @@ class InboxTest(HoursBase):
         self.two_cards()
         with self.clock(12):
             gate, ready = inbox.stack(board.registry())
-            self.assertEqual(inbox.spoken(gate), "plants, a decision, waiting 3 hours.\n\nAbout R3, reminders.\n\n"
+            self.assertEqual(inbox.spoken(gate), "plants, a decision, waiting 3 hours.\n\nAbout reminders.\n\n"
                                                  "Email or SMS? See the link first. The choices: Email, recommended; SMS.",
                              "all the card says: how long it has waited and the item it belongs to as well")
-            self.assertEqual(inbox.spoken(ready), "plants, waiting 2 hours.\n\nAbout R2, water log.\n\n"
+            self.assertEqual(inbox.spoken(ready), "plants, waiting 2 hours.\n\nAbout water log.\n\n"
                                                   "Ready for your OK: The water log is built.\n\n"
                                                   "To check: Open it and add a day. Pictures: screens.",
                              "a sign-off says what it is once; a folder is its name")
             page = self.top()
             self.assertIn("<button type='button' class='inplay' data-p='0' data-name='plants' "
                           f"data-voice='{board.default_voice()}' data-kokoro='0' data-t='i", page)
-            self.assertIn("data-say='plants, a decision, waiting 3 hours.\n\nAbout R3, reminders.\n\nEmail or SMS? See the link first.", page)
+            self.assertIn("data-say='plants, a decision, waiting 3 hours.\n\nAbout reminders.\n\nEmail or SMS? See the link first.", page)
             self.assertEqual(page.count("class='inplay'"), 1, "one card, one button")
             board.choose_voice(0, self.root, "bf_emma")                  # a voice of its own: that one, not the colony's
             with patch.object(voice, "ready", return_value=True):
@@ -9398,6 +10090,9 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.evaluate(() => { window.samePage = true; });
   const first = await page.locator('.incard .inproj').first().textContent();
   const asked = await page.locator('.incard .need b').first().textContent();
+  // written in the box first: each tap says the words go with it, and they do (the person, 2026-11-27)
+  await page.locator('.incard form.add textarea[name=text]').first().fill('and rename it');
+  assert(await page.locator('.incard .gatechoices button.choice').first().getAttribute('data-with') === '+ your comment', 'the tap says the comment goes with it');
   await page.locator('.incard .gatechoices button.choice').first().click();
   await page.waitForFunction(() => { const c = [...document.querySelectorAll('.incard')].find((x) => x.offsetParent);
     const go = c && c.querySelector('.gatechoices button.choice');
@@ -9416,6 +10111,53 @@ const {chromium} = require('/opt/colony-test-playwright');
         port = self.server()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(any("Their comment with it: and rename it" in n["text"] for n in board.notes(self.root)),
+                        "what was written went with the tap")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_a_try_starts_at_its_next_turn_and_a_decision_at_now(self):
+        # the person, Nov 30: With its next turn on Approve and Send back by default, off on Needs you; a clock, as in the
+        # message box, with what it is said beside it
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true})).newPage();
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.goto(process.argv[1] + '/inbox');
+  const plain = page.locator('.incard form.add .howclock').first();
+  assert(await plain.isVisible(), 'the decision has the clock beside its Send');
+  const said = (w) => w.locator('.whenis').textContent(), isOn = (w) => w.evaluate((x) => x.classList.contains('on'));
+  assert(!(await isOn(plain)) && (await said(plain)) === '', 'at Now: the clock alone');
+  assert(await plain.locator('select').inputValue() === 'now', 'a decision starts at Now');
+  if (process.argv[3]) await page.screenshot({path: process.argv[3], clip: await page.locator('.incard').first().boundingBox()});
+  await page.goto(process.argv[1] + '/inbox?tab=try');
+  const when = page.locator('.incard form.verdict .howclock').first(), pick = when.locator('select');
+  assert(await when.isVisible() && (await said(when)) === 'Next turn' && await isOn(when), 'a try says Next turn: ' + await said(when));
+  assert(await pick.inputValue() === 'next', 'and is set to it');
+  const row = page.locator('.incard form.verdict .both').first();
+  const fits = await row.evaluate((r) => [...r.children].every((c) => c.getBoundingClientRect().top === r.firstElementChild.getBoundingClientRect().top)
+    && r.scrollWidth <= r.clientWidth);
+  assert(fits, 'the clock, Approve and Send back on one row at 390 wide');
+  await page.screenshot({path: process.argv[2], clip: await page.locator('.incard').first().boundingBox()});
+  await pick.selectOption('now');
+  assert((await said(when)) === '' && !(await isOn(when)), 'Now: the label goes');
+  await pick.selectOption('next');
+  assert((await said(when)) === 'Next turn' && await isOn(when), 'and comes back');
+  await page.locator('.incard form.verdict input[name=text]').first().fill('lovely');
+  await page.locator('.incard form.verdict button:not(.quiet)').first().click();
+  await page.waitForLoadState('networkidle');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        shot = os.environ.get("COLONY_SHOT") or str(Path(self.tmp.name) / "try.png")
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shot, os.environ.get("COLONY_SHOT2", "")],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        approved = [n for n in board.read(self.root, "notes.jsonl") if n.get("kind") == "approved"]
+        self.assertEqual([(n.get("low"), n.get("words")) for n in approved], [(True, "lovely")], "Approve went with its next turn")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_touch_screen_no_box_is_small_enough_for_the_phone_to_zoom_in_on(self):
@@ -9769,6 +10511,15 @@ class ReadAloudTest(HoursBase):
         self.assertIn("name='read_aloud' value='on' checked", board.settings_page(board.registry()), "on unless turned off")
         self.assertNotIn("window.colonyNoVoice = true;", board.render(board.registry(), 0))
         self.assertIn("const READ = true, POINT = true, BOARD = \"\"", js, "a page file reads and points; its box is its own")
+        self.assertIn('aria-label="Back to Colony"', js, "a way back to the board")
+        self.assertIn("BACK = (BOARD || BASE) + '/?' + QUERY", js, "to the project's page, at the board the script came from")
+        from colony import tailscale
+        with patch.object(tailscale, "url", side_effect=lambda https: "https://colony.tail1.ts.net/" if https == 443 else ""):
+            board.set_setting("dev_bar", "off")
+            self.assertIn('const READ = true, POINT = false, BOARD = "https://colony.tail1.ts.net"',
+                          self.get(port, "/read-aloud.js?n=plants&relay=1")[2],
+                          "an app's bar comes from the app's own address: the way back is the board's, pointing on or off")
+            board.set_setting("dev_bar", "on")
         board.set_setting("read_aloud", "off")                  # the person who doesn't care for the voice
         self.assertIn("const READ = false, POINT = true", self.get(port, "/read-aloud.js?n=plants")[2],
                       "no ▷ on the pages: ⌖ alone")
@@ -9977,6 +10728,81 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertTrue(any("bigger" in n["text"] for n in board.notes(self.root)), "the words reached the agent")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_bar_takes_the_person_back_to_the_board(self):
+        # the person, Nov 26: an app opened from the board, in a tab of its own, had no way back to it
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const [base, site] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const back = (p) => p.locator('button[aria-label="Back to Colony"]'), tab = (p) => p.locator('button[aria-label^="Bring the bar back"]');
+  const n = 240000, wav = Buffer.alloc(44 + n, 0x80);          // half a minute of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  await context.route(base + '/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
+  // opened from the board as the board opens an app, in a tab of its own: the way back closes it, onto the board's tab
+  const board = await context.newPage();
+  await board.goto(base + '/?n=plants');
+  const opened = context.waitForEvent('page');
+  await board.evaluate((u) => { const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); }, site + '/story');
+  const app = await opened;
+  await tab(app).waitFor({timeout: 5000});
+  assert(!(await back(app).isVisible()), 'tucked, the page is its own');
+  await tab(app).tap(); await app.waitForTimeout(400);
+  const q = await back(app).boundingBox(), [W] = await app.evaluate(() => [innerWidth]);
+  assert(q && q.x >= 8 && q.x + q.width <= W, 'out with the bar, on the screen: ' + JSON.stringify([q, W]));
+  const closed = app.waitForEvent('close', {timeout: 3000}).then(() => true, () => false);
+  await back(app).tap().catch(() => {});                 // the tab may close before the tap's own end
+  assert(await closed, 'its tab closed');
+  assert(!board.isClosed() && context.pages().length === 1 && board.url().endsWith('/?n=plants'), 'back on the board, where it was');
+  // a tab the person has moved on in, which a page may not close: the project's page on the board, in it
+  const page = await context.newPage();
+  await page.goto(site + '/story'); await page.goto(site + '/story?second');
+  await tab(page).tap(); await page.waitForTimeout(400);
+  await back(page).tap();
+  await page.waitForURL(base + '/?n=plants', {timeout: 5000}).catch(() => { throw new Error('to the project on the board: ' + page.url()); });
+  // a page file, which the board opens the same way, has it too; and reading aloud, the player has the room
+  const file = await context.newPage();
+  await file.goto(base + '/open?n=plants&f=notes/story.html');
+  await tab(file).tap(); await file.waitForTimeout(400);
+  assert(await back(file).isVisible(), 'on a page file');
+  await file.locator('button[aria-label^="Read this page aloud"]').tap(); await file.waitForTimeout(300);
+  assert(!(await back(file).isVisible()), 'out of the way while it reads');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "story.html").write_text(self.PAGE)
+        patcher = patch.object(voice, "ready", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        port = self.server()
+        body = self.PAGE.replace("<title>", f'<script src="http://127.0.0.1:{port}/read-aloud.js?n=plants" defer></script><title>').encode()
+
+        class Site(BaseHTTPRequestHandler):           # a project's own server, on a port of its own
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', f'http://127.0.0.1:{site.server_address[1]}'],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_the_button_sits_at_the_bottom_right_and_reads_the_page_in_the_projects_voice(self):
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
@@ -10148,19 +10974,20 @@ class PhonePageTest(HoursBase):
         # the count of what waits is on a chip of its own ahead of the projects, opening onto all of it
         top, row = side.split("<div class='navrow'>")
         self.assertIn("<a class='proj home' href='/'>", top)
+        self.assertIn("<span class='pname'>Overview</span>", top, "the page holds more than projects (Nov 29)")
         self.assertNotIn("badge", top)
         self.assertNotIn("proj home", row)
-        self.assertIn("id='badge-all' class='badge gate' title='needs you, in every project'>1</span>", row)
-        self.assertIn("<div class='navfoot'><a class='needsbtn' id='needs-chip' href='/inbox' title='Inbox'>", row,
+        self.assertIn("<span id='badge-all' class='bubble'>1</span>", row)
+        self.assertIn("<div class='navfoot'><a class='inkind needs' id='inbox-needs' href='/inbox' title='Needs you'", row,
                       "the first of the links: on a phone, the first icon on the front page's bar")
         self.assertIn("<a class='proj home on' href='/'>", board.home_page(board.registry()), "lit on the front page")
         self.assertIn("Open on Sundays?", needs)
-        self.assertIn("class='needsbtn on' id='needs-chip'", needs, "lit on its own page")
         self.assertIn("keepCurrent(document.getElementById('needs'), '/needs')", needs)
         self.assertIn(board.CHIPS, page, "a page opens with its own chip in view")
         board.answer_gate(shop, board.gates(shop)[0]["id"], "yes", tell=False)
         with self.clock(14):
-            self.assertIn("id='needs-chip' href='/inbox' title='Inbox' hidden>", board.sidebar(board.registry(), 1), "nothing waiting: none")
+            self.assertIn("<a class='inkind needs none' id='inbox-needs' href='/inbox'", board.sidebar(board.registry(), 1),
+                          "nothing waiting: the Inbox stays in view, calm (R200)")
         self.assertIn("{passive: true, capture: true}", board.CHAT, "a scroll inside the floating Needs you holds off the chat's redraw")
         self.assertIn("if (d && !d.scrollTop) d.scrollTop = top;", board.CHAT, "and, redrawn, it stays where it was read to")
         self.assertIn(f"<link rel='stylesheet' href='/static/board.css?v={board.css_version()}'>", page, "styling, fetched once")
@@ -10178,7 +11005,7 @@ class PhonePageTest(HoursBase):
                       "folded to its line, beside the pill, however wide")
         self.assertIn("html.cpsmall .chat details.needs[open] { bottom:calc(var(--stko, 64px) + 4px)", board.CSS,
                       "open, the full width above the pill: beside a wide one it was left half the screen")
-        self.assertIn("'--stko', Math.round(lift + bar.offsetHeight)", board.PLAYER)
+        self.assertIn("'--stko', Math.round(lift + playerRoom)", board.PLAYER)
         self.assertIn("'--stk', Math.round(lift + (mini ? 8 : bar.offsetHeight))", board.PLAYER, "on the player, or on the box where it is shut")
         # an answer typed in it: the keyboard parts the visible part from the page, which hid it and took the typing
         # (the person: "if I tap it it immediately ejects focus and I can't type anything"); it stays, at the top
@@ -10202,7 +11029,8 @@ class PhonePageTest(HoursBase):
     def test_text_only_holds_for_whatever_auto_reads_and_at_once(self):
         # the person: "when I select text, only it actually continues to do audio and text": a reading begun aloud, or
         # taken up again (All projects, a project kept), kept the sound it started with
-        self.assertIn("N.silent = !N.tapped && aloud() && mode() === 'text';", board.PLAYER, "each part asks, not the reading's start")
+        self.assertIn("N.silent = textOnly(N);", board.PLAYER, "each part checks its reading mode")
+        self.assertIn("const textOnly = (reply) => !reply.tapped && aloud() && mode() === 'text';", board.PLAYER)
         self.assertEqual(len(re.findall(r"N\.silent = (?!=)", board.PLAYER)), 1, "no reading carries a choice of its own")
         self.assertIn("if (!N.silent) hush(); begin(N.j, N.piece); }", board.PLAYER, "chosen mid-reading: at once")
         # and the silent element follows: Text only keeps none for Auto, sound again takes it up within the tap
@@ -10218,14 +11046,11 @@ class PhonePageTest(HoursBase):
         # the person: "text only ... duration ... pretty arbitrary ... a big next arrow button that pops up over the
         # message", "beneficial for audio as well", "point to the right ... forward momentum"
         self.assertNotIn("n / 200 * 60000", board.PLAYER, "no reading time reckoned from length")
-        # one way on, in the player's bar, with Auto's ring (the person: "since it's completely related to the Auto
-        # should be outline play animation ... be over the next button"): ⏭ and a floating Next were the same move; in
-        # the line it goes on a part (R151: the prose between a reply's runs of commands), past the last to the next
-        # reply, its glyph the lock screen's (R123), the part stepped past counted skipped; ⏮ beside ❚❚ goes back
-        self.assertIn("<button type='button' class='cpnext' aria-label='Next part'>\" + PICON.skip", board.PLAYER)
+        # The bar and the lock screen use the same forward and back actions in text-only and audio playback.
+        self.assertIn("<button type='button' class='cpnext' aria-label='Next reply'>\" + PICON.skip", board.PLAYER)
         self.assertIn("<button type='button' class='cpbefore' aria-label='Back a part'>\" + PICON.back", board.PLAYER)
         self.assertNotIn("cpskip", board.PLAYER)
-        self.assertIn("markParts(N, [s.k], 'skipped');", board.PLAYER)
+        self.assertIn("['nexttrack', () => skip()]", board.PLAYER)
         self.assertIn("['previoustrack', () => previous()]", board.PLAYER)
         self.assertNotIn("PICON.check", board.PLAYER, "no ✓ on the last: ⏭ is always the way on")
         self.assertNotIn(".cpnext::before", board.CSS, "Skip is plain: no rainbow ring for Auto")
@@ -10258,7 +11083,7 @@ class PhonePageTest(HoursBase):
         # the person: "the send now button and the status line at the bottom of the chat ... hide underneath"
         self.assertIn("body .chat { padding-bottom:calc(12px + var(--room, 0px)) }", board.CSS)
         self.assertNotIn("body.cpon .chat { padding-bottom", board.CSS, "the player's room alone no longer wins over the box's")
-        self.assertIn("'--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + (bar.hidden ? 0 : bar.offsetHeight)) + 'px')", board.PLAYER)
+        self.assertIn("'--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px')", board.PLAYER)
         # a phone's bounce at the end hides what floats a moment: the room kept for it stays, and there is no bounce
         self.assertIn("ndh = !ns ? 0 : ns.offsetHeight ? ns.offsetHeight + 28 : ndh;", board.PLAYER)
         self.assertIn("html.atend, html.atend body { overscroll-behavior-y:none }", board.CSS)
@@ -10270,9 +11095,9 @@ class PhonePageTest(HoursBase):
         with self.clock(14):
             page = board.render(board.registry(), 0)
         status = page.split("class='status'")[1].split("</a>")[0]
-        self.assertIn("· R2 water log", status)
+        self.assertIn("· water log", status)
         self.assertIn("Nothing waits on you.", status)
-        self.assertIn("idle · R2 water log", page, "the project's line in the list says it too")
+        self.assertIn("idle · water log", page, "the project's line in the list says it too")
         for noise in ("Sautéed", "bypass permissions", " new</span>"):
             self.assertNotIn(noise, page)
 
@@ -10342,8 +11167,7 @@ class PhonePageTest(HoursBase):
 
 
 class ItemNamesTest(BoardBase):
-    """An item's number in an agent's words reaches the person with its short name beside it, once per message, linked
-    to its page. The person, 2026-11-01: "R127 not sure what I'm oking"."""
+    """A person sees and hears the project's title at each known roadmap reference."""
 
     def setUp(self):
         super().setUp()
@@ -10352,14 +11176,13 @@ class ItemNamesTest(BoardBase):
         self.q = board.project_query(self.root)
 
     def link(self, iid, name):
-        return (f"<a class='itemref' href='/item?{self.q}&id={iid}' title='{iid} · {name}'>{iid}"
-                f"<span class='muted'> · {name}</span></a>")
+        return f"<a class='itemref' href='/item?{self.q}&id={iid}'>{name}</a>"
 
-    def test_a_reply_names_each_item_once_and_leaves_numbers_not_on_the_roadmap(self):
-        shown = board.chat_prose("R2 is half done. Next R2 gets reminders, and R99 waits.", "0", self.root)
-        self.assertIn(self.link("R2", "water log"), shown)
-        self.assertEqual(shown.count("itemref"), 1, "later mentions stay bare")
-        self.assertIn("Next R2 gets", shown)
+    def test_a_reply_uses_the_title_at_every_known_reference(self):
+        shown = board.chat_prose("R2 is half done. Next R2 — water log gets reminders, and R99 waits.", "0", self.root)
+        link = self.link("R2", "water log")
+        self.assertEqual(shown.count(link), 2)
+        self.assertIn(f"Next {link} gets", shown)
         self.assertIn("and R99 waits", shown)
         self.assertNotIn("id=R99", shown)
 
@@ -10370,20 +11193,53 @@ class ItemNamesTest(BoardBase):
         self.assertLessEqual(len(long), 40)
 
     def test_code_and_links_are_left_as_written(self):
-        text = "Run `colony done R2` now.\n\n```\nR2 stays raw\n```\n\nSee [R2 notes](https://x.org/R2) and R3."
+        text = ("Run `colony done R2` now.\n\n```\nR2 stays raw\n```\n\n"
+                "See [R2 notes](https://x.org/R2) and R3. Files include R2.md and roadmap/R2, and a reference is `R3`.")
         shown = board.chat_prose(text, "0", self.root)
         self.assertIn("<code>colony done R2</code>", shown)
         self.assertIn("<pre>R2 stays raw</pre>", shown)
         self.assertIn(">R2 notes</a>", shown)
-        self.assertIn(self.link("R3", "reminders"), shown)
+        self.assertEqual(shown.count(self.link("R3", "reminders")), 2)
+        self.assertIn("Files include R2.md and roadmap/R2", shown)
         self.assertNotIn("id=R2", shown, "the only R2 mentions are in code or a link")
 
+    def test_a_numbered_file_link_in_chat_shows_the_title_and_keeps_the_reply_reference(self):
+        from colony import chat, context
+        detail = self.root / "roadmap" / "R2.md"
+        detail.parent.mkdir()
+        detail.write_text("# Water log\n")
+        reply = f"I added [R2]({detail}) so the board can log water."
+        evs = [("you", "Go", "2026-10-28T17:00:00Z"),
+               ("step", "rg R2 ROADMAP.md", "2026-10-28T17:00:03Z"),
+               ("say", reply, "2026-10-28T17:00:05Z")]
+        with patch.object(context, "session", return_value={"provider": "codex", "path": str(self.root / "t.jsonl")}), \
+                patch.object(chat, "events", return_value=evs):
+            shown = html.unescape(board.chat_feed("0", self.root))
+        self.assertIn(f"<a class='file' href='/open?{self.q}&f=roadmap/R2.md' target='_blank' rel='noopener'>"
+                      "📄 water log</a> so the board can log water.", shown)
+        self.assertIn("data-reply='I added 📄 R2 so the board can…'", shown)
+        self.assertIn("<code class='step'>rg R2 ROADMAP.md</code>", shown)
+        self.assertEqual(board.speak_items(board.spoken_text(reply, self.root), self.root),
+                         "I added water log so the board can log water.")
+
+    def test_file_link_titles_follow_the_target_and_keep_custom_labels(self):
+        detail = self.root / "roadmap" / "R2.md"
+        detail.parent.mkdir()
+        detail.write_text("# Water log\n")
+        shown = board.chat_prose("See [`R2`](roadmap/R2.md#check), [the checks](roadmap/R2.md), [R3](roadmap/R2.md).",
+                                 "0", self.root)
+        self.assertIn("&f=roadmap/R2.md#check' target='_blank' rel='noopener'>📄 water log</a>", shown)
+        self.assertIn(">📄 the checks</a>", shown)
+        self.assertIn(">📄 R3</a>", shown)
+
     def test_a_gate_question_shows_the_item_name_and_its_stored_text_is_unchanged(self):
-        g = board.add_gate(self.root, "OK to ship R4 tonight?", item="R4", why="R4 retires the old board.")
+        g = board.add_gate(self.root, "OK to ship R4 tonight?", item="R4", why="R4 retires the old board.",
+                           options=["Ship R4", "Wait"])
         g = next(x for x in board.gates(self.root) if x["id"] == g["id"])
         shown = board.gate_body(self.root, 0, g, "/")
         self.assertIn("<b>OK to ship " + self.link("R4", "Migrate and go") + " tonight?</b>", shown)
-        self.assertIn("<p class='muted'>R4 retires the old board.</p>", shown, "once per question and its why")
+        self.assertIn("<p class='muted'>" + self.link("R4", "Migrate and go") + " retires the old board.</p>", shown)
+        self.assertIn("value='Ship R4'><button class='choice'>Ship Migrate and go</button>", shown)
         board.track(self.root)
         page = board.waiting_html(0, self.root)
         self.assertIn(self.link("R4", "Migrate and go"), page, "the gate card in Waiting on you")
@@ -10398,18 +11254,38 @@ class ItemNamesTest(BoardBase):
         self.assertEqual(board.asks(self.root)[0]["text"], "Shall I start R3 next?")
         self.assertNotIn("itemref", board.ask_html(a["text"]), "without a project, as written")
 
-    def test_the_voice_hears_an_item_named_once_a_reply(self):
-        """Read aloud, a bare item number tells the person nothing: the first mention in a reply carries its whole title,
-        across the reply's parts, and the stored words keep the number for the page to name."""
+    def test_old_and_new_queued_replies_read_the_title_without_rewriting_rows(self):
         root = self.root
-        (root / "ROADMAP.md").write_text("# Plan\n\n## M1 — First\n\n- [ ] R2 Keep a water log: each watering noted\n"
-                                         "- [ ] R3 A very long title that the page would cut short for its width, said whole\n")
-        named = []
-        first = board.speak_items("R2 is done, R2 again, R9 isn't ours.", root, named)
-        self.assertEqual(first, "R2 (Keep a water log) is done, R2 again, R9 isn't ours.")
-        self.assertEqual(board.speak_items("Next, R2 and R3.", root, named),
-                         "Next, R2 and R3 (A very long title that the page would cut short for its width, said whole).")
-        self.assertNotIn("\u2026", board.speak_items("R3", root, []))
+        at = board.now()
+        old = {"k": "old", "t": at, "at": at, "text": "R2 (water log) is done. R2 again, then R99."}
+        [new] = board._parts_of([("you", "Keep going", at), ("say", "R2 follows R3.", at)], {}, 0, (), [], root)
+        board.append_rows(root, "line.jsonl", [old, new])
+        stored = (root / ".board" / "line.jsonl").read_bytes()
+        self.assertEqual([b["text"] for b in board.line_text(root, turn=at)],
+                         ["water log is done. water log again, then R99.", "water log follows reminders."])
+        plan = root / "ROADMAP.md"
+        plan.write_text(plan.read_text().replace("reminders", "watering alerts"))
+        self.assertEqual(board.line_text(root, [new["k"]])[0]["text"], "water log follows watering alerts.")
+        self.assertEqual(new["text"], "R2 follows R3.")
+        self.assertEqual((root / ".board" / "line.jsonl").read_bytes(), stored)
+
+    def test_a_link_to_another_projects_item_uses_that_projects_title(self):
+        other = self.root.parent / "seeds"
+        other.mkdir()
+        (other / "ROADMAP.md").write_text(ROADMAP.replace("water log", "Seed trials"))
+        board.track(other)
+        written = "Read [R2](/item?n=seeds&id=R2) Seed trials alongside R2."
+        shown = board.chat_prose(written, 0, self.root)
+        self.assertIn("href='/item?n=seeds&amp;id=R2' target='_blank' rel='noopener'>Seed trials</a>", shown)
+        self.assertNotIn("</a> Seed trials", shown)
+        self.assertIn(self.link("R2", "water log"), shown)
+        self.assertEqual(board.speak_items(board.spoken_text(written, self.root), self.root),
+                         "Read Seed trials alongside water log.")
+        reader = "Read [R2](/open?n=seeds&f=roadmap/R2.md#check) alongside R2."
+        shown = board.chat_prose(reader, 0, self.root)
+        self.assertIn("href='/open?n=seeds&amp;f=roadmap/R2.md#check' target='_blank' rel='noopener'>Seed trials</a>", shown)
+        self.assertEqual(board.speak_items(board.spoken_text(reader, self.root), self.root),
+                         "Read Seed trials alongside water log.")
 
 class HelperCacheTest(BoardBase):
     """Claude consoles start with the 1-hour prompt cache for their helpers (2026-11-01): Bookflow's helpers waiting on
@@ -10639,61 +11515,318 @@ class ResearchTest(BoardBase):
         self.assertNotEqual(theirs["id"], r["id"], "another project's copy of the same file is its own entry")
 
 
-class LessonsTest(BoardBase):
-    """Lessons keyed to colony's actions: proposed from evidence, adopted by the person's tap, shown as the action
-    is taken again."""
+class FrontPageTest(BoardBase):
+    """The front page says what each project is on in plain words, what waits on the person from everywhere, and
+    folds the projects at rest (R200)."""
 
-    def test_an_adopted_lesson_shows_as_its_action_is_taken_and_only_after_the_persons_tap(self):
+    def test_a_hairline_for_each_programs_week_split_by_project_and_off_in_settings(self):
+        from colony import providers, tokens, usage
+        board.track(self.root)
+        weeks = {"claude": {"weekly": {"used": 30, "resets_at": time.time() + 3600}},
+                 "codex": {"weekly": {"used": 49, "resets_at": time.time() + 7200}}}
+        at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
+        spent = lambda key, since: {("project", "plants"): 3, ("colony", "Colony itself"): 1} if key == "claude" else {}
+        board._HAIR.update(at=0)
+        self.addCleanup(board._HAIR.update, at=0)
+        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
+                patch.object(tokens, "load", return_value={"looked": time.time(), "hours": {}}), \
+                patch.object(tokens, "spent", side_effect=spent):
+            hair = board.hair_html()
+            self.assertEqual(hair.count("class='hl'"), 2, "one line per program whose week is read")
+            claude, codex = hair.split("class='hl'")[1:]
+            self.assertIn("Claude Code 30% of the week, resets", claude)
+            self.assertIn("width:22.50%", claude, "the project's three quarters of the 30% used")
+            self.assertIn("width:7.50%", claude, "colony's own quarter")
+            self.assertIn("width:49.00%", codex, "nothing seen from here: the week used, in one piece")
+            self.assertIn(hair, board.shell(board.registry(), -2, ""), "on every page")
+            board.set_setting("hairline", "off")
+            self.assertEqual(board.hair_html(), "", "off in Settings")
+            self.assertNotIn("class='hair'", board.shell(board.registry(), -2, ""))
+
+    def road(self, *items):
+        (self.root / "ROADMAP.md").write_text("# Plants\n\n## M1 — Pots\n" + "".join(f"- {x}\n" for x in items)
+                                              + "\n## Later\n- [ ] R9 A greenhouse\n")
+
+    def test_checkpoint_work_and_its_wait_take_precedence_over_roadmap_order(self):
+        from colony import progress, usage
+        board.track(self.root)
+        self.road("[~] R1 Pots", "[~] R2 Water supply")
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        details = self.root / "roadmap/R2.md"
+        details.write_text("# Water supply\n\nThe pressure test is on hold: waiting on a gauge. Installation continues.\n")
+        version = progress.define(self.root, "M1", "Water reaches each bed", "Check each tap", items=["R2"])
+        progress.start(self.root, version["id"], source=self.root)
+        self.assertIsNone(progress.hold(self.root, self.root))
+        self.assertEqual(board.on_now(self.root)[0][0], ("Doing", "Water supply · and 1 more"))
+        self.assertEqual(board.at_work(self.root, titles=True), "Water supply +1")
+        details.write_text("## On hold: waiting for parts\nThe pressure test is off hold.\n")
+        self.assertEqual(board.on_now(self.root)[0][0], ("Checkpoint on hold", "Water supply"))
+        details.write_text("## On hold: waiting for parts\nOff hold: parts arrived\n")
+        self.assertIsNone(progress.hold(self.root, self.root))
+        progress.pause(self.root, True, by=self.root, why="Waiting on delivery")
+        self.assertEqual(board.on_now(self.root), ([("Checkpoint paused", "Waiting on delivery")], ""))
+        self.assertIn("Waiting on delivery", board.at_work(self.root, titles=True))
+        with patch.object(usage, "paused", return_value={str(self.root): {"window": "weekly"}}):
+            self.assertEqual(board.on_now(self.root)[0], [("Paused at usage limit", "")])
+
+    def test_a_scheduled_check_only_shows_for_a_working_project_with_a_delivered_open_wake(self):
+        board.track(self.root)
+        self.road("[x] R1 Garden review")
+        note = board.add_note(self.root, None, "[colony] Wake: R1 week reading", author="colony", kind="wake")
+        board.working_now([self.root])
+        self.assertEqual(board.on_now(self.root)[0], [("Working", "No roadmap item marked in progress")])
+        board.append(self.root, "notes.jsonl", dict(type="delivered", of=note["id"], at=board.now()))
+        self.assertEqual(board.on_now(self.root)[0], [("Scheduled check", "Garden review")])
+        board.working_now([])
+        self.assertEqual(board.on_now(self.root), ([], "Nothing approved to build"))
+
+    def test_each_card_says_what_its_project_is_on_or_why_it_rests(self):
+        board.track(self.root)
+        self.road("[~] R3 Watering schedules — so nothing dries out (related: R2)", "[~] R4 Soil tests; on hold: the lab's "
+                  "kit arrives Dec 2", "[ ] R5 Labels for every pot, after R3. Each one printed")
+        self.assertEqual(board.on_now(self.root), ([("Doing", "Watering schedules"), ("Next", "Labels for every pot")], ""),
+                         "the item under way and the next, by their titles: no number, no why")
+        line = board.home_list(board.registry()).split("class='hfocus'>")[1].split("</div></div>")[0]
+        self.assertIn("<b>Doing</b>: Watering schedules", line)
+        self.assertNotRegex(line, r"R\d", "in words, not numbers")
+        self.road("[x] R3 Watering schedules", "[~] R4 Soil tests; on hold: the lab's kit arrives Dec 2", "[ ] R5 Labels for every pot")
+        self.assertEqual(board.on_now(self.root)[0], [("Next", "Labels for every pot"),
+                                                      ("On hold", "Soil tests: the lab's kit arrives Dec 2")],
+                         "waiting only on a reading, it says what for")
+        self.road("[x] R3 Watering schedules", "[x] R5 Labels for every pot")
+        self.assertEqual(board.on_now(self.root), ([], "Nothing approved to build"), "Later waits for the person")
+        page = board.home_list(board.registry())
+        self.assertIn("<summary>Resting · 1</summary><p><b>Nothing approved to build:</b> "
+                      f"<a href='{board.project_url(self.root)}'>plants</a></p>", page, "folded at the foot, by why")
+        self.assertNotIn("class='hproj", page, "and no card of its own")
+        self.road("[~] R3 Watering schedules")
+        board._paused_path().write_text(json.dumps({str(self.root): {"at": board.now(), "by": "person"}}))
+        self.assertEqual(board.on_now(self.root), ([("Paused by you", ""), ("Doing", "Watering schedules")], "Paused by you"))
+        self.assertIn("<p><b>Paused by you:</b> ", board.home_list(board.registry()))
+
+    def test_the_page_opens_on_what_waits_on_the_person_and_the_bar_is_the_inbox_and_settings(self):
+        from colony import providers as pv, usage
+        board.track(self.root)
+        self.road("[~] R3 Watering schedules")
+        today = board.today_html(board.registry())
+        self.assertIn("<a class='tneeds calm' href='/inbox'>Nothing needs you</a>", today)
+        self.assertIn("<form method='post' action='/reports/new'><input type='hidden' name='back' value='/'><button>Catch me up</button>",
+                      today, "a report only on a tap")
+        board.add_gate(self.root, "Which pot size?", options=["small", "large"])
+        self.assertIn("Needs you <span class='badge gate'>1</span>", board.today_html(board.registry()))
+        resets = time.mktime((2026, 11, 27, 15, 0, 0, 0, 0, -1))
+        with patch.object(pv, "usable", return_value=True), \
+                patch.object(usage, "read", side_effect=lambda k: {"weekly": {"used": 92 if k == "claude" else 35, "resets_at": resets}}):
+            said = board.usage_brief(now=resets - 3600)
+        self.assertIn("92% of the week, resets Fri 3 PM", said)
+        self.assertIn(" · ", said, "each program in the one line")
+        side = board.sidebar(board.registry(), board.HOME_PAGE)
+        foot = side.split("<div class='navfoot'>")[1].split("</div>")[0]
+        self.assertEqual(re.findall(r"href='([^']+)'", foot), ["/inbox", "/inbox?tab=try", "/inbox?tab=colony", "/settings"],
+                         "the bar: the Inbox, a link to each of its parts (R208), and Settings")
+        # All projects is the front page now (the person, 2026-11-27): at its foot the usage card as it was, the week's
+        # line above going down to it, the archived folded to a line, and Add project; its old address comes here
+        home = board.home_page(board.registry())
+        self.assertIn("href='/add'>+ Add project</a>", home, "Add project is at the front page's foot")
+        self.assertIn("<section id='usage'>", home)
+        self.assertLess(home.index("id='home'"), home.index("<section id='usage'>"), "under the projects")
+        self.assertIn("class='tusage' href='#usage'", board.today_html(board.registry()))
+        self.assertIn("href='/models'", board.settings_page(board.registry()), "Models is reached from Settings")
+        # what waits from colony itself has a count of its own, the third (the person, Nov 26), and its own part
+        from colony import inbox
+        with patch.object(board, "colony_waits", return_value=[("eBay: a connection to approve", "/connections", ("connection", "ebay"))]):
+            side = board.sidebar(board.registry(), board.HOME_PAGE)
+            self.assertIn("<span id='badge-all' class='bubble'>1</span>", side, "the projects' count alone")
+            self.assertIn("<a class='inkind colony' id='inbox-colony' href='/inbox?tab=colony' title='From colony' "
+                          "aria-label='From colony: 1'><span class='inico'>" + board.INBOX_ICONS["colony"]
+                          + "<span id='badge-own' class='bubble'>1</span>", side, "its own icon, opening its own part (R208)")
+            self.assertIn("<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>1</span></a>",
+                          board.today_html(board.registry()))
+            self.assertIn(f"<a class='intab colony' href='/inbox?tab=colony'>{board.INBOX_ICONS['colony']}From colony<span class='badge own'>1</span></a>",
+                          inbox.html(board.registry()))
+            self.assertNotIn("eBay", inbox.html(board.registry()), "not among the projects' cards")
+            self.assertIn("<b>eBay: a connection to approve</b>", inbox.html(board.registry(), 1, "colony"))
+            self.assertIn("From colony", board.needs_you(board.registry()))
+        # at 0 its icon and its part stay, dim, as the other two do (the person, Nov 29, asked where colony's icon was)
+        self.assertIn(f"<a class='intab colony' href='/inbox?tab=colony'>{board.INBOX_ICONS['colony']}From colony"
+                      "<span class='badge own' hidden>0</span></a>", inbox.html(board.registry()), "its part at 0 too")
+        self.assertIn("Nothing from colony waits on you.", inbox.html(board.registry(), 1, "colony"))
+        self.assertIn("<a class='inkind colony none' id='inbox-colony' href='/inbox?tab=colony' title='From colony' "
+                      "aria-label='From colony: 0'><span class='inico'>", board.sidebar(board.registry(), 0), "shown at 0, dim")
+        self.assertIn("<span id='badge-own' class='bubble' hidden>0</span>", board.sidebar(board.registry(), 0), "no bubble")
+
+class ComputerTest(BoardBase):
+    """This computer at a glance (R209): each project's CPU and memory from its consoles' scopes and the units working
+    in its folder, the board's own unit colony's, the rest everything else; disk by folder, less a project's inside."""
+
+    def machine(self):
+        """A made-up machine: this project's console scope, the board's unit, a server working in the project's
+        folder, and one of the person's own."""
+        base = Path(self.tmp.name) / "cg" / "user@1000.service"
+        proc = Path(self.tmp.name) / "proc"
+        units = {f"app.slice/{console.UNIT}{console.session_name(self.root)}-17.scope": ([], 3_000_000, 600, 0, 0, 100),
+                 "app.slice/colony.service": ([], 1_000_000, 200, 0, 0, 0),
+                 "app.slice/srv.service": (["4242"], 0, 50, 10, 5, 0),
+                 "app.slice/mine.scope": (["4343"], 9_000_000, 900, 0, 0, 0)}
+        for name, (pids, used, anon, shmem, kernel, file) in units.items():
+            d = base / name
+            d.mkdir(parents=True)
+            (d / "cgroup.procs").write_text("\n".join(pids))
+            (d / "cpu.stat").write_text(f"usage_usec {used}\nuser_usec 0\n")
+            (d / "memory.stat").write_text(f"anon {anon}\nfile {file}\nkernel {kernel}\nshmem {shmem}\n")
+        (base / "cgroup.procs").write_text("")
+        (self.root / "site").mkdir()
+        for pid, cwd in (("4242", self.root / "site"), ("4343", Path(self.tmp.name))):
+            (proc / pid).mkdir(parents=True)
+            (proc / pid / "cwd").symlink_to(cwd)
+        (proc / "self").mkdir()
+        (proc / "self" / "cgroup").write_text("0::/user.slice/app.slice/colony.service\n")
+        (proc / "meminfo").write_text("MemTotal: 10 kB\nMemAvailable: 4 kB\n")
+        tick = os.sysconf("SC_CLK_TCK")
+        (proc / "stat").write_text(f"cpu  {100 * tick} 0 0 {300 * tick} 0 0 0 0 0 0\n")
+        return base, proc, tick
+
+    def test_each_part_goes_to_its_owner_and_they_add_up(self):
+        from colony import resources
+        base, proc, tick = self.machine()
+        scope = next(base.glob("app.slice/colony-*.scope"))
+
+        def later(_):                  # a quarter second on: 4 of 8 CPU seconds busy, 1 the project's, 0.5 colony's
+            (proc / "stat").write_text(f"cpu  {104 * tick} 0 0 {304 * tick} 0 0 0 0 0 0\n")
+            (scope / "cpu.stat").write_text("usage_usec 4000000\n")
+            (base / "app.slice/colony.service/cpu.stat").write_text("usage_usec 1500000\n")
+        resources._last.clear()
+        with patch.object(resources, "base", return_value=base), patch.object(resources, "PROC", proc), \
+                patch.object(resources.time, "sleep", side_effect=later), patch.object(resources, "disk", return_value=None):
+            got = resources.reading([self.root])
+        mine, colony = ("project", self.root), resources.COLONY
+        self.assertEqual(dict(got["cpu"]["parts"]), {mine: 1 / 8, colony: 0.5 / 8}, "the console's scope; the board's unit")
+        self.assertAlmostEqual(got["cpu"]["rest"], 2.5 / 8, msg="the person's own scope and the rest: everything else")
+        self.assertAlmostEqual(got["cpu"]["free"], 0.5)
+        self.assertEqual(dict(got["mem"]["parts"]), {mine: 600 + 50 + 10 + 5, colony: 200},
+                         "a server working in its folder counts to the project; file cache doesn't count")
+        self.assertEqual((got["mem"]["whole"], got["mem"]["free"], got["mem"]["rest"]), (10240, 4096, 10240 - 4096 - 865))
+        # disk: a project's folder less a project's inside it, with its conversations; colony's own folder colony's
+        inner = self.root / "inner"
+        inner.mkdir()
+        (inner / "big").write_bytes(b"x" * 300_000)
+        (self.root / "small").write_bytes(b"x" * 50_000)
+        talk = Path(self.tmp.name) / "talk"
+        talk.mkdir()
+        (talk / "a.jsonl").write_bytes(b"x" * 20_000)
+        from colony import maintenance
+        scratch = maintenance.temp_dir(self.root, make=True)          # its consoles' TMPDIR counts to it (R210)
+        (scratch / "run").write_bytes(b"x" * 40_000)
+        with patch.object(providers.ClaudeCode, "kept", return_value={self.root: [talk]}), \
+                patch.object(providers.Codex, "kept", return_value={}):
+            resources._count([self.root, inner])
+        saved = json.loads(resources._saved().read_text())
+        size = resources._sizes([self.root, inner, talk, scratch, board.home(), resources._saved()])
+        self.assertEqual(saved["projects"], {str(self.root): size[str(self.root)] - size[str(inner)] + size[str(talk)]
+                                             + size[str(scratch)], str(inner): size[str(inner)]})
+        self.assertEqual(saved["colony"], size[str(board.home())] - size[str(resources._saved())], "the count's own file after")
+
+    def test_where_the_board_spends_its_time(self):
+        stop = threading.Event()
+        busy = threading.Thread(target=stop.wait, name="waiting-here", daemon=True)
+        busy.start()
+        said = board.stack_sample(times=2, gap=0)
+        stop.set()
+        self.assertIn("/2 waiting-here: threading.py", said, "each thread by name, with where it is")
+
+    def test_the_card(self):
+        from colony import resources
+        board.save_registry({"roots": [str(self.root)], "settings": {"messaging": False, "active_hours": "off"}})
+        part = lambda whole, parts, rest, free: dict(whole=whole, parts=parts, rest=rest, free=free)
+        got = dict(cpu=dict(part(1.0, [(("project", self.root), 0.25), (resources.COLONY, 0.05)], 0.1, 0.6), cores=16),
+                   mem=part(16e9, [(("project", self.root), 2e9)], 4e9, 10e9),
+                   disk=dict(part(2e12, [(("project", self.root), 9e9)], 1.291e12, 0.7e12), at=None))
+        with patch.object(resources, "reading", return_value=got):
+            home = board.home_page(board.registry())
+            card = board.computer_html(board.projects(board.registry()))
+        self.assertIn("<section id='computer'><h2>This computer</h2>", home, "on the front page")
+        self.assertIn("keepCurrent(document.getElementById('computer'), '/home/computer')", home, "kept current")
+        self.assertIn("<b>CPU</b><span class='muted'>40% busy · 16 cores</span>", card)
+        self.assertIn("plants <b>25%</b>", card)
+        self.assertIn("Colony itself <b>5%</b>", card)
+        self.assertIn("Everything else <b>4.0 GB</b>", card)
+        self.assertIn("<i class='free'></i>Free <b>10.0 GB</b>", card)
+        self.assertIn("plants <b>9.0 GB</b>", card, "named on a big disk, a sliver of it")
+        self.assertIn("1.3 TB of 2.0 TB used · 700 GB free", card)
+        self.assertIn("Counting each project's share", card, "before the first count")
+        from colony import maintenance                  # the daily check's sentence (R210)
+        got["disk"]["at"] = time.time()
+        maintenance._keep({"at": time.time(), "removal": 0, "due": {"bytes": 41e9, "count": 7}})
+        with patch.object(resources, "reading", return_value=got):
+            self.assertIn("Old scratch the daily check would clear: 41.0 GB.", board.computer_html(board.projects(board.registry())))
+        maintenance._keep({"at": time.time(), "removal": 3, "due": {"bytes": 0}, "freed": {"bytes": 41e9, "count": 7}})
+        with patch.object(resources, "reading", return_value=got):
+            self.assertIn("The daily check cleared 41.0 GB last night.", board.computer_html(board.projects(board.registry())))
+        self.assertNotIn("id='computer'", board.home_page(board.registry()), "no accounts to read: no card")
+
+
+class LessonsTest(BoardBase):
+    """Lessons keyed to colony's actions: adopted from evidence by the agent that learned them, shown as the action
+    is taken again, retired by an agent on evidence or by the person's tap."""
+
+    def test_an_agents_lesson_stands_at_once_and_shows_as_its_action_is_taken(self):
         from colony import lessons
         board.track(self.root)
         other = Path(self.tmp.name) / "stall"
         other.mkdir()
         board.track(other)
         with self.assertRaises(ValueError):
-            lessons.propose("deploy", "Never deploy on Fridays.", "x", self.root)        # not one of colony's actions
+            lessons.adopt("deploy", "Never deploy on Fridays.", "x", self.root)        # not one of colony's actions
         with self.assertRaises(ValueError):
-            lessons.propose("gate", "Ask with a default.", "", self.root)                  # no evidence, no lesson
-        r = lessons.propose("gate", "A gate asked outside their hours carries a --default.", "g1: the person found "
-                            "three gates with no default waiting at 7:30 (SnackStand)", self.root)
-        self.assertEqual(lessons.remind("gate", self.root), "", "nothing shows until the person adopts it")
-        page = board.needs_you(board.registry())
-        # one proposed by the steward reads as colony's, and is talked over in colony's own Chat, when colony is a project
-        steward = lessons.propose("send", "Quote the person's words exactly when relaying them.", "m1: a relay narrowed them", "monitor")
-        with patch.object(board, "colony_project", return_value=self.root):
-            asked = "".join(board.lesson_rows())
-        self.assertIn("Talk it over with colony →", asked)
-        self.assertIn(f"href='{board.project_url(self.root)}&view=chat'", asked)
-        self.assertIn("a lesson, from colony · shown to every project at <code>colony send</code>", asked,
-                      "the steward's proposals read as colony's")
-        lessons.decide(steward["id"], "decline")
-        self.assertIn("A gate asked outside their hours", page)
-        self.assertIn("value='adopt'", page)
-        lessons.decide(r["id"], "adopt")
+            lessons.adopt("gate", "Ask with a default.", "", self.root)                  # no evidence, no lesson
+        r = lessons.adopt("gate", "A gate asked outside their hours carries a --default.", "g1: the person found "
+                          "three gates with no default waiting at 7:30 (Tide Chart)", self.root)
         said = lessons.remind("gate", other)
-        self.assertIn("carries a --default", said, "a colony lesson reaches every project")
+        self.assertIn("carries a --default", said, "an agent's lesson stands at once, and a colony one reaches every project")
+        page = board.needs_you(board.registry())
+        self.assertNotIn("value='adopt'", page, "nothing waits on the person to adopt it")
+        self.assertIn("Lessons the agents adopted (1)", page, "the person sees what the agents adopted")
+        self.assertIn("value='retire'", page, "and can retire it with a tap")
         self.assertEqual(lessons.remind("show", other), "", "only at its own action")
-        own = lessons.propose("show", "Show the phone layout first.", "rated 2/5", self.root, project=self.root)
-        lessons.decide(own["id"], "adopt")
+        own = lessons.adopt("show", "Show the phone layout first.", "rated 2/5", self.root, project=self.root)
         self.assertIn("phone layout", lessons.remind("show", self.root))
         self.assertEqual(lessons.remind("show", other), "", "a project's own lesson stays there")
         self.assertEqual(next(x for x in lessons.load() if x["id"] == r["id"])["shown"], 1, "each showing counted")
-        lessons.suspect(r["id"], "SnackStand asked one without a default again")
-        self.assertEqual(lessons.remind("gate", other), "", "a suspect lesson is held back until the person keeps it")
-        self.assertIn("Keep it", board.needs_you(board.registry()))
-        lessons.decide(r["id"], "retire")
-        self.assertNotIn("A gate asked outside", board.needs_you(board.registry()))
+        with self.assertRaises(ValueError):
+            lessons.retire(r["id"], "")                                                    # retired on evidence only
+        lessons.retire(r["id"], "Tide Chart asked one without a default again")
+        self.assertEqual(lessons.remind("gate", other), "", "a lesson the evidence turned against is retired by the agent")
+        self.assertEqual(sum(1 for x in lessons.load() if x.get("suspected")), 1, "and counted by the measure")
+        lessons.decide(own["id"], "retire")
+        self.assertNotIn("Lessons the agents adopted", board.needs_you(board.registry()), "the person retired the other")
         with self.assertRaises(ValueError):
             lessons.decide(r["id"], "adopt")
+
+    def test_a_lesson_left_waiting_on_the_person_from_before_still_shows_with_its_taps(self):
+        # lessons once waited on the person; one left proposed or in question stands for no agent until settled
+        from colony import lessons
+        board.track(self.root)
+        lessons._save([dict(id="l1", action="gate", text="Ask with a default.", evidence="e", scope="colony", by="x",
+                            state="proposed", at=board.now(), shown=0),
+                       dict(id="l2", action="show", text="Show the phone first.", evidence="e", scope="colony", by="x",
+                            state="suspect", why="asked again without it", at=board.now(), shown=3)])
+        page = board.needs_you(board.registry())
+        self.assertIn("2 left from before, yours to settle", page)
+        self.assertIn("value='adopt'>Adopt", page)
+        self.assertIn("in question: asked again without it", page)
+        self.assertIn("value='keep'>Keep", page)
+        lessons.decide("l1", "adopt")
+        self.assertIn("Ask with a default.", lessons.remind("gate", self.root), "settled, it stands")
+        self.assertIn("Lessons the agents adopted (1): yours to retire; 1 left", board.needs_you(board.registry()))
 
     def test_the_command_itself_prints_its_lessons(self):
         from colony import cli, lessons
         board.track(self.root)
-        r = lessons.propose("research", "Give --recheck 30 for prices.", "a price list went stale", self.root)
-        lessons.decide(r["id"], "adopt")
+        lessons.adopt("research", "Give --recheck 30 for prices.", "a price list went stale", self.root)
         out = Path(self.tmp.name) / "out.txt"
         with patch.object(board, "root_of", return_value=self.root), open(out, "w") as f, patch("sys.stdout", f):
             cli.main(["research", "anything"])
-        self.assertIn("Lessons the person adopted for `colony research`", out.read_text())
+        self.assertIn("Lessons adopted for `colony research`", out.read_text())
         self.assertIn("--recheck 30", out.read_text())
 
 
@@ -10730,7 +11863,11 @@ class TokensTest(BoardBase):
             self.assertEqual(tokens.windows()[0][("project", "plants")]["4 h"], 240 + 106)
             # a limit window's used part, by who spent it, weighed as the program's prices weigh tokens
             got = tokens.spent("claude", time.time() - 3600)
-            self.assertEqual(got[("project", "plants")], 3 * (10 * 0 + 100 * 0.1 + 5 * 5) + 10 + 20 + 1)
+            self.assertEqual(got[("project", "plants")], 3 * (100 * 0.05 + 5 * 5) + 10 + 20 + 1, "a read at Opus 5.5's rate")
+            board.track(self.root)
+            (self.root / ".board" / "name.json").write_text(json.dumps({"name": "Greenhouse"}))
+            self.assertIn("Greenhouse</td>", board.tokens_html(), "a project renamed on the board is called by its name")
+            self.assertIn("Claude Code: a cache read 0.05x new input, a cache write 2x, output 5x.", board.tokens_html())
         tokens.note("claude", {"input_tokens": 3, "output_tokens": 2})
         self.assertEqual(tokens.windows()[0][("colony", "Steward's scouts")]["4 h"], 5, "a scout notes what it spent")
         self.assertEqual(tokens.owner(str(board.home() / "agents" / "plants-codex"), [self.root], tokens.old_steward()), ("project", "plants"))
@@ -11021,6 +12158,43 @@ class TellProjectsTest(BoardBase):
         self.assertEqual({r: len(self.person_notes(r)) - before[r] for r in self.roots}, {r: 1 for r in self.roots},
                          "one each: a member named in Cc gets no second copy")
 
+    def test_a_page_opened_under_an_older_player_loads_whole_on_the_next_move_by_hand(self):
+        # the person, Nov 30 (note n2edf1ff9): the box's new choice was not showing on a page opened before the restart;
+        # the player and the box are kept across pages, so only a whole load brings the new ones
+        page = board.render(board.registry(), 0, "overview")
+        self.assertIn(f"<meta name='colony-player' content='{board.player_version()}'>", page)
+        self.assertIn("if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { location.href = got; return; }",
+                      board.PLAYER, "by hand only: a move that follows the reading never stops it")
+
+    def test_with_its_next_turn_copies_and_a_whole_nest_wait_too_and_nothing_is_pasted(self):
+        # the person's message box (the player's, while Auto reads with text) carries the choice too (R214; their
+        # screenshot, Nov 30): what they leave for the next turn waits wherever it goes, its copies as low notes
+        from colony import nest, parked
+        plants, ledger, garden = self.roots
+        nest.join(plants, "Greenhouse")
+        nest.join(garden, "Greenhouse")
+        k = self.keys()
+        self.serve()
+        with patch.object(console, "ensure") as ensure, patch.object(console, "paste_into") as paste:
+            status, _ = self.post("/chat/send", p=k["Plants"], text="Agree the date format.", cc=k["Ledger"], how="next")
+            self.assertEqual(status, 202)
+            self.assertEqual([m["text"] for m in parked.waiting(plants)],
+                             ["(Cc: Ledger also has this message, so there is no need to pass it on.)\nAgree the date format."],
+                             "kept exactly as it would have gone in")
+            copy = board.notes(ledger)[-1]
+            self.assertEqual(copy["text"], "(Cc: this is your copy of the person's message to Plants. There is no need to pass "
+                                           "it on.)\nAgree the date format.")
+            self.assertTrue(copy.get("low") and copy.get("quiet"), "the copy waits for Ledger's next turn too")
+            status, _ = self.post("/chat/send", nest="Greenhouse", text="Frost tonight.", cc=k["Ledger"], how="next")
+            self.assertEqual(status, 204)
+            for r in self.roots:
+                self.assertTrue(board.notes(r)[-1].get("low"), f"{board.name_of(r)}: left for its next turn")
+            self.post("/chat/send", nest="Greenhouse", text="Now, please.")
+        ensure.assert_not_called()
+        paste.assert_not_called()
+        self.assertFalse(board.notes(garden)[-1].get("low"), "Now: as it always went")
+        self.assertIn("body.append('how', how)", board.PLAYER, "the message box sends the choice")
+
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_the_message_box_picks_cc_beside_to_on_a_phone_and_sends_it(self):
         script = r'''
@@ -11062,10 +12236,23 @@ const {chromium} = require('/opt/colony-test-playwright');
   assert(sent.length === 1 && form.get('p') === k.Garden && form.get('cc') === k.Ledger && form.get('text') === 'Agree the date format.',
     'what went: ' + sent[0]);
   assert(await cc.textContent() === 'Cc', 'sent: no one copied on the next');
+  const how = page.locator('#gc select.how');
+  assert(await how.inputValue() === 'now' && form.get('how') === 'now', 'Now unless chosen: ' + sent[0]);
+  await how.selectOption('next');                          // beside Send, as in Chat's own box (R214)
+  assert(await how.evaluate((x) => x.classList.contains('on')), 'marked while it is not Now');
+  assert((await page.locator('#gc .gcnext').textContent()).includes('With its next turn'), 'chosen: a line above the box says so');
+  const row = await page.locator('#gc .gcrow').boundingBox(), ta = await page.locator('#gc textarea').boundingBox();
+  // a clock the size of +: spelled out beside ↑ it took half the row (the person's picture, Nov 30)
+  assert(row.x + row.width <= 390 && ta.width >= 220, 'the box stays on a phone screen with room to write: ' + JSON.stringify([row, ta]));
+  await page.locator('#gc .gcnext button').click();
+  assert(await how.inputValue() === 'now' && await page.locator('#gc .gcnext').isHidden(), '× takes it back to Now');
+  await how.selectOption('next');
   await page.locator('#gc textarea').fill('And one alone.');
   await page.locator('#gc .gcsend').click();
-  await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent.startsWith('Sent to'));
+  await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent.startsWith('Left for the next turn of '));
   assert(new URLSearchParams(sent[1]).get('cc') === '', 'the next carries no copy: ' + sent[1]);
+  assert(new URLSearchParams(sent[1]).get('how') === 'next', 'left for its next turn: ' + sent[1]);
+  assert(await how.inputValue() === 'now' && await page.locator('#gc .gcnext').isHidden(), 'back to Now once it has gone');
   // a whole nest, from the same To list: its members are no longer offered as copies
   await page.locator('#gc .gcto').click();
   const whole = list.locator('li[data-nest]');
@@ -11089,6 +12276,81 @@ const {chromium} = require('/opt/colony-test-playwright');
         nest.join(self.roots[2], "Greenhouse")
         self.serve()
         result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys())], capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_the_playing_bar_leaves_a_phone_chat_draft_and_its_recipients_clear(self):
+        script = r'''
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
+  const key = JSON.parse(process.argv[2]), sent = [];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.addInitScript((p) => {
+    localStorage.setItem('aloud', '0');
+    localStorage.setItem('linenow', JSON.stringify({saved: Date.now(), sounding: false, N: {
+      id: p + '|example', p, t: 'example', name: 'Plants', tapped: true, blocks: [{k: 'example', text: 'The next planting date.'}], j: 0, piece: 0
+    }}));
+  }, key.Plants);
+  await page.route('**/chat/send', async (route) => {
+    sent.push(route.request().postData());
+    await route.fulfill(sent.length === 1 ? {status: 409, body: 'Not sent: try again.'} : {status: 204});
+  });
+  await page.goto(process.argv[1] + '/?p=' + key.Plants + '&view=chat');
+  const player = page.locator('#cplayer .cpbar'), form = page.locator('#composer');
+  const ta = form.locator('textarea'), to = form.locator('.gcto'), cc = form.locator('.gccc'), send = form.locator('button.send');
+  await player.waitFor({state: 'visible'});
+  const before = await page.evaluate(() => colonyPlayer.state().reading);
+  await page.locator('#chat .reply').last().tap();
+  await form.locator('.replying').waitFor({state: 'visible'});
+  await ta.fill('The details go here. '.repeat(40));
+  await page.evaluate(() => {
+    const v = window.visualViewport;
+    const full = v.height;
+    Object.defineProperty(v, 'height', {configurable: true, get: () => document.body.classList.contains('typing') ? 394 : full});
+    v.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#composer .send'), r = b.getBoundingClientRect();
+    return r.bottom + 1 < visualViewport.height && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b;
+  });
+  assert(await player.isHidden(), 'the bar steps out of the way while the ordinary Chat keyboard is open');
+  await cc.tap();
+  await form.locator('.gclist').getByRole('button', {name: 'Ledger', exact: true}).tap();
+  assert(await cc.textContent() === 'Cc: Ledger ▾', 'the copy is added in ordinary Chat');
+  const draft = await ta.inputValue();
+  await ta.tap();
+  assert(await ta.inputValue() === draft, 'opening the recipient list preserves the reply draft');
+  await send.tap({timeout: 6000});
+  await form.getByRole('status').getByText('Not sent: try again.').waitFor();
+  assert((await ta.inputValue()).trim() === draft.trim() && (await cc.textContent()).includes('Ledger'),
+    'the reply and recipient survive a refused send');
+  await send.tap({timeout: 6000});
+  await form.locator('.replying').waitFor({state: 'hidden'});
+  const field = (body, name, value) => body.includes('name="' + name + '"\r\n\r\n' + value + '\r\n');
+  assert(field(sent[1], 'p', key.Plants) && field(sent[1], 'cc', key.Ledger) && sent[1].includes('(Replying to: '),
+    'the regular composer sends the reply and its copy to the chosen projects');
+  await to.tap();
+  await form.locator('.gclist').getByRole('button', {name: 'Garden', exact: true}).tap();
+  await ta.fill('A message for Garden.');
+  await send.tap({timeout: 6000});
+  await form.getByRole('status').getByText('Sent to Garden').waitFor();
+  assert(field(sent[2], 'p', key.Garden) && !(await page.locator('#chat').textContent()).includes('A message for Garden.'),
+    'sending to another project stays out of the current chat');
+  await player.waitFor({state: 'visible'});
+  const after = await page.evaluate(() => colonyPlayer.state().reading);
+  assert(JSON.stringify(before) === JSON.stringify(after), 'the bar returns to the same reply and part');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+'''
+        (self.roots[0] / "ROADMAP.md").write_text("# Plants\n\n## Vision\nA useful garden.\n")
+        feed = ("<article class='msg'><p class='say' data-t='example'>The next planting date.</p>"
+                "<div class='turnacts'><button class='reply' data-t='example'>Reply</button></div></article>")
+        with patch.object(board, 'chat_feed', return_value=feed), patch('colony.voice.ready', return_value=False):
+            self.serve()
+            result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys())], capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_the_box_on_the_front_page_sends_and_says_to_whom(self):
@@ -11180,7 +12442,7 @@ class PlayerWritingTest(unittest.TestCase):
         result = subprocess.run([node, str(ROOT / "tests" / "player_writing.js")],
                                 input=board.player_js(), text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("PASS "), 228, result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 240, result.stdout)
 
 
 class DocumentAudioTest(BoardBase):
@@ -11191,17 +12453,21 @@ class DocumentAudioTest(BoardBase):
         board.track(self.root)
         other = Path(self.tmp.name) / 'seeds'; other.mkdir()
         board.track(other)
+        (other / 'ROADMAP.md').write_text(ROADMAP.replace('water log', 'Seed trials'))
         for root in (self.root, other):
-            (root / 'guide.md').write_text('# Project guide\nRead in this project\'s own voice.')
+            (root / 'guide.md').write_text("# Project guide\nRead about R2 in this project's own voice.")
         board.default_voice('am_echo')
         board.choose_voice('0', self.root, 'af_heart')
         board.choose_voice('1', other, 'bm_fable')
         self.serve()
         with patch('colony.voice.ready', return_value=True):
-            for key, expected in (('0', 'af_heart'), ('1', 'bm_fable')):
+            for key, expected, title in (('0', 'af_heart', 'water log'), ('1', 'bm_fable', 'Seed trials')):
                 status, _, body = self.fetch(f'/open?p={key}&f=guide.md&audio=1')
                 self.assertEqual(status, 200)
-                self.assertEqual(json.loads(body)['voice'], expected)
+                got = json.loads(body)
+                self.assertEqual(got['voice'], expected)
+                self.assertIn(f"Read about {title} in this project's own voice.", got["blocks"][0]["text"])
+                self.assertIn(f'>{title}</a> in this project', self.fetch(f'/open?p={key}&f=guide.md')[2])
             board.choose_voice('1', other, '')
             self.assertEqual(json.loads(self.fetch('/open?p=1&f=guide.md&audio=1')[2])['voice'], 'am_echo')
             self.assertEqual(json.loads(self.fetch('/open?n=plants&f=guide.md&audio=1')[2])['voice'], 'af_heart')
@@ -11718,6 +12984,25 @@ class LineTest(BoardBase):
             self.assertEqual(board.unclear(board.projects(board.registry()), later), 0, "ten minutes on, it stands")
         self.assertTrue(all(r["how"] != "unheard" for r in board.read(self.root, "heard.jsonl")), "no row un-hears a part")
 
+    def test_a_rows_bin_clears_one_reply_or_a_run_of_earlier_ones_and_undo_brings_back_exactly_those(self):
+        # R212: the bin on a row of the line is Clear on some rows: what the board sees is a clearing of their keys
+        shop = self.project("shop")
+        for n in range(8):                       # the two projects turn about, each reply a minute after the last
+            self.talk((self.root, shop)[n % 2], ("you", self.at(10, n * 2), f"q{n}"), ("say", self.at(10, n * 2 + 1), f"Answer {n}."))
+        replies = self.line()["line"]
+        self.assertEqual([x["w"] for x in replies], [f"Answer {n}." for n in range(8)], "the line as the player shows it")
+        keyed = lambda xs: {p: [k for x in xs if x["p"] == p for k, _ in x["b"]] for p in {x["p"] for x in xs}}
+        first = self.mark("cleared", keyed(replies[:1]))["clear"]            # the first row's bin: that reply at once
+        run = self.mark("cleared", keyed(replies[1:6]))                     # the fifth row now: this and 4 before
+        self.assertEqual(set(run["marked"]), {"0", "1"}, "one clearing across projects")
+        one = self.mark("cleared", keyed(replies[7:8]))["clear"]            # This one, on the last
+        self.assertEqual(len({first, run["clear"], one}), 3, "each its own clearing, for its own Undo")
+        self.assertEqual([x["w"] for x in self.line()["line"]], ["Answer 6."])
+        self.assertEqual(board.unclear(board.projects(board.registry()), run["clear"]), 5)
+        self.assertEqual([x["w"] for x in self.line()["line"]], [f"Answer {n}." for n in range(1, 7)],
+                         "exactly the run comes back; the reply cleared before it and the one after stay out")
+        self.assertEqual(board.heard_list(board.projects(board.registry()))["heard"], [], "History treats them as it does Clear's")
+
     def test_history_includes_played_read_and_skipped_but_not_cleared_or_waiting(self):
         self.talk(self.root, *[x for n in range(5) for x in (("you", self.at(10, n * 2), f"q{n}"),
                                                               ("say", self.at(10, n * 2 + 1), f"Answer {n}."))])
@@ -11727,6 +13012,29 @@ class LineTest(BoardBase):
         history = board.heard_list(board.projects(board.registry()))["heard"]
         self.assertEqual({x["w"] for x in history}, {f"Answer {n}." for n in range(3)})
         self.assertEqual([x["w"] for x in self.line()["line"]], ["Answer 4."])
+
+    def test_history_goes_back_a_page_at_a_time_across_projects_by_when_each_was_said(self):
+        shop = self.project("shop")
+        for n in range(5):                       # the two projects turn about, each reply a minute after the last
+            self.talk((self.root, shop)[n % 2], ("you", self.at(10, n * 2), f"q{n}"), ("say", self.at(10, n * 2 + 1), f"Answer {n}."))
+        self.talk(shop, ("you", self.at(10, 20), "q5"), ("say", self.at(10, 21), "Still waiting."))
+        waiting = self.line()["line"]
+        for x in reversed(waiting[:5]):          # heard newest first: History's order is when each was said
+            self.mark("heard", {x["p"]: [k for k, _ in x["b"]]})
+        plist = board.projects(board.registry())
+        page = board.heard_list(plist, 2)
+        self.assertEqual([x["w"] for x in page["heard"]], ["Answer 4.", "Answer 3."], "the newest said first")
+        self.assertTrue(page["more"])
+        self.assertEqual({v["name"] for v in page["projects"].values()}, {board.name_of(self.root), "shop"}, "every project's in one list")
+        oldest = page["heard"][-1]
+        page = board.heard_list(plist, 2, oldest["at"], f"{oldest['p']}|{oldest['t']}")
+        self.assertEqual([x["w"] for x in page["heard"]], ["Answer 2.", "Answer 1."], "the page before the oldest shown")
+        self.assertTrue(page["more"])
+        oldest = page["heard"][-1]
+        page = board.heard_list(plist, 2, oldest["at"], f"{oldest['p']}|{oldest['t']}")
+        self.assertEqual([x["w"] for x in page["heard"]], ["Answer 0."])
+        self.assertFalse(page["more"], "the record's beginning")
+        self.assertNotIn("Still waiting.", [x["w"] for x in board.heard_list(plist, 50)["heard"]], "what waits is the line's")
 
     def test_replay_writes_nothing_and_the_heard_list_holds_the_last_heard(self):
         self.talk(self.root, *[x for n in range(3) for x in (("you", self.at(10, n * 2), f"q{n}"),
@@ -11812,8 +13120,10 @@ class LineTest(BoardBase):
         # gone (plan §3): ■ everywhere, the inline Auto and its menu, Read from and Across, the ⚙ in the bar
         for gone in ("PICON.stop", "cpstop", "cpcog", "Read from", "Across", "cpsource"):
             self.assertNotIn(gone, js)
-        # the follow switch is back, as a button of its own beside the pill and in the bar (R161), not nested in the pill
-        self.assertIn("<div class='cpminirow'>\" + FOLLOW('cpfollowidle') + \"<button type='button' class='cppill'", js)
+        # one Listen button at rest (R200): the follow switch is the bar's alone, while reading (R161's beside the pill went)
+        self.assertIn("<div class='cpminirow'><button type='button' class='cppill'", js)
+        self.assertIn("FOLLOW('cpfollowbar')", js)
+        self.assertIn(".cppill.none { display:none }", css, "hidden while nothing waits to be heard and Auto is off")
         for gone in ("cpreturn", "cpgrace", "cptextstatus", "Audio only"):
             self.assertNotIn(gone, js)
         for gone in ("automenu", "button.auto", "P.stop", "button.cont", "button.hold", "button.skip"):
@@ -11833,6 +13143,13 @@ class LineTest(BoardBase):
         self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs; };", js)
         self.assertIn("const fresh = visible().filter((x) => x.b.some(([, at]) => Date.parse(at) >= armed));", js)
         self.assertNotIn("chipOf", js.split("function arrivals()")[1].split("\n  }\n")[0], "a chip never narrows Auto")
+        # Clear and a row's bin (R212) are one clearing of a set of rows: all shown, the first at once, one, or it and those
+        # before it as shown; the bin is the line's alone (History's rows and a document's sections have none)
+        self.assertIn("on($('.cpclear'), 'click', () => clearRows(shownLine()));", js)
+        self.assertIn("if (!i) return clearRows([xs[0]]);", js)
+        self.assertIn("clearRows(run ? xs.slice(0, i + 1) : [xs[i]]);", js)
+        self.assertEqual(js.count("binned("), 1, "on the line's rows only")
+        self.assertIn("const li = binned(row(x, L.projects[x.p]), !i);", js)
         # the trial: this device's own marks are written too, so going back replays nothing
         self.assertIn("put('heard:' + name,", js)
         self.assertIn("put('heardto:' + name, top)", js)
@@ -11844,7 +13161,7 @@ class LineTest(BoardBase):
         self.assertIn("if (boxed()) { why = 'dictation'; byVoice = true; quietSoon();", js)
         self.assertNotIn("goOn('Send')", js)
         # a refused play() says tap to resume, never a silent pause; and the resume window is two hours
-        self.assertIn("const refused = (what, cause) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused'", js)
+        self.assertIn("const refused = (what, cause, err) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused'", js)
         self.assertIn("const LONG = 2 * 3600e3;", js)
         self.assertIn("if (!autoPaused() && stopAt && Date.now() - stopAt >= LONG) {", js)
         # a locked phone: the silence between replies lets go only after two quiet hours; the lock screen's stop pauses
@@ -12041,6 +13358,50 @@ class FirstRunTest(BoardBase):
             self.assertIn("didn't take the message in time", logged, "the refusal as it was, kept in the log")
             self.assertIn('"waits": true', logged)
             self.assertIn("Compacting", logged)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_chat_queues_at_the_credit_stop_and_retries_after_both_windows_clear(self):
+        from colony import outbox, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"provider": "codex", "safe_pause": "100"})
+        clock = time.time()
+        readings = {"credits": True, "windows": {"weekly": {"used": 99, "resets_at": clock + 3600}}}
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        host = f"127.0.0.1:{httpd.server_address[1]}"
+
+        def post(path, **body):
+            req = urllib.request.Request(f"http://{host}{path}", data=urllib.parse.urlencode(body).encode(),
+                                         headers={"Host": host})
+            with urllib.request.urlopen(req) as response:
+                return response.status, response.read().decode()
+
+        try:
+            with patch.object(usage, "reading", lambda key: readings if key == "codex" else None), \
+                    patch.object(console, "ensure") as ensure, patch.object(console, "live", return_value=True), \
+                    patch.object(console, "paste_into", return_value=True) as paste:
+                status, words = post("/chat/send", p=0, text="First.")
+                self.assertEqual(status, 202)
+                self.assertIn("99% of its weekly usage limit and Credits is set to Stop", words)
+                self.assertIn("Resets", words)
+                self.assertIn("First.<div class='waitwhy'>Waiting to go in: Codex", board.chat_feed("0", self.root))
+                readings["windows"]["5-hour"] = {"used": 100, "resets_at": clock + 7200}
+                status, words = post("/chat/send", p=0, text="Second.")
+                self.assertEqual(status, 202)
+                self.assertIn("100% of its 5-hour usage limit", words)
+                self.assertEqual(outbox.deliver(self.root), [])
+                readings["windows"]["weekly"]["resets_at"] = clock - 1
+                self.assertEqual(outbox.deliver(self.root), [])
+                self.assertIn("5-hour", outbox.waiting(self.root)[0]["why"])
+                ensure.assert_not_called()
+                paste.assert_not_called()
+
+                readings["windows"]["5-hour"]["resets_at"] = clock - 1
+                self.assertEqual([r["text"] for r in outbox.deliver(self.root)], ["First.", "Second."])
+                self.assertEqual(outbox.deliver(self.root), [])
+                self.assertEqual([c.args[1] for c in paste.call_args_list], ["First.", "Second."])
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -13857,7 +15218,7 @@ class ProjectRenameTest(BoardBase):
     def test_markup_is_text_everywhere_and_internal_chat_id_is_stable(self):
         label = "Garden <img src=x onerror=alert(1)> & ' \""
         self.rename(label)
-        for page in [board.render(board.registry(), 0), board.all_projects_page(board.registry()),
+        for page in [board.render(board.registry(), 0), board.home_page(board.registry()),
                      board.sidebar(board.registry(), 0), board.render(board.registry(), 0, 'chat')]:
             self.assertIn(html.escape(label, quote=True), page)
             self.assertNotIn('<img src=x onerror=alert(1)>', page)
@@ -14005,8 +15366,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.request.post(base + '/project/rename', {form: {project: folder, name: 'Changed on another device'}});
   await page.waitForFunction(() => document.querySelector('h1 .project-label').textContent === 'Changed on another device');
   await page.screenshot({path: out + '/rename-phone-header.png', fullPage: true});
-  await page.goto(base + '/projects');
-  const row = page.locator('.prow').first(), rowPencil = row.locator('.rename-project');
+  await page.goto(base + '/');
+  const row = page.locator('#home .prow').first(), rowPencil = row.locator('.rename-project');
   assert(await row.locator('.project-label').textContent() === 'Changed on another device', 'project list follows');
   const listURL = page.url();
   page.once('dialog', d => d.dismiss());
@@ -14167,7 +15528,7 @@ class ReadingFollowTest(BoardBase):
         result = subprocess.run(['node', str(ROOT / 'tests/reading_follow_browser.js'), base],
                                 text=True, capture_output=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS follow by the switch: from anywhere when on, never when off, off when left by hand', result.stdout)
+        self.assertIn('PASS follow: from anywhere while it follows, never once let go, let go when left by hand', result.stdout)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_follow_switch_on_off_left_by_hand_and_kept(self):
@@ -14175,7 +15536,17 @@ class ReadingFollowTest(BoardBase):
         result = subprocess.run(['node', str(ROOT / 'tests/reading_controls_browser.js'), base], text=True,
                                 capture_output=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS the follow switch: on, off, left by hand, kept, and typed words', result.stdout)
+        self.assertIn('PASS the follow button: an action, left by hand, kept, and typed words', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_phone_a_rows_bin_takes_one_reply_or_a_run_of_earlier_ones_out_of_the_line(self):
+        # R212, at 390 wide: the first row's bin at once; another's two choices, which never play and survive a redraw;
+        # one clearing and one Undo each; a row's own tap still plays
+        base = self.serve_reading()
+        result = subprocess.run(['node', str(ROOT / 'tests/line_bin_browser.js'), base], text=True,
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS the line's bins: one at once, this one or a run, one Undo each, never playing, at phone width", result.stdout)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_current_sentence_in_long_reply_follows_without_a_clock(self):
@@ -14536,6 +15907,38 @@ class HibernateWakesTest(HibernateBase):
                 for n in board.open_notes(self.root):
                     board.append(self.root, "notes.jsonl", {"type": "delivered", "of": n["id"], "at": board.now()})
 
+    def test_an_answer_left_for_its_next_turn_wakes_no_sleeper_until_sent_now(self):
+        """R214: the person's With its next turn wakes no one, a sleeping console included; colony's own quiet notes
+        keep R142's rule (any note wakes a sleeper); Send now wakes it."""
+        self.sleep_now()
+        g = board.add_gate(self.root, "Which pot?")
+        board.answer_gate(self.root, g["id"], "the blue one", low=True)
+        board.add_note(self.root, None, "And water them.", author="person", low=True)
+        order = []
+        with ExitStack() as stack:
+            self.watch_ensure(stack, order)
+            monitor.Watcher().mail()
+        self.assertNotIn(("ensure", self.root), order, "left for its next turn: wakes no one")
+        self.assertTrue(hibernate.asleep(self.root))
+        self.assertTrue(all(not n["delivered_at"] for n in board.open_notes(self.root)))
+        [n, _] = board.left_answers(self.root)
+        self.assertTrue(board.send_now(self.root, n["id"]))
+        with ExitStack() as stack:
+            self.watch_ensure(stack, order)
+            monitor.Watcher().mail()
+        self.assertIn(("ensure", self.root), order, "sent now: it wakes")
+        self.assert_woken()
+
+    def test_colonys_own_quiet_note_still_wakes_a_sleeper(self):
+        self.sleep_now()
+        board.add_note(self.root, None, "A pin was archived.", author="colony", quiet=True)
+        order = []
+        with ExitStack() as stack:
+            self.watch_ensure(stack, order)
+            monitor.Watcher().mail()
+        self.assertIn(("ensure", self.root), order)
+        self.assert_woken()
+
     def test_a_wake_falling_due_wakes_it(self):
         self.sleep_now()
         w = wakes.make(self.root, "check the build", within="1h")
@@ -14548,7 +15951,7 @@ class HibernateWakesTest(HibernateBase):
         from colony import carryon
         self.sleep_now()
         carryon._idle.clear()
-        with patch.object(carryon, "startable", return_value=["R3"]), patch.object(carryon, "wanted", return_value=True), \
+        with patch.object(carryon, "roadmap_work", return_value=(["R3"], [])), patch.object(carryon, "wanted", return_value=True), \
                 patch.object(console, "ready", return_value=None):
             carryon.tick(now=1000)
             self.assertFalse(console.running(self.name), "not yet: idle a while first, as for any console")
@@ -14614,6 +16017,25 @@ class HibernateWakesTest(HibernateBase):
         self.assertIn(("ensure", self.root), order, "plain mail wakes it as before")
         self.assert_woken()
         self.assertIn("[dev]", self.cli("mail").stdout)
+
+    def test_quiet_mail_waits_for_the_next_prompt_and_starts_no_turn(self):
+        """The person, Nov 28: a low-priority note (a name corrected) needn't take a turn of its own."""
+        from colony import mail
+        board.set_setting("messaging", "on")
+        self.sleep_now()
+        said = self.cli("send", mail.address(self.root), "My name is Lattice; Ferns is only my folder.", "--quiet")
+        self.assertIn("it waits for their next turn and starts none", said.stdout)
+        self.assertNotIn("session handoff", said.stdout)
+        order = []
+        with ExitStack() as stack:
+            self.watch_ensure(stack, order)
+            monitor.Watcher().mail()
+        self.assertNotIn(("ensure", self.root), order, "quiet mail wakes no one")
+        self.assertTrue(hibernate.asleep(self.root))
+        fresh, _ = mail.deliver(self.root, mark=False)
+        self.assertIn("writes (low priority): My name is Lattice", mail.render(fresh, "Mail:"),
+                      "it is handed with the next prompt")
+        self.assertNotIn("starts none", self.cli("send", mail.address(self.root), "Blocking you.").stdout)
 
 
 class DevModeTest(BoardBase):
@@ -15584,7 +17006,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     // at the right edge, where lines end: at the left it hid the start of a chat's Needs you
     assert(me.x + me.width >= 390 - 16 && me.x > 300, path + ': at the right edge: ' + JSON.stringify(me));
     if (path.endsWith('chat')) assert(await page.locator('.chat details.needs > summary').isVisible(), 'the chat has a Needs you to keep clear of');
-    for (const s of ['#composer', '#composer button', '.tabs', '#cplayer .cppill', '#cplayer .cpfollowidle', '.chat details.needs'])
+    for (const s of ['#composer', '#composer button', '.tabs', '#cplayer .cppill', '.chat details.needs'])
       for (const el of await page.locator(s).all())
         // (the pill steps aside, unseen, for a field or button under it)
         if (await el.isVisible() && !(await el.evaluate((x) => !!x.closest('.cpaside'))))
@@ -15910,3 +17332,347 @@ const {chromium} = require('/opt/colony-test-playwright');
         shots = os.environ.get("COLONY_SHOTS") or tempfile.mkdtemp()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class StrongestChoiceTest(BoardBase):
+    """R213, R214: Chat's box has one choice beside Send (Now, With its next turn, and Strongest now only where that can
+    do something), on every project; a message left for the next turn is kept, shown as waiting with Send now and
+    Remove, and handed in with the agent's next turn of any kind, or along with a message sent on the strongest model.
+    The same choice stands beside the answers on Needs you."""
+
+    def setUp(self):
+        super().setUp()
+        board.track(self.root)
+        from colony import conversing, parked
+        self.conversing, self.parked = conversing, parked
+        self.top, self.roomy = "claude-fable-5-2", True
+        for target, name, value in ((conversing, "top", lambda now=None: self.top),
+                                    (conversing, "room", lambda now=None, model=None: self.roomy),
+                                    (providers, "of", lambda root: providers.PROVIDERS["claude"])):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.host = f"127.0.0.1:{self.httpd.server_address[1]}"
+
+    def post(self, path, body, kind=None):
+        headers = {"Host": self.host, "Origin": f"http://{self.host}"}
+        if kind:
+            headers["Content-Type"] = kind
+        data = body if isinstance(body, bytes) else urllib.parse.urlencode(body).encode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://{self.host}{path}", data=data, headers=headers)) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode()
+
+    def page(self):
+        return board.chat_page("0", self.root)
+
+    def test_the_choice_sits_beside_send_with_now_first(self):
+        page = self.page()
+        self.assertIn(f"<div class='chatrecipients'>{board.RECIPIENT_BUTTONS}</div><span class='howclock'>"
+                      + board.CLOCK + "<span class='whenis'></span>"
+                      "<select name='how' class='how' autocomplete='off' aria-label='When this "
+                      "reaches the agent'><option value='now'>Now</option><option value='top'>Strongest, now</option>"
+                      "<option value='next'>With its next turn</option></select></span><button class='send' aria-label='Send'>↑</button>",
+                      page)
+        self.assertEqual(page.count("select name='how'"), 1)
+        self.assertNotIn("Hold for the strongest", page)
+        self.assertIn(".howclock select.how { position:absolute; inset:0;", board.CSS, "a clock, the phone's own list under it")
+        self.assertIn("({next: 'Next turn', top: 'Strongest'})[t.value]", board.ANSWERS, "chosen, said beside the clock")
+        self.assertIn("how.value = 'now'; howShown();", board.CHAT, "back to Now once a message has gone with it")
+
+    def test_with_no_room_strongest_now_is_shown_unavailable_and_next_turn_stays(self):
+        self.roomy = False
+        page = self.page()
+        self.assertIn("<option value='top' disabled>Strongest, now (no room left this week)</option>", page)
+        self.assertIn("<option value='next'>With its next turn</option>", page)
+
+    def test_strongest_now_is_absent_where_it_can_do_nothing_and_the_choice_stays_on_every_project(self):
+        plain = ("<span class='howclock'>" + board.CLOCK + "<span class='whenis'></span><select name='how' class='how' "
+                 "autocomplete='off' aria-label='When this reaches the agent'><option "
+                 "value='now'>Now</option><option value='next'>With its next turn</option></select></span>")
+        self.top = None                                 # no model with a week of its own here
+        self.assertIn(plain, self.page())
+        self.top = "claude-fable-5-2"
+        board.set_setting("conversation_model", "turn")  # every message has it already
+        self.assertIn(plain, self.page())
+        board.set_setting("conversation_model", "quiet")
+        self.assertIn(plain, self.page())
+        board.set_setting("conversation_model", "marked")
+        with patch.object(providers, "of", lambda root: providers.PROVIDERS["codex"]):
+            self.assertIn(plain, self.page(), "a Codex project: Now and With its next turn")
+        self.assertIn("<option value='top'>Strongest, now</option>", self.page())
+        overview = board.render(board.registry(), 0, "overview")
+        self.assertNotIn("<option value='top'>", overview, "the box over every page: no Strongest, now")
+        # the person writes in the box over every page while Auto reads with text: it carries the choice too (their
+        # screenshot, Nov 30)
+        self.assertIn("<select class='how' autocomplete='off' aria-label='When this reaches the agent'><option value='now'>Now"
+                      "</option><option value='next'>With its next turn</option></select>", board.PLAYER)
+
+    def test_next_turn_keeps_exactly_what_would_have_gone_in_and_pastes_nothing(self):
+        body = (b"--B\r\nContent-Disposition: form-data; name=\"p\"\r\n\r\n0\r\n"
+                b"--B\r\nContent-Disposition: form-data; name=\"how\"\r\n\r\nnext\r\n"
+                b"--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nWhat would make the export last?\r\n"
+                b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--B--\r\n")
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", body, "multipart/form-data; boundary=B"),
+                             (202, "Left for its next turn: it goes in with that turn, and wakes no one."))
+        paste.assert_not_called()
+        [held] = self.parked.waiting(self.root)
+        self.assertEqual(held["text"], f"Attached: {self.root}/.board/uploads/shot.png\n\nWhat would make the export last?")
+        self.assertNotIn("What would make", (self.root / ".board" / "messages.jsonl").read_text()
+                         if (self.root / ".board" / "messages.jsonl").exists() else "", "not sent, so not in its Messages")
+        with patch.object(board.console, "paste_into", return_value=True) as paste:   # a page open from before R214
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "Later.", "how": "hold"})[0], 202)
+        paste.assert_not_called()
+        self.assertEqual([m["text"] for m in self.parked.waiting(self.root)][-1], "Later.")
+
+    def test_a_held_message_shows_in_chat_as_theirs_waiting_with_send_now_and_remove(self):
+        pid = self.parked.add(self.root, "Is the plan still right?", now=1000)
+        feed = board.chat_feed("0", self.root)
+        self.assertIn(f"<div class='msg you waiting parked' data-k='k{pid}' data-park='{pid}'>Is the plan still right?"
+                      f"<div class='waitwhy'>Waiting for its next turn (since {self.parked.when(1000)})</div>"
+                      "<div class='parkacts'><button type='button' class='quiet pnow'>Send now</button>"
+                      "<button type='button' class='quiet pdrop'>Remove</button></div></div>", feed)
+        self.assertIn("fetch('/chat/parked'", board.CHAT)
+
+    def test_send_now_goes_on_the_usual_model_and_leaves_only_once_it_went_in(self):
+        pid = self.parked.add(self.root, "Is the plan still right?")
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=False), \
+                patch.object(board.console, "live", return_value=False):
+            status, said = self.post("/chat/parked", {"p": "0", "id": pid, "do": "now"})
+        self.assertEqual(status, 503)
+        self.assertIn("Not sent", said)
+        self.assertEqual([m["id"] for m in self.parked.waiting(self.root)], [pid], "not sent: still held")
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/parked", {"p": "0", "id": pid, "do": "now"})[0], 204)
+        self.assertEqual(paste.call_args[0][1], "Is the plan still right?")
+        self.assertNotIn("top", paste.call_args[1], "an ordinary message: not marked")
+        self.assertEqual(self.parked.waiting(self.root), [])
+        self.assertEqual([e.get("by") for e in board.read(self.root, self.parked.FILE) if e["type"] == "taken"], ["now"])
+        self.assertIn("Is the plan still right?", (self.root / ".board" / "messages.jsonl").read_text())
+        self.assertEqual(self.post("/chat/parked", {"p": "0", "id": pid, "do": "now"})[0], 409, "gone already")
+
+    def test_remove_takes_it_out_unsent(self):
+        pid = self.parked.add(self.root, "Never mind this")
+        with patch.object(board.console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/parked", {"p": "0", "id": pid, "do": "remove"})[0], 204)
+        paste.assert_not_called()
+        self.assertEqual(self.parked.waiting(self.root), [])
+        self.assertEqual([e.get("by") for e in board.read(self.root, self.parked.FILE) if e["type"] == "taken"], ["removed"])
+
+    def test_a_marked_message_carries_the_held_ones_in_one_paste_and_they_leave_only_if_it_went_in(self):
+        a = self.parked.add(self.root, "First thought", now=1000)
+        b = self.parked.add(self.root, "Second thought", now=2000)
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=False), \
+                patch.object(board.console, "live", return_value=False):
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "Now this.", "how": "top"})[0], 503)
+        self.assertEqual([m["id"] for m in self.parked.waiting(self.root)], [a, b], "refused: both still held")
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "Now this.", "how": "top"})[0], 204)
+        paste.assert_called_once()
+        self.assertTrue(paste.call_args[1].get("top"), "marked for the strongest model")
+        self.assertEqual(paste.call_args[0][1],
+                         f"(Left earlier, at {self.parked.when(1000)}, for your next turn:)\nFirst thought\n\n"
+                         f"(Left earlier, at {self.parked.when(2000)}, for your next turn:)\nSecond thought\n\n"
+                         "(Sent now:)\nNow this.")
+        self.assertEqual(self.parked.waiting(self.root), [])
+        self.assertEqual([e.get("by") for e in board.read(self.root, self.parked.FILE) if e["type"] == "taken"], ["message"] * 2)
+
+    def test_now_is_unmarked_and_leaves_the_held_ones_and_a_busy_console_keeps_the_mark(self):
+        self.parked.add(self.root, "Held")
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "Just this.", "how": "now"})[0], 204)
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "And this."})[0], 204)
+        self.assertEqual([c[0][1] for c in paste.call_args_list], ["Just this.", "And this."])
+        self.assertFalse(any(c[1].get("top") for c in paste.call_args_list))
+        self.assertEqual([m["text"] for m in self.parked.waiting(self.root)], ["Held"])
+        from colony import outbox
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=False), \
+                patch.object(board.console, "live", return_value=True), \
+                patch.object(board.console, "asking", return_value=False), \
+                patch.object(board.console, "draft", return_value=None):
+            self.assertEqual(self.post("/chat/send", {"p": "0", "text": "Think hard.", "how": "top"})[0], 202)
+        [row] = outbox.waiting(self.root)
+        self.assertEqual((row["text"], row.get("top")), ("Think hard.", True), "waits with its mark, the held one not yet in it")
+        self.assertEqual([m["text"] for m in self.parked.waiting(self.root)], ["Held"])
+
+    # R214: With its next turn, handed in at the agent's next turn of any kind, and beside the answers on Needs you
+
+    def hook(self, prompt, *more):
+        return subprocess.run([sys.executable, "-m", "colony", "notes", "--deliver", *more], cwd=self.root,
+                              input=json.dumps({"session_id": "s1", "prompt": prompt}), capture_output=True, text=True,
+                              env=dict(os.environ, PYTHONPATH=str(ROOT))).stdout
+
+    def test_a_left_message_goes_in_with_the_next_turn_of_any_kind_once_and_counts_as_the_person_speaking(self):
+        g = board.add_gate(self.root, "Which pot size?")
+        board.record_ask(self.root, "t1", "Shall I repot the ferns?", explicit=True)
+        self.parked.add(self.root, "Use the blue pots.", now=1000)
+        self.assertNotIn("Use the blue pots.", self.hook("", "--session"), "a session's start hands in nothing new")
+        self.assertEqual(len(self.parked.waiting(self.root)), 1)
+        said = self.hook("[colony] Carry on with the roadmap.")        # colony's own turn, not the person's
+        self.assertIn("The person left these for your next turn (low priority: they took no turn of their own), "
+                      f"oldest first. Each is their own words:\n\n(Written at {self.parked.when(1000)}:)\nUse the blue pots.", said)
+        self.assertIn(f"{g['id']}: Which pot size?", said, "their words: the open decisions go beside")
+        self.assertEqual(self.parked.waiting(self.root), [])
+        self.assertEqual([e.get("by") for e in board.read(self.root, self.parked.FILE) if e["type"] == "taken"], ["turn"])
+        self.assertEqual(board.asks(self.root), [], "it answers the question the turn ended on, as a note of theirs does")
+        self.assertNotIn("Use the blue pots.", self.hook("[colony] You have mail."), "handed in once")
+
+    def test_a_carry_over_takes_none_and_a_strongest_paste_that_carries_them_is_not_handed_them_twice(self):
+        from colony import context
+        self.parked.add(self.root, "Use the blue pots.")
+        with patch.object(context, "holds_delivery", return_value=True):
+            from colony import cli
+            import argparse
+            out = io.StringIO()
+            with redirect_stdout(out), patch.object(cli, "_hook_input", return_value={"prompt": "carry over"}), \
+                    patch.object(cli, "_console_hook_allowed", return_value=True), \
+                    patch.dict(os.environ, COLONY_PROJECT=str(self.root)):
+                cli.cmd_notes(argparse.Namespace(deliver=True, session=False, console=None, item=None))
+        self.assertNotIn("Use the blue pots.", out.getvalue())
+        self.assertEqual(len(self.parked.waiting(self.root)), 1, "a move's carry-over takes nothing with it")
+        text, _ = self.parked.carried(self.root, "Think hard.")
+        self.assertNotIn("The person left these", self.hook(text), "already in the prompt")
+        self.assertEqual(len(self.parked.waiting(self.root)), 1, "left for the board to mark once its paste went in")
+
+    def test_a_handed_in_message_stays_in_chat_where_it_went_in(self):
+        from colony import chat, context
+        pid = self.parked.add(self.root, "Use the blue pots.", now=1000)
+        self.hook("[colony] Carry on with the roadmap.")
+        taken = next(e["at"] for e in board.read(self.root, self.parked.FILE) if e["type"] == "taken")
+        at = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+        events = [("you", "Earlier words", at(taken - 3600)), ("say", "Noted.", at(taken - 3590)),
+                  ("colony", "[colony] Carry on with the roadmap.", at(taken + 1)), ("say", "Blue pots it is.", at(taken + 5))]
+        with patch.object(context, "session", return_value={"provider": "claude", "path": "/nonexistent", "id": "x"}), \
+                patch.object(chat, "events", return_value=events), patch.object(chat, "contexts", return_value=[]):
+            feed = board.chat_feed("0", self.root)
+        shown = (f"<div class='msg you left' data-k='h{pid}'>Use the blue pots.<div class='leftwhy'>Left at "
+                 f"{self.parked.when(1000)} for its next turn; it went in here</div></div>")
+        self.assertIn(shown, feed)
+        self.assertLess(feed.index("Earlier words"), feed.index(shown))
+        self.assertLess(feed.index(shown), feed.index("Blue pots it is."), "before the turn it went in with")
+        self.assertNotIn("waiting parked", feed)
+
+    def test_the_same_choice_stands_beside_a_decisions_answer_and_the_box_by_number(self):
+        g = board.add_gate(self.root, "Which pot?", options=["blue", "red"])
+        g = next(x for x in board.gates(self.root) if x["id"] == g["id"])
+        body = board.gate_body(self.root, "0", g, "/")
+        choice = board.when_choice()
+        self.assertEqual(choice, "<span class='howclock'>" + board.CLOCK + "<span class='whenis'></span><select name='how' "
+                                 "class='how' autocomplete='off' aria-label='When this reaches the agent'>"
+                                 "<option value='now'>Now</option><option value='next'>With its next turn</option></select></span>")
+        self.assertNotIn(" selected", choice, "a decision's answer starts at Now, never chosen for them")
+        self.assertIn(choice + "<button>Send</button></form>", body, "in the decision's own box, beside its Send")
+        self.assertIn("sent.set('how', when.value)", board.ANSWERS, "a tap on an option takes the box's choice with it")
+        numbered = board.decisions(self.root)
+        self.assertIn(choice + "<button>Send answers</button></form>", board.answer_box("0", self.root, numbered, "/"))
+
+    def test_a_decision_answered_with_its_next_turn_leaves_the_list_and_its_note_waits_until_send_now(self):
+        g = board.add_gate(self.root, "Which pot?", options=["blue", "red"])
+        status, _ = self.post("/answer", {"p": "0", "gate": g["id"], "back": "/", "text": "blue", "how": "next"})
+        self.assertIn(status, (200, 303))
+        gate = next(x for x in board.gates(self.root) if x["id"] == g["id"])
+        self.assertEqual(gate["answer"], "blue")
+        self.assertFalse(board.due(gate), "off their list at once")
+        [n] = board.open_notes(self.root)
+        self.assertTrue(n.get("quiet") and n.get("low"), "it waits for the next turn, woken by no one")
+        self.assertEqual(board.left_answers(self.root), [n])
+        feed = board.chat_feed("0", self.root)
+        self.assertIn(f"<div class='msg you waiting parked' data-k='l{n['id']}' data-note='{n['id']}'>On &quot;Which pot?&quot;: "
+                      "blue<div class='waitwhy'>Your answer, waiting for its next turn", feed)
+        self.assertIn("class='quiet pnow'>Send now</button></div></div>", feed)
+        self.assertEqual(self.post("/chat/parked", {"p": "0", "note": n["id"], "do": "now"})[0], 204)
+        [n] = board.open_notes(self.root)
+        self.assertFalse(n.get("quiet") or n.get("low"), "sent now: the watcher hands it over and wakes the agent")
+        self.assertEqual(board.left_answers(self.root), [])
+        self.assertEqual(self.post("/chat/parked", {"p": "0", "note": n["id"], "do": "now"})[0], 409)
+
+    def test_a_verdict_on_a_try_starts_at_its_next_turn_waits_and_send_now_wakes(self):
+        # the person, Nov 30: Approve and Send back go with the agent's next turn unless they pick Now; Needs you's
+        # answers start at Now
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log"))
+        board.mark_ready(self.root, "R2", "the water log")
+        card = board.waiting_html(0, self.root)
+        self.assertIn("<span class='both'>" + board.when_choice(default="next") + "<button title='Approved", card)
+        self.assertIn("<span class='howclock on'>" + board.CLOCK + "<span class='whenis'>Next turn</span>", card)
+        self.assertIn("<option value='next' selected>With its next turn</option>", card)
+        status, _ = self.post("/approve", {"p": "0", "back": "/", "item": "R2", "text": "lovely", "how": "next"})
+        self.assertIn(status, (200, 303))
+        self.assertNotIn("action='/approve'", board.waiting_html(0, self.root), "off their list at once")
+        [n] = board.open_notes(self.root)
+        self.assertTrue(n.get("quiet") and n.get("low"), "it waits for the next turn, woken by no one")
+        self.assertEqual((n["kind"], n["words"]), ("approved", "lovely"))
+        feed = board.chat_feed("0", self.root)
+        self.assertIn(f"data-note='{n['id']}'>Approved <a class='itemref' href='/item?n=plants&id=R2'>"
+                      "water log</a>: lovely<div class='waitwhy'>Your verdict, waiting for its "
+                      "next turn", feed, "in their terms, named, not colony's words to the agent")
+        self.assertEqual(self.post("/chat/parked", {"p": "0", "note": n["id"], "do": "now"})[0], 204)
+        [n] = board.open_notes(self.root)
+        self.assertFalse(n.get("quiet") or n.get("low"), "sent now: it wakes the agent")
+        board.mark_ready(self.root, "R2", "the water log")
+        self.post("/approve", {"p": "0", "back": "/", "item": "R2", "verdict": "not-yet", "text": "", "how": "next"})
+        sent_back = board.open_notes(self.root)[-1]
+        self.assertTrue(sent_back.get("low") and sent_back["kind"] == "not-yet", "Send back waits the same way")
+        self.assertIn("R2 water log", (self.root / "ROADMAP.md").read_text().split("[~] ")[1][:20], "back at [~] at once")
+        board.mark_ready(self.root, "R2", "the water log")
+        self.post("/approve", {"p": "0", "back": "/", "item": "R2", "text": "", "how": "now"})
+        self.assertFalse(board.open_notes(self.root)[-1].get("low"), "picked Now: it goes in at once")
+
+    def test_answers_by_number_or_a_reply_on_a_decision_with_its_next_turn_wait_too(self):
+        a = board.add_gate(self.root, "Which pot?")
+        b = board.add_gate(self.root, "Repot when?")
+        status, _ = self.post("/answers", {"p": "0", "back": "/", "text": "1 blue", "n": f"1:{a['id']}", "how": "next"})
+        self.assertIn(status, (200, 303))
+        self.post("/answer", {"p": "0", "gate": b["id"], "back": "/", "reply": "1", "text": "What would spring cost?",
+                              "how": "next"})
+        self.assertEqual([x for x in board.gates(self.root) if board.due(x)], [], "both off the list")
+        notes = board.open_notes(self.root)
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(all(n.get("low") and n.get("quiet") for n in notes))
+        said = self.hook("[colony] You have mail.")
+        self.assertIn("(left for your next turn: low priority, it took no turn of its own)", said)
+        self.assertIn("What would spring cost?", said)
+
+    def test_a_question_answered_with_its_next_turn_is_left_as_their_reply_and_leaves_the_list(self):
+        ask = board.record_ask(self.root, "t1", "Shall I repot the ferns now?", explicit=True, question="Repot now?")
+        moment = board.waiting_html(0, self.root)
+        fid = f"reply-0-{ask['id']}"
+        self.assertIn(f"<input type='hidden' name='ask' value='{ask['id']}'>", moment)
+        self.assertIn(f"<span class='sendwith'><span class='howclock'>{board.CLOCK}<span class='whenis'></span><select name='how' "
+                      f"class='how' form='{fid}' autocomplete='off' "
+                      "aria-label='When this reaches the agent'><option value='now'>Now</option><option value='next'>With its "
+                      f"next turn</option></select></span><button form='{fid}'>Send</button></span>", moment)
+        with patch.object(board.console, "paste_into", return_value=True) as paste:
+            status, _ = self.post("/reply", {"p": "0", "back": "/", "ask": ask["id"], "text": "Yes, today.", "how": "next"})
+        self.assertIn(status, (200, 303))
+        paste.assert_not_called()
+        self.assertEqual(board.asks(self.root), [], "off their list at once")
+        [m] = self.parked.waiting(self.root)
+        self.assertEqual((m["text"], m["re"]), ("Yes, today.", "Repot now?"))
+        self.assertIn("<div class='re'>↩ Repot now?</div>Yes, today.<div class='waitwhy'>Waiting for its next turn",
+                      board.chat_feed("0", self.root))
+        newer = board.record_ask(self.root, "t2", "Which pot first?")
+        self.assertIn('(Their reply to your question: "Repot now?")\nYes, today.', self.hook("[colony] Carry on."))
+        self.assertEqual([a["id"] for a in board.asks(self.root)], [newer["id"]])
+
+    def test_no_choice_beside_a_consoles_own_options(self):
+        with patch.object(board.console, "snapshot", return_value={"state": "needs you", "lines": []}), \
+                patch.object(board.console, "screen", return_value=""), \
+                patch.object(providers.PROVIDERS["claude"], "choice",
+                             lambda screen: (["Allow this command?"], ["Yes", "No"], None)):
+            feed = board.chat_feed("0", self.root)
+        self.assertIn("Allow this command?", feed)
+        self.assertNotIn("select name='how'", feed, "the turn already waits on it: answering starts nothing new")

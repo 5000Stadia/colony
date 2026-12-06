@@ -1,15 +1,15 @@
 """Lessons: what one project's mistake taught, shown to every agent just as it takes that action again.
 
 A lesson is one short sentence keyed to a colony action (asking a gate, showing a deliverable, adding a
-connection), proposed from evidence (the person declined something, corrected an answer, rated work low, had an
-item redone) by an agent, and adopted only by the person's tap. Once adopted it is printed in that
-command's output, every time an agent runs it, in the project it is for or in all of them: at the moment it
-applies, not in a file read once. At most a few per action, so they are read; one is merged or retired before
-adding more.
+connection), drawn from evidence (the person declined something, corrected an answer, rated work low, had an
+item redone). The agent that learned it adopts it: an agent with agency is free to establish its lessons (the
+person, Nov 26). Once adopted it is printed in that command's output, every time an agent runs it, in the project
+it is for or in all of them: at the moment it applies, not in a file read once. At most a few per action, so they
+are read; one is merged or retired before adding more.
 
-A lesson is retired on evidence, not age: when the mistake recurs despite it, or the person overrides it, it is
-marked suspect, and the person keeps or retires it. Each showing is counted, so a lesson shown and ignored can be
-told from one never shown.
+A lesson is retired on evidence, not age: when the mistake recurs despite it, an agent retires it, saying why;
+the person can retire any with a tap. Each showing is counted, so a lesson shown and ignored can be told from one
+never shown.
 """
 import json
 import secrets
@@ -46,19 +46,19 @@ def _scope(project):
     return "colony" if not project else str(Path(project).resolve())
 
 
-def propose(action, text, evidence, by, project=None):
-    """A lesson for the person to adopt or decline: for one project, or (no project) every one."""
+def adopt(action, text, evidence, by, project=None):
+    """A lesson an agent adopts from evidence: for one project, or (no project) every one."""
     action, text = action.strip(), " ".join(text.split())
     if action not in ACTIONS:
         raise ValueError(f"A lesson rides on one of colony's actions: {', '.join(ACTIONS)}.")
     if not text or len(text) > LONGEST:
         raise ValueError(f"A lesson is one sentence, at most {LONGEST} characters (this is {len(text)}).")
     if not evidence.strip():
-        raise ValueError("Say what happened that taught it (--evidence): the person adopts it on that.")
+        raise ValueError("Say what happened that taught it (--evidence): it stands on that.")
     rows = load()
     row = {"id": "l" + secrets.token_hex(4), "action": action, "text": text, "evidence": evidence.strip(),
-           "scope": _scope(project), "by": Path(by).name if by else "colony", "state": "proposed",
-           "at": board.now(), "shown": 0}
+           "scope": _scope(project), "by": Path(by).name if by else "colony", "state": "adopted",
+           "at": board.now(), "decided": board.now(), "shown": 0}
     rows.append(row)
     _save(rows)
     return row
@@ -71,7 +71,7 @@ def standing(action, root=None, states=("adopted",)):
 
 
 def decide(lid, verdict, words=""):
-    """The person's tap: adopt, decline, keep (a suspect one) or retire."""
+    """The person's tap: retire (or, for one left from when lessons waited on them, adopt, decline or keep)."""
     moves = {"proposed": {"adopt": "adopted", "decline": "declined"},
              "adopted": {"retire": "retired"}, "suspect": {"keep": "adopted", "retire": "retired"}}
     rows = load()
@@ -84,13 +84,16 @@ def decide(lid, verdict, words=""):
     return row
 
 
-def suspect(lid, why):
-    """Evidence against an adopted lesson (the mistake came back despite it, or the person overrode it)."""
+def retire(lid, why):
+    """Evidence against an adopted lesson (the mistake came back despite it, or the person overrode it): the agent
+    retires it, and the measure counts it."""
     rows = load()
     row = next(r for r in rows if r["id"] == lid)
-    if row["state"] != "adopted":
+    if row["state"] not in ("adopted", "suspect"):
         raise ValueError(f"{lid} is {row['state']}, not adopted.")
-    row.update(state="suspect", why=why.strip(), suspected=board.now())
+    if not why.strip():
+        raise ValueError("Say what turned against it (--why).")
+    row.update(state="retired", why=why.strip(), suspected=board.now(), decided=board.now())
     _save(rows)
     return row
 
@@ -106,10 +109,5 @@ def remind(action, root):
             r["shown"] = r.get("shown", 0) + 1
             r["last_shown"] = board.now()
     _save(rows)
-    return (f"Lessons the person adopted for `colony {action}` (if one shows this was off, correct it now):\n"
+    return (f"Lessons adopted for `colony {action}` (if one shows this was off, correct it now):\n"
             + "".join(f"- {r['text']}\n" for r in found))
-
-
-def waiting():
-    """What waits on the person: proposals, and lessons the evidence turned against."""
-    return [r for r in load() if r["state"] in ("proposed", "suspect")]

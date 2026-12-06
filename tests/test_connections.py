@@ -145,6 +145,12 @@ class ConnectionsTest(BoardBase):
         self.assertEqual(self.sent.read_text(), "bo@example.com\n", "their no sends nothing")
         told = [n["text"] for n in board.notes(self.root) if no in n["text"] or (n["anchor"] or {}).get("gate") == no]
         self.assertEqual(told, [f"Gate {no}: the person declined The shop send; it was not run. Don't work around it."], "told once, plainly")
+        ask("tools/call", name="send", arguments={"to": "di@example.com"})
+        later = board.gates(self.root)[-1]["id"]
+        board.answer_gate(self.root, later, connections.HOLD_NO, comment="Not before Monday")
+        told = [n["text"] for n in board.notes(self.root) if later in n["text"]]
+        self.assertEqual(told, [f"Gate {later}: the person declined The shop send; it was not run. Don't work around it. "
+                                "Their comment with it: Not before Monday"], "what they wrote in the box goes with their tap")
 
         connections.configure("shop", hold=["look"])                          # the holds chosen colony-wide
         ask = self.agent()
@@ -220,7 +226,7 @@ class ConnectionsTest(BoardBase):
         self.assertIn("keys missing", page)
         self.assertIn("name='key_SHOP_TOKEN'", page)
         self.assertIn("Everything but what it", page)
-        self.assertIn("href='/connections'", board.shell(board.registry(), -2, ""), "in the menu")
+        self.assertIn("href='/connections'", board.settings_page(board.registry()), "reached from Settings")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
@@ -405,6 +411,32 @@ class AuditTest(BoardBase):
         connections.add("mailer", "Mail", ["uvx", "mailer==1.0.0", "stdio"], needs=["PASSWORD"], about="Now explained.")
         self.assertTrue(audit.refused(audit.current(connections.load()["connections"]["mailer"])),
                         "rewording its purpose doesn't wipe a refusal of the same code")
+
+    def test_the_person_answers_a_connection_from_the_inbox_and_a_deny_keeps_it_off_and_tells_its_agent(self):
+        # R200, the person (Nov 26): approve, deny and remove what colony itself asks, from the Inbox
+        import re
+        self.add()
+        audit.run("mailer", opener=self.registry(self.wheel("import imaplib\n")), asker=self.reviewer("yes", "yes"))
+        card = board._audit_card("mailer", connections.load()["connections"]["mailer"], "/inbox?tab=colony", deny=True)
+        self.assertEqual(re.findall(r"<button>(\w+)</button>", card), ["Approve", "Deny", "Remove"])
+        self.assertEqual(card.count("name='back' value='/inbox?tab=colony'"), 3, "each answer comes back to the Inbox")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        with patch.object(connections, "services", return_value={"mail": {"title": "Mail", "colony": "mailer"}}):
+            self.assertEqual([w[2] for w in board.colony_waits()], [("connection", "mailer")])
+            self.assertIn("A mail client.", board.colony_cards("/inbox?tab=colony"), "colony's audit beside its answers")
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/connections",
+                                   data=urllib.parse.urlencode({"do": "deny", "name": "mailer", "back": "/inbox?tab=colony"}).encode()))
+            self.assertEqual(board.colony_waits(), [], "denied: off the person's list")
+        c = connections.load()["connections"]["mailer"]
+        self.assertEqual((c["denied"], c["approved"]), (True, False))
+        note = [n for n in board.notes(self.root) if "denied the connection mailer" in n["text"]]
+        self.assertEqual(len(note), 1, "the agent that asked hears it")
+        self.assertIn("You denied it", board.connections_page(board.registry()))
+        connections.approve("mailer")
+        self.assertFalse(connections.load()["connections"]["mailer"]["denied"], "Approve still turns it on")
 
     def test_code_pleading_with_whoever_reviews_it_is_refused_without_a_reviewer(self):
         self.add()

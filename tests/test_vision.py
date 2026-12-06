@@ -672,7 +672,9 @@ class ArchiveAndListTest(BoardBase):
         self.assertIn("<b>holodeck</b> <span class='muted'>group · 2 projects", shelf)
         self.assertIn("“Back after the launch”", shelf)
         self.assertIn("Archived: holodeck (2) →", board.archived_shelf(link=True))
-        self.assertIn("id='archived'", board.all_projects_page(reg))
+        home = board.home_page(reg)
+        self.assertIn("id='archived' data-k='archived'><summary>Archived · 2</summary>", home, "on the front page, folded to a line")
+        self.assertIn("<b>holodeck</b>", home.split("id='archived'")[1])
         self.assertIn("action='/bring-back'", board.nest_page(reg, "holodeck"), "and on the group's own page")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -698,7 +700,7 @@ class ArchiveAndListTest(BoardBase):
             self.assertEqual(board.bring_back([other]), ["photonic", "plants"])
         self.assertEqual({p.name for p in board.projects()}, {"plants", "photonic"})
 
-    def test_all_projects_are_listed_under_their_nests_and_a_project_can_join_or_leave_one_from_its_page(self):
+    def test_a_project_can_join_or_leave_a_nest_from_its_page(self):
         from colony import nest
         board.track(self.root)
         other = Path(self.tmp.name) / "photonic"
@@ -707,14 +709,10 @@ class ArchiveAndListTest(BoardBase):
         board.track(other)
         self.assertIn("Start a new nest", board.nest_form(0, self.root))
         nest.join(other, "holodeck")
-        page = board.all_projects_page(board.registry())
-        labels = {m[1]: m.start() for m in re.finditer(r"<b class='project-label'[^>]*>([\w-]+)</b>", page)}
-        self.assertLess(page.index("holodeck nest"), labels["photonic"])
-        self.assertLess(page.index("Other projects"), labels["plants"])
         self.assertIn("name='name' value='holodeck'>holodeck <span class='muted'>1</span></button>", board.nest_form(0, self.root),
                       "the nests there are, listed to join with a tap")
         self.assertIn("Take it out", board.nest_form(1, other))
-        self.assertIn("href='/projects'", board.sidebar(board.registry(), 0))
+        self.assertNotIn("href='/projects'", board.sidebar(board.registry(), 0), "All projects is the front page now")
 
     def test_a_nests_page_is_a_tap_from_its_chip_and_adds_or_takes_out_its_projects(self):
         import threading, urllib.request
@@ -770,7 +768,6 @@ class NestOrderTest(BoardBase):
         board.woke(names[0])
         groups = lambda: list(dict.fromkeys(here for _, _, here in board.arranged(board.projects())))
         self.assertEqual(groups()[0], "holodeck", "by activity, until the person orders them")
-        self.assertIn("class='grip'", board.all_projects_page(board.registry()))
         port = None
         from http.server import ThreadingHTTPServer
         server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
@@ -821,13 +818,9 @@ class PinTest(BoardBase):
         items[str(self.root.resolve())] = {"R9": {"state": "doing", "started": time.time() + 5, "at": time.time() + 5}}
         board.save_json(board.home() / "items.json", items)
         self.assertEqual(board.arranged(board.projects())[0][1].resolve(), self.root.resolve(), "an item taken up counts")
-        page = board.all_projects_page(board.registry())
-        self.assertIn(">Pinned<", page)
+        page = board.home_page(board.registry())
         self.assertIn("pinbtn on", page)
         self.assertNotIn("data-nest='\x01", page)
-        # the arrow follows the nest's name; the grip sits at the far right
-        head = page[page.index("holodeck nest"):]
-        self.assertLess(head.index("nestgo"), head.index("grip"))
         self.assertEqual(pin(dirs[2], 0), 204)
         self.assertNotIn(dirs[2].resolve(), {p.resolve() for _, p, h in board.arranged(board.projects()) if h == board.PINNED})
 
@@ -909,6 +902,13 @@ class WeakenedTest(BoardBase):
         test.unlink()
         self.commit("Tests moved")
         self.assertIn("deleted tests/test_pots.py", weakened.weakened(self.root, "HEAD"))
+        spec = self.root / "design" / "specs" / "25-pots.md"
+        spec.parent.mkdir(parents=True)
+        spec.write_text("# Pots\n- assert each size\n")
+        self.commit("A spec for pots")
+        spec.unlink()
+        self.commit("Pots closed")
+        self.assertEqual(weakened.weakened(self.root, "HEAD"), [], "a design spec taken out is not a test")
 
     def test_a_commit_put_to_one_seat_is_not_put_again_where_it_is_merged_in(self):
         from colony import weakened

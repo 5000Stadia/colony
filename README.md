@@ -146,12 +146,24 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   resumes afterward, respecting pause and Auto Off. Document playback uses the current page session;
   the interrupted Chat reply remains saved. The player's **History** shows recent replies played, read or skipped.
   Under the project's name, the player's second line opens with the day and time of the message being read.
-- **The front page:** every project, those waiting on you first, each with its line (working, idle, what it's on),
-  its measures, and what it needs of you right under it, answered there with a tap or a reply.
+- **The front page:** it opens on what needs you (from every project and from colony itself), each program's week
+  used and when it resets, and **Catch me up**. Then every project, those waiting on you first, each saying in plain
+  words what it is doing and what comes next, or what it waits for; its measures; and what it needs of you right under
+  it, answered there with a tap or a reply. Projects at rest (paused by you, or with nothing approved to build) fold
+  into one line at the foot.
 - **Waiting on you:** decisions a project put to you (gates, each with tap answers, **Choose for me** where
   none is recommended, and **Choose for me, now and for questions like this**, which tells the agent where your line is), a question its agent says it is asking
-  (`colony needs-you`; a question mark alone is just talk), choices on its screen, and work ready for your OK.
-  **Needs you**, the glowing count first in the top bar, opens the **Inbox**: one item fills the page, with what you
+  (`colony needs-you "the question"`; a question mark alone is just talk), choices on its screen, and work ready for
+  your OK. Each ends in the one question it needs you for: one sentence, a yes or no where it can be, else the
+  choice and what decides it, with the brief above it; your answer carries that question back, so the record says
+  what was approved.
+  The top bar is the **Inbox**, with its count always in view (it glows while a project needs you; beside it, what is
+  ready to try and, outlined, what colony itself asks, such as a connection to approve), and Settings,
+  where Connections and Models are reached. Along its foot (on a desk, across the window's top) runs a hairline for
+  each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. The Inbox
+  has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
+  showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
+  Remove; a console's pairing with the ChatGPT app, Pair now or Not now. In the Inbox one item fills the page, with what you
   need to judge it (why it is asked, the item it belongs to, what the project showed for it, a demo's address and its
   pictures one tap away) and its answers. A decision's card is its own short report, written by the agent that asks:
   the situation behind it, each answer you can tap with what speaks for it (+) and against it (−), and the agent's
@@ -220,7 +232,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 - **Cc and whole nests**, in the message box over every page: Cc beside To copies a message to other projects,
   and each nest is a row in the To list. Every copy's first line says who else has the same words, so the agents
   don't pass them on to each other.
-- **Status reports**, from the top bar's Reports: a button (or a schedule you set: every few hours, or a time of
+- **Status reports**, from **Catch me up** on the front page: a button (or a schedule you set: every few hours, or a time of
   day, on the days you tick) has a fresh model write where every project stands and what waits on you, numbered,
   with a recommendation for each and its answer live under it. Earlier reports stay in the feed. Listen on any report
   reads it aloud in colony's voice: the overview, then each item, then each project, with ⏭/⏮ stepping between them.
@@ -253,7 +265,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   can turn it off. When a network drop stops an agent or its helpers, colony tells it to
   carry on once the network is back. A console frozen mid-work (its working timer unchanged for 15 minutes)
   is restarted in the same conversation and told to carry on, up to 3 times a day; after that, you hear of it.
-- **Projects talk to each other:** `colony send NAME "…"` (`--ask` for an answer), `colony reply`,
+- **Projects talk to each other:** `colony send NAME "…"` (`--ask` for an answer, `--quiet` for a
+  low-priority note that waits for the recipient's next turn instead of starting one), `colony reply`,
   and `colony projects` lists them with their goals, so an agent asks rather than guesses. Sends report
   queued status; known delivery or reply delays return the reason to the sender. Mail stays queued for
   retry, and a session handoff is recorded separately from an answer.
@@ -267,6 +280,18 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   The project agent you're talking with runs on Fable for that conversation while Fable's week has room, and
   goes back to its usual model 20 minutes after you go quiet; consultants and the step-up helper keep first
   claim on that week.
+- **Helpers' conversations kept to a useful size (Claude Code):** a helper compacts once past about 350k
+  tokens, at a clean moment (just after a commit, a passing test run or a write to its notes file), never
+  mid-step, and always past 750k; its summary keeps its brief, the latest decisions and its exact commands
+  word for word. A finished helper past 250k isn't resumed for a new round: the next one starts fresh from its
+  report, branch and findings. Every decision is logged in colony's home (`compactions.jsonl`).
+- **An item's running notes:** every routine, step-up and chores helper on a roadmap item reads and adds to
+  one shared notes file for it (`.board/worknotes/R#.md`, never committed). Colony starts the file, with a head
+  that says what belongs (a line earns its place when reading it costs less than not knowing it), and names it
+  to each helper as it starts; the lead condenses it as it grows. When the item is done, colony asks the lead
+  once, quietly, to look it over: the little that will matter later goes where it would be found (a comment
+  or test beside the code, the item's roadmap file, the project's instructions), and the rest ends with the
+  item.
 - **Two subscriptions, one pool:** with Claude Code and Codex both signed in, a build that a Claude project's
   agent hands to a routine or step-up helper starts on whichever program has more of its week left for the
   work, never on a less capable model. Room is kept on each week for second opinions until its last day, and then
@@ -286,9 +311,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   In a week's last day it aims for the week used all but entirely by the reset: judged by the last three
   hours' rate, it stays on to the reset while that would leave room, idle projects hear every hour and start
   their next approved items early (where their own rules allow), and no new work is woken while the week
-  would run out well before the reset. A model with a smaller week of its own (Fable) is among a main
-  agent's stronger models only while that week also has room after the consultants' and step-up helper's
-  share; once it runs out of room, the agent goes back to its usual model for the rest of that turbo.
+  would run out well before the reset. A model with a smaller week of its own (Fable) stays with the
+  consultants and the step-up helper, turbo or not.
   `colony turbo` shows each program's pace; Settings turns it off per program. When turbo ends (caught up,
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
@@ -306,8 +330,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may
-  propose a one-sentence lesson keyed to the colony action it's about; you adopt it with a tap on Needs you, and
-  agents see it each time they take that action (`colony lesson`). Research one project did is kept for all in a
+  adopt a one-sentence lesson keyed to the colony action it's about, and agents see it each time they take that
+  action (`colony lesson`); you can retire any from the foot of Needs you. Research one project did is kept for all in a
   shared library with a date to look again (`colony research "words"`, `--add FILE`). An agent can flag a
   roadmap item for research; as the item starts, colony tells it to look there and research what is missing. Web
   research runs in a locked room (`colony room`): prompt in, text out, with search and page reading only, in an OS sandbox that sees

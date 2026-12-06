@@ -209,7 +209,7 @@ def approve(name):
     a = audit.current(load()["connections"][name])
     if not a or a.get("state") == "running" or audit.refused(a):
         raise ValueError(f"{name} can't be approved {'while its audit runs' if not audit.refused(a) else 'after its audit refused it'}.")
-    configure(name, approved=True)
+    configure(name, approved=True, denied=False)
 
 
 def remove(name):
@@ -1027,17 +1027,22 @@ def release(root, gate):
                    + ("failed: " if failed else "ran: ") + redact(h["connection"], root, text)[:4000], author="colony")
 
 
-def answered(root, gate, text):
+def answered(root, gate, text, comment=""):
     """After the person's answer from the board: a held call runs on their "Do it", in the background; anything else
-    leaves it unrun, and the agent hears so, with their words where they said more than no."""
+    leaves it unrun, and the agent hears so, with their words where they said more than no, and the comment they
+    sent with their tap either way."""
     if not gate.get("hold"):
-        return
-    if text.strip() == HOLD_YES:
-        threading.Thread(target=release, args=(root, gate), daemon=True).start()
         return
     h = gate["hold"]
     title = (load()["connections"].get(h["connection"]) or {}).get("title", h["connection"])
-    said = "" if text.strip() == HOLD_NO else f" They said: {text.strip()}"
+    if text.strip() == HOLD_YES:
+        if comment:
+            board.add_note(root, {"gate": gate["id"], "item": gate.get("item")},
+                           f"Gate {gate['id']}: the person released {title} {h['tool']}, with this comment: {comment}",
+                           author="person")
+        threading.Thread(target=release, args=(root, gate), daemon=True).start()
+        return
+    said = ("" if text.strip() == HOLD_NO else f" They said: {text.strip()}") + (f" Their comment with it: {comment}" if comment else "")
     board.add_note(root, {"gate": gate["id"], "item": gate.get("item")},
                    f"Gate {gate['id']}: the person declined {title} {h['tool']}; it was not run. Don't work around it.{said}", author="colony")
 

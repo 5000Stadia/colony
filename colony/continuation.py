@@ -33,6 +33,39 @@ def status(root):
     return deepcopy(lead.info(root)['goals'].get(str(Path(root).resolve()), {}))
 
 
+def session_line(root, tid):
+    """Give a restored seat its checkpoint and native goal state without starting a turn or changing either."""
+    g = lead.group(root)
+    if not tid or not g or not _engaged(g, root):
+        return ''
+    provider = providers.of(root)
+    session = context.session(root)
+    if not session or session['id'] != tid or not providers.supplies(provider, 'goal_client'):
+        return ''
+    c = progress.current(root)
+    if not c:
+        return ''
+    line = f"Board checkpoint {c['id']} is {c['state']}."
+    if board.paused(root) or g.get('paused'):
+        line = f"Board checkpoint {c['id']} is paused."
+        why = (g.get('paused_by') or {}).get('why')
+        if why:
+            line += ' ' + board.short(why, 240)
+    try:
+        with provider.goal_client(root, timeout=2) as client:
+            goal = client.call('thread/goal/get', {'threadId': tid}).get('goal')
+    except (RPCError, OSError, ValueError, KeyError):
+        return line + ' The native goal state could not be verified. Check colony progress before continuing checkpoint work.'
+    state = goal['status'] if goal else 'absent'
+    line += f' The native goal is {state}.'
+    if state == 'paused':
+        receipt = g['goals'].get(str(Path(root).resolve()), {})
+        if owned(goal, receipt, tid) and receipt.get('paused_by') == 'context refresh':
+            line += ' Colony paused it for a context refresh. Colony checks for other holds before resuming it at idle.'
+        line += ' Wait for the goal to resume before starting automatic work. Respond to new messages and check any results you were waiting for.'
+    return line
+
+
 @contextmanager
 def locked(root):
     """Serialize watcher, hooks and explicit requests for this logical seat."""
@@ -54,7 +87,7 @@ def safe_arm(root):
     return (console.running(name) and console.snapshot(root, lines=1)['state'] == 'idle'
             and not console.drafting(name) and not console.attached(name)
             and not any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root))
-            and not any(not m['delivered_at'] for m in mail.inbox(root)))
+            and not any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root)))
 
 
 def scope(g, root):
@@ -80,10 +113,17 @@ def owned(goal, receipt, tid):
                 and receipt['native_created'] == goal.get('createdAt'))
 
 
-def spent(goal, g):
-    """A finished goal in colony's own words for this project (its objectives open with them): an agent set it for
-    itself, and nothing of the person's is in it."""
-    return goal['status'] == 'complete' and goal.get('objective', '').startswith(f"Colony {g['id']} generation ")
+def spent(goal, g, started=None):
+    """A finished goal that holds nothing of the person's: in colony's own words for this project (its objectives open
+    with them), or set before the version now under way was started (`started`, epoch seconds), whose start is the
+    newer direction. One finished after it, in other words, is the person's and stays."""
+    if goal['status'] != 'complete':
+        return False
+    if goal.get('objective', '').startswith(f"Colony {g['id']} generation "):
+        return True
+    # Nov 26, a project's report: its lead set the version's goal in its own words; finished, it read as the person's,
+    # and the next version, started after it, could not set its own until the lead adopted the new one by hand
+    return started is not None and isinstance(goal.get('createdAt'), (int, float)) and goal['createdAt'] < started
 
 
 def same_goal(first, second, *, state=False):
@@ -279,7 +319,9 @@ def _reconcile(root, client, tid, *, forced_hold=None):
     if not settle_pending(receipt, tid, goal):
         return finish()
     mine = owned(goal, receipt, tid)
-    if goal and not mine and spent(goal, g):
+    version = progress.current(root)
+    started = board.epoch(version['started_at']) if version and version.get('started_at') else None
+    if goal and not mine and spent(goal, g, started):
         # Nov 25, a project's report: its agent had set colony's goal for itself, in colony's words, so the next version
         # found it foreign and did not start. Finished, and in words only colony writes, it holds nothing of the person's.
         confirm(receipt, tid, goal)
@@ -313,11 +355,12 @@ def _reconcile(root, client, tid, *, forced_hold=None):
     if receipt.get('completed_scope') == current_scope and current_scope is not None:
         receipt.update(hold='native goal completed; present integration and review evidence', last_status='complete')
         return finish()
+    needs_goal = not goal or goal['objective'] != desired or goal['status'] == 'paused'
     if not desired or not safe_arm(root):
-        if mine:
-            receipt['last_status'] = goal['status']
+        receipt.update(last_status=goal['status'] if goal else 'none',
+                       hold='waiting for a free console to set the goal' if desired and needs_goal else None)
         return finish()
-    if not goal or goal['objective'] != desired or goal['status'] == 'paused':
+    if needs_goal:
         receipt.update(hold=None, manual_stop=False)
         if receipt.get('resume_requested'):
             receipt.pop('native_stop', None)
@@ -348,6 +391,34 @@ def _draining(receipt):
                 and receipt.get('last_status') in (None, 'active')))
 
 
+def missing_handoff(root, version):
+    """An idle lead's own goal ended while its checkpoint still needs to be presented."""
+    g = lead.info(root)
+    mine = str(Path(root).resolve())
+    receipt = g['goals'].get(mine, {})
+    if (mine != g['lead'] or g.get('active_checkpoint') != version['id'] or receipt.get('last_status') != 'complete'
+            or receipt.get('completed_scope') != scope(g, root)
+            or any(receipt.get(k) for k in ('manual_stop', 'native_stop', 'pending', 'foreign', 'error'))):
+        return False
+    why = progress.hold(root, root)
+    if board.fenced(root) or why not in (None, 'waiting for integration/deployment and review evidence'):
+        return False
+    if why is None:
+        from . import carryon
+        if not set(version['items']).intersection(carryon.startable(root)):
+            return False
+    # Verify the receipt before waking anyone. A person may have changed the goal since this scope settled.
+    session = context.session(root)
+    if not session or session.get('id') != receipt.get('thread'):
+        return False
+    provider = providers.of(root)
+    if not providers.supplies(provider, 'goal_client'):
+        return False
+    with provider.goal_client(root, timeout=3) as client:
+        goal = client.call('thread/goal/get', {'threadId': session['id']}).get('goal')
+    return owned(goal, receipt, session['id']) and goal['status'] == 'complete'
+
+
 def _quiet(root, g, receipt, tid, desired, reason):
     """A settled stop needs no socket, RPC or record write on each watcher tick."""
     if _draining(receipt):
@@ -355,6 +426,13 @@ def _quiet(root, g, receipt, tid, desired, reason):
     settled = dict(thread=tid, objective=desired, reason=reason, scope=scope(g, root))
     if receipt.get('settled') != settled:
         return False
+    if (receipt.get('last_status') == 'complete' and desired and not reason and receipt.get('objective') != desired
+            and receipt.get('completed_scope') != settled['scope']
+            and not (receipt.get('foreign') or receipt.get('manual_stop') or receipt.get('native_stop'))):
+        # the goal finished is the version before's, and the next is released: it waits only for the console to be
+        # free, and is set at its first idle (Nov 26, a project's report: released while its lead was busy, it was
+        # taken as settled by the finished one, and never set)
+        return not safe_arm(root)
     return bool(receipt.get('foreign') or receipt.get('manual_stop') or receipt.get('native_stop')
                 or receipt.get('last_status') == 'complete'
                 or (reason and receipt.get('native_stopped')))

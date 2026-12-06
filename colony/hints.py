@@ -79,12 +79,12 @@ def hints(root):
     now = time.time()
     its = board.items(road)
     for iid, r in times.items():
-        if r.get("state") != "doing" or iid not in its or not r.get("since"):
-            continue
+        if r.get("state") != "doing" or iid not in its or not r.get("since") or its[iid].get("held"):
+            continue                                  # one on hold waits by its own words (Nov 30: 13 such listed)
         took = (r.get("worked") or 0) + now - board.epoch(r["since"])
         if took > max(STUCK_FLOOR, STUCK_TIMES * (usual or 0)):
             out.append((f"long:{iid}", its[iid]["milestone"], f"{iid}: marked in progress {took / 86400:.0f} days"
-                        + (f" (usual: {usual / 3600:.0f} h)." if usual else ".")))
+                        + (f" (usual: {_span(usual)})." if usual else ".")))
     for x in measures.summary(root):
         last = x["last"]
         if last and last["value"] is None:
@@ -95,6 +95,11 @@ def hints(root):
                 out.append((f"away:{x['name']}:{last['commit']}", x["part"], f"Measure '{x['name']}' moved away from its target: "
                             f"{measures.fmt(before)} → {measures.fmt(now_)} (target {measures.fmt(x['target'])})."))
     return out
+
+
+def _span(secs):
+    """A usual item's time as read: minutes under an hour (Nov 30: "usual: 0 h" for items of 13 to 65 minutes)."""
+    return f"{secs / 60:.0f} min" if secs < 3600 else f"{secs / 3600:.0f} h"
 
 
 def vision_mark(root):

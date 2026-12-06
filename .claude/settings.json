@@ -74,6 +74,15 @@
             "command": "colony hand --hook"
           }
         ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "colony context --hook resume --console claude"
+          }
+        ]
       }
     ]
   },

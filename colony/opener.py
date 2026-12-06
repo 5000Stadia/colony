@@ -59,6 +59,14 @@ def ref(key, rel, pin="", entry="", whole=False, viewer=False):
             + (f"&s={q(entry)}" if entry else "") + ("&whole=1" if whole else "") + ("&viewer=1" if viewer else ""))
 
 
+def html_address(root, path, request):
+    """Give the browser the document's folder so relative pictures, scripts, styles and links resolve naturally."""
+    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(request).query, keep_blank_values=True)
+    extra = urllib.parse.urlencode([(k, v) for k, v in query if k not in ('n', 'p', 'f', 'pin', 's', 'viewer', 'whole', 'download')])
+    rel = path.relative_to(Path(root).resolve()).as_posix()
+    return f"/open/{board.ident(root)}/{urllib.parse.quote(rel)}" + (f"?{extra}" if extra else "")
+
+
 def link(key, root, target, pin="", entry="", here=None):
     """Where a file named in a project opens: (the opener's address, whether it opens in a tab of its own), or None
     for nothing there, or anything outside the project. target: a path from `here` (a folder in the project; the
@@ -144,6 +152,8 @@ def doc_html(text, key, root, here):
     def anchor(to, label):
         if to.startswith("#"):
             return f"<a href='#{e(to[1:])}'>{label}</a>"
+        if to.startswith("/item?"):
+            return f"<a href='{e(to)}'>{label}</a>"
         if re.match(r"https?://", to, re.I):
             return f"<a href='{e(address(key, to))}'{NEW_TAB}>{label}</a>"
         if to.lower().startswith("mailto:"):
@@ -188,9 +198,10 @@ def doc_html(text, key, root, here):
         back = lambda s: re.sub(r"\x00(\d+)\x00", lambda m: back(made[int(m.group(1))]), s)   # a link's words may hold code
         return back(board._inline(text))
 
-    return re.sub(r"<div class='mdtable'><table>.*?</table></div>",
+    page = re.sub(r"<div class='mdtable'><table>.*?</table></div>",
                   lambda m: media.table(m[0].replace("<div class='mdtable'>", "<div class='mdtable' tabindex='0' role='region' aria-label='Scrollable table'>", 1)),
                   board.prose(text, inline=words, doc=True), flags=re.S)
+    return board.name_items(page, root)
 
 
 # ---------------------------------------------------------------- the reading page

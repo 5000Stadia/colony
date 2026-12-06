@@ -1,4 +1,4 @@
-"""Bounded completed versions and candidate-bound human stopping points."""
+"""Bounded completed versions, and the person's review of one that holds an item theirs to try."""
 from copy import deepcopy
 import hashlib
 import json
@@ -10,13 +10,32 @@ from . import board, lead
 
 LATER = re.compile(r'\blater\b', re.I)
 
+LEAD_HANDOFF = ('Before finishing this goal, present the verified version with colony progress --ready. '
+                'If approved work can proceed, select or define its next checkpoint, run colony progress --start ID, '
+                'and confirm it is current. Colony sets the next goal. If the person paused the work, wait for their '
+                'resume. If you paused for a result, check it when it arrives. During review, only independent work '
+                'already approved to run during review can proceed. If nothing can start, record what you are '
+                'waiting for or that the approved work is finished.')
+
 
 def current(root):
     g = lead.info(root)
     return next((c for c in g['checkpoints'] if c['id'] == g.get('active_checkpoint')), None)
 
 
-def unscheduled(root):
+def reviews(root):
+    """The versions waiting on the person's review, the one in the active slot and any set aside: the next version may
+    start while one waits, its card staying as it is (the person, Nov 27; their words in roadmap/R200.words.md)."""
+    return [c for c in lead.info(root)['checkpoints'] if c['state'] == 'review']
+
+
+def under_way(root):
+    """The version being built now, apart from one only waiting on the person's review: None where there is none."""
+    c = current(root)
+    return c if c and c['state'] in ('active', 'corrections') else None
+
+
+def unscheduled(root, *, include_unnumbered=True):
     """Items no default version takes: under a heading that is no M-numbered milestone, or one named Later."""
     path, out, section, sub = lead.plan_path(root), set(), '', ''
     for line in (path.read_text() if path.exists() else '').splitlines():
@@ -24,12 +43,13 @@ def unscheduled(root):
             section, sub = line, ''
         elif line.startswith('###'):
             sub = line
-        elif (m := board.ITEM.match(line)) and (not board.MILESTONE.match(section) or LATER.search(section + sub)):
+        elif (m := board.ITEM.match(line)) and (LATER.search(section + sub) or
+                                                (include_unnumbered and not board.MILESTONE.match(section))):
             out.add(m[2])
     return out
 
 
-def define(root, milestone, outcome, definition, check='', *, items=None, mode='approval', words='', actor=None):
+def define(root, milestone, outcome, definition, check='', *, items=None, mode=None, words='', actor=None):
     g = lead.require_lead(root, actor)
     m = next((m for m in board.roadmap(root)['milestones'] if m['id'] == milestone), None)
     if not m or LATER.search(m['title']):
@@ -38,16 +58,21 @@ def define(root, milestone, outcome, definition, check='', *, items=None, mode='
         raise ValueError('Only an M-numbered milestone supplies its items by default; name them with --items.')
     unfinished = [i['id'] for i in m['items'] if i['state'] != 'done']
     selected = list(items) if items else [i for i in unfinished if i not in unscheduled(root)]
-    if not selected or not set(selected) <= set(unfinished):
-        raise ValueError('The checkpoint must include unfinished items in that milestone.')
-    if not outcome.strip() or not definition.strip() or mode not in ('approval', 'check-in'):
+    if not outcome.strip() or not definition.strip() or mode not in (None, 'approval', 'check-in'):
         raise ValueError('Name the completed form, its definition of done and approval/check-in mode.')
     ident = milestone + (('-' + '-'.join(selected)) if items else '')
     old = next((c for c in g['checkpoints'] if c['id'] == ident), None)
-    if old and old['state'] not in ('planned', 'accepted'):
-        raise ValueError('Pause and settle the current version before changing its boundary.')
+    if old and old['state'] in ('active', 'corrections'):
+        finished = {i['id'] for i in m['items'] if i['state'] == 'done'}
+        # how it is settled stays as it was unless named: restating what done means is no change of that
+        return restate(root, g, old, selected, finished, outcome, definition, check, mode or old['mode'], words)
+    if old and old['state'] not in ('planned', 'accepted'):     # in review: a decision put to the person
+        raise ValueError('This version waits on the person\'s review: it is settled there (approved, or sent back for '
+                         'corrections) before what done means for it changes.')
+    if not selected or not set(selected) <= set(unfinished):
+        raise ValueError('The checkpoint must include unfinished items in that milestone.')
     checkpoint = dict(id=ident, milestone=milestone, outcome=outcome.strip(), definition=definition.strip(),
-                      check=check.strip(), items=selected, mode=mode, words=words.strip(), assumed=not bool(words.strip()),
+                      check=check.strip(), items=selected, mode=mode or 'approval', words=words.strip(), assumed=not bool(words.strip()),
                       state='planned', run=0, at=board.now())
     def change(g):
         g['checkpoints'] = [c for c in g['checkpoints'] if c['id'] != ident] + [checkpoint]
@@ -55,14 +80,40 @@ def define(root, milestone, outcome, definition, check='', *, items=None, mode='
     return checkpoint
 
 
+def restate(root, g, old, selected, finished, outcome, definition, check, mode, words):
+    """What done means for a version under way, restated in place: only as the person decided, while it is paused, and
+    with its items as they are, so an agent never moves its own goal mid-run. The earlier definition is kept under
+    `restated`. A person who changed what done means for a running version had no way to say so short of presenting
+    a version that did not exist, so its goal and their board kept the definition they had replaced."""
+    # an item of it finished since is still in it; one added to the milestone, or moved out unfinished, moves its boundary
+    same = not set(selected) - set(old['items']) and set(old['items']) - set(selected) <= finished
+    if not (g.get('paused') and words.strip() and same):
+        raise ValueError(f"{old['id']} is under way. To restate what done means for it, as the person decided: pause it "
+                         "(colony progress --pause), give their words with --words, and keep its items ("
+                         + ', '.join(old['items']) + "). Its boundary does not move while it runs: to change that, "
+                         "present it (colony progress --ready) and plan another version.")
+    def change(g):
+        value = next((c for c in g['checkpoints'] if c['id'] == old['id']), None)
+        if not g.get('paused') or not value or value['state'] not in ('active', 'corrections'):
+            raise ValueError('The version changed or resumed meanwhile; read it again before restating it.')
+        value.setdefault('restated', []).append(dict(
+            outcome=value['outcome'], definition=value['definition'], check=value.get('check', ''),
+            words=value.get('words', ''), replaced_at=board.now()))
+        value.update(outcome=outcome.strip(), definition=definition.strip(), check=check.strip(), words=words.strip(),
+                     assumed=False, mode=mode)
+    g = lead.update(root, change, generation=g['generation'])
+    return next(c for c in g['checkpoints'] if c['id'] == old['id'])
+
+
 def start(root, checkpoint, *, actor=None, source=None):
     g = lead.require_lead(root, actor)
     value = next((c for c in g['checkpoints'] if c['id'] == checkpoint), None)
     if not value or value['state'] not in ('planned', 'corrections'):
-        raise ValueError('Choose a planned version, or finish the current review.')
+        raise ValueError('Choose a planned version, or one sent back for corrections.')
     active = current(root)
-    if active and active['id'] != checkpoint and active['state'] != 'accepted':
-        raise ValueError('The current version must finish before another starts.')
+    # one waiting on the person's review is set aside, its card as it was; only one being built holds the next back
+    if active and active['id'] != checkpoint and active['state'] not in ('accepted', 'review'):
+        raise ValueError('The version under way must be presented (colony progress --ready) before another starts.')
     def change(g):
         g['active_checkpoint'] = checkpoint
         g['paused'] = False
@@ -74,7 +125,8 @@ def start(root, checkpoint, *, actor=None, source=None):
     if source is None or str(Path(source).resolve()) != g['lead']:
         board.add_note(Path(g['lead']), None, 'Continue only to this completed version: ' + value['outcome']
                        + '. Definition of done: ' + value['definition'] + '. Included items: ' + ', '.join(value['items'])
-                       + '. Stop there for the person; do not start Later or another version.', author='colony')
+                       + '. Items at [?] need the person’s review (--ask gives what their Approve answers). '
+                       + LEAD_HANDOFF, author='colony')
     return current(root)
 
 
@@ -97,9 +149,11 @@ def objective(root, member):
                     'Wait for assigned hand-ins. ' if len(g['members']) > 1 else ' ')
     return (f"Colony {g['id']} generation {g['generation']} {c['id']} run {c['run']}: {c['outcome']}. "
             f"Done means: {c['definition']}. Work only on {', '.join(scope)}." + coordination +
-            'Stop at the integrated completed version for human review with colony progress --ready. '
-            'Respect open decisions and usage resets. '
-            'Do not continue into another version or Later without the person’s direction.')
+            'Items at [?] need human review. Respect open decisions and usage resets. '
+            # Nov 27: a lead waiting on mail was handed this message at each idle, a full turn each time
+            'Waiting on news (mail, a reading, another’s step)? colony progress --pause --text "on what" holds this message; '
+            '--resume when it comes. '
+            'Later waits for the person’s direction. ' + LEAD_HANDOFF)
 
 
 def hold(root, member):
@@ -143,24 +197,24 @@ def hold(root, member):
     remaining = [items[i] for i in c['items'] if i in items and items[i]['state'] not in ('done', 'verify')]
     if not remaining:
         return 'waiting for integration/deployment and review evidence'
-    runnable = []
+    if all(item['held'] for item in remaining):
+        return 'roadmap work is on hold'
     for item in remaining:
+        if item['held'] or not board.predecessors_done(item, items):
+            continue
         if str(lead.owner(root, item['id'])) != member:
             assigned = g['assignments'].get(item['id'])
-            if (not assigned or assigned['state'] == 'integrated') and all(
-                    items.get(previous, {}).get('state') in (None, 'done', 'verify') for previous in item['after']):
+            if not assigned or assigned['state'] == 'integrated':
                 return None  # The lead can engage/start its helper, without doing the helper's item.
             continue
-        if all(items.get(previous, {}).get('state') in (None, 'done', 'verify') for previous in item['after']):
-            runnable.append(item)
-    if not runnable:
-        return 'waiting for an assigned helper or predecessor'
-    return None
+        return None
+    return 'waiting for an assigned helper or predecessor'
 
 
 def held_items(root):
     c = current(root)
-    return set(c['items']) if c and c['state'] in ('active', 'corrections', 'review') else set()
+    held = set(c['items']) if c and c['state'] in ('active', 'corrections', 'review') else set()
+    return held.union(*(set(v['items']) for v in reviews(root)))
 
 
 def artifact_path(artifact, root=None):
@@ -188,7 +242,9 @@ def stale(root, c, g=None):
         return 'the completed work was changed or moved'
     deployed = evidence['deployed'] and evidence['commit'] != g.get('deployed_commit') and not any(
         a.get('deployed_commit') == evidence['commit'] for a in g['assignments'].values())
-    if evidence['commit'] != g.get('integrated', '') or deployed:
+    # set aside for the next version, it is built on by design: its review stands as it was shown (Nov 27)
+    aside = g.get('active_checkpoint') != c['id']
+    if not aside and (evidence['commit'] != g.get('integrated', '') or deployed):
         return 'newer work was built on top of it'
     items = board.items(board.roadmap(root))
     reopened = [i for i in c['items'] if items.get(i, {}).get('state') not in ('done', 'verify')]
@@ -197,8 +253,12 @@ def stale(root, c, g=None):
     return None
 
 
-def ready(root, artifact, commit, checks, *, deployed=False, actor=None):
-    g, c = lead.info(root), current(root)
+def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='', version=None):
+    """Present the current version's integrated candidate, or `version`, one set aside in review, again. `ask`: what
+    the person's Approve answers (R199), one question, its card's last line; needed only where the version waits on
+    them."""
+    g = lead.info(root)
+    c = next((v for v in reviews(root) if v['id'] == version), None) if version else current(root)
     completers = {a['owner'] for a in g['assignments'].values() if a['state'] == 'integrated'}
     if actor is not None and str(Path(actor).resolve()) not in ({g['lead']} | completers):
         raise ValueError('The lead or an agent completing this version presents its integrated candidate.')
@@ -212,9 +272,33 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None):
         raise ValueError('Integrate and test the helper hand-ins before this checkpoint.')
     if not artifact.strip() or not checks.strip():
         raise ValueError('Provide the usable deliverable and the checks that passed.')
-    if commit and commit != g.get('integrated'):
-        raise ValueError('The candidate must be the recorded tested integration.')
     source = Path(g.get('integration_root') or board.workdir(Path(g['canonical'])))
+    if commit and re.fullmatch(r'[0-9a-fA-F]{4,63}', commit) and commit != g.get('integrated'):
+        # Disambiguate against git's objects, including commits other than the one on record.
+        matches = lead.git(source, 'rev-parse', '--disambiguate=' + commit.lower(), check=False).splitlines()
+        if len(matches) > 1:
+            raise ValueError('That abbreviated commit is ambiguous. Use the full tested commit ID.')
+        if len(matches) == 1:
+            if lead.git(source, 'cat-file', '-t', matches[0], check=False) != 'commit':
+                raise ValueError('That object is not a commit. Use the full tested commit ID.')
+            commit = matches[0]
+        elif len(commit) < 40:
+            raise ValueError('No commit matches that abbreviation in the integration checkout. Use the full tested commit ID.')
+    # one set aside is shown again with its own commit: the version built since has integrated on top of it
+    own = {c['candidate']['commit']} | {r['commit'] for r in g.get('integrations', []) if r['item'] in c['items']} \
+        if g.get('active_checkpoint') != c['id'] and c.get('candidate') else set()
+    if commit and commit != g.get('integrated') and commit not in own:
+        # The lead's own committed work is recorded as it stands; only a helper's item goes through its worktree's
+        # steps (Nov 27: told only those, a lead reopened its finished item to --start it)
+        by_lead = actor is None or str(Path(actor).resolve()) == g['lead']
+        helpers = [i for i in c['items'] if str(lead.owner(root, i)) != g['lead']]
+        item = helpers[0] if len(helpers) == 1 else c['items'][0] if len(c['items']) == 1 and not by_lead else 'R#'
+        ways = ([f"the lead's own work, committed in its checkout: colony lead --tested {commit} --checks \"what passed\""]
+                if by_lead else []) + ([f"a helper's item: colony item {item} --start, then --handback, then --integrate "
+                                        "\"test command\" (run without a shell: sh -c '...' for two steps)"]
+                                       if helpers or not by_lead else [])
+        raise ValueError(f"The candidate must be the recorded tested integration ({g.get('integrated') or 'none yet'}). "
+                         "Record it, for " + '; for '.join(ways) + '.')
     if lead.git(source, 'rev-parse', '--is-inside-work-tree', check=False) == 'true' and not commit:
         raise ValueError('Name the exact tested commit for this version.')
     if artifact.startswith(('http://', 'https://')):
@@ -231,13 +315,30 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None):
     evidence = dict(artifact=artifact, artifact_hash=artifact_identity(artifact), commit=commit, checks=checks,
                     deployed=deployed, plan_revision=lead.revision(root))
     ident = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
+    # (R198) what the agent's own checks settle needs no sign-off (guides/roadmap.md): a version with no item at [?] is
+    # accepted on its checks, and the roadmap carries on (R197). One the person sent back, or already shown them, stays
+    # theirs to answer. Nov 26: a working feature, its every check passed, held its project idle for the person's OK.
+    settled = c['state'] == 'active' and not c.get('decided_at') and not any(
+        items.get(i, {}).get('state') == 'verify' for i in c['items'])
+    if not settled:                     # it waits on the person: for the reason it needs them, in one question
+        try:
+            ask = board.one_question(ask, 'Its --ask')
+        except ValueError as err:
+            raise ValueError(f'{err} This version waits on the person, so give --ask "the question": what their '
+                             'Approve answers, as in "Does each plant\'s page show when it is next due?"') from None
     def change(g):
         for value in g['checkpoints']:
             if value['id'] == c['id']:
-                value.update(state='review', candidate=dict(id=ident, **evidence), ready_at=board.now())
+                value.update(state='review', candidate=dict(id=ident, **evidence, **({'ask': ask} if ask else {})),
+                             ready_at=board.now())
                 value.pop('stale_told', None)           # presented again: should it go stale, its lead hears anew
-    lead.update(root, change, generation=g['generation'])
-    return current(root)
+                if settled:
+                    value.update(state='accepted', settled='own checks', decided_at=value['ready_at'],
+                                 decided_candidate=ident)
+        if settled:
+            g.pop('active_checkpoint', None)
+    g = lead.update(root, change, generation=g['generation'])
+    return next(v for v in g['checkpoints'] if v['id'] == c['id'])
 
 
 def decide(root, candidate, action, *, text='', next_checkpoint=None, source=None):
@@ -245,10 +346,38 @@ def decide(root, candidate, action, *, text='', next_checkpoint=None, source=Non
         return _decide(root, candidate, action, text=text, next_checkpoint=next_checkpoint, source=source)
 
 
+# What follows an approval that starts no version planned for it (the person, Nov 26: the work toward the vision goes on
+# by itself, so a project never stops where they didn't mean it to; their words in roadmap/R197.words.md, private).
+CARRY_ON = ('the roadmap toward the vision is the standing goal, so carry on: plan the next version from its approved '
+            'work (colony progress --define, then --start) and build it. If no approved work is left, ask the person '
+            'what comes next.')
+STOPPED = ('the person chose to pause after this version, so the project is paused here until they resume it or '
+           'say what comes next.')
+PAUSE = 'pause'                                 # the review's "after approval" choice that stops the work
+ONWARD = 'the version under way carries on.'
+SETTLED = ('your own checks settled every item in this version (none is at [?]), so it is accepted and nothing waits '
+           'on the person; ' + CARRY_ON)
+
+
+def review_handoff(root):
+    message = "This version is waiting for the person's review."
+    if any(c['state'] == 'planned' for c in lead.info(root)['checkpoints']):
+        message += " If another planned version is already approved to run during review, start it with colony progress --start ID."
+    return message
+
+
 def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=None):
-    g, c = lead.info(root), current(root)
-    if not c or c['state'] != 'review' or c['candidate']['id'] != candidate:
+    if action == 'changes':
+        next_checkpoint = None      # the form's choice is "After approval": chosen, then corrections, it paused the project
+    stop = next_checkpoint == PAUSE
+    next_checkpoint = None if stop else next_checkpoint
+    g = lead.info(root)
+    c = next((v for v in reviews(root) if v['candidate']['id'] == candidate), None)
+    if not c:
         raise ValueError('This review is no longer current; inspect the current completed candidate.')
+    building = under_way(root)                      # another version, started while this one waited on the person
+    building = building if building and building['id'] != c['id'] else None
+    was_active = g.get('active_checkpoint') == c['id']
     if action not in ('approve', 'changes'):
         raise ValueError('Approve this candidate or request its corrections explicitly.')
     changed = stale(root, c, g) if action == 'approve' else None    # corrections send it back as it stands
@@ -259,21 +388,24 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     if next_checkpoint:
         if action != 'approve' or not any(v['id'] == next_checkpoint and v['state'] == 'planned' for v in g['checkpoints']):
             raise ValueError('Choose an explicitly planned next version after approving this one.')
+        if building:
+            raise ValueError(f"{building['outcome']} is under way; it carries on after this approval.")
     def change(g):
         # The guarded record comes first: a landing handoff or a new lead leaves the plan untouched.
         if g.get('handoff'):
             raise ValueError('The lead handoff is still landing; decide after it lands.')
-        active = next((value for value in g['checkpoints'] if value['id'] == g.get('active_checkpoint')), None)
-        if not active or active['state'] != 'review' or active['candidate']['id'] != candidate:
+        value = next((v for v in g['checkpoints'] if v['id'] == c['id']), None)
+        if not value or value['state'] != 'review' or value['candidate']['id'] != candidate:
             raise ValueError('The review changed; inspect its current candidate.')
-        for value in g['checkpoints']:
-            if value['id'] == c['id']:
-                value.update(state='accepted' if action == 'approve' else 'corrections', decision=text,
-                             decided_at=board.now(), decided_candidate=candidate)
-                if action == 'changes':
-                    value['run'] += 1
-        if action == 'approve':
+        value.update(state='accepted' if action == 'approve' else 'corrections', decision=text,
+                     decided_at=board.now(), decided_candidate=candidate)
+        if action == 'changes':
+            value['run'] += 1
+        active = next((v for v in g['checkpoints'] if v['id'] == g.get('active_checkpoint')), None)
+        if action == 'approve' and g.get('active_checkpoint') == c['id']:
             g.pop('active_checkpoint', None)
+        elif action == 'changes' and (not active or active['state'] in ('accepted', 'review')) and active is not value:
+            g['active_checkpoint'] = c['id']         # nothing else under way: its corrections go on at once, as before
     updated = lead.update(root, change, generation=g['generation'])
     if action == 'approve':
         try:
@@ -282,19 +414,28 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
             # The plan could not be committed: put the review back as it was, so the same approval can be retried.
             def restore(g):
                 g['checkpoints'] = [deepcopy(c) if value['id'] == c['id'] else value for value in g['checkpoints']]
-                g['active_checkpoint'] = c['id']
+                if was_active:
+                    g['active_checkpoint'] = c['id']
             lead.update(root, restore)
             raise
     # Keep the decision in the checkpoint history without echoing it to the
-    # agent that just recorded it. An outside decision still reaches the lead;
-    # only corrections wake it, and the words in it are the person's own.
+    # agent that just recorded it. An outside decision still reaches the lead,
+    # and the words in it are the person's own; an approval that leaves the way on to the lead wakes it.
     if source is None or str(Path(source).resolve()) != updated['lead']:
         # Colony's own sentence is marked as colony's: in a note from the person, an unmarked one reads as their words.
+        after = (('' if not building else f"{building['outcome']} is under way, so these corrections start once it is "
+                  f"presented: colony progress --start {c['id']}.") if action != 'approve' else
+                 '' if next_checkpoint else STOPPED if stop else ONWARD if building else CARRY_ON)
+        asked = (c.get('candidate') or {}).get('ask')     # (R199) the question their answer settles, in the record
         board.add_note(Path(updated['lead']), None, f"The person {'approved' if action == 'approve' else 'requests corrections to'} "
-                       f"{c['outcome']} (candidate {candidate})." + (f" Their words: {text.strip()}" if text.strip() else '')
-                       + (' (Colony, not the person: no next version was released, so this checkpoint is where the work '
-                          'stops.)' if action == 'approve' and not next_checkpoint else ''),
-                       author='person' if text.strip() else 'colony', quiet=action == 'approve')
+                       f"{c['outcome']} (candidate {candidate}" + (f"; asked: {asked}" if asked else '') + ")."
+                       + (f" Their words: {text.strip()}" if text.strip() else '')
+                       + (f" (Colony, not the person: {after})" if after else ''),
+                       author='person' if text.strip() else 'colony', quiet=action == 'approve' and (stop or bool(next_checkpoint)))
+    if stop:
+        # the person's own pause of the project, with Resume on its every tab: the idle carry-on wake honours it, where
+        # a pause said only in a note was overridden ten minutes later (carryon.py)
+        board.pause_project(Path(updated['lead']), by='person')
     if next_checkpoint:
         start(root, next_checkpoint, source=source)
     return updated
@@ -351,21 +492,24 @@ def ask_again(root, c, changed):
     if lead_root:
         board.add_note(Path(lead_root[0]), None, f"(Colony, not the person:) {c['outcome']} (candidate {candidate}) has "
                        f"left the person's Inbox: {changed} since you presented it, so approving it would not approve "
-                       "what they would see. Present the version again (colony progress --ready) and it returns there.",
+                       "what they would see. Present the version again (colony progress --ready"
+                       + ('' if lead.info(root).get('active_checkpoint') == c['id'] else f" ... --version {c['id']}")
+                       + ") and it returns there.",
                        author='colony')
 
 
 def waiting(root):
-    """The version waiting on the person's sign-off. One whose approval would be refused is not waiting on them: it
-    leaves the Inbox until its lead presents it again, and one still valid is left as it is (the person, Nov 25)."""
-    c = current(root)
-    if not c or c['state'] != 'review':
-        return []
-    changed = stale(root, c)
-    if changed:
-        ask_again(root, c, changed)
-        return []
-    return [dict(kind='checkpoint', key='checkpoint:' + c['id'] + ':' + c['candidate']['id'], checkpoint=c,
-                 summary='has a completed version ready: ' + c['outcome'])]
+    """The versions waiting on the person's sign-off, one set aside for the next as well. One whose approval would be
+    refused is not waiting on them: it leaves the Inbox until its lead presents it again, and one still valid is left
+    as it is (the person, Nov 25)."""
+    out = []
+    for c in reviews(root):
+        changed = stale(root, c)
+        if changed:
+            ask_again(root, c, changed)
+            continue
+        out.append(dict(kind='checkpoint', key='checkpoint:' + c['id'] + ':' + c['candidate']['id'], checkpoint=c,
+                        summary='has a completed version ready: ' + c['outcome']))
+    return out
 
 

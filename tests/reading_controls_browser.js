@@ -33,8 +33,9 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
   const inChat=async()=>{await page.waitForURL('**/fixture/reading-chat');await page.waitForFunction(()=>document.querySelector('#chat')?.dataset.key==='0');};
   try{
     await page.goto(base+'/fixture/reading-chat');await page.waitForFunction(()=>colonyPlayer.state().playing);
-    // The switch: a button of its own in the bar, on to begin with. No wait to set, no Return beside it.
-    assert.equal(await on(),true);assert.equal(await pressed(),'true');
+    // Follow: a button of its own in the bar, following to begin with; an action, with no on or off to show (the person,
+    // 2026-11-27). No wait to set, no Return beside it.
+    assert.equal(await on(),true);assert.equal(await pressed(),null);
     // The bar's second line opens with the message's day and time, small, before its first words.
     assert.match(await page.locator('.cpbar .cpwhen').textContent(),/^Thu \d{1,2}:52\s?[AP]M$/);
     assert.equal(await page.locator('.cpbar .cpwords1').textContent(),'First part. Another sentence.');
@@ -52,16 +53,18 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.locator('.cpgrab').click();
     // Leaving the chat being read, by hand, turns it off: the sound goes on and the page stays where the person went.
     const was=await snapshot();await manual();const before=await snapshot(),marks=heard;
-    assert.equal(await on(),false);assert.equal(await pressed(),'false');
-    assert.deepEqual({...before,audio:0},{...was,audio:0},'the reading goes on as it was: only the switch changed');
+    assert.equal(await on(),false);assert.equal(await pressed(),null,'it looks the same let go');
+    assert.deepEqual({...before,audio:0},{...was,audio:0},'the reading goes on as it was: only following changed');
     await page.clock.fastForward(25000);assert(page.url().endsWith('/fixture/reading-manual'),'off, the page is never moved');await shot('follow-off');
     // Tapped on: at what is being read at once, the sound untouched.
     await page.locator('.cpbar .cpfollow').click();await inChat();
-    assert.equal(await on(),true);assert.equal(await pressed(),'true');assert.deepEqual(await snapshot(),before);assert.equal(heard,marks);
+    assert.equal(await on(),true);assert.deepEqual(await snapshot(),before);assert.equal(heard,marks);
     assert(await page.locator('[data-k=part1]').evaluate(e=>e.classList.contains('reading')));
-    // Tapped off in its own chat, it stays off through a reload; tapped on again there, nothing moves.
-    await page.locator('.cpbar .cpfollow').click();assert.equal(await on(),false);
-    await page.reload();await page.waitForFunction(()=>colonyPlayer.state().playing);assert.equal(await on(),false,'the switch is kept on this device');
+    // Tapped again in its own chat, it goes on following; let go there, it stays let go through a reload; tapped, it
+    // follows again and nothing moves.
+    await page.locator('.cpbar .cpfollow').click();assert.equal(await on(),true,'a tap never turns it off');
+    await page.evaluate(()=>colonyPlayer.setFollow(false,'let go'));
+    await page.reload();await page.waitForFunction(()=>colonyPlayer.state().playing);assert.equal(await on(),false,'let go is kept on this device');
     await page.locator('.cpbar .cpfollow').click();assert.equal(await on(),true);assert(page.url().endsWith('/fixture/reading-chat'));
     // The same project under a new label is still the chat being read; another project's chat, reached by hand, is not.
     await page.evaluate(()=>colonyNav.go('/fixture/reading-renamed'));await page.waitForURL('**/fixture/reading-renamed');
@@ -75,7 +78,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     assert(page.url().endsWith('/fixture/reading-other'));
     // Audio only, a mode chosen before the switch existed, is the switch off; tapped on, it is Aloud with follow.
     await page.locator('.cpbar .cpfollow').click();await inChat();
-    await page.evaluate(()=>colonyPlayer.setMode('audio'));assert.equal(await pressed(),'false');
+    await page.evaluate(()=>colonyPlayer.setMode('audio'));assert.equal(await on(),false);
     await page.locator('.cpbar .cpfollow').click();assert.equal(await page.evaluate(()=>colonyPlayer.mode()),'both');assert.equal(await on(),true);
     // Paused, a change of page leaves it on, and Play brings the page to the reply.
     await page.getByRole('button',{name:'Pause',exact:true}).click();await manual();assert.equal(await on(),true);
@@ -84,8 +87,6 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('First part')).onend());
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
     await page.goto(base+'/fixture/reading-manual');assert.equal(await on(),true,'with nothing being read, going elsewhere leaves it on');
-    const sw=await page.locator('.cpfollowidle').boundingBox(),pill=await page.locator('.cppill').boundingBox();
-    assert(sw.x+sw.width<=pill.x+2&&pill.x-(sw.x+sw.width)<=8,'at rest the switch is immediately left of the pill');await shot('follow-idle');
     await page.evaluate(()=>{document.querySelector('main').insertAdjacentHTML('beforeend',"<textarea id='typed'></textarea>");
       const t=document.getElementById('typed');t.value='half an answer';
       colonyPlayer.read({key:'0',name:'plants',href:'/fixture/reading-chat',kokoro:false},[
@@ -94,6 +95,6 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     assert(page.url().endsWith('/fixture/reading-manual'),'typed words are not taken with the page');assert.equal(await on(),true);
     await page.evaluate(()=>{document.getElementById('typed').value='';fixtureSaid.findLast(u=>u.text.includes('First part')).onend();});
     await inChat();assert.equal(await page.evaluate(()=>colonyPlayer.state().reading.k),'part2');
-    assert.deepEqual(errors,[]);console.log('PASS the follow switch: on, off, left by hand, kept, and typed words');
+    assert.deepEqual(errors,[]);console.log('PASS the follow button: an action, left by hand, kept, and typed words');
   }catch(e){console.error('Page errors:',errors);console.error('Player:',await page.evaluate(()=>({url:location.href,state:window.colonyPlayer&&colonyPlayer.state(),follow:window.colonyPlayer&&colonyPlayer.following()})));throw e;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,5 +1,14 @@
 # Putting a decision or question to the person
 
+Whatever waits on them ends in one question, the reason it needs them: one sentence ending in "?", a yes or no where
+it can be, else the choice and what decides it. Everything above it is the brief that lets them answer: the situation,
+what you checked, the options. An answer to a clear question also records what was approved, and why.
+
+When an example would help them answer, put one in the card's brief or link straight to the relevant example.
+For a comparison, show the same case for each option. Open the link from the board before asking and check
+that it shows the version they are being asked about. Link it in the brief for `colony needs-you`, or use
+`--open` on a gate to point to the example.
+
 Foresee the decisions an item will need and ask them together. A choice with an obvious best is not one to ask:
 take it and say so. What you do ask waits for their answer: nothing stands because they skipped it.
 A question that matters only later waits for its moment.
@@ -14,7 +23,7 @@ followed by its `--for "what speaks for it"` and `--against "what it costs or ri
 yours with `--because "why it over the others"`. They answer with a tap. Your last words in Chat ask it in a line:
 the weighing is written once, on the card. A question back from them costs a whole turn and hours of waiting; a
 fuller card costs a few lines. So before you send it, ask what they would ask back, and answer it on the card, in
-plain words, with an example where one helps. The answer arrives as a note. A question whose moment is
+plain words. The answer arrives as a note. A question whose moment is
 later: `--when R12` keeps it off their list until R12 starts. Settled in conversation: `colony gate --answered ID
 "their words" --context "your reading"`; no longer applying (superseded, moot): `colony gate --withdraw ID "why"`.
 An open gate stays on their list. Where the world sets a time (a filing date, a shop's closing), `--by

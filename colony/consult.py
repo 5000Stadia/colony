@@ -165,9 +165,22 @@ def past_spent(answer, text, root):
 def consultants():
     """One consultant from each of up to two families (ticked and installed), and a note if only one family is
     here: never a second model of the same family passed off as another view."""
+    from . import usage
     fams = [k for k, p in providers.PROVIDERS.items() if providers.usable(p) and providers.supplies(p, "consult")][:2]
-    note = None if len(fams) != 1 else "only one model family is available here, so one consultant"
-    return [(k, *pick(k)) for k in fams], note
+    # a family whose week stands where its builds pause is not asked: past it, a view would draw the person's credits
+    # where they set colony not to (usage.builds_stop), or meet the limit itself
+    room = [k for k in fams if not _stopped(usage, k)]
+    note = ("only one model family is available here, so one consultant" if len(fams) == 1 else
+            f"{next(k for k in fams if k not in room)}'s week is at its stop, so one consultant"
+            if len(room) == 1 and len(fams) == 2 else None)
+    return [(k, *pick(k)) for k in room], note
+
+
+def _stopped(usage, key):
+    try:
+        return usage.builds_stop(key)
+    except Exception:
+        return None
 
 
 def brief(root, decision, question, digest, plan=None, rnd=1, choices=None):

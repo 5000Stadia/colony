@@ -125,8 +125,9 @@ def cancel(root, ident, by="agent", why=""):
 
 
 def when(w):
-    """A wake's next time as the person reads a clock, locally: Thu 9:00 AM."""
-    return hours.at_day(board.epoch(w["due"]))
+    """A wake's next time as the person reads a clock, locally, with its date (Thu Dec 3, 9:00 AM): a weekday alone
+    read the same for today and for two weeks out."""
+    return time.strftime("%a %b %-d, %-I:%M %p", time.localtime(board.epoch(w["due"])))
 
 
 def text(w):

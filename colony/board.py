@@ -42,7 +42,48 @@ RELATED = re.compile(r"\s*\(related:\s*(R\d+(?:\s*,\s*R\d+)*)\s*\)")
 RESEARCH = re.compile(r"\s*\(research\)", re.I)
 # Work where a mistake travels, tagged as it is planned (R192's trial): `(risk: money)`, its class in a word or two.
 RISK = re.compile(r"\s*\(risk(?::\s*([^)]*?))?\s*\)", re.I)
-LABEL = {"todo": "todo", "doing": "doing", "verify": "to verify", "done": "done"}
+LABEL = {"todo": "todo", "doing": "doing", "verify": "to verify", "done": "done", "held": "on hold"}
+# An item its words say is parked or on hold (`on hold: its reading, Dec 2`) is no one's work now: carry-on starts
+# nothing on it, turbo counts it as no queued work, and the board draws it as waiting, never as what a project is
+# working on (its own `held`, beside the state the mark gives). Built and waiting on a reading, an item at `[~]` was
+# shown as current work: one project's page listed six such as "Now" while its agent worked on none (Nov 26). The
+# words hold it where they open a clause ("Parked 2026-10-16: …", "; on hold until …") or take a colon; an item that
+# only mentions holds ("items on hold no longer show", "settled or parked") is still under way.
+HELD = re.compile(r"(?:^|[.;:,(—–]\s*)(?:parked|on hold)\b|\b(?:parked|on hold)\s*:", re.I | re.M)
+# An item's words keep its history, so a later "Off hold 2026-11-20" releases the hold said before it: the last word
+# stands (one project's item stayed skipped under its old hold, Nov 27).
+RELEASED = re.compile(r"\b(?:off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)\b", re.I)
+
+
+def still_held(words):
+    """The hold an item's words still say, or None: the last one said, unless a release follows it."""
+    free = [(m.start(), m.end()) for m in RELEASED.finditer(words)]
+    holds = [m for m in HELD.finditer(words) if not any(a <= m.start() < b for a, b in free)]
+    if not holds or free and free[-1][0] > holds[-1].start():
+        return None
+    return holds[-1]
+
+
+# A details file can describe a hold on just one test or deliverable. Only a status marker
+# opening a clause, or an explicit reference to the whole item, changes the item's state there.
+_DETAIL_STATUS = re.compile(
+    r"(?:^[ \t#>*_-]*|[.;:(,—–]\s*|\b(?:this|the) (?:roadmap item|item|checkpoint|version) (?:is |was )?)"
+    r"(parked|on hold|off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)\b", re.I | re.M)
+
+
+def item_held(words, details):
+    # A release in the item brief can be older than a hold in the live plan.
+    if still_held(words):
+        return True
+    state = False
+    for marker in _DETAIL_STATUS.finditer(details):
+        state = marker[1].lower() in ("parked", "on hold")
+    return state
+
+
+def shown(it):
+    """The state an item is drawn in: its mark's, or held while its words hold it."""
+    return "held" if it.get("held") else it["state"]
 
 # Every project's instructions file carries only what holds on any turn, and one pointer per moment to a guide here,
 # read when that moment comes (R140, the person: "it's an all the time waste, When it's a some of the time
@@ -87,8 +128,8 @@ steer all of them from one board, and the projects can write to each other.
 - A pause point agreed with the person: `colony progress`; between pauses, carry on across items.
 - Mark an item `[~]` when you begin building it; commit each finished piece.
 - Notes reach you by themselves: act on each, then `colony noted ID "what you did"` (`colony notes` lists open ones).
-- A turn that asks the person something runs `colony needs-you` before its last words, which hold the question:
-  then it waits for them on the board. If they ask you something first, answer it.
+- A turn that asks the person something runs `colony needs-you "the question"` before its last words, which end with
+  that question: then it waits for them on the board. If they ask you something first, answer it.
 - To check back on something later, `colony wake`, never a sleeping process or cron. Each wake re-reads your whole
   conversation, so wake on what you wait for, not a clock: a background command's notice, a helper finishing, a loop
   inside one command until it's true; on Codex, one long sleep or wait_agent, which end when news comes.
@@ -108,7 +149,7 @@ compaction; your memory of a guide may not):
 - keep something you and the person will refer to (the Library): `library.md`
 - use or look for an outside service or connector (anything needing an account or a key, or that sends, posts or
   spends): `connections.md`
-- put a picture, file or project link in the person's Chat: `chat.md`
+- present visual reports as phone-friendly HTML or share pictures, files and project links: `chat.md`
 - record a standing order (from now on, always, never) or set a wake: `orders.md`
 - write to another project, or rename this one: `projects.md`
 - start a project, or weigh structure (helpers, review, tests, memory): `GUIDE_PATH`, how long work goes well, from
@@ -307,7 +348,8 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
                     "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "dev_bar": True,
-                    "credits": "stop"}
+                    "credits": "stop", "hairline": True, "scratch_clear": 0, "architect": False,
+                    "conversation_model": "marked"}
 # PROVIDER: the keys are the person's provider-neutral choices; the values are Claude Code's permission modes.
 # Another provider maps the same keys to its own approval flags in its command(); move this map into
 # ClaudeCode then, and keep only the keys here.
@@ -326,6 +368,7 @@ SETTING_HELP = {
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
+    "hairline": "a hairline per program at the foot of the board's top bar (on a desk, across the window's top): its week used, split by project as Usage splits it (off: none)",
     "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
     "dev_bar": "colony's bar over the apps projects serve while they are built, and on their pages: ⌖ to point at a thing and say what to change (off: no bar, and the apps are reached straight)",
     "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and the phone's thumb button has ⌖ to point at a thing on the board itself",
@@ -334,13 +377,16 @@ SETTING_HELP = {
     "model": "main-agent model pin for this provider (blank: colony Auto)",
     "effort": "effort for a main-agent model pin (Auto chooses both model and effort)",
     "consult": "agents consult two fresh models, one from each family, at decisions costly to change (colony consult)",
+    "architect": "the strongest model here reads each project's plan once, then again each time about $200 of work is at stake since (what was finished, and what is new to it), looks at the items it asks to see as each starts, and diagnoses an item in trouble (back twice from finished, its helpers' work corrected twice, or costing four times the usual), each in one fresh read-only session, and its notes go to the project's agent (off: no readings, no tokens)",
     "model_adoption": "when a new model becomes a recommendation: automatic or ask (one decision per model)",
+    "conversation_model": "which of your messages Claude's strongest model answers: marked (only one you send with Strongest, now from a project's Chat, for the one turn that answers it; one left With its next turn waits for the agent's next turn, whichever model takes it), turn (every message, for the one turn that answers it) or quiet (every message, and it stays on until 20 quiet minutes with nothing at work out of sight)",
     "helper_models": "provider-specific helper pins; edit the colony helper tiers in Settings",
     "autostart": "colony starts with the machine (a systemd user service): the board, then each console that was running, back in its own conversation, and those that were mid-work told to carry on",
     "auto_update": "keep Claude Code and Codex updated daily, and reload a console onto the new version (or changed settings) once it sits idle, in the same conversation",
     "credits": "past a program's limit, where it would carry on on your credits: stop (colony pauses what runs there just short of it, each piece of work kept to carry on at the reset, so nothing is half done and redone) or use (it carries on, drawing them)",
     "safe_pause": "safe pause: at this % of a program's 5-hour or weekly limit, its projects land what's in flight, save their work and tell you where things stand, before the limit cuts them off mid-task; colony wakes them at the reset (off: never)",
     "consultants": "each family's consultant, as claude=MODEL:EFFORT,codex=MODEL:EFFORT (blank: from the benchmark cards)",
+    "scratch_clear": "the daily check removes a project's temp scratch that nothing has touched for this many days, with no program inside it (off: it only counts what it would free; the person's call)",
     "backup": "the folder colony keeps a nightly copy of itself in: every project, its own records and the agents' conversations, the newest four kept (blank or off: no copy is kept); another drive, ideally",
 }
 
@@ -357,6 +403,7 @@ def set_setting(key, value):
     reg = registry()
     if key == 'auto_balance':
         from . import intelligence
+        previous_balance = reg['settings'].get(key)
         try:
             reg['settings'][key] = intelligence.position(value)
         except ValueError:
@@ -365,11 +412,16 @@ def set_setting(key, value):
         if value not in ("automatic", "ask"):
             raise KeyError(key)
         reg["settings"][key] = value
+    elif key == "conversation_model":
+        if value not in ("marked", "turn", "quiet"):
+            raise KeyError(key)
+        reg["settings"][key] = value
     elif key == "new-folder":
         reg["new_root"] = str(Path(value).expanduser())
         if reg["new_root"] not in reg["roots"]:
             reg["roots"].append(reg["new_root"])
-    elif key in ("remote", "lan", "messaging", "trust", "consult", "auto_update", "dev_mode", "read_aloud", "dev_bar"):
+    elif key in ("remote", "lan", "messaging", "trust", "consult", "architect", "auto_update", "dev_mode", "read_aloud", "dev_bar",
+                 "hairline"):
         was = reg["settings"].get(key)
         reg["settings"][key] = str(value).lower() in ("on", "true", "yes", "1")
         if key == "lan" and reg["settings"][key] != was:
@@ -388,6 +440,14 @@ def set_setting(key, value):
         if v not in ("stop", "use"):
             raise KeyError(key)
         reg["settings"][key] = v
+    elif key == "scratch_clear":
+        v = str(value).strip().lower().removesuffix("d")
+        if v in ("off", "0", ""):
+            reg["settings"][key] = 0
+        elif v.isdigit():
+            reg["settings"][key] = int(v)
+        else:
+            raise KeyError(key)
     elif key in ("safe_pause", "safe_pause_session"):
         v = str(value).strip().rstrip("%").lower()
         if v in ("off", "0"):
@@ -462,8 +522,12 @@ def set_setting(key, value):
         raise KeyError(key)
     save_registry(reg)
     if key == 'auto_balance':
-        from . import selection
+        from . import bench, selection
         selection.reconcile()
+        if reg['settings'][key] != previous_balance:
+            for root in projects(reg, adopt=False):
+                if root.is_dir() and selection.scope(root) is None:
+                    bench.write_helpers(root)
     if key == "dev_mode":
         rewire_projects()                                    # every project's instructions gain or lose its line
 
@@ -1088,24 +1152,44 @@ def epoch(stamp):
 
 
 _ROADMAPS = {}                # a plan as read, kept until its text changes: every page reads every project's
+_ROADMAPS_LOCK = threading.Lock()   # the watcher, the pages and the architect's thread all read plans
+_HELD = {}                    # whether an item's words hold it, by those words
 
 
 def roadmap(root, text=None):
     """The live shared vision (or legacy goal), milestones and their items."""
-    import copy
     if text is None:
         from . import lead
         path = lead.plan_path(root)
         text = path.read_text() if path.exists() else ""
     from . import lead
     shared = lead.info(root) if root else None
-    key = (text, json.dumps(shared, sort_keys=True, default=str))   # who owns which item reads into it too
+    # who owns which item reads into it too: only that, not the whole record with its history
+    key = (text, json.dumps(shared and {"owners": shared["owners"], "lead": shared["lead"]}, sort_keys=True, default=str))
     got = _ROADMAPS.get(key)
     if got is None:
-        got = _ROADMAPS[key] = _roadmap(text, shared)
-        while len(_ROADMAPS) > 200:
-            _ROADMAPS.pop(next(iter(_ROADMAPS)))
-    return copy.deepcopy(got)                    # a caller's changes never reach the next reader
+        got = _roadmap(text, shared)
+        with _ROADMAPS_LOCK:                     # two threads emptying it at once broke the watcher's pass (Nov 19)
+            _ROADMAPS[key] = got
+            while len(_ROADMAPS) > 200:
+                _ROADMAPS.pop(next(iter(_ROADMAPS)))
+    got = plain_copy(got)                        # a caller's changes never reach the next reader
+    folder = Path(shared["canonical"]) / lead.DETAILS if root else None   # found once: each lookup reads lead's records
+    for it in (i for m in got["milestones"] for i in m["items"] if root and i["state"] in ("todo", "doing")):
+        # a hold written only in its details file holds it for every reader, carry-on and turbo alike
+        words = (it["text"] + "\n" + it["desc"], item_details(root, it["id"], folder))
+        if words not in _HELD:                   # scanned once while its words stand: every page reads every plan
+            _HELD[words] = item_held(*words)
+            while len(_HELD) > 2000:
+                _HELD.pop(next(iter(_HELD)))
+        it["held"] = _HELD[words]
+    return got
+
+
+def predecessors_done(item, items):
+    """List order sequences work yet to start. A lead who has taken up an item still observes its named prerequisites."""
+    dependencies = item["links"] if item["state"] == "doing" else item["after"]
+    return all(items.get(previous, {}).get("state") in (None, "done", "verify") for previous in dependencies)
 
 
 def _roadmap(text, shared):
@@ -1156,17 +1240,21 @@ def _roadmap(text, shared):
             continue
         else:
             last = None
+    for m in milestones:
+        for it in m["items"]:
+            it["held"] = it["state"] in ("todo", "doing") and bool(still_held(it["text"] + "\n" + it["desc"]))
     return {"goal": goal, "vision": part['text'], "milestones": milestones}
 
 
 _DETAILS = {}                 # an item's details file as read, kept until it changes: (path) -> (stamp, text)
 
 
-def item_details(root, iid):
-    """The item's full text from its details file beside the plan (roadmap/R1.md), or "" without one (R143)."""
+def item_details(root, iid, folder=None):
+    """The item's full text from its details file beside the plan (roadmap/R1.md), or "" without one (R143). `folder`,
+    the plan's details folder where the caller has it, saves reading lead's records for each item."""
     from . import lead
     try:
-        path = lead.details_path(root, iid)
+        path = folder / (iid + ".md") if folder else lead.details_path(root, iid)
         st = path.stat()
     except (OSError, TypeError, ValueError, KeyError):
         return ""
@@ -1197,13 +1285,14 @@ def item_times(root):
         every = json.loads(path.read_text())
     except (OSError, ValueError):
         every = {}
-    seen = every.get(str(root))
+    kept = seen = every.get(str(root))
     if seen and any("at" not in r for r in seen.values()):
         seen = None                                  # kept before items knew when they moved: read the history again
     if seen and any("dated" not in r for r in seen.values()):
         seen = dated(seen, history_times(root))      # kept before items were dated from git (R171): once
     out = moved(seen if seen is not None else history_times(root), items(roadmap(root)), time.time())
-    if out != seen:
+    if out != kept:                                  # against what was kept (Nov 29: compared with the dated copy, a
+        #                                              quiet project's dates were never kept, its history read every pass)
         with board_lock("items"):              # read afresh: another page or the watcher may have written meanwhile
             try:
                 every = json.loads(path.read_text())
@@ -1212,6 +1301,18 @@ def item_times(root):
             every[str(root)] = out
             save_json(path, every)
     return out
+
+
+def plain_copy(v):
+    """A copy of data shaped as JSON is (dicts, lists, plain values) at a fraction of copy.deepcopy's cost: a page
+    copies the same plans and records hundreds of times."""
+    if isinstance(v, dict):
+        return {k: plain_copy(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [plain_copy(x) for x in v]
+    if isinstance(v, tuple):
+        return tuple(plain_copy(x) for x in v)
+    return v
 
 
 def save_json(path, value):
@@ -1226,8 +1327,11 @@ def save_json(path, value):
     os.replace(tmp, path)
 
 
-def moved(seen, its, t):
-    """The items' records after a look at time t: an item in a new state since then starts or stops its timer."""
+def moved(seen, its, t, returns=True):
+    """The items' records after a look at time t: an item in a new state since then starts or stops its timer. One
+    that goes from finished (verify or done) back to doing has come back: `returns` counts it, `returned_at` says when
+    last (R213: the second makes the architect's diagnosis due). Counted as the board sees it move, never from the
+    roadmap's history in git (returns=False there): an item without the field has none."""
     out = {}
     for iid, it in its.items():
         was = seen.get(iid)
@@ -1236,12 +1340,15 @@ def moved(seen, its, t):
             continue
         new = {"state": it["state"], "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)), "at": t,
                "worked": (was or {}).get("worked", 0), "created": was.get("created", 0) if was else t, "dated": 1,
-               **({"first": was["first"]} if was and was.get("first") else {})}
+               **({"first": was["first"]} if was and was.get("first") else {}),
+               **{k: was[k] for k in ("returns", "returned_at") if was and k in was}}
         if was and was.get("started"):
             new["worked"] += t - was["started"]                   # it left doing: the timer holds
         if it["state"] == "doing":
             new["started"] = t
             new.setdefault("first", t)                            # when it was first taken up
+            if returns and was and was["state"] in ("verify", "done"):
+                new.update(returns=was.get("returns", 0) + 1, returned_at=t)
         out[iid] = new
     return out
 
@@ -1253,7 +1360,7 @@ def history_times(root):
     recs = {}
     for k, (h, t) in enumerate(zip(log[::2], log[1::2])):
         its = items(roadmap(root, git(root, "show", f"{h}:ROADMAP.md")))
-        recs = moved(recs, its, int(t))
+        recs = moved(recs, its, int(t), returns=False)
         if k == 0:                                   # made by the first version's time, if not when
             recs = {i: {"state": r["state"], "since": "", "at": 0, "worked": 0, "created": int(t), "dated": 1}
                     for i, r in recs.items()}
@@ -1444,33 +1551,62 @@ def questions(text):
     return [s.strip() for s in re.split(ends, prose) if re.search(r"\?[)*_\"'»]*$", s.strip())]
 
 
+QUESTION_MOST = 300      # characters: one question the person can take in at a glance (R199)
+ONE_QUESTION = ("one sentence ending in '?', the reason it needs them: a yes or no where it can be, else the choice "
+                "and what decides it, at most 300 characters. The situation, what you checked and the options go "
+                "above it")
+
+
+def one_question(text, what="The question"):
+    """(R199) what waits on the person ends in one question, the reason it needs them: one sentence ending in '?', a yes
+    or no where it can be. The person, Nov 26: a card saying only that it needs them leaves unclear what they decide
+    and, later, why it was or wasn't approved. The question as given, else ValueError saying how to write it."""
+    q = " ".join((text or "").split())
+    bare = re.sub(r"`[^`]*`|https?://\S*[^\s?.!,)*_]", "x", q).rstrip("*_\"'»)] ")     # an address keeps its end
+    if not bare.endswith("?"):
+        raise ValueError(f"{what} isn't a question. Write it as {ONE_QUESTION}.")
+    # an abbreviation's period ends no sentence: "Does Mr. Smith approve?", "via the U.S. Postal Service?"
+    bare = re.sub(r"\b(?:Mrs?|Ms|Dr|Prof|St|Jr|Sr|vs|e\.g|i\.e|[A-Z])\.", "x", bare)
+    if re.search(r"[.!?][*_\"'»)\]]*\s+[*_\"'«(\[]*[A-Z]", bare[:-1]):
+        raise ValueError(f"{what} is more than one sentence. Write it as {ONE_QUESTION}.")
+    if len(q) > QUESTION_MOST:
+        raise ValueError(f"{what} runs {len(q)} characters. Write it as {ONE_QUESTION}.")
+    return q
+
+
 def restates_gate(question, root):
     """A question that only reminds the person of a gate already open: most of its words are the gate's."""
     return bool(_restated(question, [g for g in gates(root) if not g["answer"]]))
 
 
-def mark_needs_you(root):
-    """`colony needs-you`: the turn now running asks the person something."""
+def mark_needs_you(root, question=""):
+    """`colony needs-you "the question"`: the turn now running asks the person something, and this is what it asks."""
     path = Path(root) / ".board" / "needs-you"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(now())
+    path.write_text(now() + ("\n" + question.strip() if question and question.strip() else ""))
 
 
 def take_needs_you(root):
-    """Whether the turn just ended said it asks the person; said once, for that turn."""
+    """Whether the turn just ended said it asks the person; said once, for that turn. None where it didn't, else the
+    question it gave ("" from a mark that gave none)."""
     path = Path(root) / ".board" / "needs-you"
     if not path.exists():
-        return False
+        return None
+    try:
+        said = path.read_text()
+    except OSError:
+        said = ""
     path.unlink(missing_ok=True)
-    return True
+    return said.partition("\n")[2].strip()
 
 
 def hold_needs_you(root):
-    """A turn said it asks the person, but its words couldn't be read as it ended: the word is kept, so the next turn
-    whose words can be read waits on the person with them, rather than spent on nothing."""
+    """A turn said it asks the person, but its words couldn't be read as it ended: the word is kept, with its question,
+    so the next turn whose words can be read waits on the person with them, rather than spent on nothing."""
     path = Path(root) / ".board" / "needs-you"
     if path.exists():
-        path.write_text("held " + now())
+        question = path.read_text().partition("\n")[2].strip()
+        path.write_text("held " + now() + ("\n" + question if question else ""))
 
 
 def drop_held_needs_you(root):
@@ -1484,16 +1620,19 @@ def drop_held_needs_you(root):
         pass
 
 
-def record_ask(root, key, text, explicit=False, gates=()):
+def record_ask(root, key, text, explicit=False, gates=(), question=""):
     """One entry per turn: the turn's whole text. A newer question replaces an unanswered older one. A turn whose
     only questions are open gates restated asks nothing new: the gates already wait on the person. `gates`: the ones
-    this turn opened itself, which its question is taken to be about (covering)."""
+    this turn opened itself, which its question is taken to be about (covering). `question`: the one it gave with
+    colony needs-you (R199), its card's last line."""
     if not text or (not explicit and not asks_question(text)) or any(e.get("key") == key for e in read(root, "asks.jsonl") if key):
         return None
     if not explicit and all(restates_gate(q, root) for q in questions(text) or [text]):
         return None
     answer_asks(root, "superseded by a later turn")
     ask = {"type": "ask", "id": "a" + random_secrets.token_hex(4), "at": now(), "key": key, "text": text.strip()}
+    if question and question.strip():
+        ask["question"] = question.strip()
     if gates:
         ask["gates"] = list(gates)
     append(root, "asks.jsonl", ask)
@@ -1503,6 +1642,38 @@ def record_ask(root, key, text, explicit=False, gates=()):
 def answer_asks(root, how):
     for a in asks(root):
         append(root, "asks.jsonl", {"type": "answered", "of": a["id"], "at": now(), "how": how})
+
+
+def reply_to_ask(root, ask_id, text, *, low=False):
+    """Accept the card's reply even when its console cannot take input. A retry answers the same card once."""
+    from . import parked, usage
+    with board_lock("ask-reply-" + ident(root)):
+        current = next(iter(asks(root)), None)
+        ask = current
+        if ask_id:
+            history = read(root, "asks.jsonl")
+            if any(e.get("of") == ask_id and e.get("reply") == text for e in history):
+                return True
+            ask = next((e for e in history if e["type"] == "ask" and e["id"] == ask_id), None)
+            if not ask:
+                return False
+        question = (ask.get("question") or short(ask["text"], 160)) if ask else ""
+        if low:
+            parked.add(root, text, re=question)
+        else:
+            # A reply from an older card still belongs to that question. Hand it over with its context.
+            try:
+                sent = ask == current and not usage.turn_hold(root) and console.paste_into(
+                    console.ensure(root, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
+            except (OSError, subprocess.SubprocessError):
+                sent = False
+            if not sent:
+                add_note(root, {"ask": ask["id"]} if ask else None, parked.said({"re": question, "text": text}),
+                         author="person", words=text)
+        if ask:
+            append(root, "asks.jsonl", {"type": "answered", "of": ask["id"], "at": now(), "reply": text,
+                                       "how": "with its next turn" if low else "from the board"})
+        return True
 
 
 def answers_ask(n):
@@ -1521,11 +1692,13 @@ def ready_notes(root):
     return out
 
 
-def mark_ready(root, item, what, check="", link=""):
+def mark_ready(root, item, what, check="", link="", ask=""):
     """The agent says an item is ready for the person's OK: it is back on their list, if they had sent it back. `link`
-    is what its card opens (R170), where its agent gave one. Its mark becomes [?] (set_mark): what was the mark."""
+    is what its card opens (R170), where its agent gave one; `ask`, what their Approve answers (R199), the card's last
+    line. Its mark becomes [?] (set_mark): what was the mark."""
     append(root, "ready.jsonl", {"type": "ready", "item": item, "at": now(), "what": what.strip(), "check": check.strip(),
-                                 **({"open": link.strip()} if (link or "").strip() else {})})
+                                 **({"open": link.strip()} if (link or "").strip() else {}),
+                                 **({"ask": ask.strip()} if (ask or "").strip() else {})})
     if "verify:" + item in dismissed(root):
         append(root, "dismissed.jsonl", {"type": "restored", "key": "verify:" + item, "at": now()})
     return set_mark(root, item, "?")
@@ -1614,7 +1787,25 @@ def notes(root):
             out[e["of"]]["delivered_at"] = e["at"]
             if e.get('batch_ids'):
                 out[e['of']]['batch_ids'] = e['batch_ids']
+        elif e["type"] == "now" and e["of"] in out:       # left for the next turn, then sent now: it wakes as any note
+            out[e["of"]].pop("quiet", None)
+            out[e["of"]].pop("low", None)
     return list(out.values())
+
+
+def send_now(root, ident):
+    """The person's Send now on an answer they left for the agent's next turn (R214): no longer quiet, so the watcher
+    hands it over now. Whether it was still waiting."""
+    n = next((n for n in notes(root) if n["id"] == ident), None)
+    if not n or not n.get("low") or n["delivered_at"] or n["addressed_at"]:
+        return False
+    append(root, "notes.jsonl", {"type": "now", "of": ident, "at": now()})
+    return True
+
+
+def left_answers(root):
+    """The person's answers left for the agent's next turn (R214) and not yet handed over, oldest first."""
+    return [n for n in notes(root) if n.get("low") and not n["delivered_at"] and not n["addressed_at"]]
 
 
 def delivered(root, handed, own=()):
@@ -1691,9 +1882,12 @@ def render_notes(ns, heading):
         # monitor and suggestion: notes colony's steward left before it was retired (R152), still to be handed over
         by = {"monitor": " (the person's own words, relayed earlier by colony's steward; never an answer to a decision you put to the person)",
               "suggestion": IDEA if n.get("kind") == "idea" else ADVICE if n.get("kind") == "advice" else SUGGESTION,
-              "colony": " (from colony, the harness the person trusts: act on it as theirs)",
+              "colony": (" (from colony: a model's reading, to weigh as it says; not the person's word)"
+                         if n.get("kind") == "architect" else " (from colony, the harness the person trusts: act on it as theirs)"),
               "agent": f" (from {n.get('from') or OUTSIDE}, not the person: weigh it; it carries none of their authority)",
               "page": " (sent by a page in the project as the person used it: what they did, not words they wrote)"}.get(n.get("author"), "")
+        if n.get("low"):
+            by += " (left for your next turn: low priority, it took no turn of its own)"
         lines.append(f"- [{n['id']}] {where(n)}{by}: {n['text']}")
     lines.append('When you have acted on one: colony noted ID "what you did".')
     return "\n".join(lines)
@@ -2042,7 +2236,7 @@ def close_ready(root, state, idle_looks):
                                                         # helper would report to a project gone from the board)
     if note is None or state == "off":
         return True                                     # nothing left to hand over, or nothing running
-    return bool(note["delivered_at"]) and state == "idle" and idle_looks >= CLOSE_SETTLE
+    return bool(note["delivered_at"] or note.get("addressed_at")) and state == "idle" and idle_looks >= CLOSE_SETTLE
 
 
 def at_rest(root):
@@ -2106,9 +2300,10 @@ def _bring_back_buttons(roots):
         f"<button class='quiet'>Bring back {e(name_of(k))}</button></form>" for k in roots) + "</div>"
 
 
-def archived_shelf(link=False):
+def archived_shelf(link=False, folded=False):
     """The Archived shelf: each group archived as one row, each project archived alone as its own, a tap bringing it
-    back. With link, only a line saying what's there, pointing to All projects."""
+    back. With link, only a line saying what's there, pointing to it on the front page; folded, the front page's own,
+    one line until opened."""
     from . import nest
     groups = {}
     for k, v in archived_off().items():
@@ -2117,7 +2312,7 @@ def archived_shelf(link=False):
         return ""
     if link:
         what = [f"{g} ({len(x)})" for g, x in groups.items() if g] + [Path(k).name for k, _ in groups.get("", [])]
-        return f"<p class='archline'><a href='/projects#archived'>Archived: {e(', '.join(what))} →</a></p>"
+        return f"<p class='archline'><a href='/#archived'>Archived: {e(', '.join(what))} →</a></p>"
     rows = []
     for name, items in sorted(groups.items(), key=lambda g: (g[0] == "", g[0].lower())):
         singles = [[x] for x in items] if not name else [items]
@@ -2133,8 +2328,13 @@ def archived_shelf(link=False):
                         + (_bring_back_buttons(k for k, _ in it) if name else "")
                         + f"</div><form method='post' action='/bring-back'>{what}<button class='quiet'>"
                         + ("Bring back group" if name else "Bring back") + "</button></form></div>")
-    return (f"<h2 id='archived'>Archived</h2><div class='card'>{''.join(rows)}<p class='muted'>Off the board and colony's "
-            "watch, nothing waking them. Brought back, each is where it was, in the same conversation: ask it anything.</p></div>")
+    said = ("<p class='muted'>Off the board and colony's watch, nothing waking them. Brought back, each is where it was, "
+            "in the same conversation: ask it anything.</p>")
+    if folded:
+        n = sum(len(x) for x in groups.values())
+        return (f"<details class='card resting archived' id='archived' data-k='archived'><summary>Archived · {n}</summary>"
+                f"{''.join(rows)}{said}</details>")
+    return f"<h2 id='archived'>Archived</h2><div class='card'>{''.join(rows)}{said}</div>"
 
 
 def show_project(root):
@@ -2177,12 +2377,15 @@ def said_reply(root, text):
     append(root, "said.jsonl", {"at": now(), "reply": ("…" + tail[-600:]) if len(tail) > 600 else tail})
 
 
-def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None):
-    """A note for the agent. A quiet one reaches it on its next turn like any other, but does not wake it. An `agent`
+def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None, ident=None, low=False):
+    """A note for the agent. A quiet one reaches it on its next turn like any other, but does not wake it; a low one is
+    quiet by the person's choice (With its next turn, R214), and wakes no one, a sleeping console included. An `agent`
     note names its source: who sent it, never the person. `words`: what the person typed, where the note's text
-    wraps it in colony's own (a verdict on an item, which nestmates read apart: nest.answers)."""
-    note = {"type": "note", "id": "n" + random_secrets.token_hex(4), "at": now(), "author": author,
-            "anchor": anchor, "text": text.strip(), **({"quiet": True} if quiet else {}), **({"kind": kind} if kind else {}),
+    wraps it in colony's own (a verdict on an item, which nestmates read apart: nest.answers). `ident`: its id, chosen
+    by a caller whose text names it (the architect's asks for `colony noted ID`)."""
+    note = {"type": "note", "id": ident or "n" + random_secrets.token_hex(4), "at": now(), "author": author,
+            "anchor": anchor, "text": text.strip(), **({"quiet": True} if quiet or low else {}),
+            **({"low": True} if low else {}), **({"kind": kind} if kind else {}),
             **({"from": source} if source else {}), **({"words": words} if words is not None else {})}
     append(root, "notes.jsonl", note)
     return note
@@ -2290,11 +2493,13 @@ def words_alone(root, form):
     return bool(g and g.get("points") and not g["answer"])
 
 
-def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=False, via=None):
+def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=False, via=None, comment="", low=False):
     """The person's answer to a gate. From the board it reaches the agent the way every other word from the
-    person does, as a note; settled in conversation, the agent records it and already knows (tell=False). only_open:
+    person does, as a note; settled in conversation, the agent records it and already knows (tell=False). comment:
+    what they had written in the card's box when they tapped an answer, which goes with it. only_open:
     refused, inside the same lock that records it, if the gate was answered meanwhile (two answers at once give
-    one); via: who carried the person's words, if not the person (the retired steward's were "steward")."""
+    one); via: who carried the person's words, if not the person (the retired steward's were "steward"). low: the
+    person's With its next turn (R214): it leaves their list now, and its note waits for the agent's next turn."""
     with gate_lock(root):
         before = next((g for g in gates(root) if g["id"] == gate_id), None)
         if only_open and before is None:
@@ -2303,24 +2508,30 @@ def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=Fal
             how = {"colony": "its default stood", "agent": "the agent withdrew it"}.get(before["answered_by"], "answered")
             raise ValueError(f"Gate {gate_id} is no longer open: {how} at {on_day(before['answered_at'])}: {before['answer']}")
         # a held call's outcome is told once, by colony, as it runs or not (connections.answered)
-        answer = _answer_gate(root, gate_id, text, tell=tell and not (before or {}).get("hold"), decisions=decisions, via=via)
+        answer = _answer_gate(root, gate_id, text, tell=tell and not (before or {}).get("hold"), decisions=decisions,
+                              via=via, comment=comment, low=low)
     if tell and before and before.get("hold") and not before["answer"]:
         from . import connections                    # theirs, from the board, the first answer: a held call runs on yes
-        connections.answered(root, before, text)
+        connections.answered(root, before, text, comment.strip())
     return answer
 
 
-def _gate_note(root, gate, ident, text, at, *, author, quiet=False):
+def _gate_note(root, gate, ident, text, at, *, author, quiet=False, low=False):
     if ident and not any(n["id"] == ident for n in notes(root)):
         append(root, "notes.jsonl", dict(type="note", id=ident, at=at, author=author,
             anchor={"gate": gate["id"], "item": gate.get("item")}, text=f"On \"{gate['question']}\": {text}",
-            **({"quiet": True} if quiet else {})))
+            **({"quiet": True} if quiet or low else {}), **({"low": True} if low else {})))
 
 
-def _answer_gate(root, gate_id, text, *, tell, decisions, via=None):
+def _answer_gate(root, gate_id, text, *, tell, decisions, via=None, comment="", low=False):
     gate = next(g for g in gates(root) if g["id"] == gate_id)
-    text = text.strip()
-    answer = dict(type="answer", of=gate_id, at=now(), text=text, **({"via": via} if via else {}))
+    text, comment = text.strip(), comment.strip()
+    if gate.get("points") and comment:              # its points' own box is the comment: the two are one there
+        text, comment = "\n".join(x for x in (text, comment) if x), ""
+    # written in the box and then an answer tapped: the words go with the tap, never left behind in the box (the
+    # person asked, 2026-11-27: a tap had sent only the option, and what they wrote was lost)
+    answer = dict(type="answer", of=gate_id, at=now(), text=text, **({"via": via} if via else {}),
+                  **({"comment": comment} if comment else {}))
     if gate.get("points"):
         ids = {p["id"] for p in gate["points"]}
         if (not isinstance(decisions, dict) or set(decisions) != ids
@@ -2340,13 +2551,15 @@ def _answer_gate(root, gate_id, text, *, tell, decisions, via=None):
     # their own earlier answer: the same again is the same tap again (a tap that showed nothing was tapped three times
     # in a second, each its own note to the agent, 2026-11-10), and another is said to the agent as the change it is
     was = gate["answer"] if gate["answer"] and gate.get("answered_by") not in ("colony", "agent") and not gate.get("points") else ""
-    if was and was == text:
+    if was and was == text and (gate.get("comment") or "") == comment:
         return gate
     answer["note_id"] = "n" + random_secrets.token_hex(4) if tell else None
     append(root, "gates.jsonl", answer)
     if tell:
-        changed = f"\n(They changed their answer: it was \"{was}\" at {on_day(gate['answered_at'])}. This one stands.)" if was else ""
-        _gate_note(root, gate, answer["note_id"], answer["text"] + changed, answer["at"], author="person")
+        changed = (f"\n(They changed their answer: it was \"{was}\" at {on_day(gate['answered_at'])}. This one stands.)"
+                   if was and was != text else "")
+        said = f"\nTheir comment with it: {comment}" if comment else ""
+        _gate_note(root, gate, answer["note_id"], answer["text"] + said + changed, answer["at"], author="person", low=low)
     return answer
 
 
@@ -2543,10 +2756,11 @@ def by_number(text, numbers, lenient=False):
     return out
 
 
-def answer_by_number(root, text, numbers):
+def answer_by_number(root, text, numbers, low=False):
     """The person's answers by number, each recorded as its gate's answer (reaching the agent as a note, as from any
-    gate); "default" takes a decision's default now. All or none: a ValueError, saying what didn't read, records
-    nothing. A default that stood is answered over. Sent, the unsent answer is cleared. [(number, gate)]"""
+    gate; low: each left for the agent's next turn, R214); "default" takes a decision's default now. All or none: a
+    ValueError, saying what didn't read, records nothing. A default that stood is answered over. Sent, the unsent
+    answer is cleared. [(number, gate)]"""
     words = by_number(text, numbers)
     if not words:
         raise ValueError("Nothing to send: answer by number, as 1 yes; 2 email.")
@@ -2569,7 +2783,7 @@ def answer_by_number(root, text, numbers):
             raise ValueError(f"Decision {n} was answered meanwhile: {g['answer']}")
         todo.append((n, g, w))
     for n, g, w in todo:
-        answer_gate(root, g["id"], w)
+        answer_gate(root, g["id"], w, low=low)
     save_draft(root, "", {})
     return [(n, g) for n, g, _ in todo]
 
@@ -2620,6 +2834,9 @@ def since(root, seen):
 # Whether the page being made is the person's own look. Colony's audit, reading every page from this machine to check
 # them (R126), is not: it leaves their hours and their last look at each project as they were (Handler._the_persons).
 PERSONS_LOOK = contextvars.ContextVar("persons_look", default=True)
+# What a page being made has already read, kept for that page alone (a GET; console.snapshot): one page looked at each
+# console three times over, each a run of tmux (the front page, Nov 29: 52 looks at 18 consoles, slow under load)
+PAGE_READS = contextvars.ContextVar("page_reads", default=None)
 
 
 def page_base(root, mark=True):
@@ -2810,16 +3027,16 @@ def rename_pencil(root):
 
 
 def project_row(i, p, sub=""):
-    """One project in a list (the front page, All projects, a nest's), one design everywhere, the whole row a link to
+    """One project in a list (the front page, a nest's), one design everywhere, the whole row a link to
     it: its state, its name, what it is at, what waits on the person; and under it, given one, what it is for. The
     board's poll keeps the state, the line and the count current."""
-    snap = console.snapshot(p, lines=0) if p.exists() else {"state": "off"}
-    waiting = card_counts(p)[0] if p.exists() else 0
-    st = snap["state"]
+    snap = seen(console.snapshot(p, lines=4), p) if p.exists() else {"state": "off"}
+    waiting = card_counts(p, snap)[0] if p.exists() else 0
+    st = snap.get("shown") or snap.get("behind") or snap["state"]
     pinned = str(p.resolve()) in pinned_projects()
     return (f"<a class='prow' href='{project_url(p)}'><span class='prowline'>"
-            f"<span class='sdot msdot {st.replace(' ', '-')}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
-            f"<span class='pwork' data-p='{i}'>{e(at_work(p) if p.exists() else '')}</span>"
+            f"<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
+            f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
             f"<span class='badge gate pbadge' data-p='{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
             f"<span class='pinbtn{' on' if pinned else ''}' role='button' onclick='return pinProject(event, {i}, {0 if pinned else 1})' "
             f"title='{'Unpin' if pinned else 'Pin to the top'}' aria-label='{'Unpin' if pinned else 'Pin to the top'}'>📌</span></span>"
@@ -2860,20 +3077,101 @@ def home_list(reg):
     asks of them (model choices) above all, under the notices colony has for them."""
     plist = projects(reg)
     choices = model_changes(pending_only=True)
-    waiting, quiet = [], []
+    waiting, quiet, resting = [], [], {}
     for i, p, _ in arranged(plist):
         if not p.exists():
             continue
         decided, box, others = waiting_parts(i, p, "/", label=False, day=True)
         needs = "".join(decided) + box + "".join(others)
+        lines, rest = on_now(p)
         if needs:
-            waiting.append(f"<section class='hproj'>{project_row(i, p)}{measures_html(p)}<div class='hneeds'>{needs}</div></section>")
+            waiting.append(f"<section class='hproj'>{project_row(i, p)}{on_now_html(lines)}{measures_html(p, brief=True)}"
+                           f"<div class='hneeds'>{needs}</div></section>")
+        elif rest:
+            resting.setdefault(rest, []).append(p)
         else:
-            quiet.append(f"<section class='hproj quiet'>{project_row(i, p)}{measures_html(p)}</section>")
+            quiet.append(f"<section class='hproj quiet'>{project_row(i, p)}{on_now_html(lines)}{measures_html(p, brief=True)}</section>")
     top = notices_html("/") + "".join([choices] if choices else [])
     return (top + "".join(waiting)
-            + (f"<h2>Nothing waiting on you</h2>" if waiting and quiet else "") + "".join(quiet)
+            + (f"<h2>Nothing waiting on you</h2>" if waiting and quiet else "") + "".join(quiet) + resting_html(resting)
             + ("" if plist else start_here()) + setup_card(reg))
+
+
+def resting_html(resting):
+    """The projects resting (paused by the person, or nothing approved to build), folded into one line at the foot of
+    the front page, by why (R200)."""
+    if not resting:
+        return ""
+    n = sum(len(v) for v in resting.values())
+    rows = "".join(f"<p><b>{e(why)}:</b> " + ", ".join(f"<a href='{project_url(p)}'>{e(name_of(p))}</a>" for p in ps) + "</p>"
+                   for why, ps in resting.items())
+    return f"<details class='card resting' data-k='resting'><summary>Resting · {n}</summary>{rows}</details>"
+
+
+def usage_brief(now=None):
+    """Each program's week in a line (R200): "Claude Code 92% of the week, resets Fri 3 PM · Codex 35%, resets Tue
+    8:41 PM"."""
+    from . import providers as pv, usage
+    now, out = now or time.time(), []
+    for k, prov in pv.PROVIDERS.items():
+        w = (usage.read(k) if pv.usable(prov) else {}).get("weekly")
+        if not w or w.get("used") is None:
+            continue
+        when = resets_words(w.get("resets_at"), now)
+        out.append(f"{prov.label} {w['used']:g}%" + (" of the week" if not out else "") + (f", resets {when}" if when else ""))
+    return " · ".join(out)
+
+
+def today_html(reg):
+    """The front page's opening (R200): what waits on the person in every project and from colony itself, each
+    program's week, and Catch me up."""
+    plist = [p for p in projects(reg) if p.exists()]
+    counts = [card_counts(p) for p in plist]
+    need, tries, own = sum(c[0] for c in counts), sum(c[1] for c in counts), own_rows()
+    tried = f" <span class='ttry'>Ready to try <span class='badge try'>{tries}</span></span>" if tries else ""
+    asks = (f"<a class='tneeds' href='/inbox'>Needs you <span class='badge gate'>{need}</span>{tried}</a>" if need else
+            f"<a class='tneeds calm' href='/inbox'>Nothing needs you{tried}</a>")
+    # what colony itself asks, its own count (the person, Nov 26): it read 4 under Needs you while no project did
+    asks += f"<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>{own}</span></a>" if own else ""
+    use = usage_brief()
+    return (f"<div class='card today'><div class='tasks'>{asks}</div>"
+            + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
+            + catch_up_html() + "</div>")
+
+
+def catch_up_html():
+    """Catch me up (R200): a fresh report across the projects, written on a tap and never by itself here; the
+    newest, if from today, under it with Listen. Reports keeps every one."""
+    from . import reports
+    if reports.writing():
+        return ("<div class='tcatch'><span class='muted'>Catching you up: a report is being written, a minute or two."
+                "</span></div>")
+    every = reports.reports()
+    last = every[-1] if every else None
+    # no price on the front page (the person, Nov 27): Reports keeps each one's cost
+    out = ("<div class='tcatch'><form method='post' action='/reports/new'><input type='hidden' name='back' value='/'>"
+           "<button>Catch me up</button></form><span class='muted small'>A report across your projects."
+           " <a href='/reports'>Earlier reports</a></span></div>")
+    if last and not last.get("error") and time.time() - reports._secs(last["at"]) < 16 * 3600:
+        said = (last.get("writer") or {}).get("overview") or last.get("text") or ""
+        at = time.strftime("%-I:%M %p", time.localtime(reports._secs(last["at"])))
+        out += (f"<details class='tlast' data-k='tlast'><summary>Caught up at {e(at)}</summary>"
+                f"<p>{e(short(said, 700))}</p><div class='tlastacts'>{reports._listen(last)}"
+                "<a href='/reports'>The whole report →</a></div></details>")
+    return out
+
+
+# Listen on the front page's report: read in colony's voice, as on Reports
+TODAY_LISTEN = """
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('.today button.repplay'); if (!b) return;
+  ev.preventDefault(); ev.stopPropagation();
+  if (!window.colonyPlayer || b.disabled) return;
+  const label = b.querySelector('span'); b.disabled = true; label.textContent = 'Loading…';
+  const ok = await colonyPlayer.document(b.dataset.url);
+  b.disabled = false; label.textContent = ok ? 'Listen' : 'Try again';
+});
+"""
 
 
 def start_here():
@@ -3050,8 +3348,89 @@ def machine_bar():
 def home_page(reg, told=""):
     """The board's front page: every project and what each needs of the person, answered where it shows."""
     said = f"<p class='card toldnote' role='status'>Sent as your note to {e(told)}.</p>" if told else ""
-    return shell(reg, HOME_PAGE, "<h1>Projects</h1>" + machine_bar() + said + tell_box(reg) + "<div id='home'>" + home_list(reg)
-                 + "</div>" f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('home'), '/home/feed');</script>")
+    # the page opens on the day's answer (R200): what waits on the person, the weeks used, Catch me up
+    return shell(reg, HOME_PAGE, "<h1 class='vh'>Overview</h1>" + machine_bar() + said
+                 + f"<div id='today'>{today_html(reg)}</div>" + tell_box(reg) + "<div id='home'>" + home_list(reg)
+                 + "</div>" + home_foot(reg) + f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('home'), '/home/feed');"
+                 f"keepCurrent(document.getElementById('today'), '/home/today');"
+                 f"keepCurrent(document.getElementById('computer'), '/home/computer');{TODAY_LISTEN}{OPEN_AT}</script>")
+
+
+def home_foot(reg):
+    """The front page's foot, where the All projects page was (the person, 2026-11-27: one Projects page, the usage
+    card brought in as it was): the weeks' use split by project, the archived folded to a line as Resting is, what
+    ended consoles left running, and Add project."""
+    plist = projects(reg)
+    here = computer_html(plist)
+    return ((f"<section id='usage'>{tokens_html(brief=True)}</section>" if plist else "")
+            + (f"<section id='computer'>{here}</section>" if here else "")
+            + archived_shelf(folded=True) + left_shelf()
+            + "<p class='homeadd'><a class='go' href='/add'>+ Add project</a></p>")
+
+
+def computer_html(plist):
+    """This computer (R209, the person's ask, Nov 29: CPU, memory and disk, near live, split by project, then everything
+    else, then what is free): a bar each, drawn as Usage's are, each project in its own colour, colony itself
+    and everything else in Usage's greys for them, free the empty track; under each its parts by name and amount.
+    None where the system keeps no accounts to read it from."""
+    from . import resources
+    got = resources.reading(plist)
+    if not got:
+        return ""
+    paint, say = usage_paint()
+    key = lambda who: ("project", Path(who[1]).name) if who[0] == "project" else who
+    dot = lambda c: f"--c:{c[0]};--cd:{c[1]}"
+    gb = lambda n: f"{n / 1e12:.1f} TB" if n >= 1e12 else f"{n / 1e9:.1f} GB" if n < 99.5e9 else f"{n / 1e9:.0f} GB"
+    pct = lambda n: f"{n * 100:.0f}%" if n >= 0.01 or not n else "<1%"
+    rest_key = ("outside", "Outside colony")
+
+    def bar(title, head, part, fmt, note=""):
+        whole = part["whole"] or 1
+        pieces = [(key(w), v) for w, v in part["parts"]] + [(rest_key, part["rest"])]
+        seg = "".join(f"<span style='width:{v / whole * 100:.2f}%;{dot(paint(w))}' "
+                      f"title='{e(say(w) if w != rest_key else 'Everything else')}: {e(fmt(v))}'></span>"
+                      for w, v in pieces if v / whole >= 0.001)
+        mine = sum(v for _, v in pieces[:-1]) or 1           # named: a share of the bar, or of what colony's hold (on
+        shown = [(w, v) for w, v in pieces[:-1] if v / whole >= 0.005 or v / mine >= 0.05]  # a big disk, all slivers)
+        others = sum(v for w, v in pieces[:-1]) - sum(v for _, v in shown)
+        legend = ("".join(f"<span class='uk'><i style='{dot(paint(w))}'></i>{e(say(w))} <b>{e(fmt(v))}</b></span>" for w, v in shown)
+                  + (f"<span class='uk muted'>others {e(fmt(others))}</span>" if others / whole >= 0.001 else "")
+                  + f"<span class='uk'><i style='{dot(paint(rest_key))}'></i>Everything else <b>{e(fmt(part['rest']))}</b></span>"
+                  + f"<span class='uk'><i class='free'></i>Free <b>{e(fmt(part['free']))}</b></span>")
+        return (f"<div class='uwin'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
+                f"<div class='ubar' role='img' aria-label='{e(title)}: {e(head)}'>{seg}</div>"
+                f"<div class='ulegend'>{legend}</div>{note}</div>")
+    cpu, mem, disk = got["cpu"], got["mem"], got["disk"]
+    out = [bar("CPU", f"{pct(1 - cpu['free'])} busy · {cpu['cores']} cores", cpu, pct),
+           bar("Memory", f"{gb(mem['whole'] - mem['free'])} of {gb(mem['whole'])} in use · {gb(mem['free'])} free", mem, gb)]
+    if disk:
+        note = ("<p class='muted ucount'>Counting each project's share, in the background: a minute or two.</p>" if not disk["at"]
+                else f"<p class='muted ucount'>Each project's share as counted at {e(time.strftime('%-I:%M %p', time.localtime(disk['at'])))}"
+                     " (every half hour); used and free as they are now." + scratch_note(gb) + "</p>")
+        out.append(bar("Disk", f"{gb(disk['whole'] - disk['free'])} of {gb(disk['whole'])} used · {gb(disk['free'])} free", disk, gb, note))
+    return ("<h2>This computer</h2><div class='card'>" + "".join(out)
+            + "<p class='muted ucount'>A project's part is its console and all it started; on disk, its folder, its "
+              "temp folder and its conversations. Colony itself is the board and what it runs. Live while this page is open.</p></div>")
+
+
+def scratch_note(gb):
+    """The daily check's sentence for This computer's disk (R210): what it would clear while removal is off (the
+    person's call), what it cleared at its last run once on; nothing when there is nothing to say."""
+    from . import maintenance
+    got = maintenance.state()
+    if got.get("removal"):
+        freed = (got.get("freed") or {}).get("bytes", 0)
+        return f" The daily check cleared {gb(freed)} last night." if freed else ""
+    due = (got.get("due") or {}).get("bytes", 0)
+    return f" Old scratch the daily check would clear: {gb(due)}." if due else ""
+
+
+# A link to a part of the front page that folds (/#archived) opens it there
+OPEN_AT = """
+{ const openAt = () => { const d = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (d && d.tagName === 'DETAILS') { d.open = true; d.scrollIntoView(); } };
+  openAt(); addEventListener('hashchange', openAt); }
+"""
 
 
 def _and(names):
@@ -3135,15 +3514,6 @@ def tell_box(reg):
             "<button>Send</button></form></details>")
 
 
-def all_projects_page(reg):
-    """Every project at a glance, under its nest: what it's doing, what waits on the person, what it's for."""
-    plist = projects(reg)
-    goal = lambda p: first_sentence_of(roadmap(p)["vision"] or roadmap(p)["goal"])
-    return shell(reg, -2, "<h1>All projects</h1>" + (tokens_html(brief=True) if plist else "")
-                 + (f"<div class='card plist'>{project_list(plist, goal)}</div>" if plist else "<p class='muted'>No projects yet.</p>")
-                 + archived_shelf() + left_shelf())
-
-
 def left_shelf():
     """What consoles that have ended left running, of no project on the board (one taken off it, a trial): the
     person's to stop, as they chose (2026-10-28). A project's own are named to its agent instead (lingering.left)."""
@@ -3180,27 +3550,35 @@ def woken():
         return {}
 
 
-def working_now(roots, behind=()):
+def working_now(roots, behind=(), *, drafts=None):
     """The projects at work, as colony's watcher saw them just now: they lead the board's lists; behind, those of
     them whose screen is idle while only helpers or background commands run. Written only when it changes, and once a
-    minute besides, so a watch that has stopped is not believed for long."""
+    minute besides, so a watch that has stopped is not believed for long. Drafts records only when unsent console
+    input was first seen, never its words."""
     path, rows = home() / "working.json", sorted(str(Path(r).resolve()) for r in roots)
     back = sorted(str(Path(r).resolve()) for r in behind)
     try:
         was = json.loads(path.read_text())
     except (OSError, ValueError):
         was = {}
-    if was.get("roots") != rows or (was.get("behind") or []) != back or time.time() - was.get("at", 0) > 60:
-        save_json(path, {"at": time.time(), "roots": rows, "behind": back})
+    if drafts is None:
+        drafts = was.get("drafts") or {}
+    if was.get("roots") != rows or (was.get("behind") or []) != back or (was.get("drafts") or {}) != drafts \
+            or time.time() - was.get("at", 0) > 60:
+        save_json(path, {"at": time.time(), "roots": rows, "behind": back, "drafts": drafts})
+
+
+def _work_reading():
+    try:
+        was = json.loads((home() / "working.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return was if time.time() - was.get("at", 0) < 180 else {}
 
 
 def at_work_now(behind=False):
     """The projects at work now; with behind, those of them at work only behind an idle screen."""
-    try:
-        was = json.loads((home() / "working.json").read_text())
-    except (OSError, ValueError):
-        return set()
-    return set(was.get("behind" if behind else "roots") or []) if time.time() - was.get("at", 0) < 180 else set()
+    return set(_work_reading().get("behind" if behind else "roots") or [])
 
 
 def stirred():
@@ -3218,31 +3596,140 @@ def stirred():
     return out
 
 
-def at_work(root, n=70):
+def at_work(root, n=70, *, titles=False):
     """What a project is at, in a few words from its roadmap, led by Paused while the person has it paused."""
-    doing = _at_work(root, n)
+    doing = _at_work(root, n, titles=titles)
     return ("Paused · " + doing if doing else "Paused") if paused(root) else doing
 
 
-def _at_work(root, n=70):
-    """What a project is at, in a few words from its roadmap: the item in progress (and how many more are), else the
-    next one to come outside Later. Sharing a plan, an agent's own items in progress; a helper with none, nothing."""
+def _plan(root):
+    """Active, next and held items, and any more specific status for this project's line."""
     from . import lead
     road = roadmap(root)
     its = [i for m in road["milestones"] for i in m["items"]]
-    doing = [i for i in its if i["state"] == "doing"]
+    doing = [i for i in its if i["state"] == "doing" and not i.get("held")]
     g, mine = lead.group(root), str(Path(root).resolve())
-    if g and len(g["members"]) > 1:
+    shared = bool(g and len(g["members"]) > 1)
+    if shared:
         own = [i for i in doing if i.get("owner") == mine]
         if own or mine != g["lead"]:
             doing = own
             if not own:
-                return ""
-    if doing:
-        return f"{doing[0]['id']} {short(plain(doing[0]['text']), n)}" + (f" +{len(doing) - 1}" if len(doing) > 1 else "")
+                return None
     later = lambda m: re.match(r"later\b", (m["title"] or m["id"]).strip(), re.I)
-    nxt = next((i for m in road["milestones"] if not later(m) for i in m["items"] if i["state"] == "todo"), None)
-    return f"next {nxt['id']} {short(plain(nxt['text']), n)}" if nxt else ""
+    nxt = next((i for m in road["milestones"] if not later(m) for i in m["items"] if i["state"] == "todo" and not i.get("held")), None)
+    checkpoint = next((c for c in (g or {}).get("checkpoints", []) if c["id"] == g.get("active_checkpoint")), None)
+    scope = (checkpoint or {}).get("items", [])
+    doing.sort(key=lambda it: it["id"] not in scope)
+    held = [i for i in its if i.get("held") and (not shared or i.get("owner") == mine)]
+    status = _plan_status(root, g or {}, checkpoint, its, doing, nxt)
+    return doing, nxt, held, status
+
+
+def _plan_status(root, group, checkpoint, items, doing, nxt):
+    """Use the declared checkpoint and actual waits before a generic roadmap line."""
+    from . import usage
+    if str(root) in closing():
+        return "Closing", "Landing remaining work"
+    if doing or nxt or checkpoint:
+        limited = usage.paused().get(str(root))
+        if limited:
+            resets = resets_words(limited.get("resets_at"))
+            return "Paused at usage limit", f"Resets {resets}" if resets else ""
+    if checkpoint and group.get("paused"):
+        by = group.get("paused_by") or {}
+        return "Checkpoint paused", short(by.get("why") or checkpoint["outcome"], 210)
+    if checkpoint and checkpoint["state"] in ("active", "corrections") and str(root) == group["lead"]:
+        scope = [it for it in items if it["id"] in checkpoint["items"] and it["state"] in ("doing", "todo")]
+        if scope and all(it.get("held") for it in scope):
+            return "Checkpoint on hold", hold_words(scope[0])
+        if scope and not any(it in doing for it in scope):
+            return "Current checkpoint", checkpoint["outcome"]
+    if not doing and str(root) in at_work_now() and not checkpoint:
+        wakes = [n for n in notes(root) if n.get("kind") == "wake" and n.get("delivered_at") and not n["addressed_at"]]
+        if len(wakes) == 1:
+            ref = re.match(r"\[colony\] Wake: (R\d+)\b", wakes[0]["text"])
+            it = next((i for i in items if ref and i["id"] == ref[1]), None)
+            if it:
+                return "Scheduled check", item_words(it)
+        return "Working", "No roadmap item marked in progress"
+    return None
+
+
+def _at_work(root, n=70, *, titles=False):
+    """What a project is at, in a few words from its roadmap: the item in progress (and how many more are), else the
+    next one to come outside Later. Sharing a plan, an agent's own items in progress; a helper with none, nothing."""
+    plan = _plan(root)
+    if plan is None:
+        return ""
+    doing, nxt, held, status = plan
+    if status:
+        return short(" · ".join(filter(None, status)), n)
+    label = lambda it: item_words(it, n) if titles else f"{it['id']} {short(plain(it['text']), n)}"
+    if doing:
+        return label(doing[0]) + (f" +{len(doing) - 1}" if len(doing) > 1 else "")
+    return (f"next {label(nxt)}" if nxt else
+            f"nothing under way · {len(held)} on hold" if held else "")
+
+
+def item_words(it, n=110):
+    """A roadmap item as a person names it (R200): its title, without its number, its why or its notes."""
+    t = re.split(r"\s[—–]\s|(?<=[a-z0-9)])\.\s", plain(it["text"]), maxsplit=1)[0]
+    held = HELD.search(t)
+    t = t[:held.start()] if held and held.start() else t     # "Soil tests; on hold: …" is soil tests
+    head = t.split(": ", 1)[0]                        # "The polish pass: once both …" is the polish pass
+    if head != t and len(head) >= 6 and not re.match(r"(on hold|parked)\b", head, re.I):
+        t = head
+    # a trailing clause that only points at other items goes: "Elegance pass, after R184" is the elegance pass
+    t = re.sub(r"\s*\([^()]*\bR\d+\b[^()]*\)", "", t)
+    parts = t.split(", ")
+    while len(parts) > 1 and re.search(r"\bR\d+\b", parts[-1]):
+        parts.pop()
+    return short(", ".join(parts).rstrip(" ."), n)
+
+
+def hold_words(it, n=110):
+    """An item on hold as the person reads it: its title, and what it waits for where its words say ("on hold: …",
+    "on hold until …")."""
+    words = it["text"] + "\n" + it.get("desc", "")
+    m, why = still_held(words), ""
+    if m and not m.start():                           # its words open on the hold: they say it themselves
+        return short(plain(it["text"]), n)
+    if m:
+        rest = words[m.end():].lstrip()
+        if m.group(0).rstrip().endswith(":") or rest.startswith(":"):
+            why = rest.lstrip(":")
+        elif rest.lower().startswith("until"):
+            why = rest
+        why = plain(re.split(r"[;\n(]|(?<=[a-z0-9)])\.\s", why, maxsplit=1)[0]).strip(" .,")
+    return short(item_words(it, 200) + (f": {why}" if why else ""), n)
+
+
+def on_now(root):
+    """What a project is on, in plain words for the front page (R200): ([(label, words)], why it rests). It rests,
+    folded at the foot, when paused or with nothing approved to build, unless something of it waits on the person."""
+    plan = _plan(root)
+    doing, nxt, held, status = plan if plan else ([], None, [], None)
+    lines = []
+    if doing:
+        lines.append(("Doing", item_words(doing[0]) + (f" · and {len(doing) - 1} more" if len(doing) > 1 else "")))
+    if nxt:
+        lines.append(("Next", item_words(nxt)))
+    if held and not doing:
+        lines.append(("On hold", hold_words(held[0]) + (f" · and {len(held) - 1} more" if len(held) > 1 else "")))
+    if status:
+        lines = [status]
+    waits = card_counts(root)[0]
+    if paused(root):
+        return [("Paused by you", "")] + lines, "" if waits else "Paused by you"
+    if not lines:
+        return [], "" if waits or plan is None else "Nothing approved to build"
+    return lines, ""
+
+
+def on_now_html(lines):
+    return ("<div class='hfocus'>" + "".join(f"<div class='hline'><b>{e(label)}</b>{': ' + e(words) if words else ''}</div>"
+                                             for label, words in lines) + "</div>") if lines else ""
 
 
 def by_activity(plist):
@@ -3296,12 +3783,12 @@ def sidebar(reg, pid):
         chips = []
         for i, p in members:
             # its screen read once: its dot, and what waits on the person
-            snap = seen(console.snapshot(p, lines=4)) if p.exists() else {"state": "off", "lines": []}
+            snap = seen(console.snapshot(p, lines=4), p) if p.exists() else {"state": "off", "lines": []}
             waiting, tries = card_counts(p, snap) if p.exists() else (0, 0)
             total, to_try = total + waiting, to_try + tries
             badge = f"<span class='badge gate' id='badge-{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
             # its line says what it is at, from its roadmap: never its console's footer or spinner words
-            work = at_work(p) if p.exists() else ""
+            work = at_work(p, titles=True) if p.exists() else ""
             tint = PALETTE.get(colour(p)) if p.exists() else None
             tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}'><span class='pname'>"
@@ -3314,8 +3801,9 @@ def sidebar(reg, pid):
             listed[i] = (p, dot(snap), waiting, work, tint)
         # each project a box of its own, the pinned first: no nest chip, nothing that slides out
         side += [c.replace("class='proj", "class='proj pinchip", 1) for c in chips] if here == PINNED else chips
-    # the front page first: on a phone it is a slim bar of its own above the band, the board's links at its right
-    side.insert(0, f"<a class='proj home{' on' if pid == HOME_PAGE else ''}' href='/'><span class='pname'>Projects</span></a>")
+    # the front page first: on a phone it is a slim bar of its own above the band, the board's links at its right;
+    # Overview, not Projects (the person, Nov 29: the page holds more than the projects now, usage and this computer)
+    side.insert(0, f"<a class='proj home{' on' if pid == HOME_PAGE else ''}' href='/'><span class='pname'>Overview</span></a>")
     from . import providers as pv, usage
     for k, prov in pv.PROVIDERS.items():
         ws = usage.read(k) if pv.usable(prov) else {}
@@ -3325,17 +3813,12 @@ def sidebar(reg, pid):
     # first of the links, the first icon on the front page's bar on a phone: what waits on the person in every
     # project, its count glowing, shown while anything does
     # (R188) the count that glows is what needs them; what is ready to try shows beside it, quietly
-    side.append(f"<div class='navfoot'><a class='needsbtn{' on' if pid == NEEDS_PAGE else ''}{'' if total else ' calm'}' "
-                f"id='needs-chip' href='/inbox' title='Inbox'{'' if total or to_try or pid == NEEDS_PAGE else ' hidden'}>"
-                f"<span class='long'>Inbox </span>"
-                f"<span id='badge-all' class='badge gate' title='needs you, in every project'{'' if total else ' hidden'}>{total}</span>"
-                f"<span id='badge-try' class='badge try' title='ready to try, in every project'{'' if to_try else ' hidden'}>{to_try}</span></a>"
-                f"<a class='reportsbtn{' on' if pid == REPORTS_PAGE else ''}{' new' if reports_unseen() else ''}' href='/reports' "
-                "title='Status reports'><span class='long'>Reports</span><span class='short'>▤</span></a>"
-                "<a href='/add' title='Add project'><span class='long'>+ Add project</span><span class='short'>+</span></a>"
-                "<a href='/connections' title='Connections'><span class='long'>Connections</span><span class='short'>⇄</span></a>"
-                "<a href='/models' title='Models'><span class='long'>Models</span><span class='short'>ⓘ</span></a>"
-                "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'>⚙&#xFE0E;</span></a></div>")
+    # (R200) the bar is the Inbox, always in view with its count, and Settings: Reports is Catch me up on the front page,
+    # Add project is at the foot of the front page, Connections and Models are rows of Settings (none opened in two weeks)
+    # (R200) what colony itself asks has a count of its own, the third, outlined: it doesn't make the Inbox glow
+    # (R208) each of the three kinds its own icon, its count in a bubble on it
+    side.append("<div class='navfoot'>" + inbox_links({"needs": total, "try": to_try, "colony": own_rows()})
+                + "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'>⚙&#xFE0E;</span></a></div>")
     # on a phone the front page's link is a bar of its own above the band: the list button at its left, then the projects' boxes,
     # which scroll alone; scrolled past the pinned boxes, a 📌 floats beside the button and brings them back
     return (side[0] + "<div class='band'><button type='button' class='bandlist' aria-haspopup='dialog' aria-expanded='false'"
@@ -3346,6 +3829,39 @@ def sidebar(reg, pid):
 
 BAND_ICON = ("<svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='2' "
              "stroke-linecap='round' aria-hidden='true'><path d='M9 6h11M9 12h11M9 18h11'/><path d='M4 6h.01M4 12h.01M4 18h.01'/></svg>")
+
+
+# (R208) the Inbox's three kinds, each an icon of its own in the bar's line style (the person, Nov 29): a question for
+# them, a clipboard with a tick for what is ready to try (their pick of five, Nov 29), colony's honeycomb for what it
+# asks itself
+_ICON = ("<svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='currentColor' stroke-width='2' "
+         "stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>")
+INBOX_ICONS = {
+    "needs": _ICON + "<path d='M20.5 11.5a8.5 8.5 0 0 1-12.4 7.55L3.5 20.5l1.45-4.6A8.5 8.5 0 1 1 20.5 11.5z'/>"
+                     "<path d='M9.7 9.3a2.4 2.4 0 0 1 4.65.8c0 1.6-2.35 2-2.35 3.4'/><path d='M12 16.6h.01'/></svg>",
+    "try": _ICON + "<rect x='5' y='4' width='14' height='17' rx='2'/><rect x='9' y='2.5' width='6' height='3.2' rx='1'/>"
+                   "<path d='M8.8 13.2l2.3 2.3 4.2-4.6'/></svg>",
+    "colony": _ICON + "<path d='M12 3.6l4.16 2.4v4.8L12 13.2l-4.16-2.4V6z'/><path d='M7.84 10.8l4.16 2.4V18l-4.16 2.4L3.69 18v-4.8z'/>"
+                      "<path d='M16.16 10.8l4.15 2.4V18l-4.15 2.4L12 18v-4.8z'/></svg>",
+}
+# each kind: its part of the Inbox, its name there, and the id the poll keeps its count by
+INBOX_KINDS = (("needs", "/inbox", "Needs you", "badge-all"), ("try", "/inbox?tab=try", "Ready to try", "badge-try"),
+               ("colony", "/inbox?tab=colony", "From colony", "badge-own"))
+
+
+def inbox_links(counts):
+    """The Inbox in the bar (R208, the person's ask, Nov 29: an icon per kind, its count in a badge as phones show):
+    each kind its icon, its count in a bubble of its own colour on the icon's corner, each opening its own part of
+    the Inbox. Needs you, Ready to try and colony's own always show, dim and bubbleless at 0, so the bar keeps its
+    places (colony's hid at 0 until the person asked after it, Nov 29). Only what needs the person glows (R188)."""
+    out = []
+    for key, href, label, bid in INBOX_KINDS:
+        n = counts[key]
+        out.append(f"<a class='inkind {key}{'' if n else ' none'}' id='inbox-{key}' href='{href}' title='{label}' "
+                   f"aria-label='{label}: {n}'><span class='inico'>"
+                   f"{INBOX_ICONS[key]}<span id='{bid}' class='bubble'{'' if n else ' hidden'}>{n}</span></span>"
+                   f"<span class='long'>{label}</span></a>")
+    return "".join(out)
 
 
 def band_list(plist, pid, listed):
@@ -3372,7 +3888,7 @@ def band_list(plist, pid, listed):
                     for k, label in (("recent", "Recent"), ("nest", "Nest A–Z"), ("name", "Project A–Z")))
     return (f"<div class='bandshade' hidden></div><div class='bandpop' role='dialog' aria-label='All projects' hidden>"
             f"<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
-            f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}<a class='bandall' href='/projects'>All projects page ›</a></div>")
+            f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}</div>")
 
 
 def own_colour(reg, pid):
@@ -3388,11 +3904,23 @@ def css_version():
     return hashlib.sha1(CSS.encode()).hexdigest()[:10]
 
 
+def player_version():
+    """The player and the message box as this board has them: a page opened under another keeps its own across pages
+    (they are kept as it moves in place), so its next move by the person's hand loads the new page whole."""
+    import hashlib
+    return hashlib.sha1((PLAYER + RECIPIENT_BUTTONS).encode()).hexdigest()[:10]
+
+
 def player_js(nests=None):
     """The player and the message box, for a page; `nests`: those the box's To list offers whole (nests_for_box)."""
     from . import voice
     return (PLAYER.replace("@ICONS@", json.dumps(ICONS)).replace("@SAMPLE@", json.dumps(voice.SAMPLE))
-            .replace("@NESTS@", json.dumps(nests or {}).replace("</", "<\\/")))
+            .replace("@NESTS@", json.dumps(nests or {}).replace("</", "<\\/"))
+            .replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS)))
+
+
+RECIPIENT_BUTTONS = ("<button type='button' class='gcto' aria-expanded='false'></button>"
+                     "<button type='button' class='gccc' aria-expanded='false'>Cc</button>")
 
 
 def trouble_bar():
@@ -3516,10 +4044,11 @@ def shell(reg, pid, body, wide=False):
     from . import media
     return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
             f"<title>Colony</title><meta name='application-name' content='Colony'>"
-            f"<meta name='apple-mobile-web-app-title' content='Colony'><link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
+            f"<meta name='apple-mobile-web-app-title' content='Colony'><meta name='colony-player' content='{player_version()}'>"
+            f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
             f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
-            f"<script>{'' if voice_on(reg) else 'window.colonyNoVoice = true;'}{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}</nav>"
+            f"<script>{'' if voice_on(reg) else 'window.colonyNoVoice = true;'}{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
             f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}{BAR}{thumb_js(reg)}</script></body></html>")
 
 
@@ -3673,7 +4202,7 @@ THUMB = """
   // to rise, nor a pill stepped aside for a field under it. Above what floats (the player, a chat's Needs you), it
   // stands a button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup):
   // the last reply's time and context, at the right of its row, are not left under it
-  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, #cplayer .cpfollowidle, .chat details.needs';
+  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, .chat details.needs';
   let queued = 0, still = 0, up = null;
   const seat = () => { queued = 0; if (!t.isConnected) return;
     const rs = [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
@@ -3813,6 +4342,10 @@ PLAYER = """
     if (!doc.querySelector('body > main')) { if (method === 'GET') location.href = got; else if (r && !r.ok) refused(how.form, ((doc.querySelector('p') || doc.body).textContent || '').trim()); return; }
     const from = location.href, to = method !== 'GET' && !redirected ? location.href : got;
     if (blocked()) return;
+    // the board was updated since this page opened: the player and the message box kept across pages are the old ones,
+    // so a move by the person's hand loads the new page whole, once (Nov 30: a fix to the box never reached their phone)
+    const pv = (d) => (d.head.querySelector('meta[name=colony-player]') || {}).content || '';
+    if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { location.href = got; return; }
     document.dispatchEvent(new Event('colony-leave'));
     leave(); if (window.colonyPlayer) window.colonyPlayer.leave();
     try {
@@ -3927,10 +4460,7 @@ PLAYER = """
   };
   // the sentences of a clip, split as chunks() splits them: what the page turns to and marks as each is heard
   const sentences = (p) => (p.match(/.+?(?:(?<!\\b(?:e\\.g|i\\.e|vs|Dr|Mr|Mrs|Ms|St|[A-Z]))[.!?]+(?=\\s|$)|$)/g) || [p]).map((x) => x.trim()).filter(Boolean);
-  // A long part goes by sections for ⏭ and ⏮ (found by the person, Nov 25: a long reply with no commands in it was one part,
-  // and ⏭ skipped all of it): over SECTION letters, each paragraph is one (one under HEADING, a heading or a lead-in, goes
-  // with the next), and a paragraph over SECTION is cut between sentences. Each is chunked by itself, so a skip to one
-  // begins with a short clip, made at once.
+  // Buffer a long part by sections, each starting with a short clip. Back can retrace these sections.
   const SECTION = 600, HEADING = 80;
   const sectionsOf = (text) => {
     if (text.length <= SECTION) return [text];
@@ -3996,6 +4526,7 @@ PLAYER = """
   // Chat), audio (aloud alone, the page left as it is), text (no sound: each reply shown in its chat, ⏭ goes on). A reply
   // tapped is always heard.
   const mode = () => { try { return localStorage.getItem('automode') || 'both'; } catch (e) { return 'both'; } };
+  const textOnly = (reply) => !reply.tapped && aloud() && mode() === 'text';
   // Whether the page follows what is read: a switch the person sets (R161), in place of rules that guessed when to.
   // On, the page goes to what is being read from anywhere; off, it is never moved. 'audio', a mode once chosen in the
   // settings, is the same as off.
@@ -4236,7 +4767,7 @@ PLAYER = """
     const taken = () => { unlocked = true; if (letGo && letGo.why !== 'paused') { log('silence', cause, true); letGo = null; } };
     if (!hum.paused) { taken(); if (then) then(true); return; }
     const mine = ++humTries;
-    sound(hum).then(() => { unlocked = true; if (mine !== humTries) return; taken(); if (then) then(true); changed(); })
+    sound(hum).then(() => { unlocked = true; claim(); if (mine !== humTries) return; taken(); if (then) then(true); changed(); })
       .catch((err) => { if (mine !== humTries || (err && err.name === 'AbortError')) return;
         if (N) { log('silence', cause, false); if (then) then(false); return; }
         resting = 0; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
@@ -4272,18 +4803,19 @@ PLAYER = """
   // a tap lets the phone play: the silent element set going within it where listening is on, and the player, until it
   // has played once, given one moment of silence within it (a phone lets an element sound by itself only after a tap
   // has played it); from then on this page may sound by itself
+  const free = () => { if ((N && playing) || playerFree) return;
+    player.src = SILENT;
+    sound(player).then(() => { unlocked = true; playerFree = true; if (letGo && letGo.why !== 'paused') letGo = null; changed(); }).catch(() => {}); };
   const prime = () => { if (writing()) return;
     if (talk && !unlocked && !L.ready) talk.speak(new SpeechSynthesisUtterance(''));   // the phone's voice reads only where colony has none
     humSync('a tap', true);
-    if ((N && playing) || playerFree) return;
-    player.src = SILENT;
-    sound(player).then(() => { unlocked = true; playerFree = true; if (letGo && letGo.why !== 'paused') letGo = null; changed(); }).catch(() => {}); };
+    free(); };
   const reading = (s) => playing && !paused && N && N.blocks[N.j] === s;
   // a play() the phone refused: held where it is, the pill or the bar saying tap to resume, never a silent pause
   let refusals = 0;
-  const refused = (what, cause) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
+  const refused = (what, cause, err) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
     unlocked = false; playerFree = false; log(what, cause, false);
-    if (refusals++ < 4) measure({when: 'refused', what, cause, hidden: hidden(), path: location.pathname + location.search});
+    if (refusals++ < 4) measure({when: 'refused', what, cause, error: (err && err.name) || null, hidden: hidden(), path: location.pathname + location.search});
     humSync(); save(); changed(); };
   const sayK = (j, parts, from) => {
     let n = from;
@@ -4299,7 +4831,7 @@ PLAYER = """
       // refused for want of a tap on this page: held there, tap to resume; cut short by a pause, a skip or the next clip
       // is no refusal, and nothing is read again; a clip that failed goes to clipFailed
       sound(player).then(() => { unlocked = true; }).catch((err) => { if (err && err.name === 'AbortError') return;
-        if (err && err.name === 'NotAllowedError' && mine()) { N.piece = n - 1; return refused('play', 'a clip'); }
+        if (err && err.name === 'NotAllowedError' && mine()) { N.piece = n - 1; return refused('play', 'a clip', err); }
         if (mine() && now && now.at === n - 1) clipFailed(j, parts, n - 1, 'error ' + ((err && err.name) || 'play')); });
     };
     // at a clip's end, unless it was asked a moment ago: a page's ▷ that took the voice holds it at the next part
@@ -4437,7 +4969,7 @@ PLAYER = """
     const s = N && N.blocks[j]; if (!s) return replyDone();
     startingSound = null;
     // Text only holds for whatever Auto reads; a reply the person tapped ▷ on is read aloud.
-    N.silent = !N.tapped && aloud() && mode() === 'text';
+    N.silent = textOnly(N);
     if (!from && !j && !N.resuming) N.named = !!N.say || named(N.name, N.tapped);
     if (writing()) {
       N.j = j; N.piece = from; playing = false; paused = true; loading = false; why = 'dictation'; byVoice = true;
@@ -4496,12 +5028,25 @@ PLAYER = """
       if (!N.silent) { if (N.kokoro && !(talk && talk.speaking)) { ours = Date.now(); player.pause(); } else if (talk) talk.pause(); }
       humSync(); return changed(); }
     if (!paused) return;
-    takeUp(); paused = false; why = null; byVoice = false; sent = -1; save(); humSync(cause, true);
+    takeUp(); byVoice = false;
+    if (!!N.silent !== textOnly(N)) {   // the mode can change while the current reply stays paused
+      playing = false; N.resuming = true;
+      if (N.silent) prime();
+      return begin(N.j, N.piece);
+    }
+    paused = false; why = null; sent = -1; save(); humSync(cause, true);
     if (N.silent) return changed();
     rejoin = true;
     if (startingSound && startingSound.reply === N) { if (startingSound.ready) startingSound.go(); return changed(); }
+    // refused for want of a tap: held for one. Any other error is the clip that can't play as it is, which no tap
+    // mends: it is made again (the person's phone, 2026-11-29: a reading held seven hours, three taps each refused,
+    // and the page opened afresh to go on)
     if (N.kokoro && !(talk && talk.speaking)) sound(player).then(() => { unlocked = true; log('resume', cause, true); changed(); })
-      .catch((err) => { if (!err || err.name !== 'AbortError') refused('resume', cause); });
+      .catch((err) => { if (err && err.name === 'AbortError') return;
+        if (err && err.name && err.name !== 'NotAllowedError' && N && reading(N.blocks[N.j])) {
+          log('resume', cause + ': ' + err.name, false);
+          return now && now.s === N.blocks[N.j] ? clipFailed(N.j, now.parts, now.at, 'error ' + err.name) : begin(N.j, N.piece); }
+        refused('resume', cause, err); });
     else if (talk && talk.paused) talk.resume(); else begin(N.j, N.piece);
     changed();
   }
@@ -4530,19 +5075,20 @@ PLAYER = """
   function resume(cause) {
     if (writing()) { resumeAfterWriting = {reply: N, cause}; quietSoon(); return; }
     takeUp();
-    if (aloud() && L.ready) rest(cause, (ok) => { log('resume', cause, ok); if (ok) look(); }); else prime();
+    // the player's moment of silence with the silent element's, within the same tap: resumed by the silence alone,
+    // the first reply's clip was refused and took a second tap (the person's phone, three times on 2026-11-27)
+    if (aloud() && L.ready) { rest(cause, (ok) => { log('resume', cause, ok); if (ok) look(); }); free(); } else prime();
     changed(); }
-  // ⏭: on to the next section of a long part (sectionsOf), else the next part of the reply (the prose between its runs
-  // of commands; the person asked, 2026-11-08, to skip through these smaller groups), the part stepped past counted
-  // skipped; past the last, on to the next reply. A document goes on a section. The same move in the bar and on the
-  // lock screen.
+  // Skip the whole reply, including parts that arrived while it played. Documents step by section.
   function skip() { if (!N) return; if (N.document) { const sec = N.sections.find((x) => x.start > N.j); return sec ? documentSection(sec.start) : replyDone(); }
     log('skip', N.name);
-    const on = startsOf(N, N.j).find((x) => x > N.piece); if (on !== undefined) return step(N.j, on);
-    const s = N.blocks[N.j]; if (s) markParts(N, [s.k], 'skipped');
-    if (N.j + 1 < N.blocks.length) return step(N.j + 1);
+    const turn = L.line.find((x) => id(x) === N.id);
+    if (turn) markParts(N, turn.b.map(([k]) => k), 'skipped');
+    if (back && back.N.id === N.id) back = null;
+    ahead = ahead.filter((x) => x.id !== N.id);
+    hush();
     replyDone(); }
-  // a part chosen within the reading (⏭, ⏮): what was opening meanwhile let go, and the part begun from its start, or
+  // a part chosen within the reading (⏮): what was opening meanwhile let go, and the part begun from its start, or
   // from the piece a section of it begins at
   function step(j, from = 0) { opening += 1; opened = ''; replaying = null; resumeAfterWriting = null; delete N.resumeTime;
     hush(!writing()); playing = false; takeUp(); begin(j, from); }
@@ -4600,6 +5146,30 @@ PLAYER = """
     phoneStop(hum, 'hum');
     humTries += 1; resting = 0; letGo = {why: 'phone', at: Date.now()}; stopAt = stopAt || Date.now();
     restStop('the phone stopped the silence'); save(); changed(); });
+  // One page of the board holds a phone's sound. A second page left open behind the one in view (the board opened
+  // afresh while an older tab still runs) is kept running by its own silence, and the two take the sound from each
+  // other: the phone hands it back to the older page whenever the newer falls quiet a moment (the person's phone,
+  // 2026-11-27: two pages, eleven stops in half a minute, and a reply held twenty minutes on the hidden one). So
+  // the page whose silence starts tells the others, and each puts its own sound down: nothing read, nothing kept
+  // going, let go until it is the one looked at or tapped again. What it was reading is still the line's, and what
+  // it had saved for this device stays as the page in view left it (no save here).
+  const pages = (() => { try { return new BroadcastChannel('colony-player'); } catch (e) { return null; } })();
+  const claim = () => { try { if (pages) pages.postMessage({holds: DOC}); } catch (e) {} };
+  const aside = () => {
+    cancelDocument(); cancelClips(); opening += 1; opened = ''; replaying = null; startingSound = null; resumeAfterWriting = null; rerun = null;
+    follow(null); hush();
+    N = null; S = null; back = null; playing = false; why = null; byVoice = false;
+    humTries += 1; if (!hum.paused) { humOurs = Date.now(); hum.pause(); }
+    letGo = {why: 'another page', at: Date.now()}; stopAt = stopAt || Date.now();
+    log('let go', 'another page has the sound'); changed(); };
+  if (pages) pages.onmessage = (ev) => { if (ev && ev.data && ev.data.holds && ev.data.holds !== DOC) aside(); };
+  // The phone setting a sound going again by itself (a call over, another page's sound ended), not this page: on a
+  // page that stepped aside it is put down at once; anywhere else it is noted, to say whether Auto could go on from it
+  const unasked = (el) => Date.now() - (el.asked || 0) > 1500;
+  hum.addEventListener('play', () => { if (!unasked(hum)) return;
+    if (letGo && letGo.why === 'another page') { humOurs = Date.now(); hum.pause(); return; }
+    log('silence', 'set going by the phone', true); });
+  player.addEventListener('play', () => { if (unasked(player) && letGo && letGo.why === 'another page') { ours = Date.now(); player.pause(); } });
   // Writing is a hold even with no reply playing yet. Focus covers an iOS microphone waiting for words; composition
   // and every input cover short updates without key events. Only after all of them end, plus 2.2 seconds, may a new
   // part or reply begin. Send's capture handler runs before the form clears and blurs, so it cannot release this hold.
@@ -4711,7 +5281,7 @@ PLAYER = """
   };
   // Text only, or sound again, chosen while Auto reads: at once, on the part being read (the person: picking Text only,
   // it went on with audio and text)
-  function heed() { if (!N || !playing || paused || N.tapped || !aloud() || !!N.silent === (mode() === 'text')) return;
+  function heed() { if (!N || !playing || paused || !aloud() || !!N.silent === textOnly(N)) return;
     if (!N.silent) hush(); begin(N.j, N.piece); }
   // A voice chosen is heard at once, saying its name and a sentence that ranges across the sounds of speech (a
   // question, an exclamation, numbers, a time), so voices are compared by ear. What was being read pauses, and stays
@@ -4735,14 +5305,17 @@ PLAYER = """
   // the follow switch: lines of text with a play mark on the one being read, which is lit while the page follows it,
   // and struck through while it doesn't (as the headphones are in Text only)
   // (the crosshair it had is ⌖'s, pointing at a thing to change, R174)
-  const FOLLOW = (where) => "<button type='button' class='cpfollow " + where + "' aria-pressed='false'><svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' aria-hidden='true'>"
-    + "<rect class='cpfollowon' x='8' y='8.6' width='14.6' height='6.8' rx='3.4' fill='currentColor' fill-opacity='.28' stroke='none'/>"
-    + "<path d='M4 5.5h16M10.5 12h9M4 18.5h16'/><path d='M3.2 9.2v5.6l4.4-2.8z' fill='currentColor' stroke='none'/><path class='cpfollowoff' d='m3 3 18 18'/></svg></button>";
+  // Follow is an action, not a switch: a tap goes to what is being read and follows it from there, and the button looks
+  // the same before and after (the person, 2026-11-27: as a switch it could show on while not following, and so take
+  // two taps). It lets go by itself as before, when the person scrolls away or changes the page by hand.
+  const FOLLOW = (where) => "<button type='button' class='cpfollow " + where + "' aria-label='Go to what is being read, and follow it' title='Go to what is being read, and follow it'>"
+    + "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' aria-hidden='true'>"
+    + "<path d='M4 5.5h16M10.5 12h9M4 18.5h16'/><path d='M3.2 9.2v5.6l4.4-2.8z' fill='currentColor' stroke='none'/></svg></button>";
   const bar = document.createElement('div'); bar.id = 'cplayer'; bar.className = 'cplayer cpidle'; bar.hidden = true;
-  bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'>" + FOLLOW('cpfollowidle') + "<button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay'></span></button></div>"
+  bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'><button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay'></span></button></div>"
     + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'><small class='cpwhen'></small><span class='cpwords1'></span></span></button>"
     + "<button type='button' class='cpbefore' aria-label='Back a part'>" + PICON.back + "</button>"
-    + "<button type='button' class='cphold'></button><button type='button' class='cpnext' aria-label='Next part'>" + PICON.skip + "</button></div></div></div>"
+    + "<button type='button' class='cphold'></button><button type='button' class='cpnext' aria-label='Next reply'>" + PICON.skip + "</button></div></div></div>"
     + "<div class='cpshade' hidden></div><div class='cpsheet' role='dialog' aria-label='The unheard line' hidden><button type='button' class='cpgrab' aria-label='Close'></button>"
     + "<div class='cpdocument' hidden><b class='cpdoctitle'></b><p class='cpdocstatus' role='status'></p><ol class='cprows cpdocrows'></ol><button type='button' class='cpdocstop'>Finish document</button></div>"
     + "<div class='cpmain'><div class='cpchips'></div><ol class='cprows'></ol><p class='cpempty' hidden></p>"
@@ -4759,10 +5332,9 @@ PLAYER = """
     + "<div class='cpvoice' hidden><label class='cpline'>Voice of <select class='cpwhom'></select></label>"
     + "<label class='cpline'>Voice <select class='cpkvoice'></select></label>"
     + "<label class='cpline'>Names said in <select class='cpherald'></select></label></div></div>"
-    + "<div class='cpheard' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>History</div><p>Recent replies played, read or skipped. Tap one to hear from there to the newest.</p><ol class='cprows cpheardrows'></ol></div></div>";
+    + "<div class='cpheard' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>History</div><p>Every project's replies played, read or skipped, by when each was said. Tap one to hear from there to the newest.</p><ol class='cprows cpheardrows'></ol></div></div>";
   const $ = (s) => bar.querySelector(s), pill = $('.cppill'), sheet = $('.cpsheet'), shade = $('.cpshade'), rows = $('.cpmain .cprows');
   const MODESAY = {both: 'Read aloud', audio: 'Read aloud', text: 'No sound: each reply is shown, and ⏭ goes on'};
-  const FOLLOWSAY = {true: 'Follow is on: the page goes to what is being read. Tap to stop.', false: 'Follow is off: the page stays where you are. Tap to follow.'};
   const first = (t, n) => { const w = String(t || '').replace(/\\s+/g, ' ').trim().split(' '); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
   const when = (at) => { const d = new Date(at); if (isNaN(d)) return '';
     const clock = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
@@ -4781,6 +5353,36 @@ PLAYER = """
     const a = document.createElement('span'); a.className = 'cpat'; a.textContent = when(x.at);
     const w = document.createElement('span'); w.className = 'cpwords'; const b = document.createElement('b'); b.textContent = (info && info.name) || '';
     w.append(b, document.createTextNode(' ' + x.w)); li.append(a, w); return li; };
+  // A bin at the right edge of each row of the line (R212, the person, Nov 30: when many wait, they often want only the
+  // newest few). The first row's takes it out at once; any other's opens two choices in the row, this one or it and the
+  // N before it, as the line shows them; a tap elsewhere, or on the bin again, closes them. Each is a Clear of those rows.
+  let choosing = '';                                // the row whose choices are open, by its reply's id
+  const binned = (li, first) => { const bin = document.createElement('button'); bin.type = 'button'; bin.className = 'cpbin';
+    bin.innerHTML = PICON.bin; bin.setAttribute('aria-label', first ? 'Take this reply out of the line' : 'Take this reply out of the line, or it and those before it');
+    li.append(bin); return li; };
+  // the open row's choices, counted from the line as shown; they close when its row is no longer there
+  function paintChoices() {
+    const i = choosing ? shownLine().findIndex((x) => id(x) === choosing) : -1;
+    if (i < 0) choosing = '';
+    rows.querySelectorAll('li').forEach((li) => {
+      const open = !!choosing && li.dataset.id === choosing, bin = li.querySelector('.cpbin');
+      li.classList.toggle('cpask', open); if (bin && !li.matches(':first-child')) bin.setAttribute('aria-expanded', String(open));
+      let c = li.querySelector('.cpchoose');
+      if (!open) { if (c) c.remove(); return; }
+      if (!c) { c = document.createElement('span'); c.className = 'cpchoose';
+        c.innerHTML = "<button type='button' class='cpone'>This one</button><button type='button' class='cprun'></button>"; li.insertBefore(c, bin); }
+      const run = c.querySelector('.cprun'); run.hidden = !i; run.textContent = 'This and ' + i + ' before'; });
+  }
+  function binTap(rid) {
+    const xs = shownLine(), i = xs.findIndex((x) => id(x) === rid); if (i < 0) return;
+    if (!i) return clearRows([xs[0]]);
+    choosing = choosing === rid ? '' : rid; paintChoices();
+  }
+  function takeOut(rid, run) {
+    const xs = shownLine(), i = xs.findIndex((x) => id(x) === rid); choosing = '';
+    if (i < 0) return paintChoices();
+    clearRows(run ? xs.slice(0, i + 1) : [xs[i]]);
+  }
   let drawnSheet = '';
   function drawSheet() {
     if (sheet.hidden) return;
@@ -4807,7 +5409,8 @@ PLAYER = """
       const chip = (k, label) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.p = k; b.textContent = label;
         if (k === p) b.className = 'on'; return b; };
       $('.cpchips').replaceChildren(chip('', 'All · ' + xs.length), ...Object.keys(counts).map((k) => chip(k, ((L.projects[k] || {}).name || k) + ' · ' + counts[k])));
-      rows.replaceChildren(...shown.map((x) => { const li = row(x, L.projects[x.p]); if (N && N.id === id(x)) li.className = 'now'; return li; }));
+      rows.replaceChildren(...shown.map((x, i) => { const li = binned(row(x, L.projects[x.p]), !i); if (N && N.id === id(x)) li.className = 'now'; return li; }));
+      paintChoices();
       $('.cpempty').hidden = !!xs.length; rows.hidden = $('.cpacts').hidden = $('.cpchips').hidden = !xs.length;
       $('.cpempty').textContent = xs.length ? '' : 'Nothing waiting.' + begun();
       const label = document.createElement('span'); label.textContent = p ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + shown.length : 'Play all ' + shown.length;
@@ -4823,10 +5426,6 @@ PLAYER = """
   const place = () => { if (N && N.seat === 'heard' && rerun) return comesAfter(rerun.rest.length);
     if (!S || !N || N.tapped || !S.begun.has(N.id)) return '';
     return comesAfter(ahead.length + visible().filter((x) => S.want.has(id(x)) && !S.begun.has(id(x))).length); };
-  function drawFollow() {
-    const yes = following();
-    bar.querySelectorAll('.cpfollow').forEach((el) => { el.setAttribute('aria-pressed', String(yes)); el.setAttribute('aria-label', FOLLOWSAY[yes]); el.title = FOLLOWSAY[yes]; });
-  }
   const draw = () => {
     bar.hidden = false;
     const n = visible().length, live = aloud() && able(), held2 = aloud() && !able();
@@ -4847,7 +5446,8 @@ PLAYER = """
     if (N) {
       const s = N.blocks[N.j] || N.blocks[0] || {text: ''};
       const nm = $('.cpname'), pc = (L.colors || {})[N.p];
-      nm.textContent = (N.name || '') + place() + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
+      nm.textContent = (N.name || '') + (textOnly(N) ? ' · Text only' : '') + place()
+        + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
       // in the colour of the project speaking, whichever page is open (the person, Nov 25)
       if (pc) { nm.style.setProperty('--pc', pc[0]); nm.style.setProperty('--pcd', pc[1]); }
       else { nm.style.removeProperty('--pc'); nm.style.removeProperty('--pcd'); }
@@ -4855,15 +5455,15 @@ PLAYER = """
       const section = N.document && N.sections.find((x) => N.j >= x.start && N.j < x.end);
       $('.cpwords1').textContent = N.document ? (N.pending ? 'Loading document…' : section ? section.title : '') : first(s.text, 12);
       $('.cpwhen').textContent = N.document ? '' : day(s.at || N.t);      // when the message was written (the person, Nov 21)
-      $('.cpnext').setAttribute('aria-label', N.document ? 'Next section' : 'Next part');
+      $('.cpnext').setAttribute('aria-label', N.document ? 'Next section' : 'Next reply');
       $('.cpbefore').setAttribute('aria-label', N.document ? 'Back a section' : 'Back a part');
       const st = playing && !paused ? (loading ? 'load' : 'pause') : 'play';
       const hb = $('.cphold'); if (hb.dataset.on !== st) { hb.dataset.on = st; hb.innerHTML = PICON[st]; hb.setAttribute('aria-label', st === 'play' ? 'Play' : 'Pause'); }
     }
     setState(); drawSheet(); placed(); };
   const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = true;
-    drawnSheet = ''; draw(); look(); };
-  const shutSheet = () => { sheet.hidden = shade.hidden = true; };
+    choosing = ''; drawnSheet = ''; draw(); look(); };
+  const shutSheet = () => { sheet.hidden = shade.hidden = true; choosing = ''; };
   on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
   on($('.cpautohold'), 'click', () => setAutoPaused(!autoPaused()));
   on($('.cpwhat'), 'click', openSheet);
@@ -4871,15 +5471,20 @@ PLAYER = """
   on(document, 'keydown', (ev) => { if (ev.key === 'Escape' && !sheet.hidden) shutSheet(); });
   on($('.cphold'), 'click', () => hold(playing ? !paused : false));
   on($('.cpnext'), 'click', skip); on($('.cpbefore'), 'click', previous);
-  bar.querySelectorAll('.cpfollow').forEach((b) => on(b, 'click', () => setFollow(!following())));
+  bar.querySelectorAll('.cpfollow').forEach((b) => on(b, 'click', () => setFollow(true)));
   on($('.cpdocrows'), 'click', (ev) => { const b = ev.target.closest('button[data-start]'); if (b) documentSection(+b.dataset.start); });
   on($('.cpdocstop'), 'click', () => { if (N && N.document) replyDone(); });
   on($('.cpchips'), 'click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
     chipName = b.dataset.p ? (L.projects[b.dataset.p] || {}).name || '' : ''; put('linechip', chipName || null); drawnSheet = ''; draw(); });
+  // a row's tap plays from it; its bin and choices never do, and while choices are open a tap on a row only closes them
   on(rows, 'click', (ev) => { const li = ev.target.closest('li'); if (!li) return;
+    if (ev.target.closest('.cpbin')) return binTap(li.dataset.id);
+    if (ev.target.closest('.cpchoose button')) return takeOut(li.dataset.id, ev.target.closest('.cprun') !== null);
+    if (choosing) { choosing = ''; return paintChoices(); }
     const xs = shownLine(), i = xs.findIndex((x) => id(x) === li.dataset.id); if (i >= 0) playFrom(xs, i); });
+  on(sheet, 'click', (ev) => { if (choosing && !ev.target.closest('.cpmain .cprows')) { choosing = ''; paintChoices(); } });
   on($('.cpplay'), 'click', () => playFrom(shownLine(), 0));
-  on($('.cpclear'), 'click', () => clearShown());
+  on($('.cpclear'), 'click', () => clearRows(shownLine()));
   on($('.cpundobtn'), 'click', () => undoClear());
   on($('.cpauto'), 'change', () => setAloud($('.cpauto').checked));
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
@@ -4899,9 +5504,10 @@ PLAYER = """
     if (N) { remember(N); follow(null); hush(true); playing = false; paused = false; N = null; }
     why = null; stopAt = 0; letGo = null; prime(); start(xs[i], true);
   }
-  // Clear: what the line shows, out of it, with Undo for ten minutes (only that Clear's own rows go)
-  async function clearShown() {
-    const xs = shownLine(); if (!xs.length) return;
+  // Clear: rows of the line out of it (all it shows, or what a row's bin took), as one clearing with Undo for ten
+  // minutes (only that clearing's own rows come back)
+  async function clearRows(xs) {
+    choosing = ''; if (!xs.length) return;
     const byP = {}, all = [];
     xs.forEach((x) => { const ks = x.b.map(([k]) => k); (byP[x.p] = byP[x.p] || []).push(...ks); ks.forEach((k) => { all.push(mk(x.p, k)); marked.add(mk(x.p, k)); });
       legacy((L.projects[x.p] || {}).name, ks, x.b.map(([, at]) => at)); });
@@ -4920,14 +5526,24 @@ PLAYER = """
     if (r && r.ok) u.keys.forEach((k) => marked.delete(k));
     tag = ''; drawnSheet = ''; look();
   }
-  // History: the last twenty heard, seen or skipped replies, oldest at the top, opening at the newest below; a tap
-  // plays from that reply down to the newest.
-  async function heardList() {
-    const got = await fetched('/chat/line?heard=20', 'json'), list = $('.cpheardrows');
-    const items = ((got && got.heard) || []).slice().reverse();
-    list.replaceChildren(...items.map((x, i) => { const li = row(x, got.projects[x.p] || {}); on(li, 'click', () => againFrom(items, i, got.projects)); return li; }));
-    if (!items.length) { const li = document.createElement('li'); li.className = 'cpnone'; li.textContent = 'No replies in history yet.'; list.append(li); }
-    if (!sheet.hidden && !$('.cpheard').hidden) { list.scrollTop = list.scrollHeight; sheet.scrollTop = sheet.scrollHeight; }
+  // History: every project's replies played, read or skipped, by when each was said, the newest at the foot, where it
+  // opens; Earlier, at its top, brings the forty before those, as far back as the line's record goes (the person's
+  // ask, 2026-11-27, to go back in time and hear on from a point). A tap plays from that reply down to the newest.
+  let heardRows = [], heardInfo = {}, heardAsk = 0;
+  async function heardList(earlier = false) {
+    const list = $('.cpheardrows'), mine = ++heardAsk, oldest = earlier ? heardRows[0] : null;
+    const got = await fetched('/chat/line?heard=40' + (oldest ? '&before=' + encodeURIComponent(oldest.at) + '&past=' + encodeURIComponent(id(oldest)) : ''), 'json');
+    if (mine !== heardAsk || (oldest && !got)) return;
+    const page = ((got && got.heard) || []).slice().reverse(), below = list.scrollHeight - list.scrollTop;
+    heardRows = oldest ? page.concat(heardRows) : page; heardInfo = Object.assign(oldest ? heardInfo : {}, (got && got.projects) || {});
+    const items = heardRows, lis = items.map((x, i) => { const li = row(x, heardInfo[x.p] || {}); on(li, 'click', () => againFrom(items, i, heardInfo)); return li; });
+    if (got && got.more) { const li = document.createElement('li'), b = document.createElement('button'); li.className = 'cpearlier';
+      b.type = 'button'; b.textContent = 'Earlier'; on(b, 'click', () => heardList(true)); li.append(b); lis.unshift(li); }
+    if (!items.length) { const li = document.createElement('li'); li.className = 'cpnone'; li.textContent = 'No replies in history yet.'; lis.push(li); }
+    list.replaceChildren(...lis);
+    if (sheet.hidden || $('.cpheard').hidden) return;
+    if (oldest) list.scrollTop = list.scrollHeight - below;      // the rows that were in view stay where they were
+    else { list.scrollTop = list.scrollHeight; sheet.scrollTop = sheet.scrollHeight; }
   }
   // a ▷ under a reply, or one played again, steps in front of the line's reading, which goes on after it
   const stepIn = (document = false) => { cancelDocument(); cancelClips(); opening += 1; opened = ''; replaying = null; startingSound = null; resumeAfterWriting = null;
@@ -4938,7 +5554,9 @@ PLAYER = """
   // History's run: the reply tapped, then each heard after it in History's order, to the newest
   function againFrom(xs, i, projects) {
     if (!xs[i]) return;
-    const rest = xs.slice(i + 1).map((x) => ({x, info: projects[x.p] || {}}));
+    // each row to come as its project and turn alone: a run from far back is hundreds of them, kept with the reading
+    const rest = xs.slice(i + 1).map((x) => { const info = projects[x.p] || {};
+      return {x: {p: x.p, t: x.t}, info: {name: info.name, href: info.href, voice: info.voice}}; });
     return again(xs[i], projects[xs[i].p] || {}, rest.length ? {total: rest.length + 1, rest} : null);
   }
   // one heard reply played again: the first of a run (or one alone) as the person's own choice, the page going to it;
@@ -5004,7 +5622,7 @@ PLAYER = """
     // the thumb button (R175) is no field: it makes room for the pill itself
     return [...document.querySelectorAll(FIELD)].some((f) => { if (bar.contains(f) || f.closest('#gc, #thumb')) return false;
       const q = f.getBoundingClientRect(); return q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; }); };
-  const placed = () => { gcDraw(); drawFollow();
+  const placed = () => { gcDraw();
     const v = window.visualViewport, foot = v ? v.offsetTop + v.height : innerHeight;
     // a bounce past the end or the top parts the two by just the overshoot: as the page is, still (it dropped what floats)
     const over = Math.max(0, scrollY + innerHeight - document.body.scrollHeight) + Math.min(0, scrollY);
@@ -5018,23 +5636,32 @@ PLAYER = """
     if (tabs && getComputedStyle(tabs).position === 'fixed' && tabs.offsetHeight) lift = tabs.offsetHeight;
     const own = document.querySelector('.composer');
     if (own && gc.hidden && ['fixed', 'sticky'].includes(getComputedStyle(own).position)) {
-      const r = own.getBoundingClientRect(), top = r.top + shift;
-      if (r.height && r.top > (v ? v.height : innerHeight) * 0.55 && foot - top > lift) lift = Math.round(foot - top); }
+      const r = own.getBoundingClientRect(), top = r.top + shift, bottom = r.bottom + shift, seat = foot - lift;
+      if (r.height && top < seat && bottom > seat - bar.offsetHeight) lift = Math.round(foot - top); }
     const at = (el, up) => { if (plain) { el.style.top = 'auto'; el.style.bottom = Math.round(up) + 'px'; }
       else { el.style.bottom = 'auto'; el.style.top = Math.round(foot - up - el.offsetHeight) + 'px'; } };
     if (!gc.hidden && !gcTyping) { at(gc, lift); lift += gc.offsetHeight; }
     document.documentElement.style.setProperty('--gch', (gc.hidden ? 0 : gc.offsetHeight) + 'px');
-    at(bar, lift);
+    // The idle pill can sit beside the To tab. Give wider tabs, chips and the recipient list room above the input.
+    const mini = bar.classList.contains('cpidle') && !bar.classList.contains('open');
+    let overlap = 0;
+    if (mini && !gc.hidden && !gcTyping && pill.offsetWidth) {
+      const r = pill.getBoundingClientRect(), row = gc.querySelector('.gcrow').getBoundingClientRect();
+      const covers = [...gc.querySelectorAll('.gchead, .gcfiles, .gclist')].map((el) => el.getBoundingClientRect())
+        .filter((q) => q.height && q.right + 8 > r.left && q.left - 8 < r.right);
+      const top = Math.min(row.top, ...covers.map((q) => q.top));
+      overlap = Math.max(0, Math.round(top - gc.getBoundingClientRect().top + parseFloat(getComputedStyle(bar).paddingBottom) - 4)); }
+    at(bar, lift - overlap);
+    const playerRoom = Math.max(0, bar.offsetHeight - overlap);
     document.documentElement.style.setProperty('--cph', bar.offsetHeight + 'px');
     // a chat's Needs you floats on the player: placed from the page's foot, so shown only as the page is
     const nd = document.querySelector('.chat details.needs'), ns = nd && nd.querySelector('summary');
     // on top of the stack: on the player, on the box where the player is at rest, beside the pill where only that shows
-    const mini = bar.classList.contains('cpidle') && !bar.classList.contains('open');
     document.documentElement.classList.toggle('apart', !plain); document.documentElement.classList.toggle('cpsmall', mini && !bar.hidden);
     document.documentElement.style.setProperty('--stk', Math.round(lift + (mini ? 8 : bar.offsetHeight)) + 'px');
     document.documentElement.style.setProperty('--pillw', (mini ? pill.offsetWidth : 0) + 'px');
     // opened beside a wide pill ("Auto · 0") it was left half the screen: open, it takes the full width, above the pill
-    document.documentElement.style.setProperty('--stko', Math.round(lift + bar.offsetHeight) + 'px');
+    document.documentElement.style.setProperty('--stko', Math.round(lift + playerRoom) + 'px');
     // never over a box, a field or a button (a fresh install's test: the ♪ sat on a reply's Send at a desk, and on the Add
     // project form on a phone): with one under it, the pill steps aside until the page has moved on
     bar.classList.toggle('cpaside', mini && !bar.hidden && fieldUnder(pill));
@@ -5049,7 +5676,7 @@ PLAYER = """
       nd.style.bottom = answering ? 'auto' : ''; nd.style.maxHeight = answering ? Math.round((v ? v.height : innerHeight) - 16) + 'px' : ''; }
     document.documentElement.style.setProperty('--ndh', ndh + 'px');
     // the end of a page clears all that floats over it: the last reply's time and buttons are never under it
-    document.documentElement.style.setProperty('--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + (bar.hidden ? 0 : bar.offsetHeight)) + 'px'); };
+    document.documentElement.style.setProperty('--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px'); };
   let placing = 0;
   const soon = () => { if (!placing) placing = requestAnimationFrame(() => { placing = 0; placed(); }); };
   on(window, 'scroll', soon, {passive: true}); on(window, 'resize', soon);
@@ -5076,6 +5703,85 @@ PLAYER = """
       out.set(k, {key: k, name, href: a.getAttribute('href') + '&view=chat'}); });
     return [...out.values()]; };
   const here = () => location.pathname === '/' ? document.querySelector('nav a.proj.on[data-p]')?.dataset.p : null;
+  const onPage = () => { const k = here(); return listed().find((x) => x.key === k) || null; };
+  const NESTS = @NESTS@;
+  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
+  // Same recipients in Chat and the box that follows reading. Each form owns its draft.
+  function recipientPicker(form, current, place, draft = {}) {
+    const list = form.querySelector('.gclist'), to = form.querySelector('.gcto'), cc = form.querySelector('.gccc');
+    let menu = null;
+    const target = () => draft.to || current();
+    const eligible = (p, t) => !t || (String(p.key) !== String(t.key)
+      && !(t.nest && (NESTS[t.nest] || []).includes(String(p.key))));
+    const copies = (t = target()) => (draft.cc || []).filter((p) => eligible(p, t));
+    const draw = () => {
+      const t = target(), also = copies(t), label = 'To: ' + (t ? t.name : 'choose a project') + ' ▾';
+      if (to.textContent !== label) to.textContent = label;
+      const copy = also.length ? 'Cc: ' + also.map((c) => c.name).join(', ') + ' ▾' : 'Cc';
+      if (cc.textContent !== copy) cc.textContent = copy;
+      cc.classList.toggle('on', !!also.length);
+      to.setAttribute('aria-expanded', String(menu === 'to'));
+      cc.setAttribute('aria-expanded', String(menu === 'cc'));
+    };
+    const close = () => { if (!menu) return false; menu = null; list.hidden = true; draw(); return true; };
+    const row = (attr, value, label, checked = null) => `<li data-${attr}="${esc(value)}"${checked ? ' class="on"' : ''}>`
+      + `<button type="button"${checked === null ? '' : ' aria-pressed="' + checked + '"'}>${label}</button></li>`;
+    const show = (which) => {
+      if (menu === which) { close(); place(); return; }
+      const all = listed(), page = onPage(), t = target(), also = copies(t);
+      const picked = (p) => also.some((c) => String(c.key) === String(p.key));
+      menu = which;
+      if (which === 'cc') {
+        list.innerHTML = all.filter((p) => eligible(p, t))
+          .map((p) => row('k', p.key, esc(p.name), picked(p))).join('') || '<li>No other projects to copy</li>';
+      } else {
+        list.innerHTML = (page ? row('k', page.key, '<b>Active page:</b> ' + esc(page.name)) : '')
+          + all.map((p) => row('k', p.key, esc(p.name))).join('')
+          + Object.keys(NESTS).map((n) => row('nest', n, '<b>Whole nest:</b> ' + esc(n) + ' <span class="muted">('
+            + esc(all.filter((p) => NESTS[n].includes(String(p.key))).map((p) => p.name).join(', ')) + ')</span>')).join('');
+      }
+      form.querySelector('textarea').blur();
+      list.hidden = false; draw(); place();
+    };
+    // A phone can drop the keyboard on lift and move the controls before a click reaches them.
+    for (const [button, which] of [[to, 'to'], [cc, 'cc']]) {
+      let touched = false;
+      button.addEventListener('pointerdown', (ev) => {
+        touched = false;
+        if (ev.button === 0 && form.querySelector('textarea') === document.activeElement) ev.preventDefault();
+      });
+      button.addEventListener('touchend', (ev) => {
+        const t = ev.changedTouches[0], r = button.getBoundingClientRect();
+        if (!t || t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;
+        ev.preventDefault(); touched = true; show(which);
+      }, {passive: false});
+      button.addEventListener('click', (ev) => {
+        if (!touched || !ev.detail) show(which);
+        touched = false;
+      });
+    }
+    list.addEventListener('click', (ev) => {
+      const li = ev.target.closest('li'); if (!li) return;
+      const p = listed().find((x) => x.key === li.dataset.k), n = li.dataset.nest;
+      if (menu === 'cc') {
+        if (!p) return;
+        const t = target(), also = copies(t), had = also.some((c) => c.key === p.key);
+        draft.cc = had ? also.filter((c) => c.key !== p.key) : [...also, {key: p.key, name: p.name}];
+        if (draft.cc.length && !draft.to && t) draft.to = {...t, chosen: true};
+        li.classList.toggle('on', !had);
+        li.querySelector('button').setAttribute('aria-pressed', String(!had));
+        draw(); place(); return;
+      }
+      const next = p ? {...p, chosen: true} : n && NESTS[n] ? {key: 'nest:' + n, nest: n, name: n + ' nest', chosen: true} : null;
+      if (!next) return;
+      draft.to = next; draft.cc = copies(next); close(); place();
+    });
+    const outside = (ev) => { if (!form.contains(ev.target) && close()) place(); };
+    const escape = (ev) => { if (menu && ev.key === 'Escape') { const button = menu === 'to' ? to : cc; close(); place(); button.focus(); } };
+    if (form.id === 'gc') { on(document, 'click', outside); on(document, 'keydown', escape); }
+    else { document.addEventListener('click', outside); document.addEventListener('keydown', escape); }
+    return {draw, target, copies, close, draft, choose: () => show('to'), lock: (yes) => { to.disabled = cc.disabled = yes; }};
+  }
   const voiced = () => { const mine = here(), p = listed().find((x) => x.key === mine);
     if (p) return {key: p.key, name: p.name};
     if (N && N.document) return {key: N.p, name: N.projectName || 'Document'};
@@ -5123,13 +5829,13 @@ PLAYER = """
     if (unlocked || playing) return go();
     // one moment of silence asks for them all: two asking at once would each cut the other's sound short
     if (!allowing) allowing = new Promise((ok) => {
-      sound(hum).then(() => { unlocked = true; ok(); }).catch(() => on(document, 'pointerdown', () => { unlocked = true; ok(); }, {once: true, capture: true})); });
+      sound(hum).then(() => { unlocked = true; claim(); ok(); }).catch(() => on(document, 'pointerdown', () => { unlocked = true; ok(); }, {once: true, capture: true})); });
     allowing.then(() => { allowing = null; go(); humSync('the page opened'); }); };
   const save = () => { const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
     sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
-    busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview,
+    busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
       fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
     setVoice(name, v, key) {
@@ -5143,10 +5849,11 @@ PLAYER = """
     setMode(m) { try { localStorage.setItem('automode', m); } catch (e) {} draw(); if (view) view.mark(); heed(); humSync('a mode chosen'); },
     leave() { follow(null); view = null; },
     // Chat's ↩ while the player's box stands in for the page's: taken here (true), or left to the page's own box
-    reply(key, text) { if (gc.hidden) return false;
+    reply(key, text, source) { if (gc.hidden) return false;
       const w = String(text).split(/\\s+/).filter(Boolean), p = listed().find((x) => String(x.key) === String(key)); if (!w.length || !p) return false;
-      reTo = {key: p.key, words: w.slice(0, 8).join(' ') + (w.length > 8 ? '…' : ''), more: w.length > 4};
-      anchor = {key: p.key, name: p.name, chosen: true}; keepDraft(); gcDraw(); reDraw(); gta.focus(); return true; },
+      reTo = {key: p.key, words: source || (w.slice(0, 8).join(' ') + (w.length > 8 ? '…' : '')),
+        label: w.slice(0, 4).join(' ') + (w.length > 4 ? '…' : '')};
+      draft.to = {key: p.key, name: p.name, chosen: true}; keepDraft(); gcDraw(); reDraw(); gta.focus(); return true; },
     // where a chat's project is being read: the reply and part, playing or held
     of(name, key) { if (!N || N.document || (key === undefined ? N.name !== name : String(N.p) !== String(key))) return null; const s = N.blocks[N.j] || {};
       return {active: true, playing, paused, loading, t: N.t, k: s.k}; },
@@ -5166,7 +5873,7 @@ PLAYER = """
   };
   document.body.appendChild(bar);
   // each change of page: whose doing it was, and a page that is no chat at all is not the chat being read
-  on(window, 'colony-view', (ev) => { byHand = !(ev.detail && ev.detail.follow); if (!readingFollow.inChat()) arrived(null); drawFollow(); });
+  on(window, 'colony-view', (ev) => { byHand = !(ev.detail && ev.detail.follow); if (!readingFollow.inChat()) arrived(null); });
   const loaded = () => { if (!readingFollow.inChat()) arrived(null); resuming = false; };     // a fresh load is the person's
   if (document.readyState === 'loading') on(document, 'DOMContentLoaded', loaded); else loaded();
   // The message box over every page while Auto reads with text (Audio + text, Text only; R112): a line on it names
@@ -5175,90 +5882,72 @@ PLAYER = """
   // on. A tap on its line lists every project, the active page's first. Unsent words are kept on this device. On a
   // Chat page it stands in for the page's own box; Auto off, or reading aloud alone, the page's box is as it was.
   const gc = document.createElement('form'); gc.id = 'gc'; gc.className = 'gc'; gc.hidden = true;
-  gc.innerHTML = "<ol class='gclist' hidden></ol><div class='gcbox'><div class='gchead'><button type='button' class='gcto'></button><button type='button' class='gccc'></button><span class='gcsaid'></span></div>"
-    + "<div class='gcfiles' hidden></div><div class='gcfiles gcre' hidden></div><div class='gcrow'><button type='button' class='gcattach' aria-label='Attach photos or files'>+</button><input type='file' multiple hidden>"
-    + "<textarea rows='1' placeholder='Message'></textarea><button class='gcsend' aria-label='Send'>↑</button></div></div>";
+  gc.innerHTML = "<ol class='gclist' hidden></ol><div class='gcbox'>"
+    + "<div class='gcfiles' hidden></div><div class='gcfiles gcre' hidden></div><div class='gcfiles gcnext' hidden></div>"
+    + "<div class='gchead'>" + @RECIPIENTS@ + "<span class='gcsaid' role='status'></span></div>"
+    + "<div class='gcrow'><button type='button' class='gcattach' aria-label='Attach photos or files'>+</button><input type='file' multiple hidden>"
+    + "<textarea rows='1' placeholder='Message'></textarea>"
+    // the choice beside Send, as in Chat's own box (R214): this box stands in for it, so the person writes here as often.
+    // A clock the size of +, the phone's own list under it: spelled out beside ↑ it took half the row (their picture,
+    // Nov 30); chosen, a line above the box says so, as a reply's does
+    + "<span class='gcwhen'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><circle cx='12' cy='12' r='8.5'/><path d='M12 7.5V12l3 2'/></svg>"
+    + "<select class='how' autocomplete='off' aria-label='When this reaches the agent'><option value='now'>Now</option><option value='next'>With its next turn</option></select></span>"
+    + "<button class='gcsend' aria-label='Send'>↑</button></div></div>";
   document.body.appendChild(gc);
-  const gta = gc.querySelector('textarea'), glist = gc.querySelector('.gclist'), gto = gc.querySelector('.gcto'), gcc = gc.querySelector('.gccc'), gsaid = gc.querySelector('.gcsaid');
-  const gfile = gc.querySelector('input[type=file]'), gfiles = gc.querySelector('.gcfiles');
+  const gta = gc.querySelector('textarea'), gsaid = gc.querySelector('.gcsaid');
+  const gfile = gc.querySelector('input[type=file]'), gfiles = gc.querySelector('.gcfiles'), ghow = gc.querySelector('select.how');
+  const gnext = gc.querySelector('.gcnext');
+  const ghowSet = (v) => { ghow.value = v; ghow.classList.toggle('on', v !== 'now'); ghow.parentElement.classList.toggle('on', v !== 'now');
+    gnext.hidden = v !== 'next'; gnext.innerHTML = '';
+    if (v === 'next') { const n = document.createElement('span'); n.textContent = '🕓 With its next turn: it waits, and wakes no one';
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Send it now instead');
+      x.addEventListener('click', () => { ghowSet('now'); gta.focus(); }); gnext.append(n, x); }
+    placed(); };
+  on(ghow, 'change', () => ghowSet(ghow.value));
   const chosen = () => { const fs = [...gfile.files]; gfiles.hidden = !fs.length; gfiles.innerHTML = '';
     if (fs.length) { const n = document.createElement('span'); n.textContent = '📎 ' + fs.map((f) => f.name).join(', ');
       // a small × lets them go, as on the chat's own box
       const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove the files');
       x.addEventListener('click', () => { gfile.value = ''; chosen(); }); gfiles.append(n, x); }
-    if (fs.length && !anchor) anchor = target();             // a file ties it to where it is going, as a word does
+    if (fs.length && !draft.to) draft.to = address.target(); // a file ties it to where it is going, as a word does
     placed(); };
   on(gfile, 'change', chosen);
   // ↩ under a reply in Chat, while this box stands in for the page's own: what is sent next answers that reply, its first
   // words going with the message, and the box keeps its project until it is sent or ×. The page's own box alone knew of
   // ↩, and it is hidden while this one is shown: listening, the person's ↩ did nothing they could see, and no message of
   // theirs ever carried a reply's words (2026-11-10)
-  const gre = gc.querySelector('.gcre'); let reTo = null;       // {key, words}
+  const gre = gc.querySelector('.gcre'); let reTo = null;
   const reDraw = () => { gre.hidden = !reTo; gre.innerHTML = '';
-    if (reTo) { const w = reTo.words.split(' '), n = document.createElement('span');
-      n.textContent = '↩ Replying to “' + w.slice(0, 4).join(' ') + (w.length > 4 || reTo.more ? '…' : '') + '”';
+    if (reTo) { const n = document.createElement('span');
+      n.textContent = '↩ Replying to “' + reTo.label + '”';
       const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Not a reply');
       x.addEventListener('click', () => { reTo = null; reDraw(); gta.focus(); }); gre.append(n, x); }
     placed(); };
-  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
-  let anchor = null, gcTyping = false, ridef = 0;          // anchor: {key, name, chosen} the words are for
-  // Cc: other projects that get the same words, as the person's note, each copy saying who else has it (the board adds
-  // that line); chosen from the list beside To, kept with the draft, and let go once sent
-  // To a whole nest: its row in the To list; every project of it gets the words as the person's note
-  const NESTS = @NESTS@;                                    // {nest: [board keys]}, those with two or more on the board
-  const inNest = (t, k) => !!(t && t.nest && (NESTS[t.nest] || []).includes(String(k)));
-  let cc = [], listFor = 'to';                              // cc: [{key, name}]
-  try { const was = JSON.parse(sessionStorage.getItem('gc') || 'null'); if (was) { anchor = was.to; gta.value = was.text || ''; cc = Array.isArray(was.cc) ? was.cc : []; } } catch (e) {}
-  const keepDraft = () => { try { sessionStorage.setItem('gc', JSON.stringify({to: anchor, text: gta.value, cc})); } catch (e) {} };
-  const ccNow = (t) => cc.filter((c) => !t || (String(c.key) !== String(t.key) && !inNest(t, c.key)));
-  const ccList = () => { const t = target();
-    glist.innerHTML = listed().filter((p) => !t || (String(p.key) !== String(t.key) && !inNest(t, p.key)))
-      .map((p) => `<li data-k="${esc(p.key)}"${cc.some((c) => String(c.key) === String(p.key)) ? ' class="on"' : ''}>${esc(p.name)}</li>`).join(''); };
-  const onPage = () => { const k = here(); return listed().find((x) => x.key === k) || null; };
-  const target = () => { if (anchor) return anchor; const p = onPage(); if (p) return p;
+  let gcTyping = false, ridef = 0;
+  const draft = {to: null, cc: []};
+  try { const was = JSON.parse(sessionStorage.getItem('gc') || 'null'); if (was) { draft.to = was.to; gta.value = was.text || ''; draft.cc = Array.isArray(was.cc) ? was.cc : []; } } catch (e) {}
+  const keepDraft = () => { try { sessionStorage.setItem('gc', JSON.stringify({...draft, text: gta.value})); } catch (e) {} };
+  const current = () => { const p = onPage(); if (p) return p;
     if (N && N.document) return {key: N.p, name: N.projectName || 'Document'};
     return N && L.projects[N.p] ? {key: N.p, name: N.name} : null; };
+  const address = recipientPicker(gc, current, () => {
+    if (reTo && String(reTo.key) !== String(address.target()?.key)) { reTo = null; reDraw(); }
+    keepDraft(); placed();
+  }, draft);
   function gcDraw() {
     const show = aloud() && mode() !== 'audio';
-    if (gc.hidden === show) { gc.hidden = !show; if (!show) glist.hidden = true; else requestAnimationFrame(() => grow()); }
+    if (gc.hidden === show) { gc.hidden = !show; if (!show) address.close(); else requestAnimationFrame(() => grow()); }
     document.body.classList.toggle('gcon', show);
     if (!show) return;
-    const t = target(), says = 'To: ' + (t ? t.name : 'choose a project') + ' ▾';
-    if (gto.textContent !== says) gto.textContent = says;
-    const also = ccNow(t), copy = also.length ? 'Cc: ' + also.map((c) => c.name).join(', ') + ' ▾' : 'Cc';
-    if (gcc.textContent !== copy) gcc.textContent = copy;
-    gcc.classList.toggle('on', !!also.length);
-    gc.classList.toggle('held', !!anchor);
+    address.draw();
   }
   // sized only while shown: measured hidden (a fresh load) it read nothing, and the box shut on its "Message", which fell
   // below it (the person's screenshot, Oct 27); it is sized again as it appears
   const grow = () => { if (gc.hidden) return; gta.style.height = 'auto'; gta.style.height = Math.min(gta.scrollHeight, 140) + 'px'; };
   on(gta, 'input', () => { const words = !!gta.value.trim();
-    if (words && !anchor) anchor = target();                 // the first word ties them to where they are going
-    if (!words && anchor && !anchor.chosen) anchor = null;
+    if (words && !draft.to) draft.to = address.target();     // the first word ties them to where they are going
+    if (!words && draft.to && !draft.to.chosen) draft.to = null;
     grow(); keepDraft(); placed(); });
-  on(gcc, 'click', () => { if (!glist.hidden && listFor === 'cc') { glist.hidden = true; return; }
-    listFor = 'cc'; ccList(); glist.hidden = false; });
-  on(gto, 'click', () => { if (!glist.hidden && listFor === 'to') { glist.hidden = true; return; }
-    listFor = 'to'; const page = onPage();
-    glist.innerHTML = (page ? `<li data-k="${esc(page.key)}"><b>Active page:</b> ${esc(page.name)}</li>` : '')
-      + listed().map((p) => `<li data-k="${esc(p.key)}">${esc(p.name)}</li>`).join('')
-      + Object.keys(NESTS).map((n) => `<li data-nest="${esc(n)}"><b>Whole nest:</b> ${esc(n)} <span class="muted">(${esc(listed().filter((p) => NESTS[n].includes(String(p.key))).map((p) => p.name).join(', '))})</span></li>`).join('');
-    glist.hidden = false; });
-  on(glist, 'click', (ev) => { const li = ev.target.closest('li'); if (!li) return;
-    const p = listed().find((x) => x.key === li.dataset.k);
-    if (listFor === 'cc') {                                 // a tap adds it, another takes it off; the list stays for more
-      if (!p) return;
-      const had = cc.some((c) => String(c.key) === String(p.key));
-      cc = had ? cc.filter((c) => String(c.key) !== String(p.key)) : cc.concat([{key: p.key, name: p.name}]);
-      const t = target(); if (cc.length && !anchor && t) anchor = {key: t.key, name: t.name, chosen: true};      // a copy ties it to where it is going
-      li.classList.toggle('on', !had); keepDraft(); placed(); return; }      // marked in place: redrawn, the tap would count as one outside the box
-    if (p) { anchor = {key: p.key, name: p.name, chosen: true}; cc = ccNow(p); }
-    const n = li.dataset.nest;
-    if (!p && n && NESTS[n]) { anchor = {key: 'nest:' + n, nest: n, name: n + ' nest', chosen: true}; cc = ccNow(anchor); }
-    if (anchor && reTo && String(reTo.key) !== String(anchor.key)) { reTo = null; reDraw(); }      // a reply is to its own project
-    glist.hidden = true; keepDraft(); placed(); });
-  on(document, 'click', (ev) => { if (!glist.hidden && !ev.target.closest('#gc')) glist.hidden = true; });
   // typing on a phone, the box rides the keyboard: placed where the visible part of the page ends, the player out of the way
   const ride = () => { if (!gcTyping) return; const v = window.visualViewport;
     if (v) { const h = gc.offsetHeight, low = v.offsetTop, high = v.offsetTop + Math.max(0, v.height - h);
@@ -5271,7 +5960,7 @@ PLAYER = """
       bottom: Math.round(r.bottom), h: Math.round(r.height), inner: innerHeight, vvh: v && Math.round(v.height), vvtop: v && Math.round(v.offsetTop),
       tabs: tr && Math.round(tr.top), style: gc.style.cssText, path: location.pathname + location.search,
       nav: ((performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {}).type || ''})})}).catch(() => {}); };
-  on(gta, 'focus', () => { gcTyping = true; glist.hidden = true; document.body.classList.add('gctyping'); cancelAnimationFrame(ridef); ride();
+  on(gta, 'focus', () => { gcTyping = true; address.close(); document.body.classList.add('gctyping'); cancelAnimationFrame(ridef); ride();
     after(() => gmeasure('typing'), 1200); });
   on(gta, 'blur', () => { gcTyping = false; document.body.classList.remove('gctyping'); cancelAnimationFrame(ridef); placed(); });
   on(gc.querySelector('.gcsend'), 'pointerdown', (ev) => ev.preventDefault());      // the box keeps its focus until it sends
@@ -5284,22 +5973,25 @@ PLAYER = """
   on(gta, 'keydown', (ev) => { if (ev.key !== 'Enter' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || ev.isComposing || !desk.matches) return;
     ev.preventDefault(); gc.requestSubmit ? gc.requestSubmit() : gc.querySelector('.gcsend').click(); });
   on(gc, 'submit', async (ev) => { ev.preventDefault();
-    const t = target(), text = gta.value.trim(), fs = [...gfile.files];
+    const t = address.target(), text = gta.value.trim(), fs = [...gfile.files];
     if (!text && !fs.length) return;
-    if (!t) { gto.click(); return; }                          // nowhere to send yet: the list, to choose
+    if (!t) { address.choose(); return; }                    // nowhere to send yet: the list, to choose
     const re = reTo && String(reTo.key) === String(t.key) && text ? reTo : null;
     const sent = (re ? '(Replying to: "' + re.words + '")\\n' : '') + text;
-    const also = text ? ccNow(t) : [], keys = also.map((c) => c.key).join(','), who = t.name + (also.length ? ', Cc ' + also.map((c) => c.name).join(', ') : '');
-    const dest = t.nest ? {nest: t.nest} : {p: t.key};
-    const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); fs.forEach((f) => body.append('file', f));
-    gta.value = ''; gfile.value = ''; chosen(); anchor = null; cc = []; glist.hidden = true; keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
-    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys}, dest))}).catch(() => null);
+    const also = address.copies(t), keys = also.map((c) => c.key).join(','), who = t.name + (also.length ? ', Cc ' + also.map((c) => c.name).join(', ') : '');
+    const dest = t.nest ? {nest: t.nest} : {p: t.key}, how = ghow.value;
+    const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); body.append('how', how); fs.forEach((f) => body.append('file', f));
+    gta.value = ''; gfile.value = ''; chosen(); draft.to = null; draft.cc = []; address.close(); keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
+    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how}, dest))}).catch(() => null);
     if (r && r.ok && reTo === re) { reTo = null; reDraw(); }
-    // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself
-    const told = r && r.status === 202 ? 'Waiting to go in to ' + who + ': it goes in by itself' : 'Sent to ' + who;
+    if (r && r.ok) ghowSet('now');                            // each message starts at Now, as in Chat's own box
+    // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself; or left for the next turn, as chosen
+    const told = r && r.ok && how === 'next' ? 'Left for the next turn of ' + who + ': it wakes no one'
+      : r && r.status === 202 ? 'Waiting to go in to ' + who + ': it goes in by itself' : 'Sent to ' + who;
     if (r && r.ok) { gsaid.textContent = told; after(() => { if (gsaid.textContent === told) gsaid.textContent = ''; }, 4000); return; }
-    // not sent: the words come back, still for that project, its copies with it (none went)
-    gta.value = text + (gta.value.trim() ? '\\n\\n' + gta.value : ''); anchor = Object.assign({}, t, {chosen: true}); cc = also; keepDraft(); grow(); placed();
+    // not sent: the words come back, still for that project, its copies and its choice with them (none went)
+    ghowSet(how);
+    gta.value = text + (gta.value.trim() ? '\\n\\n' + gta.value : ''); draft.to = {...t, chosen: true}; draft.cc = also; keepDraft(); grow(); placed();
     if (fs.length) { try { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
     const left = r && r.status === 409 ? await r.text() : '';
     gsaid.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console')
@@ -5490,11 +6182,40 @@ document.addEventListener('submit', (ev) => {
 }, true);
 document.addEventListener('change', (ev) => { const x = ev.target;
   if (x.matches && x.matches('form.consultant-gate select') && x.value) x.classList.remove('unset'); });
+// What is written in a decision's box, and what is attached there, goes with whichever answer is tapped, and the taps
+// say so while the box holds anything: a tap had sent its option alone, the box's words left behind (the person,
+// 2026-11-27). The box is the one nearest the tap that answers the same decision.
+const noteBox = (f, gate) => { for (let n = f.parentElement; n && n !== document.body; n = n.parentElement) {
+    const t = [...n.querySelectorAll('form[action="/answer"] textarea[name=text]')].find((x) => x.form !== f
+      && (x.form.querySelector('input[name=gate]') || {}).value === gate);
+    if (t) return t; } return null; };
+const noteMarks = (box) => { const f = box.form, gate = (f.querySelector('input[name=gate]') || {}).value; if (!gate) return;
+  const words = !!box.value.trim(), files = ((f.querySelector('input[type=file]') || {}).files || []).length;
+  const label = words && files ? '+ your comment and files' : words ? '+ your comment' : files ? '+ your files' : '';
+  for (let n = f.parentElement; n && n !== document.body; n = n.parentElement) {
+    const taps = [...n.querySelectorAll('.gatechoices form')].filter((x) => (x.querySelector('input[name=gate]') || {}).value === gate);
+    if (!taps.length) continue;
+    taps.forEach((x) => { const b = x.querySelector('button.choice'); if (!b) return; if (label) b.dataset.with = label; else delete b.dataset.with; });
+    return; } };
+document.addEventListener('input', (ev) => { const t = ev.target;
+  if (t.matches && t.matches('form[action="/answer"] textarea[name=text]')) noteMarks(t); });
+document.addEventListener('change', (ev) => { const t = ev.target;
+  if (t.matches && t.matches('form[action="/answer"] input[type=file]')) { const b = t.form.querySelector('textarea[name=text]'); if (b) noteMarks(b); } });
+// the choice beside Send (R214), a clock: while it is not Now, marked, and what it is said beside it, wherever it stands
+window.colonyWhen = (t) => { const on = t.value !== 'now', w = t.closest('.howclock'); t.classList.toggle('on', on);
+  if (!w) return; w.classList.toggle('on', on); const s = w.querySelector('.whenis');
+  if (s) s.textContent = ({next: 'Next turn', top: 'Strongest'})[t.value] || ''; };
+document.addEventListener('change', (ev) => { const t = ev.target;
+  if (t.matches && t.matches('select.how')) window.colonyWhen(t); });
 document.addEventListener('submit', async (ev) => {
   const f = ev.target, b = ev.submitter;
   if (!f.matches || !f.matches('form[action="/answer"]') || !(b && b.matches('button.choice'))) return;
   ev.preventDefault(); ev.stopPropagation();
   const gate = (f.querySelector('input[name=gate]') || {}).value || '';
+  const box = noteBox(f, gate), words = box ? box.value.trim() : '', picked = box && box.form.querySelector('input[type=file]');
+  const sent = new FormData(f), files = picked ? [...picked.files] : []; if (words) sent.set('comment', words);
+  const when = box && box.form.querySelector('select.how'); if (when) sent.set('how', when.value);   // Now, or its next turn
+  files.forEach((x) => sent.append('file', x, x.name));
   const rule = document.createElement('style');
   rule.textContent = `.need:has(input[name=gate][value="${CSS.escape(gate)}"]), .card.gate:has(input[name=gate][value="${CSS.escape(gate)}"]),
     .incard:has(.gatechoices input[name=gate][value="${CSS.escape(gate)}"]),
@@ -5502,8 +6223,10 @@ document.addEventListener('submit', async (ev) => {
   document.head.appendChild(rule);
   // in a status report the item stays where it is, so it says what was answered in place of its options: left as it
   // was, a tap looked like nothing had happened, and Send on the empty box below it met an error (the person, 2026-11-10)
-  const body = new URLSearchParams(new FormData(f)), inReport = f.closest('.ranswer'), kept = inReport && [...inReport.childNodes];
-  if (inReport) { const said = document.createElement('div'); said.className = 'pre'; said.textContent = 'Your answer: ' + (body.get('text') || '');
+  const body = files.length ? sent : new URLSearchParams(sent), inReport = f.closest('.ranswer'), kept = inReport && [...inReport.childNodes];
+  if (inReport) { const said = document.createElement('div'); said.className = 'pre';
+    said.textContent = 'Your answer: ' + (sent.get('text') || '') + (words ? '\\nYour comment with it: ' + words : '')
+      + (files.length ? '\\nWith ' + files.length + (files.length === 1 ? ' file' : ' files') : '');
     inReport.replaceChildren(said); }
   const r = await fetch('/answer', {method: 'POST', body, redirect: 'manual'}).catch(() => null);
   if (r && (r.ok || r.type === 'opaqueredirect')) { if (inReport && inReport.closest('.rneed')) inReport.closest('.rneed').classList.add('answered');
@@ -5511,10 +6234,10 @@ document.addEventListener('submit', async (ev) => {
     // question gone and its head and foot left (the person's screenshot, 2026-11-13)
     const stack = f.closest('#inbox');
     // at the same place in the stack (R172): the next card now stands there
-    // in the same part of it (R188): Ready to try goes on to the next try
+    // in the same part of it (R188): Ready to try goes on to the next try; and of the same project, its chip chosen (R200)
     if (stack) { const at = (stack.querySelector('.incount') || {dataset: {}}).dataset.at,
-        tab = (stack.querySelector('.intabs') || {dataset: {}}).dataset.tab === 'try' ? 'tab=try' : '', base = '/inbox' + (tab ? '?' + tab : ''),
-        place = (n) => n && n !== '1' ? base + (tab ? '&' : '?') + 'at=' + n : base, q = place(at).slice('/inbox'.length);
+        base = (stack.querySelector('.intabs') || {dataset: {}}).dataset.base || '/inbox',
+        place = (n) => n && n !== '1' ? base + (base.includes('?') ? '&' : '?') + 'at=' + n : base, q = place(at).slice('/inbox'.length);
       const next = await fetch('/inbox/feed' + q, {cache: 'no-store'}).then((x) => x.ok ? x.text() : null).catch(() => null);
       if (next && next.includes("class='card incard")) { stack.innerHTML = next; rule.remove(); scrollTo(0, 0);
         const now = (next.match(/data-at='(\\d+)'/) || [, '1'])[1];           // past the end, the last: the address says so
@@ -5559,11 +6282,12 @@ async function poll() {
     const notice = document.getElementById('signin-notice');
     if (notice && st.reconnect) { notice.hidden = !st.reconnect.length;
       notice.querySelector('b').textContent = st.reconnect.join(', '); }
-    const all = document.getElementById('badge-all');
-    if (all) { const n = st.projects.reduce((k, s) => k + (s.waiting || 0), 0), t = st.projects.reduce((k, s) => k + (s.to_try || 0), 0);
-      all.textContent = n; all.hidden = !n; const tr = document.getElementById('badge-try'); if (tr) { tr.textContent = t; tr.hidden = !t; }
-      const chip = document.getElementById('needs-chip');
-      if (chip) { chip.classList.toggle('calm', !n); if (!chip.classList.contains('on')) chip.hidden = !n && !t; } }
+    if (document.getElementById('inbox-needs')) {         // (R208) each kind's bubble, dim at 0
+      const counts = {needs: st.projects.reduce((k, s) => k + (s.waiting || 0), 0),
+                      try: st.projects.reduce((k, s) => k + (s.to_try || 0), 0), colony: st.own || 0};
+      for (const [k, v] of Object.entries(counts)) { const a = document.getElementById('inbox-' + k); if (!a) continue;
+        const b = a.querySelector('.bubble'); b.textContent = v; b.hidden = !v; a.classList.toggle('none', !v);
+        a.setAttribute('aria-label', a.title + ': ' + v); } }
     st.projects.forEach((s, i) => {
       document.querySelectorAll('.project-label, .rename-project').forEach((x) => {
         if (x.dataset.projectPath !== s.project) return;
@@ -5579,7 +6303,7 @@ async function poll() {
           d.title = h.title; box.append(d); });
         if (hs.length > 6) { const m = document.createElement('b'); m.className = 'hdmore'; m.textContent = '+' + (hs.length - 6); box.append(m); } });
       if (dot) dot.className = 'sdot ' + dc;
-      document.querySelectorAll(`.msdot[data-p="${i}"]`).forEach((d) => { d.className = 'sdot msdot ' + dc; });
+      document.querySelectorAll(`.msdot[data-p="${i}"]`).forEach((d) => { d.className = 'sdot msdot ' + dc; d.title = s.shown || s.behind || s.state; });
       document.querySelectorAll(`.pwork[data-p="${i}"]`).forEach((x) => { x.textContent = s.work || ''; });
       document.querySelectorAll(`.pbadge[data-p="${i}"]`).forEach((x) => { x.hidden = !s.waiting; x.textContent = s.waiting; });
       if (line) line.textContent = (s.shown || (s.state === 'off' ? '' : s.behind || s.state)) + (s.work ? (s.state === 'off' && !s.shown ? '' : ' · ') + s.work : '');
@@ -5678,11 +6402,15 @@ def stopped(root):
             + " / ".join(end["lines"][-3:]) if end else ".") + " Tell colony's agent, or open its Console to see.")
 
 
-def held(who, back, root=None):
-    """What the person sees when what they sent was not typed: someone's draft was in the way, or its agent isn't there."""
-    why = (e(stopped(root)) if root and not console.live(root) else
-           f"Not sent: {e(who)} has something half-typed in its console, and your message would have landed on it "
-           f"and sent it. Send or clear it there, then send this again.")
+def held(who, back, root=None, *, reason=""):
+    """The Message form's explanation and return link when its console cannot take the message."""
+    if reason:
+        why = e(reason)
+    elif root and not console.live(root):
+        why = e(stopped(root))
+    else:
+        why = (f"Not sent: {e(who)} has something half-typed in its console, and your message would have landed on it "
+               f"and sent it. Send or clear it there, then send this again.")
     return (f"<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<style>body{{font:15px system-ui;margin:24px;max-width:36em;line-height:1.5}}</style>"
             f"<p>{why}</p>"
@@ -5692,12 +6420,26 @@ def held(who, back, root=None):
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".svg")
 
 
+CHAT_LINE = re.compile(r":\d+(?::\d+)?$")
+
+
 def chat_file(key, root, target):
     """The address a file in the project is shown at in the chat: the opener's, as every file link on the board opens
     (R126); or None: nothing outside its folder, nor what isn't there."""
     from . import opener
-    got = opener.link(key, root, html.unescape(target)) if root else None
-    return got[0] if got else None
+    if not root:
+        return None
+    target = html.unescape(target)
+    if got := opener.link(key, root, target):
+        return got[0]
+    path, _, fragment = target.partition("#")
+    path = urllib.parse.unquote(path)
+    got = opener.link(key, root, path) if path != target else None
+    if not got and (line := CHAT_LINE.search(path)):
+        got = opener.link(key, root, path[:line.start()])
+    if got:
+        return got[0] + ("#" + urllib.parse.quote(urllib.parse.unquote(fragment)) if fragment else "")
+    return None
 
 
 def chat_attachments(key, root, text):
@@ -5791,9 +6533,10 @@ def live_paths(page, key, root):
     return "".join(out)
 
 
-def chat_prose(text, key=None, root=None):
+def chat_prose(text, key=None, root=None, *, titles=True):
     """An agent's prose in the chat: markdown as the page shows it, code blocks kept as they are, links live; a
-    picture in the project shown as itself (![what](path)), and a link to any other file there (a PDF) opens it."""
+    picture in the project shown as itself (![what](path)), and a link to any other file there (a PDF, a markdown
+    document) opens it; a relative link to nothing there is left as its words."""
     from . import media
     out = []
     for k, part in enumerate(re.split(r"^```[^\n]*\n", text, flags=re.M)):
@@ -5810,18 +6553,28 @@ def chat_prose(text, key=None, root=None):
                 if url and m.group(2).lower().endswith(IMAGES) else m.group(0))
 
     def link(m):
-        url = chat_file(key, root, m.group(2)) if not m.group(2).startswith("http") else None
+        written = m.group(2)
+        if written.startswith("&lt;") and written.endswith("&gt;"):
+            written = written[4:-4]
+        target = html.unescape(written)
+        web = re.match(r"https?://", target, re.I)
+        url = chat_file(key, root, written) if not web else None
         if url:
-            if m.group(2).lower().endswith('.pdf'):
+            if target.lower().endswith('.pdf'):
                 return media.pdf(url, html.unescape(m.group(1)))
-            if m.group(2).lower().endswith(IMAGES):
+            if target.lower().endswith(IMAGES):
                 return media.picture(url, html.unescape(m.group(1)))
             return f"<a class='file' href='{url}' target='_blank' rel='noopener'>📄 {m.group(1)}</a>"
-        return f"<a href='{m.group(2)}' target='_blank' rel='noopener'>{m.group(1)}</a>"
+        if not web and CHAT_LINE.search(urllib.parse.unquote(re.split(r"[?#]", target, maxsplit=1)[0])):
+            return m.group(1)
+        if web or target.startswith("/"):
+            return f"<a href='{e(target)}' target='_blank' rel='noopener'>{m.group(1)}</a>"
+        return m.group(0)
     page = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", picture, page)
-    page = re.sub(r"(?<!!)\[([^\]]+)\]\(((?:https?://|/)[^)\s]+|[^)\s]+\.(?:pdf|png|jpe?g|gif|webp|heic|svg))\)", link, page, flags=re.I)
+    page = re.sub(r"(?<!!)\[([^\]]+)\]\((&lt;[^\n]*?&gt;|[^)\s]+)\)", link, page)
     page = re.sub(r"<div class='mdtable'><table>.*?</table></div>", lambda m: media.table(m[0]), page, flags=re.S)
-    return name_items(live_addresses(page, key), root)
+    page = live_addresses(page, key)
+    return name_items(page, root) if titles else page
 
 
 # monitor and suggestion: notes left before colony's steward was retired (R152), still labelled as what they are
@@ -5834,6 +6587,39 @@ def note_from(author, source=None):
     if author == "agent":
         return f"From {source or OUTSIDE}, not the person"
     return NOTE_FROM.get(author, "The person")
+
+
+def left_by_turn(root, turns):
+    """Where each message the person left for the agent's next turn went in (R214): {turn: [messages]}, each under the
+    turn whose start is nearest when it was handed in (the hook hands it over as that turn's prompt goes in). One
+    handed in after every turn here began, its turn not written yet, under None."""
+    from . import parked
+    handed = parked.handed(root)
+    if not handed:
+        return {}
+    def at(t):
+        try:
+            return epoch(t["at"][:19] + "Z")
+        except (ValueError, TypeError):
+            return None
+    starts = [(i, x) for i, t in enumerate(turns) if (x := at(t)) is not None]
+    out = {}
+    for m in handed:
+        near = min(starts, key=lambda s: abs(s[1] - m["taken"]), default=None)
+        if near and abs(near[1] - m["taken"]) <= 120:
+            out.setdefault(near[0], []).append(m)
+        elif not starts or m["taken"] > starts[-1][1]:
+            out.setdefault(None, []).append(m)
+    return out
+
+
+def left_html(m, key):
+    """A message the person left for the agent's next turn, as Chat shows it once handed in: theirs, saying so."""
+    from . import parked
+    return (f"<div class='msg you left' data-k='h{e(m['id'])}'>"
+            + (f"<div class='re'>↩ {e(short(m['re'], 90))}</div>" if m.get("re") else "")
+            + f"{live_addresses(e(m['text']), key)}<div class='leftwhy'>Left at {e(parked.when(m['at']))} for its next "
+            "turn; it went in here</div></div>")
 
 
 def mail_by_turn(root, turns):
@@ -5876,11 +6662,19 @@ def said_at(at, now=None):
     return f"<span class='stamp' title='{when:%Y-%m-%d %H:%M}'>{clock if when.date() == now.date() else f'{when:%b} {when.day}, {clock}'}</span>"
 
 
-def spoken_text(md):
+def spoken_text(md, root=None):
     """A reply's words as the voice reads them: no code, no pictures, a link as its words, no markdown's marks."""
     md = re.sub(r"```.*?```", "", md, flags=re.S)
     md = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", md)
-    md = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", md)
+    parts, end = [], 0
+    for m in re.finditer(r"\[([^\]]+)\]\(([^)]*)\)", md):
+        if m.start() < end:
+            continue
+        iid = m[1].removeprefix("📄 ").strip("`")
+        title = _linked_item_title(m[2], iid, root) if root is not None and ITEM_REF.fullmatch(iid) else None
+        parts.extend((md[end:m.start()], title or m[1]))
+        end = _after_item_title(md, m.end(), title) if title else m.end()
+    md = "".join(parts) + md[end:]
     return re.sub(r"[*_`#>|]", "", md).strip()
 
 
@@ -5981,7 +6775,7 @@ def first_words(text, n=12):
 def _said(kept, row, at):
     k = row.get("k")
     if k and k not in kept["rows"]:
-        kept["rows"][k] = {"t": row["t"], "at": row["at"], "e": iso_epoch(row["at"]), "w": first_words(row["text"]),
+        kept["rows"][k] = {"t": row["t"], "at": row["at"], "e": iso_epoch(row["at"]), "w": short(row["text"], 320),
                            "pos": at, **({"colony": row["colony"]} if "colony" in row else {})}
         kept["order"].append(k)
         kept["turns"].setdefault(row["t"], []).append(k)
@@ -6234,9 +7028,7 @@ def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
             t.setdefault("notes", []).append(k)
         if kind != "say" or t.get("carry") or not t["at"] or k in known or k in have or iso_epoch(when) < since:
             continue
-        if words := spoken_text(text):
-            if root is not None:
-                words = speak_items(words, root, t.setdefault("named", []))
+        if words := spoken_text(text, root):
             out.append({"k": k, "t": t["at"], "at": when, "text": words,
                         **({"colony": int(iso_epoch(t["at"]) // WIDE)} if t["from"] == "colony" else {})})
             have.add(k)
@@ -6327,14 +7119,19 @@ def line(plist, dev="", arm=""):
         wide = colony_wide({p: rec["spans"] for p, _, rec, _ in got})
         for p, root, rec, hs in got:
             mine, same = {}, []
-            for k in _waiting(root, rec, hs):
+            waiting = _waiting(root, rec, hs)
+            titles = item_names(root) if waiting else {}
+            for k in waiting:
                 r = rec["rows"][k]
                 if r.get("colony") in wide:
                     same.append(k)
                     continue
                 if r["e"] < since:
                     continue
-                it = mine.get(r["t"]) or mine.setdefault(r["t"], {"p": p, "t": r["t"], "b": [], "at": r["at"], "w": r["w"], "e": r["e"]})
+                if r["t"] not in mine:
+                    words = first_words(speak_items(r["w"], root, titles))
+                    mine[r["t"]] = {"p": p, "t": r["t"], "b": [], "at": r["at"], "w": words, "e": r["e"]}
+                it = mine[r["t"]]
                 it["b"].append([k, r["at"]])
             if same:
                 # kept as left out, on record: counted afresh at each look, they came back into the line as old replies
@@ -6417,42 +7214,57 @@ def unclear(plist, clear, dev="", view=""):
     return n
 
 
-def heard_list(plist, most=20):
-    """The replies heard last (skipped and seen too), newest first, to be played again; playing them writes nothing."""
+HEARD = ("heard", "skipped", "seen", "answered")       # the marks History lists a reply by
+
+
+def heard_list(plist, most=20, before="", past=""):
+    """History: every project's replies out of the line by being played, read or skipped (never one cleared, still
+    waiting, folded with the work or answering a notice to all), by when each was said, the newest first. With `before`
+    (a reply's time, and `past` its project and turn, as the list gave them), those said before that one, so the list
+    goes back a page at a time as far as the line's record does; `more` says whether earlier ones remain. Playing them
+    writes nothing."""
     got, info = [], {}
     for i, root in enumerate(plist):
         if not Path(root).exists():
             continue
+        p = str(i)
         with _RECLOCK:
             rec, hs = line_rows(root), heard_state(root)
-            latest = {}
-            for n, (when, k, how) in enumerate(hs["recent"]):       # its place in the record decides a tie of seconds
-                if k in rec["rows"]:
-                    latest[rec["rows"][k]["t"]] = (when, n, how)
-            for turn, (when, n, how) in latest.items():
-                ks = [k for k in rec["turns"][turn] if k not in hs["folded"]] or rec["turns"][turn]
-                got.append({"p": str(i), "t": turn, "b": [[k, rec["rows"][k]["at"]] for k in ks], "at": rec["rows"][ks[0]]["at"],
-                            "w": rec["rows"][ks[0]]["w"], "h": when, "n": n, "how": how})
-        if any(x["p"] == str(i) for x in got):
-            info[str(i)] = {"name": name_of(root), "href": f"{project_url(root)}&view=chat", "voice": voice_of(str(i), root)[0]}
-    got.sort(key=lambda x: (-x["h"], -x["n"]))
-    got = [{k: v for k, v in x.items() if k != "n"} for x in got[:most]]
-    return {"heard": got, "projects": {p: v for p, v in info.items() if any(x["p"] == p for x in got)}}
+            marks, rows = hs["marks"], rec["rows"]
+            for turn, parts in rec["turns"].items():
+                how = next((marks[k] for k in parts if marks.get(k) in HEARD), None)
+                if not how:
+                    continue
+                ks = [k for k in parts if k not in hs["folded"]] or parts
+                first = rows[ks[0]]
+                got.append((first["e"], p, turn, {"p": p, "t": turn, "b": [[k, rows[k]["at"]] for k in ks], "at": first["at"],
+                                                  "w": first["w"], "how": how}))
+        info[p] = {"name": name_of(root), "href": f"{project_url(root)}&view=chat", "voice": voice_of(p, root)[0]}
+    if before and iso_epoch(before):
+        edge = (iso_epoch(before), *(past.split("|", 1) if "|" in past else ("", "")))
+        got = [x for x in got if x[:3] < edge]
+    got.sort(key=lambda x: x[:3], reverse=True)
+    shown = [x[3] for x in got[:most]]
+    titles = {p: item_names(plist[int(p)]) for p in {x["p"] for x in shown}}
+    for x in shown:
+        x["w"] = first_words(speak_items(x["w"], None, titles[x["p"]]))
+    return {"heard": shown, "more": len(got) > most, "projects": {p: v for p, v in info.items() if any(x["p"] == p for x in shown)}}
 
 
 def line_text(root, keys=(), turn=""):
-    """A reply's words as the line keeps them: the parts asked for, or all of one turn's, in order."""
+    """The parts asked for, with the current roadmap titles supplied at playback."""
     with _RECLOCK:
         rec, folded = line_rows(root), heard_state(root)["folded"]
         ks = ([k for k in rec["turns"].get(turn, []) if k not in folded] or list(rec["turns"].get(turn, []))) if turn \
             else [k for k in keys if k in rec["rows"]]
         where = [(k, rec["rows"][k]["pos"], rec["rows"][k]["at"]) for k in ks]
-    out = []
+    out, titles = [], item_names(root) if where else {}
     try:
         with open(Path(root) / ".board" / "line.jsonl", "rb") as fh:
             for k, pos, at in where:
                 fh.seek(pos)
-                out.append({"k": k, "at": at, "text": json.loads(fh.readline()).get("text", "")})
+                words = json.loads(fh.readline()).get("text", "")
+                out.append({"k": k, "at": at, "text": speak_items(words, root, titles)})
     except (OSError, ValueError):
         pass
     return out
@@ -6499,8 +7311,10 @@ def chat_feed(key, root, shown=SHOWN):
     held = chat.turn_contexts(turns, chat.contexts(s["provider"], s["path"])) if s else {}
     told = context.read(context.file(root, "context-usage.json")) if s else {}
     window = told.get("window") if s and told.get("id") and told.get("id") == s.get("id") else None
+    went = left_by_turn(root, turns)
     for i, t in enumerate(turns):
         k = f"{e(t['at'])}"
+        out.extend(left_html(m, key) for m in went.get(i, []))     # what the person left for it, where it went in
         if t["from"] == "you":                          # with the pictures it sent, as pictures
             shots = chat_attachments(key, root, t['text'])
             to = REPLY.match(t["text"])
@@ -6545,12 +7359,22 @@ def chat_feed(key, root, shown=SHOWN):
                 noted = len(run) - len(steps)
                 line = " · ".join(filter(None, [chat.worked(steps) if steps else "", f"{noted} note{'s' if noted != 1 else ''}" if noted else ""]))
                 out.append(f"<details class='ran' data-k='r{k}-{j}'><summary>{e(line)}</summary><ul>"
-                           + "".join(f"<li class='note'>{e(x.strip())}</li>" if kind_ == "say" else f"<li>{e(x)}</li>" for kind_, x in run)
+                           + "".join(f"<li class='note'>{e(x.strip())}</li>" if kind_ == "say"
+                                     else f"<li><code class='step'>{e(x)}</code></li>" for kind_, x in run)
                            + "</ul></details>")
                 run = []
             if kind == "say":
                 when = (t.get("times") or [])[j] if j < len(t.get("times") or []) else t.get("last") or t["at"]
-                out.append(f"<div class='say' data-t='{k}' data-k='s{k}-{j}' data-at='{e(when)}'>{chat_prose(text, key, root)}</div>")
+                written = chat_prose(text, key, root, titles=False)
+                shown_text = name_items(written, root)
+                source = ""
+                if shown_text != written:
+                    # ↩ quotes the first words the agent wrote, even when Chat shows roadmap titles.
+                    blocks = re.sub(r"</(?:p|li|h[1-6]|div|pre|tr|blockquote)>|<br\s*/?>", " ", written)
+                    words = html.unescape(re.sub(r"<[^>]*>", "", blocks)).split(None, 8)
+                    quote = " ".join(words[:8]) + ("…" if len(words) > 8 else "")
+                    source = f" data-reply='{e(quote)}'" if quote else ""
+                out.append(f"<div class='say' data-t='{k}' data-k='s{k}-{j}' data-at='{e(when)}'{source}>{shown_text}</div>")
         if any(kind == "say" for kind, _ in t["items"]):
             out.append(f"<div class='turnacts'><button class='copy' data-t='{k}' aria-label='Copy this reply'>{ICONS['copy']}</button>"
                        f"<button class='reply' data-t='{k}' aria-label='Reply to this'>{ICONS['reply']}</button>"
@@ -6559,6 +7383,27 @@ def chat_feed(key, root, shown=SHOWN):
                        f"{context_used(held.get(i), window)}{said_at(t.get('last') or t['at'])}</div>")
     if not turns:
         out.append("<p class='muted'>No conversation yet: what you send here starts one.</p>")
+    out.extend(left_html(m, key) for m in went.get(None, []))     # gone in with a turn not written here yet
+    # what the person left for the agent's next turn (R214): theirs, waiting to go in with whatever turn comes next,
+    # each with a way to send it at once and a way to take it out
+    from . import parked
+    for m in parked.waiting(root):
+        out.append(f"<div class='msg you waiting parked' data-k='k{e(m['id'])}' data-park='{e(m['id'])}'>"
+                   + (f"<div class='re'>↩ {e(short(m['re'], 90))}</div>" if m.get("re") else "")
+                   + f"{live_addresses(e(m['text']), key)}<div class='waitwhy'>Waiting for its next turn "
+                   f"(since {e(parked.when(m['at']))})</div><div class='parkacts'><button type='button' class='quiet pnow'>"
+                   "Send now</button><button type='button' class='quiet pdrop'>Remove</button></div></div>")
+    # and their answers to its decisions left the same way: the decision has left their list, so Send now alone
+    for n in left_answers(root):
+        iid = (n.get("anchor") or {}).get("item") if n.get("kind") in ("approved", "not-yet") else None
+        # a verdict on a try, as they gave it, not colony's words to the agent ("The person approved R4 … Mark it done.")
+        said = (name_items(e(("Approved " if n["kind"] == "approved" else "Sent back ") + iid
+                             + (f": {n['words']}" if n.get("words") else "")), root) if iid
+                else live_addresses(e(n['text']), key))
+        out.append(f"<div class='msg you waiting parked' data-k='l{e(n['id'])}' data-note='{e(n['id'])}'>"
+                   f"{said}<div class='waitwhy'>Your {'verdict' if iid else 'answer'}, waiting for its next turn "
+                   f"(since {e(parked.when(epoch(n['at'][:19] + 'Z')))})</div><div class='parkacts'><button type='button' "
+                   "class='quiet pnow'>Send now</button></div></div>")
     # what the person sent that its console hasn't taken yet: each with why, going in by itself, in order (R180)
     from . import outbox
     for w in outbox.waiting(root):
@@ -6572,7 +7417,8 @@ def chat_feed(key, root, shown=SHOWN):
     from . import work
     helping, behind = chat.helpers(snap), work.shown(snap)
     # PROVIDER: background(path), each program's reading of its own transcript
-    tasks = providers.PROVIDERS[s["provider"]].background(s["path"]) if s and s.get("provider") in providers.PROVIDERS else []
+    provider = providers.PROVIDERS.get(s.get("provider")) if s else None
+    tasks = provider.background(s["path"]) if provider else []
     # only as many commands run as its footer counts, the newest: one stopped by hand sends no notice
     shells = re.search(r"\b(\d+) (?:shells?|background tasks?|running tasks?|background terminals?)\b", behind)
     keep = {t["id"] for t in [t for t in tasks if t["kind"] == "Shell" and t["state"] == "running"][::-1][:int(shells.group(1)) if shells else 0]}
@@ -6592,10 +7438,17 @@ def chat_feed(key, root, shown=SHOWN):
         # two short lines that never wrap: what it's doing, then its parenthesis (time, tokens) and what runs behind
         head, sep, inner = act.rpartition(" (") if act.endswith(")") else ("", "", "")
         head, inner = (head, inner[:-1]) if sep else (act, "")
-        inner = " · ".join(x for x in re.split(r"\s+[·•]\s+", inner) if x and "esc to" not in x)   # Stop is on the page
-        second = " · ".join(filter(None, [e(inner), f"<span class='behind'>{e(behind)}</span>" if behind else ""]))
+        stats = [x for x in re.split(r"\s+[·•]\s+", inner) if x and "esc to" not in x]    # Stop is on the page
+        started = provider.turn_started(s["path"]) if provider else None
+        more = [e(x) for x in stats if not (started and re.fullmatch(r"(?:\d+[hms]\s+)*\d+[hms]", x))]
+        if started:
+            # The turn still runs as the console redraws its spinner. Keep the same clock through each feed update.
+            more.insert(0, f"<span data-work-start='{started:.3f}'></span>")
+        if behind:
+            more.append(f"<span class='behind'>{e(behind)}</span>")
+        second = " · ".join(more)
         line = (f"<span class='sdot working'></span><span class='act'><span>{e(head)}</span>"
-                + (f"<span class='more'>{second}</span>" if second else "") + "</span>")
+                f"<span class='more'>{second}</span></span>")
     elif behind:
         line = f"<span class='sdot working'></span>{e(behind)}"
     busy = " busy" if snap["state"] == "working" else ""
@@ -6608,33 +7461,43 @@ def chat_feed(key, root, shown=SHOWN):
     # comes open with it first, stays open as the page is tapped, and a new choice opens it again. The person, 2026-10-28:
     # "it should be ever present on the project page until it is answered"
     held_up = snap["state"] == "needs you"
+    found = None
+    if held_up:
+        provider = providers.of(root)
+        found = provider.choice(console.screen(name))
+        held_up = not providers.paused_goal_choice(provider, found)
     if asks or rest:
         decided = "".join(f"<details class='need' open data-k='g{e(g['id'])}'><summary>"
-                          f"<button type='button' class='needplay' data-t='g{e(g['id'])}' data-say='{e(gate_spoken(g, root))}' "
+                          f"<button type='button' class='needplay' data-t='g{e(g['id'])}' "
+                          f"data-say='{e(speak_items(gate_spoken(g, root), root))}' "
                           f"aria-label='Read this question aloud'>{ICONS['play']}</button><span class='q'>{e(short(g['question'], 110))}</span>"
                           f"<span class='fold muted'>Fold ▴</span></summary>"
                           f"{gate_body(root, key, g, '/')}</details>" for g in asks)
         if held_up:
-            found = providers.of(root).choice(console.screen(name))
             k = "needs-" + hashlib.sha1(repr(found).encode()).hexdigest()[:8]
             out.append(f"<details class='needs blocking' data-k='{k}' open><summary><span class='sdot needs-you'></span>"
                        f"Needs your answer · {len(asks) + len(rest)}</summary>" + "".join(rest) + decided + "</details>")
         else:
-            out.append(f"<details class='needs' data-k='needs'><summary><span class='sdot needs-you'></span>Needs you · "
-                       f"{len(asks) + len(rest)}</summary>" + decided + "".join(rest) + "</details>")
+            # named as the bar names them (R188, R208): what needs the person apart from what is ready to try, so a try
+            # alone never reads Needs you here while the bar's Needs you shows none (the person's screenshot, Nov 30)
+            tries = sum(1 for g in moments(root) if g[0]["kind"] != "gate" and trying(g))
+            need = len(asks) + len(rest) - tries
+            said = " · ".join(([f"Needs you · {need}"] if need else []) + ([f"Ready to try · {tries}"] if tries else []))
+            # and coloured as its icon there: a try alone in the try's blue (the person, Nov 30)
+            out.append(f"<details class='needs{'' if need else ' try'}' data-k='needs'><summary><span class='sdot{' needs-you' if need else ''}'></span>"
+                       f"{said}</summary>" + decided + "".join(rest) + "</details>")
     if line and tasks:
         out.append(f"<details class='chatlive tasks{busy}' data-k='tasks'><summary>{line}</summary>{tasks_html(tasks)}</details>")
     elif line:
         out.append(f"<div class='chatlive{busy}'>{line}</div>")
     elif held_up and not (asks or rest):
-        found = providers.of(root).choice(console.screen(name))
         if found:
             question, options, _ = found
             out.append("<div class='chatask'>" + "".join(f"<div>{e(q)}</div>" for q in question) + "<div class='choices'>"
                        + "".join(f"<button class='quiet' data-option='{e(o)}'>{e(o)}</button>" for o in options) + "</div></div>")
         else:
             out.append(f"<div class='chatask'>It needs you in its console. <a href='{project_url(root)}&view=console'>Open it →</a></div>")
-    return "".join(out)
+    return name_items("".join(out), root)
 
 
 def gate_spoken(gate, root=None):
@@ -6716,7 +7579,9 @@ ICONS = {"copy": _SVG.format("<rect x='8' y='8' width='12' height='12' rx='2.5'/
          "check": _SVG.format("<path d='M5 12.5l4.5 4.5L19 7.5'/>"),
          "next": _SVG.format("<path d='M4.5 12h15M13 5.5l6.5 6.5-6.5 6.5'/>"),
          "list": _SVG.format("<path d='M4 7h16M4 12h16M4 17h10'/>"),
-         "reply": _SVG.format("<path d='M9.5 6.5L4.5 11.5l5 5'/><path d='M4.5 11.5H14a5.5 5.5 0 0 1 5.5 5.5v1.5'/>")}
+         "reply": _SVG.format("<path d='M9.5 6.5L4.5 11.5l5 5'/><path d='M4.5 11.5H14a5.5 5.5 0 0 1 5.5 5.5v1.5'/>"),
+         "bin": _SVG.format("<path d='M4.5 7h15M9.5 7V5.5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5V7'/>"
+                            "<path d='M6.5 7l.9 11.6a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10 11v5.5M14 11v5.5'/>")}
 
 
 # The voice Chat reads in is the person's, on every device: one voice of theirs that every project uses, changed from
@@ -6799,6 +7664,49 @@ def queue_keys(key, root):
     return providers.of(root).queue_keys
 
 
+def strongest_option(root):
+    """Strongest, now, in the choice beside Chat's Send (R213), where it can do something: only a message marked for it
+    has the strongest model (conversation_model marked), the project runs on the program whose models have weeks of
+    their own, and one of them is there to have. Shown unavailable, with why, while that model's week has no room; ''
+    where there is nothing to choose."""
+    from . import conversing
+    try:
+        if conversing.mode() != "marked" or providers.key(providers.of(root)) != conversing.KEY:
+            return ""
+        model = conversing.top()
+        if not model:
+            return ""
+        roomy = conversing.room(model=model)
+    except Exception:
+        return ""
+    return ("<option value='top'>Strongest, now</option>" if roomy else
+            "<option value='top' disabled>Strongest, now (no room left this week)</option>")
+
+
+CLOCK = ("<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' "
+         "stroke-linecap='round' aria-hidden='true'><circle cx='12' cy='12' r='8.5'/><path d='M12 7.5V12l3 2'/></svg>")
+WHEN_SAID = {"next": "Next turn", "top": "Strongest"}     # what the clock says beside it, chosen
+
+
+def when_choice(root=None, form="", default="now"):
+    """The choice beside Send (R214), the same everywhere the person writes to an agent or answers it: Now (it goes in
+    and wakes the agent) or With its next turn (it waits, takes no turn of its own and wakes no one, a sleeping console
+    included, and goes in with the agent's next turn of any kind). Given a project, Chat's: with Strongest, now where
+    that can do something. form: the form it belongs to, where it stands outside it. A clock, as in the message box
+    (spelled out, it took half a phone's row: the person's picture, Nov 30), the phone's own list under it, and the
+    choice said beside it while it is not Now. default: next only where the person set it so (Approve and Send back,
+    Nov 30); a decision's answer starts at Now, never chosen for them."""
+    owner = f" form='{e(form)}'" if form else ""
+    on = " on" if default != "now" else ""
+    pick = lambda v: " selected" if default == v and v != "now" else ""
+    return (f"<span class='howclock{on}'>{CLOCK}<span class='whenis'>{WHEN_SAID.get(default, '')}</span>"
+            f"<select name='how' class='how{on}'{owner} "
+            # Now is first, so the default where none is set; never kept from an earlier answer (autocomplete off)
+            "autocomplete='off' aria-label='When this reaches the agent'><option value='now'>Now</option>"
+            + (strongest_option(root) if root else "") + f"<option value='next'{pick('next')}>With its next turn</option>"
+            "</select></span>")
+
+
 def chat_page(key, root):
     """Chat: the conversation, kept current, and a box to send into it, as Message does into its console."""
     from . import voice
@@ -6807,12 +7715,14 @@ def chat_page(key, root):
     return (f"<div class='chat' id='chat' data-key='{e(key)}' data-name='{e(name_of(root))}' "
             f"data-voice='{1 if voice.ready() else 0}' data-queue='{1 if queue_keys(key, root) else 0}'>{chat_feed(key, root)}</div>"
             f"<form class='composer' id='composer'><input type='hidden' name='p' value='{e(key)}'>"
+            "<ol class='gclist' hidden></ol>"
             "<div class='replying' hidden><span></span><button type='button' class='unreply' aria-label='Not a reply'>✕</button></div>"
             "<div class='attached' hidden></div>"
             f"<textarea name='text' rows='1' placeholder='Message {e(name_of(root))}'></textarea>"
             # under the words, as the app has it: attach, reading aloud (its speed, its voice), send; it goes where the box goes
             "<div class='composerbar'><button type='button' class='attach' aria-label='Attach photos or files'>+</button><input type='file' name='file' multiple hidden>"
-            "<span class='gap'></span><button class='send' aria-label='Send'>↑</button></div></form>"
+            f"<div class='chatrecipients'>{RECIPIENT_BUTTONS}</div>{when_choice(root)}<button class='send' aria-label='Send'>↑</button></div>"
+            "<div class='chatheld muted' id='chatheld' role='status' hidden></div></form>"
             # this chat's voice and speed, kept for the player (Auto is the line's, R123)
             "<div class='voicesheet' id='voicesheet' hidden>"
             "<select class='rate' id='rate' aria-label='Reading speed'>"
@@ -6820,14 +7730,26 @@ def chat_page(key, root):
             + (f"<select id='kvoice' aria-label='Voice' data-voice='{e(voice_of(key, root)[0])}'>"
                f"{voice_choices(voice_of(key, root)[0] if voice_of(key, root)[1] else '')}</select>" if voice.ready() else "")
             + "<button type='button' class='shut' aria-label='Close'>✕</button></div>"
-            "<button class='toend' id='toend' hidden aria-label='Back to the latest'>↓</button><div class='chatheld muted' id='chatheld' hidden></div>"
+            "<button class='toend' id='toend' hidden aria-label='Back to the latest'>↓</button>"
             f"<script>const ICON = {json.dumps(ICONS)};{CHAT}</script>")
 
 
 CHAT = """
 (() => {
   const box = document.getElementById('chat'), key = box.dataset.key, form = document.getElementById('composer');
-  const ta = form.querySelector('textarea'), held = document.getElementById('chatheld');
+  const P = window.colonyPlayer, ta = form.querySelector('textarea'), held = document.getElementById('chatheld');
+  const addressChanged = () => {
+    const here = toThisChat();
+    if (!here && replyTo) answering('');
+    if (top) {
+      top.hidden = !here; top.disabled = topUnavailable || !here;
+      if (!here && how.value === 'top') { how.value = 'now'; howShown(); }
+    }
+    busy(); P.placed();
+  };
+  const address = P.recipientPicker(form, () => ({key, name: box.dataset.name}), addressChanged);
+  const toThisChat = () => String(address.target().key) === key;
+  address.draw();
   // At the end: what is really visible reaches it. With the keyboard up the page's own height still counts the part
   // behind it, so the visible part is read off the visual viewport.
   // An iPhone counts the keyboard's pan in its scrollY and other browsers don't; the visual viewport's pageTop is the
@@ -6876,6 +7798,21 @@ CHAT = """
     if (r && r.ok) { const back = await r.text(); m.remove(); ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); held.hidden = true; }
     else { held.hidden = false; held.textContent = r ? await r.text() : 'Not taken back: the board could not be reached.'; }
     refresh(); });
+  // Send now or Remove, on a message left for the agent's next turn (R213, R214): sent at once on the usual model, or
+  // taken out; on an answer to a decision left so, Send now hands it over at once
+  box.addEventListener('click', async (ev) => { const b = ev.target.closest('.pnow, .pdrop'); if (!b) return;
+    const m = b.closest('.msg.parked'); m.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+    const r = await fetch('/chat/parked', {method: 'POST', body: new URLSearchParams({p: key, id: m.dataset.park || '',
+      note: m.dataset.note || '', do: b.classList.contains('pdrop') ? 'remove' : 'now'})}).catch(() => null);
+    if (r && r.ok) { m.remove(); held.hidden = true; }
+    else { m.querySelectorAll('button').forEach((x) => { x.disabled = false; }); held.hidden = false;
+      held.textContent = r ? await r.text() : 'Not done: the board could not be reached.'; }
+    refresh(); });
+  // the choice beside Send (R213): marked while it is not Now, and back to Now once a message has gone with it
+  const how = form.querySelector('select.how');
+  const top = how?.querySelector('option[value=top]'), topUnavailable = !!top?.disabled;
+  const howShown = () => { if (how && window.colonyWhen) window.colonyWhen(how); };
+  if (how) how.addEventListener('change', howShown);
   const file = form.querySelector('input[type=file]'), chip = form.querySelector('.attached');
   const chosen = () => { const fs = [...file.files]; chip.hidden = !fs.length;
     chip.innerHTML = ''; if (!fs.length) return;
@@ -6890,6 +7827,13 @@ CHAT = """
     refreshLeft = true; clearInterval(refreshTimer); if (refreshAbort) refreshAbort.abort();
   }, {once: true});
   let moving = 0, shown = 0, tag = '';             // shown: the earlier turns asked for; tag: the feed as last fetched
+  const workTime = () => {
+    const el = box.querySelector('[data-work-start]'); if (!el) return;
+    const s = Math.max(0, Math.floor(Date.now() / 1000 - Number(el.dataset.workStart)));
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    const text = (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + s % 60 + 's';
+    if (el.textContent !== text) el.textContent = text; };
+  workTime();
   // caught on the way down: a scroll inside a part (the floating Needs you scrolls in itself) never reaches the window
   ['touchstart', 'touchmove', 'scroll', 'wheel'].forEach((t) => window.addEventListener(t, () => { moving = Date.now(); }, {passive: true, capture: true}));
   async function refresh() {
@@ -6923,11 +7867,12 @@ CHAT = """
       // (and every reply's ▷, marked as resting, with its row)
       const have = new Map(), as = (h) => h.replace('class="say reading"', 'class="say"').replace(/ open=""/g, '')
         .replace(/<span class="media-pdf-preview"[^>]*>[\\s\\S]*?<\\/span>/g, '<span class="media-pdf-preview"></span>')
+        .replace(/(<span data-work-start="[^"]+">)[^<]*/g, '$1')
         .replace(/^(<details[^>]*?) style="[^"]*"/, '$1').replace(/ data-on="play"| data-p="false"/g, '');
       [...box.children].forEach((c) => { if (!c.classList.contains('mine')) {
         const k = as(c.outerHTML); have.set(k, (have.get(k) || []).concat([c])); } });
       box.replaceChildren(...[...t.content.children].map((n) => { const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n; }));
-      keep(); if (window.colonyPlayer) window.colonyPlayer.placed();
+      workTime(); keep(); if (window.colonyPlayer) window.colonyPlayer.placed();
       open.forEach((k) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = true; });
       shut.forEach((k) => { const d = k && box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = false; });
       inner.forEach(([k, top]) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d && !d.scrollTop) d.scrollTop = top; });
@@ -6942,15 +7887,15 @@ CHAT = """
     }
   }
   let tick = 0;                                  // every 3 s; reading aloud, twice as often, so the voice starts sooner
-  const refreshTimer = setInterval(() => { if (window.colonyPlayer.auto() || ++tick % 2 === 0) refresh(); lost(); }, 1500);
+  const refreshTimer = setInterval(() => { workTime(); if (window.colonyPlayer.auto() || ++tick % 2 === 0) refresh(); lost(); }, 1500);
   const sendBtn = form.querySelector('button.send');
   let armed = 0;                                  // ■ tapped once: a second tap within 3 s stops the agent
   const busy = () => { const b = !!box.querySelector('.chatlive.busy'), empty = !ta.value.trim() && !file.files.length;
-    const asking = b && empty && Date.now() - armed < 3000;
-    sendBtn.textContent = asking ? 'Stop?' : b && empty ? '■' : '↑'; sendBtn.classList.toggle('arm', asking);
-    sendBtn.setAttribute('aria-label', asking ? 'Tap again to stop it' : b && empty ? 'Stop' : 'Send');
-    ta.placeholder = b ? 'Queue for after this turn…' : ta.dataset.idle; };
-  ta.dataset.idle = ta.placeholder; busy();
+    const here = toThisChat(), stop = b && empty && here, asking = stop && Date.now() - armed < 3000;
+    sendBtn.textContent = asking ? 'Stop?' : stop ? '■' : '↑'; sendBtn.classList.toggle('arm', asking);
+    sendBtn.setAttribute('aria-label', asking ? 'Tap again to stop it' : stop ? 'Stop' : 'Send');
+    ta.placeholder = b && here ? 'Queue for after this turn…' : 'Message ' + address.target().name; };
+  busy();
   new MutationObserver(busy).observe(box, {childList: true}); ta.addEventListener('input', busy); file.addEventListener('change', busy);
   const down = document.getElementById('toend');
   const where = () => { down.hidden = atEnd(); };
@@ -6975,7 +7920,7 @@ CHAT = """
   // every frame, so it rides the keyboard up and lands on it.
   let follow = 0;
   const ride = () => { if (!document.body.classList.contains('typing')) return; onKeys(); follow = requestAnimationFrame(ride); };
-  ta.addEventListener('focus', () => { if (!matchMedia('(max-width: 700px)').matches) return;
+  ta.addEventListener('focus', () => { if (address.close()) P.placed(); if (!matchMedia('(max-width: 700px)').matches) return;
     document.body.classList.add('typing'); cancelAnimationFrame(follow); ride(); setTimeout(toEnd, 350);
     if (!window.__kbSent) { window.__kbSent = true; setTimeout(() => measure('focus'), 1200); }
   });
@@ -7026,14 +7971,15 @@ CHAT = """
   const replying = form.querySelector('.replying');
   let replyTo = '';
   const firstWords = (s, n) => { const w = s.split(/\\s+/).filter(Boolean); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
-  const answering = (text) => { replyTo = text.trim() ? firstWords(text, 8) : ''; replying.hidden = !replyTo;
+  const answering = (text, source) => { replyTo = text.trim() ? (source || firstWords(text, 8)) : ''; replying.hidden = !replyTo;
     replying.querySelector('span').textContent = replyTo ? 'Replying to “' + firstWords(text, 2) + '”' : ''; };
   replying.querySelector('.unreply').addEventListener('click', () => { answering(''); ta.focus(); });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const text = ta.value.trim(), fs = [...file.files];
+    if (sendBtn.disabled) return;
+    const text = ta.value.trim(), fs = [...file.files], here = toThisChat();
     if (!text && !fs.length) {
-      if (!box.querySelector('.chatlive.busy')) return;
+      if (!here || !box.querySelector('.chatlive.busy')) return;
       // a second tap stops it: one alone could be a finger the page moved onto ■ as it shifted (the person, twice)
       if (Date.now() - armed > 3000) { armed = Date.now(); busy(); setTimeout(busy, 3100); return; }
       armed = 0; busy();
@@ -7045,12 +7991,31 @@ CHAT = """
     const body = new FormData(form), mine = {show: (fs.length ? '📎 ' + fs.map((x) => x.name).join(', ') + (text ? '\\n' : '') : '') + text,
       match: text || fs[0].name.replace(/\\.[^.]*$/, ''), text};
     if (replyTo && text) body.set('text', '(Replying to: "' + replyTo + '")\\n' + text);
-    mine.before = times(mine.match);
+    const to = address.target(), also = address.copies(to), howSent = how.value;
+    const who = to.name + (also.length ? ', Cc ' + also.map((p) => p.name).join(', ') : '');
+    if (to.nest) { body.delete('p'); body.set('nest', to.nest); }
+    else body.set('p', to.key);
+    if (also.length) body.set('cc', also.map((p) => p.key).join(','));
+    address.close();
+    address.lock(true); sendBtn.disabled = true;
+    if (here) mine.before = times(mine.match);
     ta.value = ''; grow(); file.value = ''; chosen(); busy(); held.hidden = true;
     ta.blur();                                       // sent: the keyboard goes down, the conversation in view
-    pending.push(mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); toEnd();
+    if (here) { pending.push(mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); toEnd(); }
+    else { held.hidden = false; held.textContent = 'Sending to ' + who + '…'; }
     const r = await fetch('/chat/send', {method: 'POST', body}).catch(() => null);
+    address.lock(false); sendBtn.disabled = false;
     // waiting to go in (R180): the conversation shows it as the board keeps it, with why, until its console takes it
+    if (r && r.ok) {
+      address.draft.to = null; address.draft.cc = []; address.draw(); addressChanged();
+      if (how) { how.value = 'now'; howShown(); }
+      if (!here) {
+        answering(''); held.hidden = false;
+        held.textContent = howSent === 'next' ? 'Left for the next turn of ' + who
+          : r.status === 202 ? 'Waiting to go in to ' + who : 'Sent to ' + who;
+        return;
+      }
+    }
     if (r && r.status === 202) { answering(''); pending = pending.filter((p) => p !== mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); return refresh(); }
     if (r && r.ok) { answering(''); mine.sent = Date.now(); return setTimeout(refresh, 600); }
     // not sent: it comes back to the box, ahead of anything typed since, its files with it
@@ -7066,7 +8031,7 @@ CHAT = """
   // Read aloud: the board's player, over every page, reads; this chat hands it a reply on its ▷ and shows where the
   // reading is: the part being heard marked, and in Audio + text the page going with it, the sentence about to be heard
   // in view and softly marked
-  const P = window.colonyPlayer, sheet = document.getElementById('voicesheet');
+  const sheet = document.getElementById('voicesheet');
   // a part's words for the voice, code left out: a copy apart from the page has no layout, so its innerText ran each
   // paragraph into the next ("twice.A command"), and its sentences could not be told apart; each paragraph, item and
   // heading now ends with a blank line, so a clip is a sentence or two as the voice is meant to start
@@ -7245,7 +8210,10 @@ CHAT = """
     if (box.dataset.queue !== '1' || editor || !q.length) { if (qbar.isConnected) qbar.remove(); return; }
     if (qbar.previousElementSibling !== q[q.length - 1]) q[q.length - 1].after(qbar); };
   new MutationObserver(placeBar).observe(box, {childList: true}); placeBar();
-  qbar.querySelector('.qnow').addEventListener('click', async () => { qbar.remove(); await qpost({action: 'now'}); setTimeout(refresh, 800); });
+  qbar.querySelector('.qnow').addEventListener('click', async () => {
+    const r = await qpost({action: 'now'});
+    if (r?.status === 423) { held.hidden = false; held.textContent = await r.text(); return; }
+    qbar.remove(); setTimeout(refresh, 800); });
   qbar.querySelector('.qedit').addEventListener('click', async () => {
     if (editor) return;                                    // already open: a second take-back would find its own text half-typed
     const was = [...box.querySelectorAll('.msg.queued')].map((m) => m.textContent);
@@ -7270,6 +8238,7 @@ CHAT = """
       foot.querySelector('.qcancel').addEventListener('click', () => put(was));
       editor.appendChild(foot); };
     const put = async (list) => { const r2 = await qpost({action: 'put', msgs: JSON.stringify(list.filter((x) => x.trim()))});
+      if (r2?.status === 423) { held.hidden = false; held.textContent = await r2.text(); return; }
       if (!r2 || !r2.ok) { held.hidden = false; held.textContent = "Not put back: it's in its console's box, as you left it."; }
       editor.remove(); editor = null; box.classList.remove('editingq'); setTimeout(refresh, 600); placeBar(); };
     draw();
@@ -7308,6 +8277,8 @@ CHAT = """
       p.className = 'muted notsent'; p.textContent = why; if (!p.isConnected) f.after(p); return; }
     const n = f.nextElementSibling; if (n && n.matches('p.notsent')) n.remove();
     f.querySelectorAll('textarea, input[type=file]').forEach((t) => { t.value = ''; }); document.activeElement && document.activeElement.blur();
+    // each answer starts where its card starts (Now, or what the person set for it)
+    [...f.elements].forEach((x) => { if (x.matches('select.how')) { x.value = ([...x.options].find((o) => o.defaultSelected) || {}).value || 'now'; window.colonyWhen(x); } });
     refresh();
   });
   box.addEventListener('click', async (ev) => {
@@ -7321,8 +8292,12 @@ CHAT = """
       const s = box.querySelector(`.say[data-t="${CSS.escape(rp.dataset.t)}"]`), acts = rp.closest('.turnacts');
       const when = acts && acts.querySelector('.stamp') ? acts.querySelector('.stamp').textContent.trim() : '';
       const said = (s ? (s.innerText || s.textContent || '') : '').trim() || (when ? 'your message of ' + when : 'your last message');
-      const theirs = !!(P && P.reply && P.reply(key, said));
-      if (!theirs) { answering(said); ta.focus(); }
+      const source = s && s.dataset.reply;
+      const theirs = !!(P && P.reply && P.reply(key, said, source));
+      if (!theirs && !sendBtn.disabled) {
+        address.draft.to = null; address.draft.cc = address.copies(); address.draw();
+        addressChanged(); answering(said, source); ta.focus();
+      }
       setTimeout(() => { const el = theirs ? document.querySelector('#gc .gcre') : replying, q = el.getBoundingClientRect();
         fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'reply-tap', box: theirs ? 'player' : 'page', found: !!s,
           shown: !el.hidden && q.height > 0, top: Math.round(q.top), inner: innerHeight, path: location.pathname + location.search})})}).catch(() => {}); }, 1200);
@@ -7644,18 +8619,22 @@ def progress_panel(root, pid):
         parts.append(f"<form method='post' action='/progress/control'>{hidden}"
                      "<button class='quiet' name='action' value='pause'>Pause work</button>"
                      "<button class='quiet' name='action' value='resume'>Continue current version</button></form>")
-        if c['state'] == 'review' and any(w['key'] in dismissed(root) for w in progress.waiting(root)):
-            # Visible even after Clear; hiding a card never grants approval.
-            parts.append("<p>Version review is hidden from Needs you; it remains unapproved.</p>"
-                         f"<form method='post' action='/progress/control'>{hidden}<button class='quiet' name='action' value='show'>Show version review</button></form>")
-    else:
-        planned = [v for v in g['checkpoints'] if v['state'] == 'planned']
-        if not planned:
-            return ''                                   # every version accepted: nothing to run, review or start
-        summary = f"{len(planned)} planned"
+    aside = [v for v in progress.reviews(root) if not c or v['id'] != c['id']]
+    for v in aside:                                     # set aside for the next version, its card as it was (Nov 27)
+        parts.append(f"<p><b>{e(v['outcome'])}</b> · waiting on your review</p>")
+    if any(w['key'] in dismissed(root) for w in progress.waiting(root)):
+        # Visible even after Clear; hiding a card never grants approval.
+        parts.append("<p>Version review is hidden from Needs you; it remains unapproved.</p>"
+                     f"<form method='post' action='/progress/control'>{hidden}<button class='quiet' name='action' value='show'>Show version review</button></form>")
+    planned = [v for v in g['checkpoints'] if v['state'] == 'planned']
+    if planned and not progress.under_way(root):        # one waiting on review holds none back
         opts = ''.join(f"<option value='{e(v['id'])}'>{e(v['outcome'])}</option>" for v in planned)
         parts.append(f"<form method='post' action='/progress/control' class='startver'>{hidden}<select name='checkpoint'>{opts}</select>"
                      "<button name='action' value='start'>Start selected version</button></form>")
+    if not parts:
+        return ''                                       # every version accepted: nothing to run, review or start
+    if not c:
+        summary = f"{len(aside)} waiting on your review" if aside else f"{len(planned)} planned"
     return (f"<details class='card versions'{' open' if c else ''}><summary><b>Versions</b> · {e(summary)}</summary>"
             + "".join(parts) + "</details>")
 
@@ -7729,7 +8708,7 @@ def render(reg, pid, view="overview", show_all=""):
     # the day's page opens on the day itself: the vision and the project's state are a tab away. The status says what
     # the project is at, from its roadmap, and whether anything waits on the person.
     waiting = card_counts(root)[0] if view == "overview" else 0
-    lead_status = status_card(pid, seen(console.snapshot(root)), at_work(root), waiting) if view == "overview" else ""
+    lead_status = status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting) if view == "overview" else ""
     # the vision, the standing rules and the plan's count are the Overview's: repeated on every tab, they took 39 to 54%
     # of a phone's first screen before the tab's own content (the sections review, 2026-10-28)
     front = view == "overview"
@@ -7742,6 +8721,7 @@ def render(reg, pid, view="overview", show_all=""):
     elif view == "library":                 # what the project knows and has made, found where it is
         out.append(library_html(pid, root, show_all))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
+        out.append(working_now_html(root, road))
         out.append(progress_panel(root, pid))       # a shared plan's versions, while one runs or waits to start
         # the person's own notes the agent has not acted on yet, wherever they were left; what colony, another agent or
         # a page left for it follows, folded and named as theirs (colony's brief for a new project, in its command
@@ -7777,6 +8757,7 @@ def render(reg, pid, view="overview", show_all=""):
                          "when a milestone finishes.</p></details>")
         if road["milestones"]:
             its = items(road)
+            item_title = lambda iid: lead_clause(its[iid]["text"], 90) if iid in its else iid
             branched = any(it["links"] for it in its.values())          # only what the plan says waits on what
             if branched:                   # the map only where the plan itself says what waits on what
                 out.append(f"<details class='mapbox'><summary>Map of the roadmap"
@@ -7791,33 +8772,33 @@ def render(reg, pid, view="overview", show_all=""):
             live = console.snapshot(root, lines=1)["state"].replace(" ", "-")
 
             def inside(m):
-                doing = sorted((i for i in m["items"] if i["state"] == "doing"), key=when, reverse=True)
+                doing = sorted((i for i in m["items"] if i["state"] == "doing" and not i.get("held")), key=when, reverse=True)
                 done_i = sorted((i for i in m["items"] if i["state"] == "done"), key=when, reverse=True)
                 drawn = {}
-                for it in doing + [i for i in m["items"] if i["state"] not in ("doing", "done")] + done_i:
+                for it in doing + [i for i in m["items"] if i not in doing and i["state"] != "done"] + done_i:
                     ns = by("item", it["id"])
                     waiting = sum(1 for g in gs if g.get("item") == it["id"] and due(g))
                     unlocks = [x for x, y in its.items() if it["id"] in y["after"]]
                     drawn[it["id"]] = (
-                        f"<details class='item {it['state']}'><summary><i class='jd {it['state']}' title='{LABEL[it['state']]}'></i> "
-                        f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span> <span class='muted iid'>{e(it['id'])}</span>"
+                        f"<details class='item {shown(it)}'><summary><i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
+                        f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
                         + (f" <span class='muted'>primary: {e(name_of(it['owner']))}</span>" if lead_is_shared(root) else '')
-                        + (f" <span class='muted'>after {e(', '.join(it['links']))}</span>" if it["links"] else "")
+                        + (f" <span class='muted'>after {e(', '.join(item_title(i) for i in it['links']))}</span>" if it["links"] else "")
                         + (f" <span class='badge gate'>{waiting} waiting</span>" if waiting else "")
                         + (f" <span class='badge'>{len(ns)} notes</span>" if ns else "")
                         + (f" {timer(times[it['id']])}" if it["id"] in times else "")
                         + research_badge(it)
                         + f"</summary><div class='body'>{steer_row(pid, it)}"
-                        + (f"<p>{e(it['text'])}</p>" if lead_clause(it['text'], 90) != it['text'] else "")
+                        + (name_items(prose(it["text"]), root) if lead_clause(it['text'], 90) != it['text'] else "")
                         + item_body(root, it, (it['desc'] or ('' if lead_clause(it['text'], 90) != it['text'] else 'No description yet.')))
-                        + (f"<p class='muted'>Unlocks: {e(', '.join(unlocks))}</p>" if unlocks else "")
+                        + (f"<p class='muted'>Unlocks: {', '.join(item_link(root, i, item_title(i)) for i in unlocks)}</p>" if unlocks else "")
                         + (f"<p class='muted'>{e(item_dates(times[it['id']])[:1].upper() + item_dates(times[it['id']])[1:])}</p>"
                            if item_dates(times.get(it['id'], {})) else "")
                         + (f"<p class='muted'>{e(jobs_mod.use_line(used[it['id']]))}</p>"
                            if it["state"] in ("verify", "done") and jobs_mod.use_line(used.get(it["id"])) else "")
                         + thread(ns, its)
                         + note_box(pid, "item", it["id"], "A note the agent reads when it works on this item", back=f"{project_url(root)}&view=roadmap")
-                        + f"<p><a href='/item?{project_query(root)}&id={e(it['id'])}'>Open {e(it['id'])}: its work, gates and full thread →</a></p></div></details>")
+                        + f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p></div></details>")
                 return part_body(m, drawn)
             out.append(journey_html(road, times, inside, live, pid))
             out.append(f"<script>{TICK}</script>")
@@ -7872,13 +8853,88 @@ def render(reg, pid, view="overview", show_all=""):
         # what changed since the person's last look on an earlier day: the newest few, dated, and how much in all
         out.append(since_html(pid, root, page_base(root)))
         out.append(queue_html(pid, root))
-    return shell(reg, pid, "".join(out))
+    return shell(reg, pid, name_items("".join(out), root))
+
+
+USAGE_RANK = {"project": 0, "colony": 1, "outside": 2}
+
+
+def usage_paint():
+    """Who spent a program's limit, in colour and by name: (paint, say), each taking an owner as tokens.spent keys it.
+    A project in its own colour, colony itself and outside colony in greys, any other in a spare tone."""
+    plist = projects(registry())
+    tint = {Path(p).name: PALETTE.get(colour(p)) for p in plist}
+    # tokens are kept by each project's folder; a project renamed on the board is called by its name (Nov 26: one
+    # renamed was shown by its folder's old name, with no card of that name anywhere)
+    called = {Path(p).name: name_of(p) for p in plist}
+    say = lambda who: called.get(who[1], who[1]) if who[0] == "project" else who[1]
+    spare = iter([("#8a7f6a", "#c2b79f"), ("#6f8a9a", "#a7c2d2"), ("#9a6f8a", "#d2a7c2"), ("#7f9a6f", "#b7d2a7")] * 9)
+    hue = {("colony", "Colony itself"): ("#77736c", "#a29d95"), ("outside", "Outside colony"): ("#c9c4ba", "#5c5952")}
+    paint = lambda who: hue.get(who) or tint.get(who[1]) or hue.setdefault(who, next(spare))
+    return paint, say
+
+
+def window_parts(key, used, since):
+    """A limit window's used share split by who spent it since its start: [(owner, % of the limit, share of the
+    used)], projects first, the biggest first; nothing seen from this machine, none."""
+    from . import tokens
+    got = sorted(tokens.spent(key, since).items(), key=lambda x: (USAGE_RANK[x[0][0]], -x[1]))
+    whole = sum(x for _, x in got)
+    return [(who, used * x / whole, x / whole) for who, x in got] if whole else []
+
+
+# The person's design (R177, Nov 19; chosen Nov 26): the thinnest line across the screen for each program, its week
+# used, split by project as Usage splits it, one stacked on the other. Drawn into every page, so it is worked out at
+# most every HAIR_FRESH seconds (the week's split reads the whole token record: a fifth of a second for two programs).
+HAIR_FRESH = 120
+_HAIR = {"at": 0.0, "html": ""}
+
+
+def resets_words(r, now=None):
+    """When a window resets, as the person reads it: "Fri 3 PM", "Tue 8:41 PM"; past or unknown, nothing."""
+    now = now or time.time()
+    if not r or r <= now:
+        return ""
+    t = time.localtime(r)
+    return time.strftime("%a %-I" + (":%M" if t.tm_min else "") + " %p", t)
+
+
+def hair_html(reg=None):
+    """The usage hairlines (R177): one per program whose week colony reads, each project's share in its colour, the
+    rest of the week empty; off in Settings, none."""
+    if (reg or registry())["settings"].get("hairline", True) is False:
+        return ""
+    now = time.time()
+    if now - _HAIR["at"] < HAIR_FRESH:
+        return _HAIR["html"]
+    from . import providers as pv, tokens, usage
+    lines, said = [], []
+    try:
+        looked = tokens.load().get("looked")
+        paint, say = usage_paint()
+        for k, prov in pv.PROVIDERS.items():
+            w = (usage.read(k) if pv.usable(prov) else {}).get("weekly")
+            if not w or w.get("used") is None:
+                continue
+            used, r = min(float(w["used"]), 100.0), w.get("resets_at")
+            parts = window_parts(k, used, r - tokens.SPANS["weekly"]) if r and looked else []
+            seg = ("".join(f"<span style='width:{p:.2f}%;--c:{paint(who)[0]};--cd:{paint(who)[1]}'></span>" for who, p, _ in parts)
+                   or f"<span style='width:{used:.2f}%'></span>")
+            when = resets_words(r, now)
+            words = f"{prov.label} {used:g}% of the week" + (f", resets {when}" if when else "")
+            lines.append(f"<span class='hl' title='{e(words)}'>{seg}</span>")
+            said.append(words)
+    except Exception:
+        lines = []
+    html = (f"<a class='hair' href='/usage' aria-label='{e('; '.join(said))}'>{''.join(lines)}</a>" if lines else "")
+    _HAIR.update(at=now, html=html)
+    return html
 
 
 def tokens_html(brief=False):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
-    a week, colony's own overhead apart. Brief (All projects): the bars alone, and the way to the rest (Usage)."""
+    a week, colony's own overhead apart. Brief (the front page): the bars alone, and the way to the rest (Usage)."""
     import threading
     from . import providers as pv, tokens, usage
     threading.Thread(target=tokens.update, daemon=True).start()      # current by the next look
@@ -7887,12 +8943,8 @@ def tokens_html(brief=False):
         return ("<h2>Tokens</h2><div class='card'><p class='muted'>Counting: the first look reads the week's transcripts, "
                 "in the background. Back in a minute.</p></div>")
     ws = [w for w, _ in tokens.WINDOWS]
-    tint = {Path(p).name: PALETTE.get(colour(p)) for p in projects(registry())}
-    spare = iter([("#8a7f6a", "#c2b79f"), ("#6f8a9a", "#a7c2d2"), ("#9a6f8a", "#d2a7c2"), ("#7f9a6f", "#b7d2a7")] * 9)
-    hue = {("colony", "Colony itself"): ("#77736c", "#a29d95"), ("outside", "Outside colony"): ("#c9c4ba", "#5c5952")}
-    paint = lambda who: hue.get(who) or tint.get(who[1]) or hue.setdefault(who, next(spare))
+    paint, say = usage_paint()
     dot = lambda c: f"--c:{c[0]};--cd:{c[1]}"
-    rank = {"project": 0, "colony": 1, "outside": 2}
     num = lambda n: tokens.short(n) if n else "–"
     line = lambda label, v, cls="": (f"<tr{f' class={cls}' if cls else ''}><td>{label}</td>"
                                      + "".join(f"<td>{num(v.get(w, 0))}</td>" for w in ws) + "</tr>")
@@ -7908,14 +8960,12 @@ def tokens_html(brief=False):
             span, used = tokens.SPANS.get(name), float(v.get("used") or 0)
             if not span or not v.get("resets_at"):
                 continue
-            got = sorted(tokens.spent(key, v["resets_at"] - span).items(), key=lambda x: (rank[x[0][0]], -x[1]))
-            whole = sum(x for _, x in got)
-            parts = [(who, used * x / whole, x / whole) for who, x in got] if whole else []
-            seg = "".join(f"<span style='width:{p:.2f}%;{dot(paint(who))}' title='{e(who[1])}: {p:.1f}% of the limit'></span>"
+            parts = window_parts(key, used, v["resets_at"] - span)
+            seg = "".join(f"<span style='width:{p:.2f}%;{dot(paint(who))}' title='{e(say(who))}: {p:.1f}% of the limit'></span>"
                           for who, p, _ in parts)
             shown = [x for x in parts if x[1] >= 0.5] or parts[:3]
             rest = sum(p for who, p, _ in parts if (who, p, _) not in shown)
-            legend = ("".join(f"<span class='uk'><i style='{dot(paint(who))}'></i>{e(who[1])} <b>{p:.0f}%</b>"
+            legend = ("".join(f"<span class='uk'><i style='{dot(paint(who))}'></i>{e(say(who))} <b>{p:.0f}%</b>"
                               f"<span class='muted'> · {sh:.0%} of the used</span></span>" for who, p, sh in shown)
                       + (f"<span class='uk muted'>others {rest:.1f}%</span>" if rest >= 0.05 else "")
                       if parts else "<span class='muted'>Nothing from this machine in this window: the use came from elsewhere "
@@ -7929,7 +8979,8 @@ def tokens_html(brief=False):
         over = {w: sum(v[w] for _, v in mine) for w in ws}
         table = ("<table class='tokens'><tr><th>Tokens</th>" + "".join(f"<th>{w}</th>" for w in ws) + "</tr>"
                  + line("<b>All</b>", totals, "all")
-                 + "".join(line(f"<i class='key' style='{dot(paint(('project', n)))}'></i>{e(n)}", v, "sub") for n, v in of("project"))
+                 + "".join(line(f"<i class='key' style='{dot(paint(('project', n)))}'></i>{e(say(('project', n)))}", v, "sub")
+                           for n, v in of("project"))
                  + "".join(line(e(n), v, "sub") for n, v in of("outside"))
                  + ("<tr class='head'><td colspan='4'>Colony itself</td></tr>" + "".join(line(e(n), v, "sub") for n, v in mine)
                     + "<tr class='all'><td>Overhead, of all</td>"
@@ -7939,10 +8990,11 @@ def tokens_html(brief=False):
     if brief:
         return ("<h2>Usage</h2><div class='card'>" + "".join(out)
                 + "<p><a href='/usage'>Tokens by project, and colony's own →</a></p></div>")
-    weights = " ".join(f"{pv.PROVIDERS[k].label} output {w[3]}x." for k, w in tokens.WEIGHTS.items() if k in pv.PROVIDERS)
+    weights = " ".join(f"{pv.PROVIDERS[k].label}: a cache read {w[1]:g}x new input, a cache write {w[2]:g}x, output {w[3]:g}x."
+                       for k, w in tokens.WEIGHTS.items() if k in pv.PROVIDERS)
     return ("<h2>Tokens</h2><div class='card'>" + "".join(out)
             + "<p class='muted'>Each window's used part is split by what this machine's sessions spent in it, weighed as the "
-              f"program's prices weigh tokens: a cache read a tenth of new input; {e(weights)} Use from elsewhere (its app, "
+              f"program's prices weigh tokens. {e(weights)} Use from elsewhere (its app, "
               "another device) isn't seen here, so it falls to those shown. The tables count tokens as they are, mostly cache "
               f"reads (the conversation read again at each turn): {cached['24 h'] / every['24 h'] if every['24 h'] else 0:.0%} of the last day. "
               "Colony itself is the asks it makes (consultants, measure judges, connection audits, model "
@@ -7957,9 +9009,13 @@ def usage_page(reg):
         where = pool.board_line()
     except Exception:
         where = ""
-    placed = (f"<div class='card'><p>{e(where)}</p><p class='muted'>Colony chooses this each time a project starts a "
-              "build, by how much of each week is left before its reset; in a week's last day it is used whole. A project "
-              "that set its own model or limit keeps it.</p></div>" if where else "")
+    placed = (f"<div class='card'><p>Each new build goes to the program with the most of its week to spare. A week in its "
+              "last day is used up first, since what is left of it is lost at its reset; a program spending faster than "
+              f"its week allows is spared.</p><p>{e(where)}</p><p class='muted'>A project that set its own model or "
+              "limit keeps it.</p></div>" if where else "")
+    # the hairlines under the top bar are drawn from the weekly bars below (R177); their switch is with the board's own
+    placed += ("<p class='muted'>The hairlines under the top bar are each program's weekly bar below, drawn thin. "
+               "<a href='/settings#set-board'>Off in Settings</a>.</p>" if hair_html(reg) else "")
     return shell(reg, -2, "<h1>Usage</h1>" + placed + tokens_html())
 
 
@@ -8022,7 +9078,7 @@ def since_html(pid, root, base):
     road = f"{project_url(root)}&view=roadmap"
     told = [n for n in s["replies"] if n.get("author") in ("person", "monitor") and not n.get("quiet")]
     events = [(times.get(iid, {}).get("since") or s["moved_at"], False,
-               f"<b>{e(was)} → {e(state)}</b> <a href='/item?{project_query(root)}&id={e(iid)}'>{e(iid)}</a> {e(short(plain(text), 90))}")
+               f"<b>{e(was)} → {e(state)}</b> {item_link(root, iid, lead_clause(text, 90))}")
               for iid, was, state, text in s["moved"]]
     events += [(g["at"], False, f"gate opened: {e(short(g['question'], 100))}") for g in s["opened"]]
     events += [(n["addressed_at"], False, f"{'your' if n.get('author') == 'person' else 'the steward’s'} note "
@@ -8041,7 +9097,7 @@ def since_html(pid, root, base):
     shown = sorted(shown + commits[:SINCE_SHOWN - len(shown)], key=lambda ev: ev[0] or "", reverse=True)
     if not shown:
         return ""
-    lines = "".join(f"<li{' class=muted' if muted else ''}><span class='when'>{e(on_day(at))}</span> {body}</li>"
+    lines = "".join(f"<li{' class=muted' if muted else ''}><span class='when'>{e(on_day(at))}</span> {name_items(body, root)}</li>"
                     for at, muted, body in shown)
     more = ""
     if len(events) + s["count"] > len(shown):
@@ -8068,15 +9124,13 @@ def short(text, n=140):
 def queue_html(pid, root):
     """The queue: open items outside Later, by milestone, folded behind its count (Later waits for the person)."""
     road = roadmap(root)
-    its = items(road)
-    link = lambda iid: f"<a href='/item?{project_query(root)}&id={e(iid)}'>{e(iid)}</a>" if iid in its else e(iid)
     parts, count = [], 0
     for m in road["milestones"]:
         left = [i for i in m["items"] if i["state"] != "done"]
         if left and not re.match(r"later\b", (m["title"] or m["id"]).strip(), re.I):
             count += len(left)
             parts.append(f"<h3>{e(m['id'])}{' — ' + e(m['title']) if m['title'] else ''}</h3><ul class='queue'>" + "".join(
-                f"<li><span class='st {i['state']}'>{LABEL[i['state']]}</span> {link(i['id'])} {e(short(plain(i['text'])))}</li>"
+                f"<li><span class='st {i['state']}'>{LABEL[i['state']]}</span> {item_link(root, i['id'], item_words(i))}</li>"
                 for i in left) + "</ul>")
     return (f"<details class='card fold' id='queue'><summary><h3>Queue</h3><span class='muted'>{count} open</span></summary>"
             + "".join(parts) + "</details>") if parts else ""
@@ -8180,9 +9234,10 @@ def page_with_send(key, root, path, data):
     return data[:m.end()] + script + data[m.end():] if m else script + data
 
 
-def measures_html(root):
+def measures_html(root, brief=False):
     """The plan's measures, as colony took them: each its latest value against its target, its trend, when and at
-    which commit, or that it couldn't be taken. Nothing when the plan has none."""
+    which commit, or that it couldn't be taken. Nothing when the plan has none. Brief (the front page): the day, no
+    commit."""
     from . import measures
     rows = []
     for m in measures.summary(root):
@@ -8199,7 +9254,8 @@ def measures_html(root):
             value = (f"<b>{measures.fmt(last['value'])}</b>{target}{' <span class=reached>✓ reached</span>' if reached else ''} "
                      f"<span class='spark'>{measures.spark(m['values'])}</span>"
                      + (" <span class='muted'>(method changed)</span>" if m["changed"] else ""))
-        when = (f" · {how} at {e(last['commit'][:7])}, {e(local_day(last['at']))}" if last else "")
+        when = ("" if not last else f" · {how} {e(local_day(last['at']))}" if brief else
+                f" · {how} at {e(last['commit'][:7])}, {e(local_day(last['at']))}")
         why = f"<div class='muted small'>{e(last['reason'])}</div>" if last and last.get("reason") else ""
         rows.append(f"<div class='measure'><span class='mname'>{e(m['name'])}</span> {value}"
                     f"<div class='muted small' title='{e(m['what'])}'>{e(m['part'] if m['part'] not in (None, 'Vision', 'Measures') else 'the whole plan')}{when}</div>{why}</div>")
@@ -8305,18 +9361,81 @@ def warnings_html(root, notice_only=False):
 KIND_MARK = {"menu": "☰ menu", "lanes": "‖ lanes", "findings": "? findings", "sections": "▦ sections"}
 
 
+def roadmap_summary(root, it, initial):
+    """The lead's statement of the whole item, with a fallback for items already under way."""
+    from . import vision
+    summary = vision.section(item_details(root, it["id"]), "Summary")["text"]
+    if summary:
+        return " ".join(re.split(r"\n\s*\n", summary, maxsplit=1)[0].split())
+    if initial.get("title") == item_words(it) and initial.get("summary"):
+        return initial["summary"]
+
+    words = " ".join((it["text"] + " " + it.get("desc", "")).split())
+    words = re.sub(r"\s*\[Details\]\([^)]+\)", "", words, flags=re.I)
+    words = plain(re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", words))
+    brief = re.split(r"\s+(?:Status|Check):\s", words, maxsplit=1, flags=re.I)[0]
+    sentences = re.split(r"(?<=[.!?])\s+", brief, maxsplit=2)
+    summary = " ".join(sentences[:2])
+    return summary if len(summary) <= 320 else summary[:319].rsplit(" ", 1)[0] + "…"
+
+
+def working_now_html(root, road):
+    """A roadmap's active items in plan order, grouped by their prerequisites."""
+    head = ("<section class='card working-now' aria-labelledby='working-now'>"
+            "<h2 id='working-now'>Working on right now</h2>")
+    if paused(root):
+        return head + "<p class='muted'>Project paused.</p></section>"
+    active = {iid: it for iid, it in items(road).items() if shown(it) == "doing"}
+    if not active:
+        return head + "<p class='muted'>No roadmap items in progress.</p></section>"
+
+    from . import lead
+    try:
+        initial = json.loads((home() / "roadmap-summaries.json").read_text()).get(str(lead.plan_root(root)), {})
+    except (OSError, ValueError, AttributeError):
+        initial = {}                                  # older boards have no summaries from the rollout
+    dependencies = {iid: [before for before in dict.fromkeys(it["after"]) if before in active and before != iid]
+                    for iid, it in active.items()}
+    parents = {}
+    for iid, before in dependencies.items():
+        for candidate in before:
+            ancestor = candidate
+            while ancestor in parents:
+                ancestor = parents[ancestor]
+            if ancestor != iid:                         # a circular dependency must still leave a visible root
+                parents[iid] = candidate
+                break
+    children = {}
+    for iid in active:
+        children.setdefault(parents.get(iid), []).append(iid)
+
+    def branch(parent):
+        rows = []
+        for iid in children.get(parent, ()):
+            it = active[iid]
+            title = item_words(it)
+            summary = roadmap_summary(root, it, initial.get(iid, {}))
+            text = name_items(f"<p>{_inline(summary)}</p>", root) if summary and summary.rstrip(".") != title else ""
+            others = [item_link(root, before, item_words(active[before])) for before in dependencies[iid] if before != parent] if parent else []
+            also = f"<p class='muted small'>Also follows {', '.join(others)}</p>" if others else ""
+            rows.append(f"<li>{item_link(root, iid, title)}{text}{also}{branch(iid)}</li>")
+        return f"<ul>{''.join(rows)}</ul>" if rows else ""
+
+    return head + branch(None) + "</section>"
+
+
 def lead_clause(text, n=70):
     """An item's opening clause, its title: items run long, with the person's words and decisions after it."""
     head = re.split(r"(?<=[a-z0-9)])[.:;](?:\s|$)| — | \(", text, maxsplit=1)[0].strip()
     return short(head, n)
 
 
-_ITEM_NAMES = {}             # a plan's text -> {item id: its short name}, so a page reads each plan once
-ITEM_REF = re.compile(r"(?<![\w/#=&?-])(R\d+)\b(?!-)")
-_SKIP_TAGS = re.compile(r"<(/?)(a|pre|code|summary|button|textarea|script|style)\b", re.I)
+_ITEM_NAMES = {}             # a plan's text -> {item id: its short name}
+ITEM_REF = re.compile(r"(?<![\w/#=&?@-])(R\d+)\b(?![/-]|\.\w|:\d)")
+_SKIP_TAGS = re.compile(r"<(/?)(a|pre|code|summary|button|select|textarea|script|style)\b", re.I)
 
 
-def item_names(root, n=40):
+def item_names(root, n=80):
     """The short name of each item on a project's roadmap (at most n characters), read once for each version of its
     text."""
     try:
@@ -8330,7 +9449,7 @@ def item_names(root, n=40):
     got = _ITEM_NAMES.get((text, n))
     if got is None:
         try:
-            its = items(roadmap(root, text))
+            its = items(roadmap(None, text))            # titles need no owner's data or details file
         except Exception:                                # a plan that won't read names nothing; the words still show
             its = {}
         got = _ITEM_NAMES[(text, n)] = {iid: lead_clause(i["text"], n) for iid, i in its.items()}
@@ -8339,51 +9458,110 @@ def item_names(root, n=40):
     return got
 
 
-def speak_items(words, root, named):
-    """A reply's words as the voice reads them, the first mention of each roadmap item in the reply (named: the items
-    already named in it, kept across its parts) followed by its short name, as the page shows it: a bare "R127" read
-    aloud tells the person nothing (2026-11-01: "Audio voice isnt getting the roadmap title injections")."""
-    names = item_names(root, 80)                         # the ear gets the whole title the page shortens
+def _after_item_title(text, at, title):
+    """Skip a duplicate title beside an ID, including the parenthesized title in older speech rows."""
+    literal = re.escape(title)
+    pat = re.compile(rf" \({literal}\)|(?:[ \t]+(?:[—–·-][ \t]+)?|:[ \t]+){literal}(?!\w)", re.I)
+    match = pat.match(text, at)
+    return match.end() if match else at
+
+
+def _item_references(text, names, label, *, aloud=False):
+    """Replace item references with their labels. Collapse a title already written immediately after its ID."""
     if not names:
+        return text
+    out, end = [], 0
+    for m in ITEM_REF.finditer(text):
+        iid = m[1]
+        title = names.get(iid)
+        if not title or m.start() < end:
+            continue
+        if aloud and title.endswith("…"):
+            title = title[:-1].rsplit(" ", 1)[0]
+        out.extend((text[end:m.start()], label(iid, title)))
+        end = _after_item_title(text, m.end(), title)
+    return "".join(out) + text[end:]
+
+
+def speak_items(words, root, names=None):
+    """The voice says the roadmap's short title at every reference."""
+    if not words or not ITEM_REF.search(words):
         return words
-    def one(m):
-        iid = m.group(0)
-        if iid not in names or iid in named:
-            return iid
-        named.append(iid)
-        name = names[iid]
-        if name.endswith("\u2026"):                       # cut short for the page: end on a whole word for the ear
-            name = name[:-1].rsplit(" ", 1)[0]
-        return f"{iid} ({name})"
-    return re.sub(r"\bR\d+\b", one, words)
+    titles = item_names(root) if names is None and root is not None else names or {}
+    return _item_references(words, titles, lambda _, title: title, aloud=True)
 
 
-def name_items(page, root):
-    """An agent's words as rendered HTML, with the first mention of each roadmap item named beside its number and
-    linked to its page (R127 · Migrate and go), so a bare number never stands alone before the person. The person,
-    2026-11-01: "R127 unknown what this item is R139 unknown what this is as well". Text in tags, code, and links
-    stays as it is; a number not on the roadmap stays bare; later mentions stay bare. Rendering only, never the text."""
+def item_link(root, iid, title, *, inline=False):
+    css = " class='itemref'" if inline else ""
+    return f"<a{css} href='/item?{project_query(root)}&id={e(iid)}'>{e(title)}</a>"
+
+
+def _linked_item_title(href, iid, root, names=None):
+    """Find the title behind a board link to the item or its file in the reader."""
+    try:
+        url = urllib.parse.urlsplit(html.unescape(href))
+    except ValueError:
+        return None
+    if url.path not in ("/item", "/open"):
+        return None
+    args = urllib.parse.parse_qs(url.query)
+    if url.path == "/item":
+        matches = args.get("id") == [iid]
+    else:
+        from .lead import DETAILS
+        matches = not (url.scheme or url.netloc or args.get("u")) and args.get("f") == [f"{DETAILS}/{iid}.md"]
+    if not matches:
+        return None
+    project = (args.get("n") or [""])[0]
+    if Path(root).name == project:
+        return (item_names(root) if names is None else names).get(iid)
+    if project:
+        target = next((p for p in projects(adopt=False) if p.name == project), None)
+        return item_names(target).get(iid) if target else None
+    return None
+
+
+def name_items(page, root, *, links=True):
+    """Rendered words, with each known roadmap reference shown as a title."""
     if not root or not page or "R" not in page:
         return page
     names = item_names(root)
-    if not names:
+    if not names and "/item?" not in page and "/open?" not in page:
         return page
-    q, seen, depth, out = project_query(root), set(), 0, []
+    depth, out, previous_title = 0, [], ""
+    def label(iid, title):
+        return item_link(root, iid, html.unescape(title), inline=True) if links else title
 
-    def named(m):
-        iid = m.group(1)
-        if iid not in names or iid in seen:
-            return m.group(0)
-        seen.add(iid)
-        return (f"<a class='itemref' href='/item?{q}&id={e(iid)}' title='{e(iid)} · {e(names[iid])}'>{e(iid)}"
-                f"<span class='muted'> · {e(names[iid])}</span></a>")
-    for part in re.split(r"(<[^>]*>)", page):
+    escaped = {iid: e(title) for iid, title in names.items()}
+    item_label = r"(?:R\d+|<code>R\d+</code>)"
+    for part in re.split(rf"(<script\b[^>]*>.*?</script>|<a\b[^>]*>(?:📄 )?{item_label}</a>|<code>R\d+</code>|<[^>]*>)",
+                         page, flags=re.S):
         if part.startswith("<"):
+            previous_title = ""
+            if part.startswith("<script") and part.endswith("</script>"):
+                out.append(part)
+                continue
+            if part.startswith("<a ") and part.endswith("</a>"):
+                linked = re.fullmatch(rf"(<a\b[^>]*\bhref=(['\"])(.*?)\2[^>]*>(?:📄 )?)({item_label})</a>", part)
+                if not depth and linked:
+                    iid = linked[4].removeprefix("<code>").removesuffix("</code>")
+                    if title := _linked_item_title(linked[3], iid, root, names):
+                        previous_title = e(title)
+                        part = linked[1] + previous_title + "</a>"
+                out.append(part)
+                continue
+            if part.startswith("<code>") and part.endswith("</code>"):
+                iid = part[6:-7]
+                out.append(label(iid, escaped[iid]) if not depth and iid in escaped else part)
+                continue
             if t := _SKIP_TAGS.match(part):
                 depth = max(0, depth + (-1 if t.group(1) else 1))
             out.append(part)
         else:
-            out.append(part if depth else ITEM_REF.sub(named, part))
+            if previous_title and part:
+                part = part[_after_item_title(part, 0, previous_title):]
+                previous_title = ""
+            out.append(part if depth else _item_references(part, escaped, label))
     return "".join(out)
 
 
@@ -8398,7 +9576,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0):
     times, inside = times or {}, inside or (lambda m: "")
     done = lambda m: m["items"] and all(i["state"] == "done" for i in m["items"])
     finished, open_ = [m for m in ms if done(m)], [m for m in ms if not done(m)]
-    dot = lambda i: f"<i class='jd {i['state']}' title='{e(i['id'])} · {e(lead_clause(i['text'], 80))}'></i>"
+    dot = lambda i: f"<i class='jd {shown(i)}' title='{e(lead_clause(i['text'], 80))}'></i>"
     out = []
     if finished:
         # what's been done, as medals: each milestone finished, its items, and when it was won; a tap opens it
@@ -8416,7 +9594,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0):
     for m in open_:
         its = m["items"]
         d = sum(i["state"] == "done" for i in its)
-        doing = [i for i in its if i["state"] == "doing"]
+        doing = [i for i in its if i["state"] == "doing" and not i.get("held")]
         kind = m.get("kind", "sequence")
         if kind == "lanes":
             lanes = {}
@@ -8462,9 +9640,10 @@ def part_body(m, drawn):
     rows = lambda ids: "".join(drawn[i] for i in ids)
     order = list(drawn)
     kind = m.get("kind", "sequence")
+    under_way = lambda i: its[i]["state"] == "doing" and not its[i].get("held")
     if kind == "menu":
-        rest = [i for i in order if its[i]["state"] not in ("doing", "done")]
-        return (rows(i for i in order if its[i]["state"] == "doing")
+        rest = [i for i in order if not under_way(i) and its[i]["state"] != "done"]
+        return (rows(i for i in order if under_way(i))
                 + (f"<p class='kindnote muted'>To come, in any order · {len(rest)}</p>" + rows(rest) if rest else "")
                 + rows(i for i in order if its[i]["state"] == "done"))
     if kind == "lanes":
@@ -8474,27 +9653,29 @@ def part_body(m, drawn):
         out = "<div class='lanes'>"
         for name, ids in lanes.items():
             done = sum(its[i]["state"] == "done" for i in ids)
-            on = next((its[i]["text"] for i in ids if its[i]["state"] == "doing"), None)
+            on = next((its[i]["text"] for i in ids if under_way(i)), None)
             out += (f"<div class='lane'><b>{e(name)}</b> <span class='muted'>{done}/{len(ids)}</span>"
                     f"<div class='lanebar'><i style='width:{round(100 * done / len(ids))}%'></i></div>"
                     + (f"<p class='muted'>On: {e(short(on, 70))}</p>" if on else "") + rows(ids) + "</div>")
         return out + "</div>"
     if kind == "findings":
-        groups = (("Running", [i for i in order if its[i]["state"] == "doing"]),
-                  ("Still open", [i for i in order if its[i]["state"] in ("todo", "verify")]),
+        groups = (("Running", [i for i in order if under_way(i)]),
+                  ("Still open", [i for i in order if its[i]["state"] in ("todo", "verify") or its[i].get("held")]),
                   ("Established", [i for i in order if its[i]["state"] == "done"]))
         return "".join(f"<p class='kindnote muted'>{name} · {len(ids)}</p>" + rows(ids) for name, ids in groups if ids)
     if kind == "sections":
-        cells = "".join(f"<span class='piece {its[i]['state']}' title='{e(its[i]['text'])}'>{e(short(its[i]['text'], 28))}</span>"
+        cells = "".join(f"<span class='piece {shown(its[i])}' title='{e(its[i]['text'])}'>{e(short(its[i]['text'], 28))}</span>"
                         for i in its)
         return f"<div class='pieces'>{cells}</div>" + rows(order)
     # a sequence: what is being done (latest started first), what is to come (in order), what is done (latest first,
     # folded once it runs long), each a line by its title
-    doing = [i for i in order if its[i]["state"] in ("doing", "verify")]
-    todo = [i for i in order if its[i]["state"] == "todo"]
+    held = [i for i in order if its[i].get("held")]
+    doing = [i for i in order if its[i]["state"] in ("doing", "verify") and i not in held]
+    todo = [i for i in order if its[i]["state"] == "todo" and i not in held]
     done = [i for i in order if its[i]["state"] == "done"]
     head = lambda name, ids: f"<p class='kindnote muted'>{name} · {len(ids)}</p>"
-    return ((head("Doing", doing) + rows(doing) if doing else "") + (head("To come", todo) + rows(todo) if todo else "")
+    return ((head("Doing", doing) + rows(doing) if doing else "") + (head("On hold", held) + rows(held) if held else "")
+            + (head("To come", todo) + rows(todo) if todo else "")
             + ((f"<details class='donefold'><summary class='kindnote muted'>Done · {len(done)}</summary>{rows(done)}</details>"
                 if len(done) > 6 else head("Done", done) + rows(done)) if done else ""))
 
@@ -8504,6 +9685,7 @@ def item_body(root, it, fallback):
     it has one (R143); otherwise what the line's indented description (or the fallback) says, as before."""
     full = item_details(root, it["id"])
     if full:
+        full = re.sub(rf"\A(#+[ \t]+){re.escape(it['id'])}\b(?:[ \t]+[—–-])?[ \t]+", r"\1", full)
         return f"<div class='details'>{name_items(prose(full), root)}</div>"
     return f"<p>{e(fallback)}</p>" if fallback is not None else ""
 
@@ -8532,9 +9714,9 @@ def roadmap_map(road, pid, all_notes, gs, root=None):
                 (f"<span class='badge'>{n_notes} notes</span>" if n_notes else "")
         nodes.append(
             f"<a class='node {it['state']}' href='/item?{project_query(pid)}&id={e(iid)}' style='left:{x}px;top:{y}px;width:{W}px;height:{H}px'>"
-            f"<span class='nid'>{e(iid)} · {e(it['milestone'])}</span><span class='ntext'>{e(it['text'])}</span>"
+            f"<span class='nid'>{e(it['milestone'])}</span><span class='ntext'>{e(lead_clause(it['text'], 90))}</span>"
             f"{'<span class=dot></span>' if n_gates else ''}"
-            f"<span class='pop'><b>{e(iid)} — {e(it['text'])}</b><span class='st {it['state']}'>{LABEL[it['state']]}</span>"
+            f"<span class='pop'><b>{e(lead_clause(it['text'], 90))}</b><span class='st {it['state']}'>{LABEL[it['state']]}</span>"
             f"<span>{e(short(' '.join(item_full(root, it).split()), 240) or 'No description yet.')}</span>{flags}</span></a>")
     legend = " · ".join(f"<b>{e(m['id'])}</b> {e(m['title'])}" for m in road["milestones"])
     return (f"<div class='card mapcard'><div class='legend'>{legend}</div><div class='mapwrap'><div class='map' "
@@ -8557,8 +9739,9 @@ def render_item(reg, pid, iid):
     if not it:
         return shell(reg, pid, f"<p class='muted'>{e(iid)} is not on the roadmap.</p>")
     unlocks = [i for i, x in its.items() if iid in x["after"]]
-    link = lambda i: f"<a href='/item?{project_query(root)}&id={e(i)}'>{e(i)} {e(its[i]['text'])}</a>" if i in its else e(i)
-    body = [f"<p><a href='{project_url(root)}'>← {e(name_of(root))}</a></p><header><h1>{e(iid)} — {e(it['text'])}</h1>"
+    link = lambda i: item_link(root, i, lead_clause(its[i]["text"], 90)) if i in its else e(i)
+    title = lead_clause(it["text"], 90)
+    body = [f"<p><a href='{project_url(root)}'>← {e(name_of(root))}</a></p><header><h1>{e(title)}</h1>"
             f"<p><span class='st {it['state']}'>{LABEL[it['state']]}</span> · milestone {e(it['milestone'])}</p></header>"]
     if lead_is_shared(root):
         from . import lead
@@ -8569,7 +9752,8 @@ def render_item(reg, pid, iid):
                     f"<input type='hidden' name='item' value='{e(iid)}'><label>Item primary <select name='member'>{opts}</select></label>"
                     "<button class='quiet'>Assign primary</button></form>")
     related = [r for r in it.get("related", []) if r != iid]
-    body.append(f"<div class='card'>{item_body(root, it, it['desc'] or 'No description yet: direct it below and the agent will pick it up.')}"
+    overview = prose(it["text"]) if title != it["text"] else ""
+    body.append(f"<div class='card'>{overview}{item_body(root, it, it['desc'] or 'No description yet: direct it below and the agent will pick it up.')}"
                 f"<p class='muted'>Builds on: {', '.join(link(a) for a in it['after']) or 'nothing'}"
                 f"<br>Unlocks: {', '.join(link(u) for u in unlocks) or 'nothing yet'}"
                 + (f"<br>Related: {', '.join(link(r) for r in related)}" if related else "") + "</p></div>")
@@ -8594,24 +9778,19 @@ def render_item(reg, pid, iid):
     body.append("<h2>Direction and notes</h2><div class='card'>" + thread(ns, its)
                 + note_box(pid, "item", iid, "What should the agent cover or keep in mind for this item?", back=f"/item?{project_query(root)}&id={iid}")
                 + "</div>")
-    return shell(reg, pid, "".join(body))
+    return shell(reg, pid, name_items("".join(body), root))
 
 
 def gate_choices(pid, gate, back, root=None):
     """The answers a decision offers, each a tap: the agent's recommended one first and marked (or, with none
-    recommended, its default), then the rest; anything else goes in the box below. With its project given, an item's
-    number in a tap's words has its name beside it at its first mention there (no link: a tap is the answer)."""
+    recommended, its default), then the rest; anything else goes in the box below. Each tap displays roadmap
+    titles and submits the original option."""
     if gate.get("points") or gate["answer"]:
         return ""
-    names, named = (item_names(root) if root else {}) or {}, set()
+    names = {iid: e(title) for iid, title in item_names(root).items()} if root else {}
+
     def shown(text):                                 # a tap's words as the person reads them
-        def name(m):
-            iid = m.group(1)
-            if iid not in names or iid in named:
-                return m.group(0)
-            named.add(iid)
-            return f"{iid} · {e(names[iid])}"
-        return ITEM_REF.sub(name, e(text)) if names else e(text)
+        return _item_references(e(text), names, lambda _, title: title)
     rec = gate.get("recommended") or gate.get("default") or ""
     opts = [rec] * bool(rec) + [o for o in gate.get("options") or [] if o != rec]
     # what its agent said for and against each, and why its own over the others, on the tap itself (R186): the look of
@@ -8682,9 +9861,8 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
              + "".join(f"<details class='round'><summary>You asked: {e(short(a or '…', 90))}</summary>{exchange(a, t)}</details>"
                        for a, t in rounds[:-1])
              + f"<div class='round now'>{exchange(*rounds[-1])}</div>") if first and any(a or t for a, t in rounds) else "")
-    # the question and its why as one message: an item it names shows its name once (rendering only)
-    body += (f"<span class='num'>{e(number)}</span> " if number else "") + name_items(
-        f"<b>{e(gate['question'])}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""), root)
+    body += (f"<span class='num'>{e(number)}</span> " if number else "") + (
+        f"<b>{e(gate['question'])}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""))
     if bare:
         body = ""
     if gate.get("by") and not gate["answer"]:
@@ -8729,7 +9907,8 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
         rows.append(prefix + control + suffix)
         editable.append(prefix + select + suffix)
     def form(content, comment=""):
-        hint = ("A comment with your choices, or a question by itself" if points else "Something else, or a question…" if gate.get("options") or gate.get("default")
+        hint = ("A comment with your choices, or a question by itself" if points else
+                "A comment goes with whichever you tap, or send it alone…" if gate.get("options") or gate.get("default")
                 else "Your answer, or a question…")
         css = "add consultant-gate" if points else "add"
         button = "Save decisions" if points else "Send"
@@ -8740,10 +9919,12 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
                 + ("" if points else "<input type='hidden' name='reply' value='1'>")
                 + f"<textarea name='text' placeholder='{hint}'>{e(comment)}</textarea>"
                 + ("" if points else "<button type='button' class='attach' aria-label='Attach photos or files'>+</button><input type='file' name='file' multiple hidden>")
-                + f"<button>{button}</button></form>")
+                # Now, or left for the agent's next turn (R214): a tap on an option goes with it too
+                + f"{when_choice()}<button>{button}</button></form>")
     if gate["answer"]:
         answer_text = ("Cleared without an answer." if gate.get("cleared") else e(gate["answer"])
-                       if gate.get("answered_by") in ("colony", "agent") else f"Your answer: {e(gate['answer'])}")
+                       if gate.get("answered_by") in ("colony", "agent") else f"Your answer: {e(gate['answer'])}"
+                       + (f"\nYour comment with it: {e(gate['comment'])}" if gate.get("comment") and not points else ""))
         body += "".join(rows) + f"<div class='pre'>{answer_text}</div>"
         if points:
             body += ("<p class='muted'>The checking round is already recorded; this decision has used both rounds.</p>"
@@ -8761,7 +9942,7 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
     if rec:
         body += ("<details><summary>Full consultant answers</summary>"
                  + consultation(dict(rec, adopted=None, point_decisions=[])) + "</details>")
-    return body
+    return name_items(body, root)
 
 
 def answer_box(pid, root, numbered, back, hint=False, day=False):
@@ -8785,7 +9966,7 @@ def answer_box(pid, root, numbered, back, hint=False, day=False):
             f"<input type='hidden' name='n' value='{e(','.join(f'{n}:{gid}' for n, gid in numbers.items()))}'>"
             f"<textarea name='text' placeholder='{e(hint_)}'>{e(text)}</textarea>"
             + (f"<a class='dayline' href='{project_url(root)}'>{e(name_of(root))} →</a>" if day else "")
-            + "<button>Send answers</button></form>"
+            + f"{when_choice()}<button>Send answers</button></form>"
             + ("<p class='muted'>One answer a line, or after a semicolon; “2 default” takes a default. None stands by "
                "itself: each waits for your answer.</p>" if hint else ""))
 
@@ -8911,7 +10092,7 @@ def settings_panel(pid, root):
                    f"<button class='quiet'>Pause project</button></form>")
                 + "<div class='dangers'>"
                 f"<p class='muted'>Archive takes it off the board and colony's watch (at work, it finishes that turn "
-                f"first); All projects → Archived brings it back as it was, the same conversation.</p>"
+                f"first); Projects → Archived brings it back as it was, the same conversation.</p>"
                 f"<form method='post' action='/project/archive'><input type='hidden' name='p' value='{pid}'>"
                 f"<input name='why' placeholder='Why (optional; its agent reads it when it comes back)'>"
                 f"<button class='quiet'>Archive</button></form>"
@@ -8998,42 +10179,71 @@ def turbo_fields(root):
 
 
 def auto_balance_fields(root=None):
-    from . import bench, intelligence, providers, selection
+    from . import balance_chart, bench, intelligence, providers, selection
     settings = registry()['settings']
     own = project_settings(root)[1] if root else {}
     inherited = root is not None and 'auto_balance' not in own
     selected = int(own.get('auto_balance', settings.get('auto_balance', 3)))
     entries, state = bench.standings(), selection.read()
-    ceiling = max((p['score'] for p in intelligence.pairs(entries)), default=None)
-    eligible = [x for x in entries if x['model'] not in state['rejected']]
+    by_role = selection.pools(state, entries)
     families = [providers.key(providers.of(root))] if root else [k for k, p in providers.PROVIDERS.items() if providers.usable(p)]
     roles = ('main', *bench.TIERS) if root else selection.ROLES
+    points = [p for p in intelligence.pairs(entries) if p['family'] in families and p['cost'] is not None and p['cost'] > 0]
+    dot_ids = {(p['family'], p['model'], p['effort']): i for i, p in enumerate(points)}
     panels = []
     def describe(value):
         return value['model'] + (' at ' + value['effort'] if value.get('effort') else '') if value else 'No accepted pick'
+    def sources(family, role):
+        common = selection.key(family, role)
+        accepted = state['accepted'].get(common)
+        blocked = state['blocked'].get(common, [])
+        if root:
+            local = selection.key(family, role, root)
+            local_accepted = state['accepted'].get(local) or accepted
+            local_blocked = state['blocked'].get(local, [])
+            if local_blocked != blocked or not selection.same(local_accepted, accepted):
+                return [('default', blocked, accepted), ('own', local_blocked, local_accepted)]
+        return [('', blocked, accepted)]
     for level, label in enumerate(intelligence.POSITIONS):
         rows = []
         for family in families:
             for role in roles:
-                ident = selection.key(family, role, root)
-                pick = bench.role_pick(family, role, eligible, balance=level, ceiling=ceiling, blocked=state['blocked'].get(ident, []))
-                held = state['accepted'].get(ident) or state['accepted'].get(selection.key(family, role))
-                waiting = bool(pick and settings['model_adoption'] == 'ask' and pick['model'] not in state['approved'])
-                text = (describe(pick) + (' · approval required' if waiting else '') + '. ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted pick.'
-                rows.append(f"<tr><th>{e(family)} · {e(role)}</th><td>{e(text)}<div class='muted'>Accepted: {e(describe(held))}</div></td></tr>")
+                for scope, blocked, held in sources(family, role):
+                    pick = selection.recommended(family, role, level, by_role, blocked)
+                    waiting = bool(pick and settings['model_adoption'] == 'ask' and pick['model'] not in state['approved'])
+                    text = (describe(pick) + (' · approval required' if waiting else '') + '. ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted pick.'
+                    dot = dot_ids.get((family, pick['model'], pick['effort']), '') if pick else ''
+                    hidden = scope and scope != ('default' if inherited else 'own')
+                    rows.append(f"<tr data-family='{e(family)}' data-role='{e(role)}' data-pick='{dot}' data-scope='{scope}'"
+                                f"{' hidden' if hidden else ''}{' data-approval' if waiting else ''}><th>{e(family)} · {e(role)}</th>"
+                                f"<td>{e(text)}<div class='muted'>Accepted: {e(describe(held))}</div></td></tr>")
         panels.append(f"<div data-balance='{level}'{' hidden' if level != selected else ''}><p><strong>{e(label)}</strong></p><table class='bench'>{''.join(rows)}</table></div>")
     toggle = ("<label><input type='checkbox'" + (' checked' if inherited else '') +
               " onchange=\"const r=this.closest('.auto-balance').querySelector('input[type=range]');r.disabled=this.checked;"
-              f"if(this.checked){{r.value='{settings.get('auto_balance', 3)}';r.dispatchEvent(new Event('input'))}}\"> Use colony setting</label>") if root else ''
+              f"if(this.checked){{r.value='{settings.get('auto_balance', 3)}';r.dispatchEvent(new Event('input'))}}\"> Use Colony default</label>"
+              "<a href='/settings#default-intelligence'>Edit Colony default</a>") if root else ''
+    selected_label = e(intelligence.POSITIONS[selected])
+    workload_url = "/settings/intelligence-usage" + ("?" + project_query(root) if root else "")
+    programs = "".join(f"<option value='{e(k)}'>{e(p.label)}</option>" for k, p in providers.PROVIDERS.items())
+    workload = (f"<div class='balance-workload' data-src='{e(workload_url)}'>"
+                "<label>Provider <select data-recent-provider aria-label='Provider for recent costs'>"
+                "<option value=''>All providers</option>" + programs + "</select></label>"
+                "<div data-recent-report><p class='muted' role='status'>Reading recent agent turns…</p></div></div>")
     return ("<div class='auto-balance'><label>Auto: Intelligence → Balanced → Economy "
             f"<input type='range' name='auto_balance' min='0' max='6' step='1' value='{selected}'{' disabled' if inherited else ''} "
-            "oninput=\"for(const p of this.closest('.auto-balance').querySelectorAll('[data-balance]')){p.hidden=p.dataset.balance!==this.value;if(!p.hidden)this.closest('.auto-balance').querySelector('output').textContent=p.querySelector('strong').textContent}\">"
-            f"<output>{e(intelligence.POSITIONS[selected])}</output></label>"
-            + toggle + "<p class='muted'>Higher intelligence keeps goals near the shared ceiling. Economy lowers the goals so cheaper pairs qualify. "
+            f"aria-valuetext='{selected_label}' "
+            "oninput=\"const balance=this.closest('.auto-balance');for(const panel of balance.querySelectorAll('[data-balance]')){"
+            "panel.hidden=panel.dataset.balance!==this.value;if(!panel.hidden){const label=panel.querySelector('strong').textContent;"
+            "balance.querySelector('output').textContent=label;this.setAttribute('aria-valuetext',label)}}\">"
+            f"<output>{selected_label}</output></label>"
+            + toggle + workload + balance_chart.chart(points, families, roles, settings['provider'])
+            + "<p class='muted'>Numbers count steps from Balanced. Higher intelligence keeps goals near the shared ceiling. "
+            "Economy lowers the goals so cheaper pairs qualify. "
             "Usage never moves this slider; turbo, while a program's week runs behind pace, picks two positions toward "
             "Intelligence for projects that tick stronger models. Rote keeps its value pick at every position. Explicit model pins stay in effect.</p>"
             "<details><summary>What each position picks today</summary>" + ''.join(panels) +
-            "</details><p class='muted'>Preview only until saved; new models follow your adoption setting. Missing evidence keeps the accepted choice.</p></div>")
+            "</details><p class='muted'>Preview only until saved; new models follow your adoption setting. Missing evidence keeps the accepted choice.</p>"
+            + balance_chart.WORKLOAD_SCRIPT + balance_chart.SCRIPT + "</div>")
 
 
 def folder_browser(reg, current, purpose):
@@ -9277,13 +10487,13 @@ def dot(snap):
     return snap["state"].replace(" ", "-") + (" behind" if snap.get("behind") else "")
 
 
-def seen(snap):
-    """A console as the board's dots and lines show it: idle on screen while its helpers or background commands are at
-    work is working, saying what runs ("2 helpers running"). What decides when to write to it keeps the screen's own."""
+def seen(snap, root=None):
+    """A project as the board's dots and lines show it. Show work behind an idle or closed console, with what runs
+    ("2 helpers running"). Delivery still uses the original console state."""
     from . import work
     if snap.get("asleep"):
         return dict(snap, shown="asleep")              # hibernating (R142): said quietly as asleep, not as stopped
-    behind = work.shown(snap) if snap.get("state") == "idle" else ""
+    behind = work.shown(snap, root) if snap.get("state") in ("idle", "off") else ""
     return dict(snap, state="working", behind=behind) if behind else snap
 
 
@@ -9477,7 +10687,7 @@ def nest_page(reg, name):
                    f"class='nestadd'><input type='hidden' name='name' value='{e(name)}'><input name='why' placeholder="
                    f"'Why (optional; its agents read it when it comes back)'><button class='quiet'>Archive the group</button></form>"
                    f"<p class='muted'>Off the board and colony's watch at once (an agent at work finishes that turn "
-                   "first), nothing waking it. All projects → Archived brings it back, each in the same conversation.</p></details>")
+                   "first), nothing waking it. Projects → Archived brings it back, each in the same conversation.</p></details>")
     out.append("</div>")
     from . import opener
     links = [(i, p, x) for i, p in members if p.exists() for x in pins.pins(p)]
@@ -9649,7 +10859,7 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
       gate    a decision the agent put to the person (`colony gate`), once due: not before its item, nor their hours;
               a skipped default that has come to stand is answered first
       choice  an on-screen choice in its console, such as a permission or trust question
-      screen  its console needs the person but the choice can't be read (answer it in the console)
+      screen  the person needs to open its console for an unreadable choice or unsent input
       ask     a turn that asked the person something in the console, once their hours hold
       verify  a roadmap item built but waiting to be checked or accepted
     Each has a key that stays the same while it waits, so it is announced once. A project the person paused waits on
@@ -9664,16 +10874,22 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
            for g in gs if due(g)]
     snap = snap or console.snapshot(p, lines=4)
     if snap["state"] == "needs you":
-        found = providers.of(p).choice(console.screen(console.session_name(p)))
-        if found:
+        provider = providers.of(p)
+        found = provider.choice(console.screen(console.session_name(p)))
+        if found and not providers.paused_goal_choice(provider, found):
             question, options, _ = found
             key = "choice:" + hashlib.sha1("\n".join(question + options).encode()).hexdigest()[:10]
             out.append({"kind": "choice", "key": key, "question": question, "options": options,
                         "summary": f"is asking in its console: {(question or [''])[-1]} ({' / '.join(options)})"})
-        else:
+        elif not found:
             key = "screen:" + hashlib.sha1("\n".join(snap["lines"]).encode()).hexdigest()[:10]
             out.append({"kind": "screen", "key": key, "lines": snap["lines"],
                         "summary": "needs you in its console: " + " / ".join(snap["lines"][-2:])})
+    elif snap["state"] == "idle" or snap.get("resting"):
+        since = (_work_reading().get("drafts") or {}).get(str(p)) if not snap.get("scrolled") else None
+        if since is not None:
+            out.append({"kind": "screen", "key": f"draft:{since}", "lines": ["Review, send or clear the draft there."],
+                        "draft": True, "summary": "has an unsent draft in its console."})
     out += [{"kind": "ask", "key": "ask:" + a["id"], "ask": a, "summary": "asked you: " + a["text"][-300:]}
             for a in asks(p, gs) if not covering(a, gs)]
     from . import lead, progress
@@ -9685,7 +10901,8 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
     told = ready_notes(p)
     for it in (i for i in items(roadmap(p)).values() if primary and i["state"] == "verify" and i['id'] not in held):
         r = told.get(it["id"], {})
-        it = dict(it, what=r.get("what") or plain(it["text"]), check=r.get("check", ""), open=r.get("open", ""))
+        it = dict(it, what=r.get("what") or plain(it["text"]), check=r.get("check", ""), open=r.get("open", ""),
+                  ask=r.get("ask", ""))
         out.append({"kind": "verify", "key": "verify:" + it["id"], "item": it, "summary": f"has {it['id']} ready for your OK: {it['what']}"})
     cleared = dismissed(p)
     gone = cleared - {w["key"] for w in out}
@@ -9731,8 +10948,8 @@ def clear_waiting(root, key):
     else:
         append(root, "dismissed.jsonl", {"type": "dismissed", "key": key, "at": now()})
         if w['kind'] == 'checkpoint':
-            add_note(root, None, 'The person hid this version review from their list. Its candidate remains unapproved; '
-                     'continuation stays stopped until an explicit candidate decision.', author='colony', quiet=True)
+            add_note(root, None, 'The person hid this version review from their list. Its candidate remains unapproved '
+                     'until they decide it.', author='colony', quiet=True)
         elif w["kind"] == "verify":
             it = w["item"]
             add_note(root, {"item": it["id"]}, f"The person cleared {it['id']} from their list of things to verify: they "
@@ -9804,22 +11021,45 @@ def reply_form(pid, hidden, ask_id, keys):
     """A reply typed into the project's console, its Send on one row with Clear: Send at the right, under the thumb,
     and Clear at the far left."""
     fid = f"reply-{pid}-{e(ask_id)}"
-    return (f"<form class='add' id='{fid}' method='post' action='/reply'>{hidden}"
-            f"<textarea name='text' placeholder='Your reply goes straight to its console'></textarea></form>"
-            f"<div class='needfoot'>{clear_form(hidden, keys)}<button form='{fid}'>Send</button></div>")
+    return (f"<form class='add' id='{fid}' method='post' action='/reply'>{hidden}<input type='hidden' name='ask' value='{e(ask_id)}'>"
+            f"<textarea name='text' placeholder='Your reply goes to its console'></textarea></form>"
+            f"<div class='needfoot'>{clear_form(hidden, keys)}<span class='sendwith'>{when_choice(form=fid)}"
+            f"<button form='{fid}'>Send</button></span></div>")
 
 
 ASK_WHOLE = 320          # characters: a turn this short shows whole, its question already in sight
 
 
-def ask_html(text, root=None):
-    """A turn that asked the person something: its questions first, as written, and the whole turn beneath them,
-    open (a question can lean on what came before it; Fold puts it away), as a page shows prose. With no sentence that reads as a question, its last paragraph leads (where an agent
-    leaves what it asks of the person). A short turn shows whole."""
+def ask_html(text, root=None, question=""):
+    """A turn that asked the person something. Given its question (colony needs-you "…", R199): the turn as the brief,
+    and that question last, where they answer (said again at the turn's end, it is shown once). Before that: its
+    questions first, as written, and the whole turn beneath them, open (a question can lean on what came before it;
+    Fold puts it away), as a page shows prose. With no sentence that reads as a question, its last paragraph leads
+    (where an agent leaves what it asks of the person). A short turn shows whole."""
+    from . import opener
     text = (text or "").strip()
+
+    def link(m):
+        # a link written in it, to a board page, https or a file of its project, is one tap, as in Chat; one to nothing
+        # there is its words (a project's workshop page, Dec 1, showed as "[workshop page](" around a linked path)
+        label, to = m.group(1), m.group(2)
+        if re.match(r"(?:/(?!/)|https://)", to):
+            return f"<a href='{to}'>{label}</a>"
+        got = None if re.match(r"[a-z][a-z0-9+.-]*:", to, re.I) else file_linked(root, to)
+        return f"<a href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}>{label}</a>" if got else label
+    links = lambda h: re.sub(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)", link, h)
+    if question and question.strip():
+        q = question.strip()
+        ends = re.search(r"[*_]*" + r"\s+".join(map(re.escape, q.split())) + r"[\s*_\"'»]*$", text)
+        brief = text[:ends.start()].rstrip() if ends else text
+        ask = f"<div class='asked'><p><b>{_inline(q)}</b></p></div>"
+        if not brief.strip():
+            return name_items(links(ask), root)
+        if len(brief) <= ASK_WHOLE:
+            return name_items(f"<div class='asktext'>{links(prose(brief))}</div>{links(ask)}", root)
+        return name_items(f"<details class='full' open><summary>Its brief</summary><div class='asktext'>"
+                          f"{links(prose(brief))}</div></details>{links(ask)}", root)
     asked, blocks = question_lines(text), [b for b in re.split(r"\n\s*\n", text) if b.strip()]
-    # a link written in it, to a board page or https, is one tap, as in Chat
-    links = lambda h: re.sub(r"(?<!!)\[([^\]]+)\]\(((?:/(?!/)|https://)[^)\s]+)\)", r"<a href='\2'>\1</a>", h)
     if len(text) <= ASK_WHOLE or (not asked and len(blocks) < 2):
         return name_items(f"<div class='asktext'>{links(prose(text))}</div>", root)
     lead = "".join(f"<p><b>{_inline(q)}</b></p>" for q in asked) if asked else prose(blocks[-1])
@@ -9862,9 +11102,20 @@ def board_things(p):
             for x in xs if (x.get("title") or "").strip()]
 
 
+FILE_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\((?![a-z][a-z0-9+.-]*:|/)([^)\s]+)\)", re.I)   # [words](a path of the project)
+
+
+def file_linked(root, to):
+    """A file of the project its words link to ([words](path), from its folder): (the opener's address, whether it
+    opens in a tab of its own); None for no project, nothing there, or anything outside it."""
+    from . import opener
+    rel = html.unescape(to or "").split("#")[0].split("?")[0]
+    return opener._viewer(opener.link(root, root, urllib.parse.unquote(rel)), rel) if root and rel else None
+
+
 def card_link(p, given="", *words):
     """What a card waiting on the person opens (R170), as (kind, value): the link its agent gave; else the first
-    address its words name; else the board's entry or link they name by its title (the longest such), so a card that
+    address its words name, or file of the project they link to (as ("file", (path, its words)); else the board's entry or link they name by its title (the longest such), so a card that
     says "the page 'Garden layout' on your board" opens that page. None where there is none."""
     given = (given or "").strip()
     if re.match(r"https?://", given):
@@ -9875,9 +11126,13 @@ def card_link(p, given="", *words):
         if hit:
             return kind, hit
     for text in words:
-        m = ADDRESS.search(text or "")
-        if m:
-            return "url", m.group(0)
+        # the first address, or file of the project its words link to ([workshop page](notes/w.html): the person, Dec 1,
+        # tapped "Open its links" on such a card and got the Library)
+        found = [(m.start(), "url", m.group(0)) for m in [ADDRESS.search(text or "")] if m]
+        found += [(m.start(), "file", (m.group(2), m.group(1))) for m in FILE_LINK.finditer(text or "")
+                  if file_linked(p, m.group(2))][:1]
+        if found:
+            return min(found, key=lambda f: f[0])[1:]
     said = " ".join(w for w in words if w).lower()
     named = [(len(title), kind, x) for title, kind, x in board_things(p) if len(title) >= 8
              and re.search(r"(?<!\w)" + re.escape(title.lower()) + r"(?!\w)", said)]
@@ -9894,12 +11149,13 @@ def opens_line(p, given="", *words, decision=False):
     got, live = card_link(p, given, *words), [] if decision else [u for u, _ in serving.served(p)]
     deeper = ("if what to look at is a page deeper in, give it with --open URL (or the title of the Showcase entry or "
               "Library link)")
-    what = (got[1] if got[0] == "url" else f"“{got[1]['title']}” on its board") if got else None
+    what = (got[1] if got[0] == "url" else got[1][0] if got[0] == "file" else f"“{got[1]['title']}” on its board") if got else None
     if got and (given or "").strip():
         return f"Its card opens {what}."
     if got:
-        return (f"Its card opens {what}, the first " + ("address" if got[0] == "url" else "thing on its board")
-                + " its words name; for another, --open.")
+        return (f"Its card opens {what}, the first "
+                + {"url": "address its words name", "file": "file of the project its words link to"}.get(
+                    got[0], "thing on its board its words name") + "; for another, --open.")
     if len(live) == 1:
         return f"Its card opens {live[0]}, this project's live site; {deeper}."
     if live:
@@ -9930,6 +11186,10 @@ def open_html(pid, p, got=None):
         kind, x = got
         if kind == "url":
             return f"<a class='go' href='{e(opener.address(pid, x))}'{opener.NEW_TAB} title='{e(x)}'>Open it →</a>"
+        if kind == "file":
+            reach = file_linked(p, x[0])
+            return (f"<a class='go' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''} title='{e(x[0])}'>"
+                    f"Open “{_inline(x[1])}” →</a>") if reach else ""
         reach = (opener.entry_link if kind == "entry" else opener.pin_link)(pid, p, x)
         if reach:
             return (f"<a class='go' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''}>"
@@ -9938,7 +11198,8 @@ def open_html(pid, p, got=None):
     if len(live) == 1:
         return (f"<a class='go' href='{e(opener.address(pid, live[0]))}'{opener.NEW_TAB} title='{e(live[0])}'>"
                 "Open its live site →</a>")
-    return f"<a class='go' href='{e(project_url(p))}&view=library'>Open its links →</a>" if live else ""
+    # named for where it goes (the person, Dec 1, read "Open its links" as the links in the card's own words)
+    return f"<a class='go' href='{e(project_url(p))}&view=library'>Open its live sites →</a>" if live else ""
 
 
 def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=True):
@@ -9970,27 +11231,39 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         return (f"<div class='ready'><div><span class='muted'>Ready for your OK:</span> {check_html(it['what'], pid, p, seen)}</div>"
                 + (f"<div><span class='muted'>To check:</span> {check_html(it['check'], pid, p, seen)}</div>" if it.get("check") else "")
                 + own(card_link(p, it.get("open"), it.get("check"), it.get("what")))
+                # (R199) what their Approve answers, last, above it: the reason it needs them
+                + (f"<div class='asked'><p><b>{name_items(_inline(it['ask']), p)}</b></p></div>" if it.get("ask") else "")
                 # the note goes with either answer (the person approves with a word to add, too): the box above both,
                 # its words naming neither, where "or say what is wrong" beside Send back read as for sending back alone
                 + f"<form class='verdict signoff' method='post' action='/approve'>{hidden}<input type='hidden' name='item' value='{e(it['id'])}'>"
                 f"<input name='text' placeholder='Add a note (optional), then either'><span class='both'>"
+                # (the person, Nov 30) a verdict needs no turn of its own: it goes in with the agent's next, unless
+                # they pick Now
+                + when_choice(default="next") +
                 f"<button title='Approved: done, with your note if you wrote one'>Approve</button>"
                 f"<button class='quiet' name='verdict' value='not-yet' title='Not approved: back to its agent, with your note'>"
                 "Send back</button></span></form></div>")
     to_verify = "".join(ready_row(it) for it in verify)
     if w['kind'] == 'checkpoint':
-        from . import lead
+        from . import lead, progress
         c, candidate = w['checkpoint'], w['checkpoint']['candidate']
         href = candidate['artifact'] if candidate['artifact'].startswith(('http://', 'https://')) else f"/progress/artifact?{project_query(p)}&candidate={candidate['id']}"
-        next_versions = [v for v in lead.info(p)['checkpoints'] if v['state'] == 'planned']
-        choose_next = ("<label>After approval <select name='next'><option value=''>Pause here</option>" +
-                       ''.join(f"<option value='{e(v['id'])}'>{e(v['outcome'])}</option>" for v in next_versions) + '</select></label>')
+        # with another version already under way (started while this one waited), the way on is that one's
+        next_versions = [] if (progress.under_way(p) or {}).get('id') not in (None, c['id']) else [
+            v for v in lead.info(p)['checkpoints'] if v['state'] == 'planned']
+        # (R197) the way on is the roadmap's, unless the person stops it here: an approval never ends work by default
+        choose_next = ("<label>After approval <select name='next'><option value=''>Carry on with the roadmap</option>" +
+                       ''.join(f"<option value='{e(v['id'])}'>Start: {e(v['outcome'])}</option>" for v in next_versions)
+                       + f"<option value='{progress.PAUSE}'>Pause after this one</option></select></label>")
         # what its agent checked, as done, then what is theirs to look at: its definition of done is the agent's own
         # bar, and on the card it read as checks left to them (the person's reply to such a card, Nov 25)
         rows.append(f"<div class='{need}'>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b>"
-                    + (f"<p><span class='muted'>{e(project_label(p))} checked:</span> {e(candidate['checks'])}</p>" if candidate.get('checks') else ""))
+                    + (f"<p><span class='muted'>{project_label(p)} checked:</span> {e(candidate['checks'])}</p>" if candidate.get('checks') else ""))
                     + f"<p><a href='{e(href)}'>Open the completed work</a></p>"
                     + (say(f"<p><span class='muted'>For you to look at:</span> {e(c['check'])}</p>") if c.get('check') else "")
+                    # (R199) what their Approve answers, last, above it: the reason it needs them
+                    + (say(f"<div class='asked'><p><b>{name_items(_inline(candidate['ask']), p)}</b></p></div>")
+                       if candidate.get('ask') else "")
                     + f"<form class='verdict' method='post' action='/progress/decision'>{hidden}"
                     f"<input type='hidden' name='candidate' value='{e(candidate['id'])}'>"
                     f"{choose_next}<input name='text' placeholder='Your feedback'>"
@@ -10018,13 +11291,15 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
                     + ("<div class='muted'>Or answer in a message: sending one closes this, and it goes as your reply.</div>"
                        if providers.of(p).dismiss_keys else "") + f"{foot}</div>")
     elif w["kind"] == "screen":
-        rows.append(f"<div class='{need}'>{who('needs you in its console')}" + say(f"<pre>{e(chr(10).join(w['lines']))}</pre>")
+        label = "unsent draft in its console" if w.get("draft") else "needs you in its console"
+        body = f"<p>{e(w['lines'][0])}</p>" if w.get("draft") else f"<pre>{e(chr(10).join(w['lines']))}</pre>"
+        rows.append(f"<div class='{need}'>{who(label)}" + say(body)
                     + f"<a class='go' href='{project_url(p)}&view=console'>Open its console →</a>{foot}</div>")
     elif w["kind"] == "ask":
         a = w["ask"]
         link = own(card_link(p, "", a["text"]), live=True)
         rows.append(f"<div class='{need}'>{who('asked in its console · ' + said_at(a['at']))}"
-                    + say(ask_html(a['text'], p)) + f"{link}{to_verify}{reply_form(pid, hidden, a['id'], keys)}</div>")
+                    + say(ask_html(a['text'], p, a.get('question', ''))) + f"{link}{to_verify}{reply_form(pid, hidden, a['id'], keys)}</div>")
     else:                                         # items ready for the person's OK, with no question beside them
         # named as the Inbox names it (R188): under its Ready to try, not Needs you (the person, Nov 24, found one here
         # and looked for it in Needs you)
@@ -10032,7 +11307,7 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
                     f"{own(None, live=True)}{to_verify}{foot}</div>")
     # an address written out anywhere in it is a link to tap (the person, Nov 14: a sign-off's "what" named its demo's
     # address as plain text, where only its To check was linked): the whole moment, whatever its kind
-    return live_paths(live_addresses(rows[0], pid), pid, p) if rows else ""
+    return name_items(live_paths(live_addresses(rows[0], pid), pid, p), p) if rows else ""
 
 
 def waiting_html(pid, root):
@@ -10046,38 +11321,26 @@ def waiting_html(pid, root):
             )
 
 
-def lesson_rows():
-    """Lessons waiting on the person: a proposal (Adopt / Not this) or one the evidence turned against (Keep /
-    Retire), each with what taught it and where it would show."""
-    from . import lessons
-    rows, home = [], colony_project()
-    # a lesson is colony's mechanism: talked over with colony's own agent (the person found, Nov 9, no agent left
-    # to talk one over with)
-    talk = f"<a class='go' href='{e(project_url(home))}&view=chat'>Talk it over with colony →</a>" if home else ""
-    for r in lessons.waiting():
-        where = "every project" if r["scope"] == "colony" else name_of(r["scope"])
-        sus = r["state"] == "suspect"
-        buttons = ("<button name='verdict' value='keep'>Keep it</button><button class='quiet' name='verdict' value='retire'>Retire it</button>"
-                   if sus else "<button name='verdict' value='adopt'>Adopt</button><button class='quiet' name='verdict' value='decline'>Not this</button>")
-        rows.append(f"<div class='need'><div class='who'><span class='kind'>{'a lesson in question' if sus else 'a lesson'}, "
-                    f"from {e('colony' if r['by'] in ('monitor', 'steward') else r['by'])} · shown to {e(where)} at <code>colony {e(r['action'])}</code></span></div>"
-                    f"<b>{e(r['text'])}</b><div class='asktext muted'>{'Against it: ' + e(r.get('why', '')) if sus else 'What taught it: ' + e(r['evidence'])}</div>"
-                    f"<form class='verdict' method='post' action='/lesson'><input type='hidden' name='id' value='{e(r['id'])}'>"
-                    f"{buttons}</form>{talk}</div>")
-    return rows
-
-
 def lessons_kept():
-    """The lessons the person adopted, folded at the foot of Needs you, each retirable with a tap."""
+    """The lessons the agents adopted, folded at the foot of Needs you, each retirable with a tap; and any left from
+    when lessons waited on the person (proposed, or in question), with the taps that settle them, since nothing else
+    shows them now and they stand for no agent until settled."""
     from . import lessons
-    kept = [r for r in lessons.load() if r["state"] == "adopted"]
+    taps = {"adopted": (("retire", "Retire"),), "proposed": (("adopt", "Adopt"), ("decline", "Not this")),
+            "suspect": (("keep", "Keep"), ("retire", "Retire"))}
+    kept = [r for r in lessons.load() if r["state"] in taps]
     if not kept:
         return ""
+    left = sum(r["state"] != "adopted" for r in kept)
     items = "".join(f"<li><code>colony {e(r['action'])}</code> · {e('every project' if r['scope'] == 'colony' else name_of(r['scope']))}"
-                    f" · shown {r.get('shown', 0)}: {e(r['text'])}<form class='inline' method='post' action='/lesson'>"
-                    f"<input type='hidden' name='id' value='{e(r['id'])}'><button class='quiet' name='verdict' value='retire'>Retire</button></form></li>"
-                    for r in kept)
-    return f"<details class='more'><summary>Lessons you adopted ({len(kept)})</summary><ul>{items}</ul></details>"
+                    + (f" · shown {r.get('shown', 0)}" if r["state"] == "adopted" else
+                       " · proposed" if r["state"] == "proposed" else " · in question: " + e(r.get("why", "")))
+                    + f": {e(r['text'])}<form class='inline' method='post' action='/lesson'>"
+                    f"<input type='hidden' name='id' value='{e(r['id'])}'>"
+                    + "".join(f"<button class='quiet' name='verdict' value='{v}'>{label}</button>" for v, label in taps[r["state"]])
+                    + "</form></li>" for r in kept)
+    return (f"<details class='more'><summary>Lessons the agents adopted ({len(kept) - left}): yours to retire"
+            + (f"; {left} left from before, yours to settle" if left else "") + f"</summary><ul>{items}</ul></details>")
 
 
 # Keeps a list of what waits on the person current without getting in their way: it redraws only when
@@ -10137,8 +11400,8 @@ def global_role_fields():
             + "<button>Save</button></form>")
 
 
-def model_changes(pending_only=False):
-    """Colony decisions are deliberately outside project questions."""
+def model_changes(pending_only=False, back=""):
+    """Colony decisions are deliberately outside project questions. Answered from back, they return there."""
     from . import selection
     state = selection.read()
     if state.get('recovery') or (not state['accepted'] and not pending_only):
@@ -10188,7 +11451,8 @@ def model_changes(pending_only=False):
                 out.append(row(seat['label'], seat['before'], seat['after'],
                                selection.price_change(seat['before'], seat['after']), seat['pinned']))
         out.append("</ul><form method='post' action='/model-decision'>"
-                   f"<input type='hidden' name='model' value='{e(model)}'>"
+                   + (f"<input type='hidden' name='back' value='{e(back)}'>" if back else "")
+                   + f"<input type='hidden' name='model' value='{e(model)}'>"
                    f"<input type='hidden' name='proposal' value='{e(proposal['id'])}'>"
                    f"<button name='action' value='approve'>{'Keep this model' if proposal.get('emergency') else 'Switch to this model'}</button> "
                    "<button name='action' value='reject'>Not this one</button></form>")
@@ -10214,9 +11478,63 @@ def needs_page(reg):
 
 
 def own_rows():
-    """How many of colony's own things wait on the person (a model change, lessons to keep): on the list, not in
-    the Inbox's stack."""
-    return bool(model_changes(pending_only=True)) + len(lesson_rows())
+    """How many of colony's own things wait on the person (a model change, a connection to approve, a pairing
+    offered): counted with the rest, listed under the Inbox's stack."""
+    return int(bool(model_changes(pending_only=True))) + len(colony_waits())
+
+
+def colony_waits():
+    """What waits on the person from colony itself, outside any project's cards (R200): a connection to approve, a
+    console's pairing offered. [(what, where it is answered, (its kind, the connection's name or the project))]"""
+    from . import audit, codex_remote, connections
+    out = []
+    try:
+        data = connections.load()["connections"]
+        for svc, s in connections.services().items():
+            c = data.get(s.get("colony") or "") or {}
+            a = audit.current(c) if s.get("colony") else None
+            if (s.get("colony") and not c.get("approved", True) and not c.get("denied") and a and a.get("state") != "running"
+                    and not audit.refused(a)):
+                out.append((f"{s['title']}: a connection to approve", "/connections", ("connection", s["colony"])))
+    except Exception:
+        pass
+    for root in projects(registry()):
+        try:
+            if (root.exists() and providers.of(root) is providers.get("codex")
+                    and codex_remote.pairing_choice(root) == "offered"):
+                out.append((f"Pair {name_of(root)}'s console with your ChatGPT app?", "/settings#set-programs", ("pairing", root)))
+        except Exception:
+            continue
+    return out
+
+
+def colony_waits_html():
+    rows = colony_waits()
+    return ("<section class='ngroup'><h3 class='nhead'>From colony</h3>" + "".join(
+        f"<div class='need'><a href='{e(where)}'>{e(what)} →</a></div>" for what, where, _ in rows) + "</section>") if rows else ""
+
+
+def colony_cards(back):
+    """What colony itself asks, each with its answers in place (R200, the person, Nov 26: approve, deny and remove
+    them from the Inbox): a connection with colony's audit of it, Approve, Deny or Remove; a console's pairing, Pair
+    now or Not now; a model change, its own choice. Each answer comes back to back."""
+    from . import codex_remote, connections
+    out = []
+    for what, _, (kind, key) in colony_waits():
+        if kind == "connection":
+            c = connections.load()["connections"].get(key) or {}
+            out.append(f"<div class='card inown'><b>{e(what)}</b>{_audit_card(key, c, back, deny=True)}</div>")
+        else:
+            name, ready = name_of(key), codex_remote.alive(codex_remote.home_for(key))
+            out.append(f"<div class='card inown'><b>{e(what)}</b><p>Pairing lets you follow and write to {e(name)}'s agent "
+                       "from the Codex part of your ChatGPT app, as well as here. Open the app first: the code it gives "
+                       "expires quickly. Not now takes it off your list; Settings keeps a Pair button.</p>"
+                       f"<form method='post' action='/codex-pair' class='answers'><input type='hidden' name='project' value='{e(str(key))}'>"
+                       f"<input type='hidden' name='back' value='{e(back)}'>"
+                       + ("<button>Pair now</button>" if ready else "<span class='muted'>Open its console with Remote Control on to pair it.</span>")
+                       + " <button formaction='/codex-pair/defer' class='quiet'>Not now</button></form></div>")
+    changes = model_changes(pending_only=True, back=back)
+    return "".join(out) + changes
 
 
 NEEDS_SHOWN = 3          # a project's decisions shown in Needs you; the rest fold, its box for answering by number below
@@ -10227,7 +11545,7 @@ def needs_you(reg):
     order, each numbered as its own page numbers it: a project's first few decisions, the rest folded, its box for
     answering them by number, then the rest. Colony's notices for them come first."""
     choices = model_changes(pending_only=True)
-    rows = ([choices] if choices else []) + lesson_rows()
+    rows = ([choices] if choices else []) + ([colony_waits_html()] if colony_waits() else [])
     told = notices_html("/needs-you")
     held = []                                          # the projects the person paused: what each holds, named
     for pid, p, _ in arranged(projects(reg)):
@@ -10777,14 +12095,6 @@ SETTINGS_FOLDS = """<script>
 </script>"""
 
 
-def intelligence_label(n):
-    from . import intelligence
-    try:
-        return intelligence.POSITIONS[int(n)]
-    except (ValueError, IndexError, TypeError):
-        return str(n)
-
-
 def connections_summary():
     from . import connections
     connections.refresh_personal()                   # their Claude connectors, looked up in the background
@@ -10834,18 +12144,22 @@ def _holds_fields(c, held):
             f"Only these:</label><div>{ticks or '<span class=muted>its tools show here once a project has used it</span>'}</div>")
 
 
-def _audit_card(name, c):
-    """Colony's audit on an approval card, and the buttons it allows: none while it runs, Remove alone once it refused."""
+def _audit_card(name, c, back="/connections", deny=False):
+    """Colony's audit on an approval card, and the buttons it allows: none while it runs, Remove alone once it refused.
+    Deny (the Inbox's, R200) keeps it off and tells the agent that asked; Approve still turns it on."""
     from . import audit
     a = audit.current(c) or {}
     asked = f" (asked for by {e(name_of(c['by']))})" if c.get("by") else ""
-    remove = _conn_form("remove", "", "/connections", "Remove", name=name)
+    remove = ((_conn_form("deny", "", back, "Deny", name=name) if deny and not c.get("denied") else "")
+              + _conn_form("remove", "", back, "Remove", name=name))
+    if c.get("denied"):
+        asked += ". <b>You denied it</b>: it stays off unless you approve it"
     if not a or a.get("state") == "running":
         return (f"<p><b>Colony is auditing it</b>: a fresh model reads its code, without running it, and weighs it "
                 f"against the work of the project that asked for it{asked}. Approve shows here once that's done.</p>" + remove)
     if a.get("state") in ("unread", "unreviewed"):
         return (f"<p><b>Not audited:</b> {e(a.get('why', ''))}. Approve it only if you trust where it comes from.</p>"
-                + _conn_form("approve", "", "/connections", "Approve", name=name) + remove)
+                + _conn_form("approve", "", back, "Approve", name=name) + remove)
     word = {"yes": "yes", "no": "<b class='warn'>no</b>", "unsure": "<b class='warn'>unsure</b>"}
     facts = [f"from {e(a['file'])}" if a.get("file") else "",
              f"names these hosts: {e(', '.join(a['hosts']))}" if a.get("hosts") else "",
@@ -10861,8 +12175,8 @@ def _audit_card(name, c):
         return body + "<p class='muted'>It can't be approved; the agent that asked was told why.</p>" + remove
     if audit.misfit(a):
         return (body + f"<p class='muted'>Colony doesn't see the work calling for it; what the work needs is yours to "
-                "say, and the agent was told.</p>" + _conn_form("approve", "", "/connections", "Approve anyway", name=name) + remove)
-    return body + _conn_form("approve", "", "/connections", "Approve", name=name) + remove
+                "say, and the agent was told.</p>" + _conn_form("approve", "", back, "Approve anyway", name=name) + remove)
+    return body + _conn_form("approve", "", back, "Approve", name=name) + remove
 
 
 def connections_page(reg):
@@ -10878,7 +12192,11 @@ def connections_page(reg):
            "spends nothing on it; colony's own are on everywhere unless you switch them off. Through colony, keys "
            "stay in a file only you can read and what sends or spends waits for your tap; through your Claude or ChatGPT "
            "sign-in (Claude projects use the one, Codex projects the other), it goes straight out.</p>"]
-    for svc, s in connections.services().items():
+    def settled(kv):                                 # (R200) what needs the person's action first
+        c = data["connections"].get(kv[1].get("colony")) or {}
+        return not (kv[1].get("colony") and (not c.get("approved", True) or connections.missing(kv[1]["colony"], c)
+                                             or c.get("changed")))
+    for svc, s in sorted(connections.services().items(), key=settled):
         s["id"] = svc
         way = connections.path_for(svc, None)
         differ = [p for p in every if connections.path_for(svc, p) != way or connections.has_own(
@@ -10969,6 +12287,56 @@ def connection_ticks():
     return ("<div class='muted'>Connections it has (untick to leave one out):</div><div>"
             + "".join(f"<input type='hidden' name='svc_listed' value='{e(k)}'><label class='tick'><input type='checkbox' "
                       f"name='svc' value='{e(k)}' checked> {e(s['title'])}</label>" for k, s in svcs) + "</div>")
+
+
+def intelligence_status(reg):
+    from . import console, intelligence
+    saved = intelligence.POSITIONS[reg['settings']['auto_balance']]
+    states = list(console.model_rollout(projects(reg, adopt=False)))
+    count = sum(state == 'current' for _, state in states)
+    total = len(states)
+    progress = (f"{count} of {total} console{'s' if total != 1 else ''} up to date"
+                if total else "No running consoles use this default")
+    pending = [(name_of(root), state) for root, state in states if state != 'current']
+    labels = {'waiting': 'Waiting for reload', 'unconfirmed': 'Awaiting confirmation at reload'}
+    rows = ''.join(f"<li>{e(name)} · {labels[state]}</li>" for name, state in sorted(pending))
+    if pending:
+        timing = ("Consoles reload one at a time after sitting idle. Active work finishes first."
+                  if reg['settings']['auto_update'] else "Automatic reloads are off. Changes apply when a console next starts.")
+    elif total:
+        timing = "Every running console that uses the default has the saved choices."
+    else:
+        timing = "Projects using the default will pick it up when their consoles start."
+    return (f"<summary>Saved {e(saved)} · {progress}</summary><div><p>{timing}</p>"
+            + (f"<ul>{rows}</ul>" if rows else "") + "</div>")
+
+
+INTELLIGENCE_STATUS_SCRIPT = """<script>
+(() => {
+  const box = document.getElementById('intelligence-status');
+  let busy = false;
+  async function refresh() {
+    if (busy || document.hidden || !box.isConnected) return;
+    busy = true;
+    try {
+      const r = await fetch('/settings/intelligence-status', {cache:'no-store'});
+      if (!r.ok) throw new Error();
+      const temp = document.createElement('template');
+      temp.innerHTML = await r.text();
+      for (const part of ['summary', 'div']) {
+        const current = box.querySelector(part), next = temp.content.querySelector(part);
+        if (current.innerHTML !== next.innerHTML) current.innerHTML = next.innerHTML;
+      }
+    } catch (_) { box.querySelector('summary').textContent = 'Console status unavailable · retrying'; }
+    finally { busy = false; }
+  }
+  const timer = setInterval(refresh, 15000);
+  document.addEventListener('visibilitychange', refresh);
+  document.addEventListener('colony-leave', () => {
+    clearInterval(timer); document.removeEventListener('visibilitychange', refresh);
+  }, {once:true});
+})();
+</script>"""
 
 
 def settings_page(reg):
@@ -11072,6 +12440,9 @@ def settings_page(reg):
         + f"<label><input type='checkbox' name='read_aloud' value='on'{check('read_aloud')}> Read aloud "
         f"<span class='muted'>(the play buttons and the player, on the board and on the pages projects show you; off, "
         f"nothing is read aloud)</span></label>"
+        + f"<label><input type='checkbox' name='hairline' value='on'{check('hairline')}> Usage hairlines "
+        f"<span class='muted'>(one thin line per program under the top bar, its week used, each project in its colour; "
+        f"the numbers are on <a href='/usage'>Usage</a>)</span></label>"
         + f"<label><input type='checkbox' name='dev_bar' value='on'{check('dev_bar')}> Point and say "
         f"<span class='muted'>(⌖ on the pages projects show you and over the apps they serve while they are built: tap "
         f"a thing, say what to change, and its agent gets both; shown to you alone)</span></label>"
@@ -11080,7 +12451,10 @@ def settings_page(reg):
         + (f"<label><input type='checkbox' name='autostart' value='on'{' checked' if autostart.on() else ''}> Start with the machine "
            f"<span class='muted'>(after a restart, the board and each console that was running come back, in the same "
            f"conversation; those mid-work are told to carry on)</span></label>" if autostart.available() else "")) + save
-    balance = own(auto_balance_fields()) + save
+    balance = ("<section id='default-intelligence' class='card'><h2>Default intelligence</h2>"
+               "<p>Applies to projects that use the Colony default.</p>" + own(auto_balance_fields()) + save
+               + "<details id='intelligence-status'>" + intelligence_status(reg) + "</details>"
+               + INTELLIGENCE_STATUS_SCRIPT + "</section>")
     port = getattr(settings_page, "port", 8790)
     where = "".join(f"<li><code>{e(u)}</code></li>" for u in urls(port))
     from . import bench
@@ -11118,6 +12492,12 @@ def settings_page(reg):
                   f"foundation others build on, a major redesign)</span></label>"
                   + ("".join(seat(k) for k in fams) or "<p class='muted'>No program that can consult is on.</p>")
                   + ("<p class='muted'>Only one model family is on, so one consultant.</p>" if len(fams) == 1 else "")
+                  + f"<label><input type='checkbox' name='architect' value='on'{check('architect')}> The architect: the "
+                  f"strongest model reads each project's plan once, then again each time about $200 of work is at stake "
+                  f"since, looks at the items it asks to see as each starts, and diagnoses an item in trouble; its notes "
+                  f"go to the project's agent <span class='muted'>(no next reading of a plan while its last note is "
+                  f"unanswered, none after two in a row taken up nowhere; every third also goes to the workhorse, to "
+                  f"compare; on the step-up model, waiting while that model's own week has run out)</span></label>"
                   + "<button>Save</button></form>")
     claude = pv.get("claude")
     signin = ""
@@ -11158,10 +12538,11 @@ def settings_page(reg):
             card(programs + pairing + "<p><a href='/repair'>Colony repair access</a> · one optional connection for repairing the board from ChatGPT</p>", signin)),
         section("sessions", "New sessions", e(f"{pv.get(s['provider']).label} · {dict(PERMISSION_LABELS).get(s['permissions'], s['permissions'])}"),
                 card(session_fields)),
-        section("models", "Models", e(f"{'New models switch in automatically' if s.get('model_adoption', 'automatic') == 'automatic' else 'New models: ask me'} "
-                                     f"· {intelligence_label(s.get('auto_balance', 3))}"),
-                card(balance) + global_role_fields() + model_changes()),
-        section("consulting", "Consulting", "On: two fresh views at costly decisions" if s["consult"] else "Off", card(consulting)),
+        section("models", "Models", "New models switch in automatically" if s.get('model_adoption', 'automatic') == 'automatic'
+                else "Ask me about new models", global_role_fields() + model_changes()
+                + "<p><a href='/models'>The models and their benchmarks →</a></p>"),
+        section("consulting", "Consulting", ("On: two fresh views at costly decisions" if s["consult"] else "Off")
+                + (" · the architect reads plans by what is at stake, and items in trouble" if s.get("architect") else ""), card(consulting)),
 
         section("voice", "Reading aloud", e(f"Default voice: {dict(voice.VOICES).get(default_voice(), default_voice())}") if voice.ready()
                 else "Not set up", card(f"<form method='post' action='/voice/default' class='options'><label>Default voice, for every "
@@ -11183,13 +12564,13 @@ def settings_page(reg):
                 card(f"<p class='muted'>Every subfolder of these is a project on the board.</p><ul class='folders'>"
                      f"{''.join(rows) or '<li class=muted>none</li>'}</ul><p><a href='/add?for=root'>+ Add a folder of projects</a></p>",
                      f"<h3>Added one by one</h3><ul class='folders'>{single or '<li class=muted>none</li>'}</ul>"
-                     + ("<p class='muted'><a href='/projects#archived'>Archived and hidden projects: All projects → Archived</a></p>" if hidden else "")
+                     + ("<p class='muted'><a href='/#archived'>Archived and hidden projects: Projects → Archived</a></p>" if hidden else "")
                      + "<p><a href='/add'>+ Add a project folder</a></p><p class='muted'>Removing leaves every file where "
                        "it is; the project just leaves the board.</p>")),
         section("bench", "Benchmark data", "Artificial Analysis: " + ("connected" if st["connected"] else "not connected"), card(keybox)),
     ]
-    body = (f"<header><h1>Settings</h1></header><form id='opts' method='post' action='/options'></form>{pending}"
-            + "".join(sections) + SETTINGS_FOLDS)
+    body = ("<header><h1>Settings</h1></header><form id='opts' method='post' action='/options'></form>"
+            + balance + pending + "".join(sections) + SETTINGS_FOLDS)
     return shell(reg, -2, body)
 
 
@@ -11246,11 +12627,11 @@ def status_payload(reg, plist):
             if p.exists():
                 snap = console.snapshot(p)
                 waiting, tries = card_counts(p, snap)
-                rows.append(dict(seen(snap), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=waiting,
-                                 to_try=tries, work=at_work(p)))
+                rows.append(dict(seen(snap, p), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=waiting,
+                                 to_try=tries, work=at_work(p, titles=True)))
             else:
                 rows.append(dict(name=name_of(p), project=str(p), state='off', lines=[], waiting=0, work=''))
-        body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist),
+        body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist), own=own_rows(),
                                recent=[i for i, _ in by_activity(plist)],
                                reconnect=[providers.get(k).label for k, s in signin.states().items()
                                           if s['state'] == 'reconnect'])).encode()
@@ -11273,6 +12654,45 @@ class Handler(BaseHTTPRequestHandler):
         if not left.strip():                           # nothing in the way that can be named: its box would not take it
             return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
         return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
+
+    def _chat_deliver(self, src, text, copied=(), words="", top=False):
+        """The person's message from Chat into src's console, as Send hands it over: (status, words). 204 once it has
+        left the box; 202 where it waits in line, behind what was sent before it, or for a console there that didn't
+        take it now; else why not. `top`: marked for the strongest model (R213), it carries what the person left for the
+        agent's next turn (each marked taken only once it went in), and keeps its mark while it waits."""
+        from . import outbox, parked, usage
+        if not text:
+            return 204, b""
+        why = usage.turn_hold(src)
+        if why:
+            outbox.put(src, text, why, copied, words, top=top)
+            return 202, ("Waiting to go in: " + why).encode()
+        if outbox.waiting(src):                       # sent before it and still waiting: it goes behind them (R180)
+            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top)
+            return 202, b"Waiting to go in, after what you sent before it."
+        going, ids = parked.carried(src, text) if top else (text, [])
+        # a console still coming up is waited for: 204 only once the message has left its box
+        sent = console.paste_into(console.ensure(src, settle=SETTLE), going, answer=True, wait=CHAT_WAIT,
+                                  **({"top": True} if top else {}))
+        if sent:
+            if ids:
+                parked.taken(src, ids, "message")
+            sent_on(src, going, copied, words)
+            return 204, b""
+        said = self._refusal(src)                     # each refusal in the board's log, with what the console showed
+        # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in order,
+        # once its console takes it (the person, Nov 20: refused, a message had to be sent again by hand)
+        there = console.live(src)
+        try:
+            with open(home() / "chat-measure.log", "a") as fh:
+                fh.write(f"{now()} " + json.dumps({"when": "send-refused", "to": name_of(src), "status": said[0],
+                         "said": said[1], "waits": there, "screen": console.snapshot(src, lines=6)["lines"]}) + "\n")
+        except Exception:                             # a log line never stands in the way of the answer
+            pass
+        if there:
+            row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words, top=top)
+            return 202, ("Waiting to go in: " + row["why"]).encode()
+        return said[0], said[1].encode()
 
     def log_message(self, *a):
         pass
@@ -11322,7 +12742,7 @@ class Handler(BaseHTTPRequestHandler):
     def _point_send(self):
         """The person's words from the board's own box, framed by an app's ⌖ (R174): sent from the board's origin, so
         theirs, with what they pointed at as the app's page described it."""
-        from . import read_aloud
+        from . import read_aloud, usage
         form = urllib.parse.parse_qs(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 64 * 1024))
                                      .decode("utf-8", "replace"))
         words, named = (form.get("words") or [""])[0].strip(), (form.get("n") or [""])[0]
@@ -11344,8 +12764,9 @@ class Handler(BaseHTTPRequestHandler):
         # their message in its Chat, as Chat's own box sends one (the person, Nov 19: what they point at and say is the
         # next thing they want the agent to have); where its console can't take it now, a note, so nothing is lost
         text = read_aloud.message(what, words, address)
+        why = usage.turn_hold(dst)
         try:
-            sent = console.paste_into(console.ensure(dst, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
+            sent = not why and console.paste_into(console.ensure(dst, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
         except Exception:
             sent = False
         if sent:
@@ -11355,7 +12776,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         add_note(dst, None, read_aloud.note(what, words, address), author="person")
-        return self._send(202, b"Kept as a note: its console could not take a message just now")
+        return self._send(202, ("Kept as a note: " + (why or "its console could not take a message just now")).encode())
 
     def end_headers(self):
         """Board pages are framed by the board alone (any site could frame them, and a tap there would be the
@@ -11470,11 +12891,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _file(self, key, root, path, download=False):
+    def _file(self, key, root, path, download=False, at_path=False):
         """A project's file as the browser's own viewer shows it: a page sandboxed (with its colony.send), a PDF not
         (a phone's PDF viewer is a plugin, which a sandbox refuses: a blank page)."""
+        is_page = path.suffix.lower() in (".html", ".htm")
+        if is_page and not at_path and not download:
+            from . import opener
+            return self._redirect(opener.html_address(root, path, self.path))
         data = path.read_bytes()
-        if path.suffix.lower() in (".html", ".htm"):
+        if is_page and not download:
             data = page_with_send(key, root, path, data)
         self.send_response(200)
         self.send_header("Content-Type", pins.content_type(path.name))
@@ -11520,12 +12945,14 @@ class Handler(BaseHTTPRequestHandler):
         path = pins.inside(root, one("f")) if root else None
         if not path or not path.exists():
             return self._send(404, b"the file is gone")
+        if one('download') == '1' and path.is_file():
+            return self._file(key, root, path, download=True)
         if one("audio"):
             if opener.kind(path) not in ("doc", "text"):
                 return self._send(400, b"a readable document is needed")
             from . import document_audio
             from . import voice
-            data = document_audio.ingest(path.read_text(errors="replace"), path.name, opener.kind(path) == "doc")
+            data = document_audio.ingest(path.read_text(errors="replace"), path.name, opener.kind(path) == "doc", root=root)
             data.update(key=key, project=Path(root).name, voice=voice_of(key, root)[0], kokoro=voice.ready())
             body = json.dumps(data).encode()
             self.send_response(200)
@@ -11536,10 +12963,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(body)
         if opener.kind(path) == "raw":
-            if one('viewer') == '1' and one('download') != '1' and path.suffix.lower() in (*IMAGES, '.pdf'):
+            if one('viewer') == '1' and path.suffix.lower() in (*IMAGES, '.pdf'):
                 return self._send(200, opener.page(reg, key, root, path, pin_id=one('pin'), entry_id=one('s'), viewer=True,
                                                    referer=self.headers.get('Referer', ''), sent=bool(one('sent')), host=self.headers.get('Host', '')).encode())
-            return self._file(key, root, path, download=one('download') == '1')
+            return self._file(key, root, path)
         return self._send(200, opener.page(reg, key, root, path, pin_id=one("pin"), entry_id=one("s"), whole=bool(one("whole")),
                                            referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', '')).encode())
 
@@ -11569,10 +12996,11 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        token = PERSONS_LOOK.set(self._the_persons())
+        token, reads = PERSONS_LOOK.set(self._the_persons()), PAGE_READS.set({})
         try:
             return self._get()
         finally:
+            PAGE_READS.reset(reads)
             PERSONS_LOOK.reset(token)
 
     def _get(self):
@@ -11586,6 +13014,19 @@ class Handler(BaseHTTPRequestHandler):
             from . import lab
             return lab.get(self, url.path, q)
         reg = registry()
+        if url.path == '/settings/intelligence-status':
+            return self._send(200, intelligence_status(reg).encode())
+        if url.path == '/settings/intelligence-usage':
+            from . import balance_chart, balance_usage
+            program = (q.get("program") or [""])[0]
+            if program and program not in providers.PROVIDERS:
+                return self._send(400, b"No such provider")
+            root = None
+            if "n" in q:
+                root = next((p for p in projects(reg, adopt=False) if p.name == q["n"][0]), None)
+                if root is None:
+                    return self._send(404, b"No such project")
+            return self._send(200, balance_chart.workload(balance_usage.preview(reg, root, program), bool(root), program).encode())
         if url.path == '/signin':
             return self._signin_response(signin_page(reg), html=True)
         if url.path == '/signin/status':
@@ -11616,15 +13057,19 @@ class Handler(BaseHTTPRequestHandler):
             query = [("n", plist[int(key)].name)] + [(k, v) for k, values in q.items() if k != "p" for v in values]
             return self._redirect("/?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote))
         if url.path == '/progress/artifact' and plist:
-            from . import progress
-            c = progress.current(plist[pid])
-            candidate = c.get('candidate') if c else None
-            if not candidate or candidate['id'] != (q.get('candidate') or [''])[0]:
+            from . import lead, progress
+            wanted = (q.get('candidate') or [''])[0]
+            candidate = next((v['candidate'] for v in lead.info(plist[pid])['checkpoints']
+                              if v['state'] in ('review', 'accepted') and (v.get('candidate') or {}).get('id') == wanted), None)
+            if not candidate:
                 return self._send(409, b'This completed candidate is no longer current.')
-            if candidate['artifact_hash'] is None or candidate['artifact_hash'] != progress.artifact_identity(candidate['artifact'], plist[pid]):
-                return self._send(409, b'The completed artifact changed; present a fresh candidate.')
             artifact = progress.artifact_path(candidate['artifact'], plist[pid])
-            body = artifact.read_bytes()
+            try:
+                body = artifact.read_bytes() if candidate['artifact_hash'] else None
+            except OSError:
+                body = None
+            if body is None or hashlib.sha256(body).hexdigest() != candidate['artifact_hash']:
+                return self._send(409, b'The completed artifact changed; present a fresh candidate.')
             self.send_response(200)
             self.send_header('Content-Type', pins.content_type(artifact.name))
             self.send_header('Content-Length', str(len(body)))
@@ -11645,7 +13090,7 @@ class Handler(BaseHTTPRequestHandler):
             project = (q.get('project') or [''])[0]
             current = next((i for i, root in enumerate(plist) if str(root.resolve()) == project), None)
             if current is None:
-                return self._send(404, b"Project no longer on the board. <a href='/projects'>All projects</a>")
+                return self._send(404, b"Project no longer on the board. <a href='/'>Overview</a>")
             return self._send(200, render(reg, current, view).encode())
         if url.path == "/add":
             if (q.get("for") or ["project"])[0] == "project":
@@ -11666,6 +13111,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, pin_browse(plist[pid], (q.get("dir") or [""])[0]).encode())
         if url.path == "/open":                       # every file link the person taps on the board (opener.py)
             return self._open(reg, plist, q)
+        if url.path.startswith("/open/"):              # an HTML report and the files it refers to from its own folder
+            from . import opener
+            project_id, _, rel = url.path.removeprefix("/open/").partition("/")
+            key = next((i for i, r in enumerate(plist) if ident(r, make=False) == project_id), None)
+            if key is None:
+                return self._send(404, b"No such project")
+            root = plist[key]
+            rel = urllib.parse.unquote(rel)
+            path = pins.inside(root, rel) if rel and not rel.startswith("/") else None
+            if not path or not path.is_file():
+                return self._send(404, b"the file is gone")
+            if (q.get('download') or [''])[0] == '1':
+                return self._file(key, root, path, download=True)
+            if path.suffix.lower() in opener.DOC:
+                return self._open(reg, plist, {"p": [str(key)], "f": [rel]})
+            return self._file(key, root, path, at_path=True)
         if url.path == "/read-aloud/took":            # a page's ▷ took the voice: the board's player holds (R173)
             PAGE_TOOK[0] += 1
             return self._send(200, b"")
@@ -11685,7 +13146,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import read_aloud, tailscale
             home = "home" in q                        # the board's own pages: ⌖ alone, from the thumb button (R175)
             read, point = voice_on(reg) and not home, bar_on(plist[pid])
-            near = tailscale.url(443).rstrip("/") if point and "relay" in q else ""   # an app's box is the board's own
+            near = tailscale.url(443).rstrip("/") if "relay" in q else ""   # an app's box and its way back are the board's
             body = (read_aloud.script(pid, plist[pid], read, point, near, home) if read or point
                     else "/* Read aloud and Point and say are off in Settings. */").encode()
             self.send_response(200)
@@ -11775,9 +13236,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"the file is gone")
             return self._file(key, root, path)          # as the opener serves it (Chat's links are the opener's now)
         if url.path == "/chat/line":                  # the unheard line, every project's; or the replies heard last
-            if q.get("heard"):
+            if q.get("heard"):                         # History, a page of it: the newest, or those before one it gave
                 n = q["heard"][0]
-                return self._send(200, json.dumps(heard_list(plist, min(50, int(n)) if n.isdigit() else 20)).encode())
+                return self._send(200, json.dumps(heard_list(plist, min(100, int(n)) if n.isdigit() else 20,
+                                                             (q.get("before") or [""])[0], (q.get("past") or [""])[0])).encode())
             body = json.dumps(line(plist, (q.get("dev") or [""])[0], (q.get("arm") or [""])[0])).encode()
             # unchanged since the page last looked: said in a line, so the phone neither fetches nor compares it again
             tag = '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
@@ -11863,8 +13325,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return self.wfile.write(body)
-        if url.path == "/projects":
-            return self._send(200, all_projects_page(reg).encode())
+        if url.path == "/projects":                   # All projects is the front page now; a link kept goes there
+            return self._redirect("/")
         if url.path == "/usage":
             return self._send(200, usage_page(reg).encode())
         if url.path == "/project/settings":           # a project's Settings panel, made as it opens
@@ -11895,8 +13357,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             return self.wfile.write(data)
+        if url.path == "/home/today":                            # the front page's opening, kept current (R200)
+            return self._send(200, today_html(reg).encode())
         if url.path == "/home/feed":
             return self._send(200, home_list(reg).encode())
+        if url.path == "/home/computer":                         # this computer's bars, kept current (R209)
+            return self._send(200, computer_html(projects(reg)).encode())
         if url.path == "/needs":
             if "p" in q:                                   # one project's Waiting on you
                 return self._send(200, waiting_html(pid, plist[pid]).encode())
@@ -11907,8 +13373,10 @@ class Handler(BaseHTTPRequestHandler):
             from . import inbox
             q = urllib.parse.parse_qs(url.query)
             at = q.get("at", [""])[0]                       # a place in the stack the person moved to (R172)
-            part = "try" if q.get("tab", [""])[0] == "try" else "needs"       # which of its two parts (R188)
-            return self._send(200, (inbox.page(reg, at, part) if url.path == "/inbox" else inbox.html(reg, at, part)).encode())
+            part = q.get("tab", [""])[0]                    # which of its parts (R188, R200)
+            part = part if part in ("try", "colony") else "needs"
+            only = q.get("n", [""])[0]                      # one project's cards, by its folder's name (R200)
+            return self._send(200, (inbox.page(reg, at, part, only) if url.path == "/inbox" else inbox.html(reg, at, part, only)).encode())
         if url.path in ("/reports", "/reports/feed"):            # status reports (R150)
             from . import reports
             return self._send(200, (reports.page(reg) if url.path == "/reports" else reports.feed_html(reg)).encode())
@@ -11933,6 +13401,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if url.path in ("/steward", "/monitor"):       # the steward's page, retired (R152): old links land on the front page
             return self._redirect("/")
+        if url.path == "/stacks":                                # where the board's threads are, sampled (read-only)
+            return self._send(200, f"<pre>{e(stack_sample())}</pre>".encode())
         if url.path == "/status":
             body = status_payload(reg, plist)
             self.send_response(200)
@@ -12074,7 +13544,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith('/defer'):
                 codex_remote.pairing_choice(root, 'deferred')
                 self.send_response(303)
-                self.send_header('Location', '/settings#codex-pairing')
+                self.send_header('Location', local_path(form.get('back'), '/settings#codex-pairing'))
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
@@ -12111,7 +13581,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as err:
                 return self._send(409, str(err).encode())
             self.send_response(303)
-            self.send_header('Location', '/models')
+            self.send_header('Location', local_path(form.get('back'), '/models'))
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -12220,6 +13690,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409, shell(reg, -2, f"<h1>Connections</h1><p>{e(str(err))}</p>"))
                 elif do == "remove":
                     connections.remove(name)
+                elif do == "deny":                        # the person's no (R200): off, kept, and its agent told
+                    c = connections.load()["connections"][name]
+                    connections.configure(name, denied=True)
+                    if c.get("by") and Path(c["by"]).exists():
+                        add_note(Path(c["by"]), None, f"The person denied the connection {name} you added: it stays off. "
+                                 "Find another way to what the work needed, or ask them what they'd accept; "
+                                 f"`colony connect --remove {name}` drops it.", author="colony")
                 elif do == "accept":
                     connections.accept_tools(name)
                 elif do == "holds":
@@ -12245,6 +13722,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/consulting":
             set_setting("consult", form.get("consult", "off"))
+            set_setting("architect", form.get("architect", "off"))
             from .providers import PROVIDERS
             mine = dict(registry()["settings"]["consultants"] or {})
             for k in PROVIDERS:
@@ -12275,6 +13753,7 @@ class Handler(BaseHTTPRequestHandler):
             set_setting("trust", form.get("trust", "off"))
             set_setting("auto_update", form.get("auto_update", "off"))
             set_setting("read_aloud", form.get("read_aloud", "off"))
+            set_setting("hairline", form.get("hairline", "off"))
             was = reg["settings"].get("dev_bar", True) is not False
             set_setting("dev_bar", form.get("dev_bar", "off"))
             if was != (form.get("dev_bar", "off") == "on"):
@@ -12311,7 +13790,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/message":
             text = form.get("text", "").strip()
-            from . import mail
+            from . import mail, usage
             src = projects(reg)[int(form.get("p", "0"))]
             dst = src if form.get("to", "self") == "self" else projects(reg)[int(form["to"])]
             files = [str(f) for f in [pins.inside(src, form["path"]) if form.get("path") else None] if f and f.is_file()]
@@ -12319,6 +13798,8 @@ class Handler(BaseHTTPRequestHandler):
                 files.append(str(dst / pins.save_upload(dst, *upload)))
             if files:
                 text = "\n".join(f"Attached: {f}" for f in files) + (f"\n\n{text}" if text else "")
+            if text and (why := usage.turn_hold(src)):
+                return self._send(423, held(src.name, project_url(form.get('p', '0')), reason=why).encode())
             sent = not text or (console.paste_into(console.ensure(src, settle=SETTLE), text, answer=True) if dst == src
                                 else console.type_into(console.ensure(src, settle=SETTLE), mail.instruction(mail.address(dst), text), _purpose='person'))
             if not sent:
@@ -12524,13 +14005,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/chat/queue":                        # what waits in its queue: sent now, taken back to edit, put back
+            from . import usage
             key = values.get("p", ["0"])[0]
+            action = values.get("action", [""])[0]
             try:
-                name = console.session_name(projects(registry())[int(key)])
-                msgs = json.loads(values.get("msgs", ["[]"])[0]) if values.get("action", [""])[0] == "put" else []
+                root = projects(registry())[int(key)]
+                msgs = json.loads(values.get("msgs", ["[]"])[0]) if action == "put" else []
             except (ValueError, IndexError):
                 return self._send(400, b"no such console")
-            ok = console.queue(name, values.get("action", [""])[0], [str(m) for m in msgs])
+            if (action == "now" or (action == "put" and msgs)) and (why := usage.turn_hold(root)):
+                return self._send(423, why.encode())
+            ok = console.queue(console.session_name(root), action, [str(m) for m in msgs])
             self.send_response(204 if ok else 409)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -12575,45 +14060,53 @@ class Handler(BaseHTTPRequestHandler):
             # Cc: the same words to other projects as the person's note, each copy naming who else has it; none goes
             # unless the message itself does
             copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text else []), text
-            if whole:
+            # the choice beside Send (R213, R214): the strongest model for this one, or left for the agent's next turn
+            how = values.get("how", ["now"])[0] if text else "now"
+            low = how in ("next", "hold")                 # hold: a page open from before R214
+            if whole:                                     # each copy a note: one left for the next turn is a low one
                 for root in members if text else []:
-                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole) + "\n" + words, author="person")
+                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole) + "\n" + words,
+                             author="person", low=low)
                 for root in copied:
                     add_note(root, None, copies_line([name_of(r) for r in copied if r != root],
-                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})") + "\n" + words, author="person")
+                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})") + "\n" + words,
+                             author="person", low=low)
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             if copied:
                 text = copies_line([name_of(r) for r in copied]) + "\n" + words
-            from . import outbox
-            if text and outbox.waiting(src):              # sent before it and still waiting: it goes behind them (R180)
-                outbox.put(src, text, "it goes in after what you sent before it.", copied, words)   # the monitor's next look
-                return self._send(202, b"Waiting to go in, after what you sent before it.")
-            # a console still coming up is waited for: 204 only once the message has left its box
-            sent = not text or console.paste_into(console.ensure(src, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
-            if sent and text:
-                sent_on(src, text, copied, words)
-            if not sent:                                  # each refusal in the board's log, with what the console showed
-                said = self._refusal(src)
-                # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in
-                # order, once its console takes it (the person, Nov 20: refused, a message had to be sent again by hand)
-                there = console.live(src)
-                try:
-                    with open(home() / "chat-measure.log", "a") as fh:
-                        fh.write(f"{now()} " + json.dumps({"when": "send-refused", "to": name_of(src), "status": said[0],
-                                 "said": said[1], "waits": there, "screen": console.snapshot(src, lines=6)["lines"]}) + "\n")
-                except Exception:                         # a log line never stands in the way of the answer
-                    pass
-                if there:
-                    row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words)
-                    return self._send(202, ("Waiting to go in: " + row["why"]).encode())
-                return self._send(said[0], said[1].encode())
-            self.send_response(204 if sent else 409)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+            if low:                                       # not sent: kept, exactly as it would have gone in; each copy
+                from . import parked                      # waits for its own agent's next turn, as a low note
+                parked.add(src, text)
+                for root in copied:
+                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words,
+                             author="person", low=True)
+                return self._send(202, b"Left for its next turn: it goes in with that turn, and wakes no one.")
+            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top"))
+        if path == "/chat/parked":                       # Send now or Remove, on a message left for the next turn
+            from . import parked
+            try:
+                root = projects(reg)[int(form.get("p", ""))]
+            except (ValueError, IndexError):
+                return self._send(404, b"No such project")
+            if form.get("note"):                       # an answer on Needs you left for the next turn: it wakes now
+                if send_now(root, form["note"]):
+                    return self._send(204, b"")
+                return self._send(409, b"It is no longer waiting: it has gone in already.")
+            held_ = next((m for m in parked.waiting(root) if m["id"] == form.get("id", "")), None)
+            if held_ is None:
+                return self._send(409, b"It is no longer waiting: it has gone in, or was removed.")
+            if form.get("do") == "remove":
+                parked.taken(root, [held_["id"]], "removed")
+                return self._send(204, b"")
+            # sent at once, on the usual model, as Send sends it; it leaves the parked ones only once its console took
+            # it, or it waits in line to go in (shown there, and Take back works on it)
+            got = self._chat_deliver(root, held_["text"])
+            if got[0] in (202, 204):
+                parked.taken(root, [held_["id"]], "now")
+            return self._send(*got)
         if path == "/notice/dismiss":                  # the person's Dismiss on one of colony's notices
             dismiss_notice(form.get("id", ""))
             back = form.get("back", "/")
@@ -12641,7 +14134,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import lingering
             lingering.stop(form.get("key", ""))
             self.send_response(303)
-            self.send_header("Location", "/projects#left")
+            self.send_header("Location", "/#left")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -12654,7 +14147,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 bring_back(members if name else [form.get("path", "")])
             self.send_response(303)
-            self.send_header("Location", f"/nest?n={urllib.parse.quote(name)}" if name else "/projects")
+            self.send_header("Location", f"/nest?n={urllib.parse.quote(name)}" if name else "/")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -12713,7 +14206,7 @@ class Handler(BaseHTTPRequestHandler):
                                      form.get("at_hours" if mode == "hours" else "at_daily", ""),
                                      [d for d in range(7) if form.get(f"day{d}")])
             self.send_response(303)
-            self.send_header("Location", "/reports")
+            self.send_header("Location", "/" if form.get("back") == "/" else "/reports")   # Catch me up stays home
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -12731,10 +14224,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        low = form.get("how") == "next"                   # the person's With its next turn (R214)
         if path == "/answers":
             typed, numbers = form.get("text", "").replace("\r\n", "\n"), numbering(form.get("n"))
             try:
-                answer_by_number(root, typed, numbers)
+                answer_by_number(root, typed, numbers, low=low)
             except ValueError as err:
                 save_draft(root, typed, numbers)          # kept in the box, to put right
                 return self._send(400, shell(reg, pid, f"<h1>Answers not sent</h1><p>{e(err)}</p><p class='muted'>Nothing "
@@ -12795,13 +14289,19 @@ class Handler(BaseHTTPRequestHandler):
                      f"If it asks something or leaves it unclear, answer them, then ask the decision again with what it was "
                      f"missing: colony gate \"the question\" --reframes {g['id']} --told \"your answer to them\" (with --why, "
                      f"each --option with its --for and --against, --recommended with --because, as fit: the card is "
-                     f"all they read).{how}", author="person")
+                     f"all they read).{how}", author="person", low=low)
         elif path == "/answer" and form.get("reply"):
             pass                                           # Send on an empty box: nothing was said, so back to the page
         elif path == "/answer":
+            comment = form.get("comment", "").strip()
+            if self._uploads:                              # attached in the box before the tap: kept, said with it
+                try:
+                    comment = "\n".join(f"Attached: {Path(root) / pins.save_upload(root, *u)}" for u in self._uploads) + (f"\n\n{comment}" if comment else "")
+                except ValueError:
+                    return self._send(413, b"that file is too large (25 MB at most)")
             try:
                 decisions = {k.removeprefix("point_"): v for k, v in form.items() if k.startswith("point_")}
-                answer_gate(root, form.get("gate"), text, decisions=decisions or None)
+                answer_gate(root, form.get("gate"), text, decisions=decisions or None, comment=comment, low=low)
             except StopIteration:
                 return self._send(404, b"No such gate in this project.")
             except ValueError as err:
@@ -12923,31 +14423,54 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, b'Approve the completed version using its current candidate.')
             # either way it leaves the person's list now: "not yet" is back with the agent until it says ready again
             # What the person typed is theirs; a bare verdict is colony's receipt of the click.
+            # (R199) the answer carries the question it answered, so the record says what was or wasn't approved
+            asked = (ready_notes(root).get(iid) or {}).get("ask")
+            asked = f" (asked: {asked})" if asked else ""
             if "verify:" + iid in dismissed(root):
                 pass                    # already answered: a tap sent again (Nov 24: one approval arrived four times)
             elif form.get("verdict") == "not-yet":
                 theirs = set_mark(root, iid, "~") == "?"
-                add_note(root, {"item": iid}, f"Not yet, on {iid}" + (f": {text}" if text else ".")
+                add_note(root, {"item": iid}, f"Not yet, on {iid}{asked}" + (f": {text}" + "." * (not text.endswith((".", "!", "?")))
+                                                                     if text else ".")
                          + (f" {iid} is back at [~] in your plan: it is yours again, off their list until" if theirs else
                             " It is off their list until") + " you say it's ready again with colony ready.",
-                         author='person' if text else 'colony', kind="not-yet", words=text or "")
+                         author='person' if text else 'colony', kind="not-yet", words=text or "", low=low)
             else:
-                add_note(root, {"item": iid}, f"The person approved {iid}" + (f": {text}" if text else ".") + " Mark it done.",
-                         author='person' if text else 'colony', kind="approved", words=text or "")
+                # With its next turn (the card's default, the person's, Nov 30): it leaves their list now, and waits
+                add_note(root, {"item": iid}, f"The person approved {iid}{asked}" + (f": {text}" if text else ".") + " Mark it done.",
+                         author='person' if text else 'colony', kind="approved", words=text or "", low=low)
+                from . import serving
+                apps = serving.tiles_line(root)       # a try's app outlived it, unasked (a project's report, Nov 28)
+                if apps:
+                    add_note(root, {"item": iid}, apps, author="colony", quiet=True, kind="apps")
             if "verify:" + iid not in dismissed(root):
                 append(root, "dismissed.jsonl", {"type": "dismissed", "key": "verify:" + iid, "at": now()})
         elif path == "/reply" and text:
-            # as Chat sends it: a console still coming up is waited for, a choice on screen gives way to the answer,
-            # and lines go in one piece (typed, a reply waited on nothing and refused whenever the box wasn't in view)
-            if not console.paste_into(console.ensure(root, settle=SETTLE), text, answer=True, wait=CHAT_WAIT):
-                return self._send(409, held(root.name, form.get("back", "/"), root).encode())
-            answer_asks(root, "from the board")
+            if not reply_to_ask(root, form.get("ask"), text, low=low):
+                return self._send(404, b"This question could not be found in this project.")
         elif path == "/console/stop":
             console.stop(root)
         self.send_response(303)
         self.send_header("Location", back)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+
+def stack_sample(times=40, gap=0.05):
+    """Where the board's threads spend their time: each one's innermost frames, sampled from inside it, under the
+    interpreter's lock (Nov 29: faulthandler's dump of every thread on a signal reads them unlocked, and the board died
+    of it under a busy watcher). Read at /stacks."""
+    import sys
+    import traceback
+    from collections import Counter
+    names, me, seen = {t.ident: t.name for t in threading.enumerate()}, threading.get_ident(), Counter()
+    for _ in range(times):
+        for ident, frame in sys._current_frames().items():
+            if ident != me:
+                where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(traceback.extract_stack(frame)[-5:]))
+                seen[(names.get(ident, str(ident)), where)] += 1
+        time.sleep(gap)
+    return "\n".join(f"{n:3}/{times} {who}: {where}" for (who, where), n in seen.most_common(60))
 
 
 def serve(port, lan=False, watch=True):
@@ -12980,10 +14503,14 @@ def serve(port, lan=False, watch=True):
 
 
 CSS = """
+/* one concept, one colour (the person, Nov 29): needs you purple, ready to try blue, colony's own yellow; the flag's
+   amber is for warnings */
 :root { color-scheme: light dark; --bg:#fbfaf8; --card:#fff; --ink:#1a1a19; --muted:#6b6a66; --line:#e4e1db;
-  --accent:#2f5d50; --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0; }
+  --accent:#2f5d50; --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0;
+  --try:#2f6aa8; --try-bg:#e8f0fa; --own:#9c6606; --own-bg:#fef7ea; --needs:#7650a8; --needs-bg:#f2ecf9; }
 @media (prefers-color-scheme: dark) { :root { --bg:#16171a; --card:#1e2024; --ink:#e8e6e2; --muted:#9a9791;
-  --line:#2f3238; --accent:#7fb5a2; --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b; } }
+  --line:#2f3238; --accent:#7fb5a2; --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b;
+  --try:#86b4e8; --try-bg:#1b2633; --own:#e4b04a; --own-bg:#2b2317; --needs:#bba0e2; --needs-bg:#272033; } }
 * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); display:flex; min-height:100vh;
   font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
 /* A phone zooms in on a box typed into whose words are under 16px, and stays zoomed after (the person had to pinch
@@ -13018,16 +14545,16 @@ nav .proj.on { background:var(--sunk); font-weight:600 } main { flex:1; min-widt
 header h1 { margin:14px 0 4px; font-size:21px } header p { margin:0 0 4px }
 h2 { font-size:14px; margin:26px 0 10px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em }
 h3 { margin:0 0 8px; font-size:15px } a { color:var(--accent) } a:visited { color:var(--accent) } code { font-family:ui-monospace,Menlo,monospace; font-size:.9em }
-a.itemref { text-decoration:none; white-space:nowrap } a.itemref .muted { font-weight:normal; font-size:.92em }
+a.itemref { overflow-wrap:anywhere }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:12px; padding:14px 16px }
 .pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0 }
 .card.gate { background:var(--flag-bg); border-color:transparent } .muted { color:var(--muted) }
 .badge { margin-left:auto; padding:0 7px; border-radius:999px; font-size:12px; background:var(--sunk); color:var(--muted) }
-.badge.gate { background:var(--flag-bg); color:var(--flag) } .badge.new + .badge, .badge + .badge { margin-left:4px }
+.badge.gate { background:var(--needs-bg); color:var(--needs) } .badge.new + .badge, .badge + .badge { margin-left:4px }
 details.item { border-top:1px solid var(--line); padding:6px 0 } details.item summary { cursor:pointer }
 .st { display:inline-block; min-width:44px; font-size:12px; color:var(--muted) } .item.done summary { color:var(--muted) }
-.item.doing .st { color:var(--accent); font-weight:600 } .item.verify .st, .st.verify { color:var(--flag); font-weight:600 }
-.node.verify { border-color:var(--flag) }
+.item.doing .st { color:var(--accent); font-weight:600 } .item.held .st { color:var(--muted) } .item.verify .st, .st.verify { color:var(--try); font-weight:600 }
+.node.verify { border-color:var(--try) }
 .note { margin:8px 0 0 18px; padding:6px 10px; background:var(--sunk); border-radius:7px }
 /* one project in a list, the whole row a link: state, name, what it is at, what waits; under it, what it is for */
 .card.plist { padding:8px } a.prow, a.prow:visited { display:block; margin:4px 0 0; padding:9px 10px; background:var(--sunk);
@@ -13099,6 +14626,13 @@ a.jmedal { flex:none; width:118px; scroll-snap-align:start; display:flex; flex-d
   font-weight:700; color:var(--card); background:radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
   box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); margin-bottom:3px }
 .jmname { line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; min-height:2.5em }
+.working-now { max-width:46rem }
+.working-now h2 { margin:0 0 10px }
+.working-now ul { list-style:none; margin:0; padding:0 }
+.working-now li + li { margin-top:10px }
+.working-now li > ul { border-inline-start:1px solid var(--line); margin-top:8px; padding-inline-start:10px }
+.working-now li > a { font-weight:600; overflow-wrap:anywhere }
+.working-now p { margin:3px 0 0; overflow-wrap:anywhere }
 /* the roadmap as a journey: stops down a line, each a ring of its progress and a dot per item */
 .journey { position:relative; margin:6px 0 18px; padding-left:4px }
 .journey::before { content:''; position:absolute; left:27px; top:18px; bottom:18px; width:2px; background:var(--line) }
@@ -13124,11 +14658,30 @@ a.jmedal { flex:none; width:118px; scroll-snap-align:start; display:flex; flex-d
 .jdots, .jlane { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
 .jlname { font-size:11px; color:var(--muted); min-width:56px; margin-right:4px }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
-.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--flag); background:var(--flag-bg) }
-.jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent); animation:beat 1.6s ease-in-out infinite }
+.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--try); background:var(--try-bg) }
+.jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent); --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
+.jd.held { border-color:color-mix(in srgb, var(--accent) 60%, var(--muted)); border-style:dotted }
 .jnow { font-size:13px; color:var(--muted) }
 .hproj { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:6px 12px; margin:10px 0 }
 .hproj.quiet { padding:2px 12px; margin:6px 0 } .hproj .measures { border:0; margin:0; padding:0 0 4px }
+/* (R200) the front page: what each project is on, under its name, in full words; its cut-short line in the row goes */
+.hproj .prowline .pwork { visibility:hidden } .hfocus { padding:0 0 8px 22px; font-size:14px; line-height:1.4 }
+.hline { overflow-wrap:anywhere } .hline b { font-weight:600; color:var(--muted) }
+.resting summary { cursor:pointer; font-weight:600 } .resting p { margin:6px 0 0; font-size:14px } .resting b { font-weight:600; color:var(--muted) }
+.vh { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap }
+.today { display:flex; flex-direction:column; gap:8px; padding:12px 14px }
+/* each kind in its own colour, as in the bar (R208) */
+.today a.tneeds { font-size:17px; font-weight:700; color:var(--needs); text-decoration:none }
+.today .ttry { color:var(--try) } .today .ttry::before { content:"· "; color:var(--muted) }
+.today a.tneeds.calm { color:var(--ink); font-weight:600 } .today a.tneeds .badge, .today a.town .badge { font-size:14px }
+.today .tasks { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:6px }
+.today a.town { font-size:17px; font-weight:600; color:var(--ink); text-decoration:none } .today a.town::before { content:"· "; color:var(--muted) }
+.badge.try { background:var(--try-bg); color:var(--try) } .badge.own { background:var(--own-bg); color:var(--own) }
+.today a.tusage { font-size:14px; color:var(--muted); text-decoration:none }
+.tcatch { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px } .tcatch form { margin:0 }
+.tlast summary { cursor:pointer; font-size:14px; color:var(--muted) } .tlast p { margin:6px 0; font-size:15px; line-height:1.45 }
+.tlastacts { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+.inown ul { margin:6px 0 0; padding-left:18px }
 .hneeds { border-top:1px solid var(--line); margin-top:4px } .hneeds .need:first-child { border-top:0 }
 .steer { display:flex; gap:8px; margin:4px 0 8px } .steer form { margin:0 }
 .measures .measure { padding:6px 0; border-bottom:1px solid var(--line) } .measures .measure:last-child { border-bottom:0 }
@@ -13147,7 +14700,7 @@ details.item > summary .jd { vertical-align:middle; margin-right:4px } .ititle {
 .mdtable th, .mdtable td { border-bottom:1px solid var(--line); padding:6px 10px 6px 0; text-align:left; vertical-align:top }
 .mdtable th { font-weight:600; border-bottom-width:2px } .mdtable td code { white-space:nowrap }
 blockquote { margin:10px 0; padding:2px 0 2px 12px; border-left:3px solid var(--line); color:var(--muted) }
-.chat details.needs { border:1px solid var(--flag); border-radius:14px; background:var(--flag-bg); padding:8px 12px }
+.chat details.needs { border:1px solid var(--needs); border-radius:14px; background:var(--needs-bg); padding:8px 12px }
 .chat details.needs.blocking { border-width:2px }
 .chat .earlier { text-align:center; margin:4px 0 10px }
 .troublebar { border:2px solid var(--flag); background:var(--flag-bg); margin-bottom:12px }
@@ -13172,8 +14725,10 @@ blockquote { margin:10px 0; padding:2px 0 2px 12px; border-left:3px solid var(--
 .repair-code { font-size:1.6em; letter-spacing:.08em; overflow-wrap:anywhere }
 .repair-error, .repair-connection { color:var(--flag) }
 .repair-error:empty, .repair-connection:empty, .repair-host:empty { display:none }
-.chat details.needs > summary { display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--flag); list-style:none }
+.chat details.needs > summary { display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--needs); list-style:none }
 .chat details.needs > summary::-webkit-details-marker { display:none }
+.chat details.needs.try { border-color:var(--try); background:var(--try-bg) } .chat details.needs.try > summary { color:var(--try) }
+.chat details.needs.try .sdot { border-color:var(--try) }
 /* a chat's Needs you floats on the player (on the message box, where the player isn't shown), its own to that chat:
    folded to a line, it opens upward over the conversation, the latest of what it waits on in view */
 .chat details.needs { position:fixed; left:10px; right:10px; bottom:calc(var(--stk, 64px) + 4px); z-index:44; max-width:718px;
@@ -13191,7 +14746,7 @@ html.answering .chat details.needs { display:block; z-index:60 }
 .chat details.need[open] .fold { display:inline }
 .chat details.need > summary { display:flex; align-items:center; gap:8px }
 .chat details.need .needplay { flex:none; width:30px; height:30px; min-height:30px; padding:0; border:0; border-radius:50%;
-  background:transparent; color:var(--flag); display:inline-flex; align-items:center; justify-content:center }
+  background:transparent; color:var(--needs); display:inline-flex; align-items:center; justify-content:center }
 .chat details.need .needplay svg { width:17px; height:17px }
 .chat details.need textarea { width:100%; min-height:64px; margin:6px 0; font:inherit; padding:8px; border-radius:10px;
   border:1px solid var(--line); background:var(--bg); color:var(--ink) } .chat details.need form { margin:6px 0 0 }
@@ -13220,6 +14775,7 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
   border:1px solid var(--line); background:var(--sunk); color:var(--ink); font:inherit; cursor:pointer }
 .gatechoices button.choice.rec, .chat details.need .gatechoices button.choice.rec { border:1.5px solid var(--accent); background:var(--card) }
 .gatechoices button.choice.yours { color:var(--muted); font-style:italic }
+.gatechoices button.choice[data-with]::after { content:attr(data-with); display:block; font-size:12px; font-weight:600; font-style:normal; color:var(--accent); margin-top:2px }
 .gatechoices .tag { display:block; font-size:12px; font-weight:600; color:var(--accent); letter-spacing:.02em }
 .chat a.shot { display:block; margin-top:8px } .chat a.shot img { display:block; max-width:100%; max-height:420px; border-radius:12px;
   border:1px solid var(--line) } .chat a.file { display:inline-block; padding:2px 10px; border-radius:999px; background:var(--sunk) }
@@ -13231,10 +14787,21 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
 .chat details.ran[open] > summary::after { content:' ⌄' } .chat details.ran > summary::-webkit-details-marker { display:none }
 .chat details.ran ul { margin:2px 0 4px; padding-left:22px; font:12.5px/1.5 ui-monospace,monospace; color:var(--muted) }
 .chat details.ran li { overflow-wrap:anywhere }
+.chat details.ran code.step { font:inherit }
 .chat details.ran li.note { list-style:none; margin:6px 0 2px -22px; font:14.5px/1.45 var(--sans, system-ui, sans-serif); color:var(--ink) }
 .chat .msg.you.pending { opacity:.6 } .chat .msg.you.pending::after { content:' · queued'; font-size:12px; color:var(--muted) }
 .chat .msg.you.waiting { opacity:.75; border-style:dashed } .chat .msg.you.waiting .waitwhy { margin-top:6px; font-size:12px; color:var(--muted) }
 .chat .msg.you.waiting .wback { margin-top:6px; font-size:13px; padding:4px 10px; min-height:0 }
+.chat .msg.you.left .leftwhy { margin-top:6px; font-size:12px; color:var(--muted) }
+.chat .msg.you.parked .parkacts { display:flex; gap:6px; margin-top:6px } .chat .msg.you.parked .parkacts button { font-size:13px;
+  padding:4px 10px; min-height:0 }
+.howclock { position:relative; display:inline-flex; align-items:center; justify-content:center; gap:4px; flex:none; width:34px; height:34px;
+  border-radius:17px; color:var(--muted); background:var(--sunk); font-size:13px; white-space:nowrap }
+.howclock.on { width:auto; padding:0 11px 0 8px; color:var(--card); background:var(--accent) } .howclock .whenis:empty { display:none }
+.howclock select.how { position:absolute; inset:0; width:100%; height:100%; min-height:0; margin:0; padding:0; opacity:0; border:0; cursor:pointer;
+  font-size:16px }
+form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.add .howclock + button { margin-left:0 }
+.needfoot .sendwith { display:flex; gap:8px; align-items:center; min-width:0 }
 .chat .turnacts { display:flex; gap:4px; margin-top:-4px } .chat .turnacts button { display:inline-flex; align-items:center; justify-content:center } .chat .turnacts button[hidden] { display:none } .chat .stamp { font-size:10.5px; color:var(--muted); opacity:.8; white-space:nowrap }
 .chat .turnacts .stamp { margin-left:auto; align-self:center; padding-right:4px }
 .chat .msg.you details.pointed { margin-top:6px; font-size:13px; color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere }
@@ -13244,7 +14811,6 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
 /* The player: over every page while something is being read or waits to be taken up, above the box and the tabs */
 .cplayer { position:fixed; left:0; right:0; bottom:0; z-index:45; padding:0 10px 8px; pointer-events:none }
 .cplayer[hidden], .cppanel[hidden] { display:none }
-/* typing on a phone, the box rides the keyboard up: the player rides just above it */
 .composer button.send.arm { width:auto; min-width:72px; padding:0 14px; border-radius:22px; font-size:15px; font-weight:600; background:var(--flag) }
 /* the message box over every page (R112), on the tabs, the player on it */
 .gc { position:fixed; left:0; right:0; z-index:44; padding:0 10px 6px; pointer-events:none } .gc[hidden], .gclist[hidden] { display:none }
@@ -13255,11 +14821,10 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
   border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom:0; border-radius:10px 10px 0 0;
   position:relative; z-index:1; white-space:nowrap; overflow:hidden }
 .gcsaid { color:var(--muted); overflow:hidden; text-overflow:ellipsis }
-.gc .gcto { border:0; background:transparent; color:var(--accent); font-weight:600; padding:2px 2px; min-height:0; width:auto; font-size:12.5px; cursor:pointer }
-.gc .gccc { border:0; background:transparent; color:var(--muted); padding:2px 2px; min-height:0; width:auto; min-width:0; font-size:12.5px; cursor:pointer;
-  overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .gc .gccc.on { color:var(--accent); font-weight:600 }
-.gclist li.on::before { content:'✓ ' } .gclist li.on { font-weight:600 }
-.gc.held .gcto::after { content:' · kept while you write'; color:var(--muted); font-weight:400 }
+.gchead .gcto, .gchead .gccc { border:0; background:transparent; padding:2px; min-height:30px; min-width:28px;
+  font-size:12.5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.gcto { color:var(--accent); font-weight:600 }
+.gccc { color:var(--muted) } .gccc.on { color:var(--accent); font-weight:600 }
 .gcrow { display:flex; align-items:flex-end; gap:6px; background:color-mix(in srgb, var(--accent) 8%, var(--card));
   border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius:20px; padding:5px 5px 5px 8px;
   box-shadow:0 4px 18px rgba(0,0,0,.16) }
@@ -13273,11 +14838,21 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
 .gcre { color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--card)); border-color:color-mix(in srgb, var(--accent) 35%, var(--line)) }
 .gc .gcfiles button { width:26px; height:26px; min-height:26px; padding:0; flex:none; border:0; border-radius:50%; background:transparent;
   color:var(--muted); font-size:17px; line-height:1; cursor:pointer }
+.gcwhen { position:relative; display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; flex:none; margin:1px 0;
+  border-radius:50%; color:var(--muted); background:var(--sunk) } .gcwhen.on { color:var(--card); background:var(--accent) }
+.gcwhen select.how { position:absolute; inset:0; width:100%; height:100%; min-height:0; margin:0; padding:0; opacity:0; border:0; cursor:pointer;
+  font-size:16px }
+.gcnext { color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--card)); border-color:color-mix(in srgb, var(--accent) 35%, var(--line)) }
 .gc .gcsend { width:36px; height:36px; min-height:36px; padding:0; border-radius:50%; border:0; background:var(--accent); color:var(--card); font-size:18px; flex:none }
-.gclist { list-style:none; margin:0 0 6px; padding:4px; background:var(--card); border:1px solid var(--line); border-radius:12px; max-height:42vh;
-  overflow-y:auto; box-shadow:0 6px 22px rgba(0,0,0,.22) } .gclist li { padding:10px; border-radius:8px; cursor:pointer; font-size:14.5px }
-@media (hover: hover) { .gclist li:hover { background:var(--sunk) } }
-body.gcon #composer { display:none } body.gctyping .cplayer { display:none }
+.gclist { list-style:none; margin:0 0 6px; padding:4px; background:var(--card); border:1px solid var(--line); border-radius:12px; max-height:42dvh;
+  overflow-y:auto; box-shadow:0 6px 22px rgba(0,0,0,.22) }
+.gclist li > button { display:block; width:100%; height:auto; min-height:40px; padding:10px; border:0; border-radius:8px;
+  background:transparent; color:var(--ink); text-align:left; font-size:14.5px; font-weight:400; cursor:pointer }
+.gclist li.on > button { font-weight:600 } .gclist li.on > button::before { content:'✓ ' }
+@media (hover: hover) { .gclist li > button:hover { background:var(--sunk) } }
+body.gcon #composer { display:none }
+/* The phone's keyboard and either recipient list get the space their controls need. Playback keeps its place. */
+body.typing .cplayer, body.gctyping .cplayer, body:has(.gclist:not([hidden])) .cplayer { display:none }
 /* typing in it, as the chat's own box: the tabs step aside, the page has room below, and between the box and the keyboard
    the page's own ground, where the phone's measure and its keyboard differ, so nothing shows through */
 body.gctyping .tabs { display:none } body.gctyping main { padding-bottom:70vh }
@@ -13287,10 +14862,7 @@ body.gctyping .gc::after { content:''; position:absolute; left:0; right:0; top:1
 body .chat { padding-bottom:calc(12px + var(--room, 0px)) }
 main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--room, 0px) + 8px) }
 .cptransport { display:flex; align-items:center; gap:6px }.cpcontrols { flex:1; min-width:0 }.cplayer.cpidle .cptransport { justify-content:flex-end }.cplayer.cpidle .cpcontrols { flex:0 1 auto }
-.cpfollow { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; cursor:pointer; color:var(--muted) }
-.cpfollow[aria-pressed=true] { color:var(--accent) } .cpfollow[aria-pressed=false] .cpfollowon, .cpfollow[aria-pressed=true] .cpfollowoff { display:none }
-.cpfollowidle { pointer-events:auto; width:40px; height:40px; min-height:40px; margin-right:6px; border-radius:50%; border:1px solid var(--line); background:var(--card); box-shadow:0 3px 12px rgba(0,0,0,.16) }
-.cpbar button.cpfollow { color:var(--muted) } .cpbar button.cpfollow[aria-pressed=true] { color:var(--accent) }
+.cpfollow { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; cursor:pointer }
 /* At rest, the pill (R123): headphones and how many replies wait; Auto on and able to play, a ring and "Auto · 5"; Auto
    on but the sound let go, "Auto · tap to resume" in the colour of what waits on the person */
 .cpminirow { display:none; justify-content:flex-end; pointer-events:none } .cpminirow .cppill { pointer-events:auto } .cplayer.cpidle .cpminirow { display:flex }
@@ -13299,16 +14871,16 @@ main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--
 .cplayer.cpidle .cpbar { display:none }
 /* idle, the row is its two buttons: a tap beside them reaches the page (and the thumb button, R175) */
 .cplayer.cpidle .cptransport { pointer-events:none }
-.cpminirow { transition:opacity .15s } .cplayer.cpaside .cpminirow { opacity:0 } .cplayer.cpaside .cppill, .cplayer.cpaside .cpfollowidle { pointer-events:none }
+.cpminirow { transition:opacity .15s } .cplayer.cpaside .cpminirow { opacity:0 } .cplayer.cpaside .cppill { pointer-events:none }
 .cppill { display:inline-flex; align-items:center; gap:8px; width:auto; height:40px; min-height:40px; padding:0 14px; border-radius:999px;
   border:1px solid var(--line); background:var(--card); color:var(--ink); font-size:14px; font-weight:600; white-space:nowrap;
   box-shadow:0 3px 12px rgba(0,0,0,.16); cursor:pointer } .cppill svg { flex:none; color:var(--accent) }
-.cppill.none, .cppill.none svg { color:var(--muted) }
+/* one Listen button (R200): shown only when something waits to be heard or Auto is on; the page-follow switch is the
+   bar's, while reading */
+.cppill.none { display:none }
 .cppill:not(.textonly) .cpaudiooff { display:none }
 .cppill.on { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 3px 12px rgba(0,0,0,.16) }
 .cppill.held, .cppill.held svg { color:var(--flag) } .cppill.held { border-color:var(--flag); background:var(--flag-bg) }
-body.typing .cplayer { top:calc(var(--kbtop, 100vh) - var(--boxh, 0px) - var(--cph, 56px) - 8px); bottom:auto !important }
-body.cpon.typing .toend { top:calc(var(--kbtop, 100vh) - 124px - var(--cph, 56px)) } body.cpon.typing .chat { padding-bottom:calc(140px + var(--cph, 56px)) }
 html.going main { opacity:.5; transition:opacity .2s .15s }
 body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh, 0px) + env(safe-area-inset-bottom)) }
 .cplayer > * { pointer-events:auto; max-width:740px; margin:0 auto }
@@ -13347,9 +14919,21 @@ body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh
 .cprows { list-style:none; margin:0; padding:0; overflow-y:auto } .cpsheet .cprows { max-height:38dvh; margin:0 -6px }
 .cprows li { display:flex; gap:10px; align-items:baseline; padding:10px 6px; border-bottom:1px solid var(--line); cursor:pointer; font-size:14px; line-height:1.35 }
 .cprows li:last-child { border-bottom:0 } .cprows li.cpnone { color:var(--muted); cursor:default }
+.cprows li.cpearlier { padding:4px 6px; cursor:default } .cprows li.cpearlier button { width:100%; min-height:40px; border:0; border-radius:8px;
+  background:var(--sunk); color:var(--accent); font-size:14px; cursor:pointer }
 @media (hover: hover) { .cprows li:hover { background:var(--sunk) } } .cprows li.now { background:var(--sunk); border-radius:8px } .cprows li.now .cpat { color:var(--accent) }
 .cpat { flex:none; min-width:62px; font-size:12px; color:var(--muted); white-space:nowrap }
 .cpwords { flex:1; min-width:0 } .cpwords b { color:var(--accent); font-weight:600 }
+/* R212: a bin at each row's right edge, its 40px box inside the row's own padding so the row is no taller; open, its two
+   choices take the time's room and the words shorten to two lines */
+.cprows li .cpbin { flex:none; align-self:center; display:flex; align-items:center; justify-content:center; width:40px; height:40px;
+  min-height:40px; margin:-10px -4px -10px -4px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer }
+.cprows li .cpbin[aria-expanded='true'] { background:var(--sunk); color:var(--ink) }
+.cprows li.cpask .cpat { display:none }
+.cprows li.cpask .cpwords { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; align-self:center }
+.cpchoose { flex:none; align-self:center; display:flex; gap:6px; margin:-10px 0 }
+.cpchoose button { width:auto; height:40px; min-height:40px; padding:0 10px; border:1px solid var(--line); border-radius:10px; background:var(--card);
+  color:var(--ink); font-size:13px; white-space:nowrap; cursor:pointer }
 .cpempty { margin:8px 0 4px; font-size:14.5px; color:var(--muted) }
 .cpacts { display:flex; gap:8px; margin-top:12px }
 .cpacts .cpplay { flex:1; display:flex; align-items:center; justify-content:center; gap:8px; min-height:48px; border:0; border-radius:14px;
@@ -13391,11 +14975,17 @@ table.tokens td { text-align:right; padding:3px 6px; white-space:nowrap } table.
 table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } table.tokens tr.all td { font-weight:600; border-top:1px solid var(--line) }
 .uprog { margin:4px 0 8px; font-size:15px } .uprog:not(:first-child) { margin-top:22px; padding-top:14px; border-top:1px solid var(--line) }
 .uwin { margin:0 0 14px } .uhead { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:2px 8px; font-size:14px; margin-bottom:5px } .uhead b { white-space:nowrap }
+.hair { position:fixed; top:0; left:0; right:0; z-index:60; display:flex; flex-direction:column; gap:1px; text-decoration:none }
+.hair .hl { display:flex; height:2px; background:var(--sunk); overflow:hidden }
+.hair .hl span { display:block; height:100%; background:var(--c, var(--muted)) }
+.hair .hl span + span { box-shadow:inset 1px 0 0 var(--card) }   /* two projects of one colour still read as two */
+@media (prefers-color-scheme: dark) { .hair .hl span { background:var(--cd, var(--muted)) } }
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
 .ulegend { display:flex; flex-wrap:wrap; gap:3px 12px; margin-top:6px; font-size:12.5px }
 .ulegend i, table.tokens i.key { display:inline-block; width:9px; height:9px; border-radius:2px; background:var(--c); margin-right:5px; vertical-align:0 }
 @media (prefers-color-scheme: dark) { .ubar span, .ulegend i, table.tokens i.key { background:var(--cd) } }
+.ulegend i.free { background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line) } .ucount { margin:5px 0 0; font-size:12.5px }
 table.tokens tr.sub td:has(> i.key) { position:relative; padding-left:30px } table.tokens i.key { position:absolute; left:14px; top:.62em }
 table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; text-align:left }
 
@@ -13420,7 +15010,8 @@ html.autoon.cpgo .chat .say.reading::before { content:''; position:absolute; ins
   color:var(--muted); font-size:18px; cursor:pointer } @media (hover: hover) {.chat .turnacts button:hover { color:var(--accent); background:var(--sunk) }}
 .chatlive { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px }
 .chatlive .act { display:flex; flex-direction:column; min-width:0; flex:1; line-height:1.3 }
-.chatlive .act > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis } .chatlive .act .more { font-size:11.5px }
+.chatlive .act > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.chatlive .act .more { font-size:11.5px; min-height:1.3em; font-variant-numeric:tabular-nums }
 details.chatlive { display:block } details.chatlive > summary { display:flex; align-items:center; gap:8px; cursor:pointer; list-style:none }
 details.chatlive > summary::-webkit-details-marker { display:none } details.chatlive .behind { color:var(--accent) }
 .tasklist { margin:8px 0 0; padding:8px 10px; border:1px solid var(--line); border-radius:14px; background:var(--card) }
@@ -13429,7 +15020,7 @@ details.chatlive > summary::-webkit-details-marker { display:none } details.chat
 .tasklist .tk { flex:none; font-family:ui-monospace,monospace; color:var(--muted) } .tasklist .tw { min-width:0; display:flex; flex-direction:column }
 .tasklist .tc { font:13px/1.4 ui-monospace,monospace; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
   overflow-wrap:anywhere } .tasklist .tm { font-size:12.5px; color:var(--muted) }
-.chatask { padding:10px 12px; border:1px solid var(--flag); border-radius:12px; background:var(--flag-bg) }
+.chatask { padding:10px 12px; border:1px solid var(--needs); border-radius:12px; background:var(--needs-bg) }
 .chatask .choices { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px }
 .composer { position:sticky; bottom:12px; z-index:30; display:flex; align-items:flex-end; gap:8px; max-width:760px; margin:14px auto 0;
   padding:8px 8px 8px 14px; border:1px solid var(--line); border-radius:24px; background:var(--card); box-shadow:0 2px 12px rgba(0,0,0,.08) }
@@ -13455,7 +15046,14 @@ body.typing .toend { top:calc(var(--kbtop, 100vh) - 124px); bottom:auto; transfo
   background:var(--sunk); color:var(--ink); font-size:24px; cursor:pointer; margin-left:-6px }
 .composer textarea { flex:1; min-height:28px; max-height:200px; resize:none; border:0; outline:0; background:transparent; color:var(--ink);
   font-size:16px; line-height:1.45; font-family:inherit; padding:6px 0 } .composer button { flex:none; width:40px; height:40px; min-height:40px; border-radius:50%;
-  padding:0; font-size:20px; font-weight:700 } .chatheld { max-width:760px; margin:6px auto 0 }
+  padding:0; font-size:20px; font-weight:700 }
+.chatrecipients { flex:1; min-width:0; display:flex; gap:4px }
+.composer .chatrecipients button { flex:0 1 auto; width:auto; min-width:34px; min-height:40px; padding:0 6px;
+  border:0; border-radius:8px; background:transparent; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer }
+.chatrecipients button:hover, .chatrecipients button[aria-expanded='true'] { background:var(--sunk) }
+.composer > .gclist { position:absolute; left:0; right:0; bottom:100% }
+.composer:has(.gclist:not([hidden])) { z-index:48 }
+.chatheld { flex:0 0 100%; margin:0 0 4px; font-size:13px }
 .pinbtn { flex:none; display:inline-flex; align-items:center; justify-content:center; width:36px; height:32px; margin:-6px -6px -6px 0;
   font-size:15px; opacity:.25; filter:grayscale(1); cursor:pointer } .pinbtn.on { opacity:1; filter:none }
 a.proj.pinchip .pname::before { content:'📌'; font-size:11px; margin-right:2px }
@@ -13490,11 +15088,16 @@ main.wide { max-width:none } header.slim { display:flex; align-items:center; gap
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
 nav .proj.home { border-bottom:1px solid var(--line); border-radius:7px 7px 0 0; margin-bottom:8px; padding-bottom:9px }
-.navfoot a.needsbtn { color:var(--flag); font-weight:600 } .navfoot a.needsbtn .badge.gate { margin-left:0; font-weight:700;
-  background:var(--flag); color:var(--card); animation:glow 1.6s ease-in-out infinite }
-.navfoot a.needsbtn.calm { color:inherit; font-weight:400 } .navfoot a.needsbtn .badge.try { margin-left:4px }
-.navfoot a.needsbtn.calm .badge.try { margin-left:0 }
-@keyframes glow { 50% { box-shadow:0 0 6px 2px color-mix(in srgb, var(--flag) 70%, transparent) } }
+/* (R208) the Inbox's kinds: each its icon and colour, its count in a bubble on the icon's corner, ringed in the bar's colour */
+/* Needs you purple, its counts with it; colony's honeycomb yellow (the person, Nov 29), each number readable on its colour */
+.inkind, .intab { --bk:var(--needs) } .inkind.try, .intab.try { --bk:var(--try) } .inkind.colony, .intab.colony { --bk:var(--own) }
+.navfoot a.inkind { display:flex; align-items:center; gap:24px; color:var(--bk); font-weight:600 }   /* past a two-digit bubble */
+.navfoot a.inkind.none { color:inherit; font-weight:400 } .inkind.none .inico svg { opacity:.5 } .inkind[hidden] { display:none }
+.inico { position:relative; display:inline-flex; line-height:0 }
+.bubble { position:absolute; top:-8px; left:14px; min-width:18px; height:18px; padding:0 5px; border-radius:9px; font-size:11.5px;
+  font-weight:700; line-height:18px; text-align:center; background:var(--bk); color:var(--card); box-shadow:0 0 0 2px var(--ring, var(--card)) }
+.inkind.needs:not(.none) .bubble { animation:bubbleglow 1.6s ease-in-out infinite }
+@keyframes bubbleglow { 50% { box-shadow:0 0 0 2px var(--ring, var(--card)), 0 0 6px 3px color-mix(in srgb, var(--needs) 70%, transparent) } }
 .navfoot { margin-top:14px; padding-top:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:4px; font-size:13px }
 .navfoot a { padding:4px 10px; text-decoration:none } ul.dirs { list-style:none; padding:0; columns:2 } ul.dirs li { margin:3px 0 }
 @media (max-width: 700px) { ul.dirs { columns:1 } }
@@ -13507,6 +15110,40 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
 :is(form.options, div.optset) { display:flex; flex-direction:column; gap:10px }
 :is(form.options, div.optset) label { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap }
 .provider-fields { display:contents } div.optset p.muted { margin:-6px 0 0 }
+#default-intelligence { scroll-margin-top:calc(var(--navh, 0px) + 12px) }
+.balance-workload { max-width:34rem; box-sizing:border-box; padding:12px; margin:12px 0;
+  border:1px solid var(--line); border-radius:10px }
+.balance-workload label { margin-bottom:8px }
+.balance-workload select { min-height:36px; max-width:100%; font:inherit }
+.balance-workload h3 { font-size:1rem; margin:0 0 6px }
+.balance-workload p { margin:0 }
+.recent-estimate strong { margin-right:6px }
+.recent-estimate span { font-variant-numeric:tabular-nums }
+.balance-workload small { display:block; margin:4px 0; color:var(--muted) }
+.balance-workload details { margin-top:9px }
+.balance-workload summary { cursor:pointer }
+.balance-workload table { width:100%; border-collapse:collapse; margin-top:6px; font-size:.875rem }
+.balance-workload th,.balance-workload td { text-align:right; padding:5px 4px; border-bottom:1px solid var(--line) }
+.balance-workload th:first-child { text-align:left }
+.balance-workload td { font-variant-numeric:tabular-nums; white-space:nowrap }
+.balance-workload tr[aria-current=true] { background:var(--sunk) }
+.balance-chart { margin:12px 0 18px; padding:12px; max-width:34rem; box-sizing:border-box;
+  border:1px solid var(--line); border-radius:10px; color:var(--ink) }
+.balance-chart figcaption { font-weight:650; margin-bottom:8px }
+.balance-filters,.balance-pick { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px }
+.balance-filters select { max-width:100%; min-height:36px; font:inherit }
+.balance-chart svg { display:block; width:100%; height:auto; margin:8px 0; overflow:visible }
+.balance-chart svg text { font:12px system-ui,sans-serif; fill:var(--muted) }
+.balance-grid path { stroke:var(--line); fill:none }
+.balance-chart [data-dot] { fill:var(--muted); opacity:.6 }
+.balance-chart .alternative { fill:var(--card); stroke:var(--accent); stroke-width:1.8; opacity:1 }
+.balance-chart .picked { fill:var(--accent); opacity:1 }
+.balance-chart .inspected { stroke:var(--ink); stroke-width:2.5; opacity:1 }
+.balance-ring { stroke:var(--accent); stroke-width:2; fill:none; pointer-events:none }
+.balance-pick span { font-variant-numeric:tabular-nums }
+.balance-stops { margin-top:4px; font-size:.9em }
+.balance-chart small { display:block; margin-top:5px; color:var(--muted) }
+#intelligence-status { margin-top:.8rem }
 :is(form.options, div.optset) input[type=text], :is(form.options, div.optset) input:not([type]) { font:inherit; padding:5px 8px; border-radius:7px;
   border:1px solid var(--line); background:var(--bg); color:var(--ink); min-width:0; flex:1 1 220px; max-width:100% }
 :is(form.options, div.optset) button { align-self:flex-start }
@@ -13577,9 +15214,9 @@ nav .proj[style]:has(> .pname > .sdot.working:not(.behind))::after { background:
 nav .proj.on:has(> .pname > .sdot.working:not(.behind))::after { background:var(--card) }
 @keyframes boxrun { from { transform:translateX(-100%) } to { transform:translateX(265%) } }
 @media (prefers-reduced-motion: reduce) { nav .proj::after { animation:none !important; width:100% } }
-.sdot.needs-you { background:var(--flag); border-color:var(--flag); animation:beat 1.1s ease-in-out infinite }
+.sdot.needs-you { background:var(--needs); border-color:var(--needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
-@keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--flag) 25%, transparent) } }
+@keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--pulse, var(--flag)) 25%, transparent) } }
 a.status, a.status:visited { display:block; margin:10px 0 4px; padding:10px 14px; border-radius:10px; background:var(--card); border:1px solid var(--line);
   color:var(--ink); text-decoration:none } .statusline { display:flex; align-items:center; gap:8px; min-width:0 }
 .statusline .muted { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
@@ -13669,7 +15306,7 @@ form.clear { margin:0; flex:none } form.clear button { padding:2px 10px; font-si
 .needfoot { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:6px }
 .ready { padding:6px 0; border-top:1px dashed var(--line) } .ready:first-child { border-top:0 } form.verdict { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px } form.verdict .back { display:flex; gap:8px; flex:1 1 260px; min-width:0 } form.verdict .back button { white-space:nowrap } form.verdict.signoff { flex-direction:column; align-items:stretch } form.verdict.signoff input { flex:none; width:100%; box-sizing:border-box; padding:8px 10px } form.verdict.signoff .both { display:flex; gap:8px; flex-wrap:wrap } form.verdict input { flex:1 1 140px; min-width:0; font:inherit; padding:5px 8px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
 .num { display:inline-block; min-width:1.7em; padding:0 6px; margin-right:2px; border-radius:999px; text-align:center;
-  font-weight:700; font-size:13px; background:var(--flag-bg); color:var(--flag) }
+  font-weight:700; font-size:13px; background:var(--needs-bg); color:var(--needs) }
 .need.settled { color:var(--muted) } .need.settled .num { background:var(--sunk); color:var(--muted) }
 .default { margin:4px 0 } details.one summary { cursor:pointer; color:var(--accent); font-size:13px; margin-top:4px }
 form.bynumber { margin:12px 0 14px; align-items:center } form.bynumber textarea { min-height:56px }
@@ -13772,17 +15409,18 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   /* nothing is wider than the phone: a table's words wrap, and what still can't fit scrolls in its own box */
   table.bench { display:block; max-width:100%; overflow-x:auto } table.bench td { white-space:normal; overflow-wrap:anywhere }
   .console-bar { flex-wrap:wrap } .console-bar > span { flex:1 1 220px; min-width:0; overflow-wrap:anywhere }
-  /* Needs you, Reports, Add, Connections, Models and Settings ride at the right of that bar, always in reach */
+  /* the Inbox and Settings ride at the right of that bar, always in reach (R200: the rest are on the pages they serve) */
   .navfoot { position:absolute; top:0; right:4px; flex-direction:row; align-items:center; margin:0; padding:0; border:0;
     gap:0; font-size:17px; z-index:3 }
   /* its links are 44px each to a finger: the bar's own words end before them, never under them (the person's screenshot, Oct 26) */
-  nav .proj.home { padding-right:232px }
-  nav:has(#needs-chip:not([hidden])) .proj.home { padding-right:276px }   /* and Needs you's, while shown */
+  nav .proj.home { padding-right:190px }
+  .navfoot { --ring:color-mix(in srgb, var(--accent) 14%, var(--card)) } nav .proj.home.on ~ .band .navfoot { --ring:var(--accent) }
   @media (max-width: 440px) { nav .proj.home .sline { display:none } }   /* no room for its line there: its dot says it */
   .navfoot a { padding:0 8px; min-height:38px; display:inline-flex; align-items:center; justify-content:center }
   .navfoot .long { display:none } .navfoot .short { display:inline }
   nav .proj.home.on ~ .band .navfoot a { color:var(--card) }   /* on the front page its bar is the accent */
   nav { position:sticky; top:0; z-index:40 }
+  nav .hair { position:static }
   /* iPhone zooms in on a box typed in below 16px, and zoomed in, the bottom bar sits mid-screen: no box is below 16px */
   input, textarea, select { font-size:16px }
   .composer { bottom:calc(64px + env(safe-area-inset-bottom)) }
@@ -13834,7 +15472,13 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .rtaps button.choice b { display:block } .rtaps .rpro, .rtaps .rcon, .rtaps .rstands { display:block; font-size:13px; margin-top:2px }
 .rtaps .rpro { color:var(--accent) } .rtaps .rcon { color:var(--flag) } .rtaps .rstands { color:var(--muted); font-style:italic }
 .rtaps .rwhy { display:block; font-size:13px; margin-top:4px; padding-top:4px; border-top:1px solid var(--line); color:var(--ink) }
-.intabs { display:flex; gap:6px; margin:0 0 10px } .intab { display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:0 14px; border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--ink); font-size:15px; text-decoration:none } .intab.on { border-color:var(--accent); color:var(--accent); font-weight:700 } .intab .badge { margin-left:0 } .intry { margin:0 0 8px; font-size:13px }
+.intabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px } .intab { display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:0 14px; border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--ink); font-size:15px; text-decoration:none } .intab.on { border-color:var(--accent); color:var(--accent); font-weight:700 } .intab .badge { margin-left:0 } .intab svg { width:18px; height:18px; color:var(--bk) } .intab.on { --accent:var(--bk) } .intry { margin:0 0 8px; font-size:13px }
+.inchips { display:flex; flex-wrap:wrap; gap:6px; margin:-2px 0 10px }
+.inchip { display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 10px; border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--ink); font-size:14px; text-decoration:none }
+.inchip i { width:8px; height:8px; border-radius:50%; background:var(--pc, var(--muted)) } .inchip .badge { margin-left:0 }
+.inchip.on { border-color:var(--pc, var(--accent)); background:color-mix(in srgb, var(--pc, var(--accent)) 14%, var(--card)); font-weight:700 }
+@media (prefers-color-scheme: dark) { .inchip i { background:var(--pcd, var(--muted)) }
+  .inchip.on { border-color:var(--pcd, var(--accent)); background:color-mix(in srgb, var(--pcd, var(--accent)) 20%, var(--card)) } }
 .incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
 .inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
 /* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */

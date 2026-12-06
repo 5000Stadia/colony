@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import board, hand, jobs, providers, tokens, usage
+from colony import balance_chart, balance_usage, board, hand, jobs, providers, selection, tokens, usage
 
 T0 = 1795600000.0                                   # Nov 25, 2026
 
@@ -117,9 +117,34 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(job["waiting_tokens"]["claude-opus-5-5"], [100, 1000, 200, 50], "the call straight after the wait")
         self.assertEqual(job["time"], (5 + 5 + 10, 60, 600))
         self.assertEqual((job["item"], job["item_sure"]), ("R2", False), "named most in its brief: a guess")
-        price = (300 * 4 + 3000 * 0.4 + 600 * 5 + 150 * 20) / 1e6
+        price = (300 * 4 + 3000 * 4 * 0.05 + 600 * 4 * 2 + 150 * 20) / 1e6       # Opus 5.5's reads, one-hour writes
         self.assertAlmostEqual(job["dollars"], price)
         self.assertIn("R2?", jobs.line(job))
+
+    def test_a_brief_naming_a_finished_item_most_does_not_guess_it(self):
+        # Dec 6: a helper auditing another project's records named its R-numbers; the job was put on this project's
+        # finished item by the same number
+        self.root.joinpath("ROADMAP.md").write_text("# Plan\n\n## M1 — First\n- [~] R1 The first part\n"
+                                                    "- [ ] R2 The second part\n- [x] R5 An old part\n")
+        self.claude_helper("c1b2c3d4e5f6a7b8c", [claude_line(T0, "user", "Tide Chart's R5 took 13 days; explain R5, then R2."),
+                                                 reply(T0 + 5, "m1", [{"type": "text", "text": "done"}])],
+                           {"agentType": "colony-routine", "description": "Audit Tide Chart", "toolUseId": "toolu_5",
+                            "finished": True})
+        times = {"R5": {"state": "done", "at": T0 - 86400}, "R1": {"state": "doing", "at": T0 - 600},
+                 "R2": {"state": "todo", "at": T0 - 900}}
+        with patch.object(board, "item_times", return_value=times):
+            [job] = jobs.jobs(self.root, since=T0 - 60, now=T0 + 3600)
+        self.assertEqual((job["item"], job["item_sure"]), ("R2", False), "the open item it names, not the finished one")
+
+    def test_both_kinds_of_cache_write_are_priced_at_the_one_hour_rate(self):
+        # R203: Claude Code names the five-minute and one-hour writes apart; colony keeps one write count, priced at
+        # the one-hour rate its consoles and helpers write at (five-minute writes were 0.13% of a week's, Nov 30)
+        both = reply(T0 + 5, "m1", [{"type": "text", "text": "done"}], usage=(0, 0, 3000, 0))
+        both["message"]["usage"]["cache_creation"] = {"ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 2000}
+        self.claude_helper("a1b2c3d4e5f6a7b8d", [claude_line(T0, "user", "Build it."), both],
+                           {"agentType": "colony-routine", "description": "Build it", "toolUseId": "toolu_2", "finished": True})
+        [job] = jobs.jobs(self.root, since=T0 - 60, now=T0 + 3600)
+        self.assertAlmostEqual(job["dollars"], 3000 * 4 * 2 / 1e6)
 
     # ------------------------------------------------------------ a job handed to Codex, and what it spawned
 
@@ -154,9 +179,30 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(handed["weeks"]["codex"], 42.0, "the week Codex wrote as it began")
         self.assertEqual((sub["parent"], sub["item"], sub["description"]), ("h1234abcd", "R1", "browser check"))
         tokens_state = {"hours": {}, "models": {}}
-        tokens._codex(tokens_state, rollout, {"at": 0})
+        with patch.object(tokens.time, "time", return_value=T0 + 3600):
+            tokens._codex(tokens_state, rollout, {"at": 0})
         self.assertEqual(sum(sum(v) for v in tokens_state["models"].values()), 400 + 1800 + 15,
                          "the ledger of tokens counts the repeat once too")
+
+    def test_a_job_handed_to_claude_is_read_from_its_session_and_is_no_part_of_the_agents_own(self):
+        # R202: a Codex-led project's build run on Claude Code, headless in the project's folder
+        session = "0b5c7d1e-1111-4222-8333-944455556666"
+        folder = self.claude_home / "projects" / jobs._mangled(self.root)
+        write_jsonl(folder / f"{session}.jsonl", [claude_line(T0, "user", hand.PREAMBLE + "Fix R1"),
+                                                  reply(T0 + 5, "m1", [{"type": "text", "text": "done"}])])
+        write_jsonl(folder / "lead.jsonl", [claude_line(T0, "user", "hello"),
+                                            reply(T0 + 5, "m9", [{"type": "text", "text": "hi"}])])
+        job = dict(id="h5678abcd", at=stamp(T0)[:19] + "Z", tier="routine", cwd=str(self.root), program="claude",
+                   model="claude-opus-5-5", effort="high", why="x", description="Fix R1", prompt="Fix R1",
+                   state="done", ended=stamp(T0 + 5)[:19] + "Z")
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        (hand.folder(self.root) / "h5678abcd.json").write_text(json.dumps(job))
+        (hand.folder(self.root) / "h5678abcd.progress.log").write_text(
+            json.dumps({"type": "system", "subtype": "init", "session_id": session}) + "\n")
+        [found] = jobs.jobs(self.root, since=T0 - 60, now=T0 + 3600)
+        self.assertEqual((found["id"], found["program"], found["kind"]), ("h5678abcd", "claude", "handed"))
+        self.assertEqual(found["tokens"]["claude-opus-5-5"], [100, 1000, 200, 50])
+        self.assertEqual([f.name for f, _ in jobs._lead_files(self.root, [self.root])], ["lead.jsonl"])
 
     def test_a_finished_items_use_is_kept_as_each_programs_week_its_agents_share_and_its_helpers(self):
         # R196, the person: the roadmap's finished items show what they used
@@ -231,6 +277,10 @@ class JobsTest(unittest.TestCase):
             jobs.say(self.root, "a9f8", "corrected", now=now)          # corrected says who found it
         with self.assertRaises(KeyError):
             jobs.say(self.root, "a0000", "accepted", now=now)
+        jobs.say(self.root, "a9f8", "accepted", now=now)
+        [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
+        self.assertEqual((job["outcome"]["outcome"], job["item"], job["item_sure"]), ("accepted", "R1", False))
+        self.assertIn("R1?", jobs.line(job))
         said = jobs.say(self.root, "a9f8", "corrected", by="review", item="R2", why="missed a case", now=now)
         self.assertIn("a9f8e7d6c5b4a3f2e", said)
         [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
@@ -296,10 +346,41 @@ class JobsTest(unittest.TestCase):
         lead = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
         write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),          # $4, R1 alone
                            reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0))])         # $4, R1 and R2
+        cache = {"lead": {str(lead): {"at": lead.stat().st_size, "buckets": {str(int(T0 + 1200) // 600 * 600): 99.0},
+                                      "seen": [], "model": None}}}           # kept before R203's prices: read again
+        self.assertAlmostEqual(jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 7200, cache=cache)[0], 4 + 2)
         dollars, shared, spans = jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 7200)
         self.assertAlmostEqual(dollars, 4 + 2)
         self.assertEqual((shared, spans), (1, 2))
         self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 7200)[0], 2)
+        # R1 built and on hold, waiting on a reading: the turns after are R2's alone, and none is R1's
+        commit("# Plan\n\n## M1 — First\n- [~] R1 The first part; on hold: its reading\n- [~] R2 The second part\n",
+               T0 + 7200)
+        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),
+                           reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0)),
+                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0))])         # $4, R2 alone
+        self.assertAlmostEqual(jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 9000)[0], 4 + 2)
+        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 9000)[0], 2 + 4)
+        # and a version is judged by its own words: R2 held today in its details file keeps the days it was built
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        (self.root / "roadmap" / "R2.md").write_text("# R2\n\nParked: waits on the person's try.\n")
+        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 9000)[0], 2,
+                               msg="its share while built stands; the turn after, with it held today, is no one's")
+        # a hold written only in its details file, committed alone, held it then; released later, it holds no more
+        def details(text, t):
+            (self.root / "roadmap" / "R2.md").write_text(text)
+            subprocess.run(git + ["add", "roadmap"], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "details"], check=True,
+                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{int(t)} +0000", GIT_AUTHOR_DATE=f"@{int(t)} +0000"))
+        details("# R2\n\nParked: waits on the person's try.\n", T0 + 9600)
+        details("# R2\n\nBack to building it. The sample test is on hold: wait for rain.\n", T0 + 10800)
+        self.assertEqual(jobs._working_then(self.root, "HEAD"), {"R2"})
+        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),
+                           reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0)),
+                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0)),          # R2's: not yet held then
+                           reply(T0 + 10200, "l4", [], usage=(1_000_000, 0, 0, 0))])        # no one's: R2 held then
+        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 11000)[0], 2 + 4,
+                               msg="the version with its details file parked gives it no share")
 
 
 class WeeksTest(unittest.TestCase):
@@ -415,6 +496,169 @@ class TrialTest(unittest.TestCase):
         self.assertNotIn("$99", text.replace("$99.", ""))                 # R6 is not finished
         self.assertFalse(lines[lines.index(next(l for l in lines if l.startswith("  untagged, in the trial"))) + 1]
                          .startswith("    "), "untagged items are not split by range")
+
+
+def record(second, kind, **fields):
+    return dict(type=kind, timestamp=stamp(second), **fields)
+
+
+def event(second, kind, **fields):
+    return record(second, "event_msg", payload=dict(type=kind, **fields))
+
+
+def count(second, total, fresh, cached, output):
+    return event(second, "token_count", info={
+        "total_token_usage": {"total_tokens": total},
+        "last_token_usage": {"input_tokens": fresh + cached, "cached_input_tokens": cached, "output_tokens": output},
+    })
+
+
+def context(second, model, effort):
+    return record(second, "turn_context", payload=dict(model=model, effort=effort))
+
+
+def turn(start, ident, total):
+    return [event(start, "task_started", turn_id=ident), context(start, "gpt-6.2-sol", "high"),
+            count(start + 1, total, 30, 10, 5), event(start + 2, "task_complete", turn_id=ident)]
+
+
+def write(path, entries):
+    write_jsonl(path, entries)
+    os.utime(path, (0, max(jobs._ts(entry["timestamp"]) for entry in entries)))
+    return path
+
+
+class MeteredTurnsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_codex_deduplicates_across_turn_boundaries_and_omits_the_active_turn(self):
+        path = write(self.root / "codex.jsonl", turn(10, "first", 45) + [
+            event(15, "task_started", turn_id="empty"), context(15, "gpt-6.2-sol", "high"),
+            count(16, 45, 30, 10, 0), event(17, "task_complete", turn_id="empty"),
+            event(20, "task_started", turn_id="second"), context(20, "gpt-6.2-sol", "max"),
+            count(21, 90, 30, 10, 5), count(22, 90, 30, 10, 99),
+            context(23, "gpt-6.2-astra", "high"), count(24, 144, 30, 10, 14),
+            event(25, "turn_aborted", turn_id="second"),
+            event(30, "task_started", turn_id="active"), context(30, "gpt-6.2-sol", "high"), count(31, 189, 30, 10, 5),
+        ])
+        self.assertEqual(list(providers.get("codex").metered_turns(path)), [
+            (25, "second", {("gpt-6.2-sol", "max"): [30, 10, 0, 5], ("gpt-6.2-astra", "high"): [30, 10, 0, 14]}),
+            (12, "first", {("gpt-6.2-sol", "high"): [30, 10, 0, 5]}),
+        ])
+
+    def test_claude_groups_replies_and_tool_results_with_the_triggering_prompt(self):
+        def reply(second, mid, stop, effort=None):
+            return record(second, "assistant", perTurnEffort=effort, message={
+                "id": mid, "model": "claude-opus-5-5", "stop_reason": stop,
+                "usage": dict(input_tokens=12, cache_read_input_tokens=15, cache_creation_input_tokens=7, output_tokens=10),
+            })
+        path = write(self.root / "claude.jsonl", [
+            record(5, "user", message={"content": "first"}), reply(7, "a", "tool_use", "high"),
+            reply(8, "a", "tool_use", "high"),
+            record(9, "user", message={"content": [{"type": "tool_result"}]}),
+            reply(10, "b", "end_turn", "high"), reply(11, "b", "end_turn", "high"),
+            record(12, "user", message={"content": "second"}), reply(13, "c", None),
+            record(14, "system", subtype="turn_duration"),
+            record(15, "user", message={"content": "still at work"}), reply(16, "d", "tool_use"),
+        ])
+        self.assertEqual(list(providers.get("claude").metered_turns(path, "medium")), [
+            (14, "c", {("claude-opus-5-5", "medium"): [12, 15, 7, 10]}),
+            (11, "b", {("claude-opus-5-5", "high"): [24, 30, 14, 20]}),
+        ])
+
+    def test_sample_takes_the_latest_100_across_tiers_without_recounting_copied_turns(self):
+        sources = []
+        for offset, role in enumerate(("main", "routine", "rote")):
+            history = [e for n in range(45) for e in turn(10 + 9 * n + 3 * offset, f"{offset}-{n}", (n + 1) * 45)]
+            path = write(self.root / (role + ".jsonl"), history)
+            sources.append(balance_usage.Source(self.root, path, "codex", role))
+        duplicate = write(self.root / "copied.jsonl", history[-4:])
+        sources.append(balance_usage.Source(self.root, duplicate, "codex", "rote"))
+        sample = balance_usage.recent(sources)
+        self.assertEqual([at for _, at, _ in sample], list(range(414, 114, -3)))
+        self.assertEqual({source.role for source, _, _ in sample}, {"main", "routine", "rote"})
+
+    def test_each_provider_gets_its_own_turn_window_even_if_the_combined_sample_is_all_codex(self):
+        codex = [entry for n in range(104) for entry in turn(1000 + 3 * n, f"codex-{n}", (n + 1) * 45)]
+        claude = []
+        for n in range(102):
+            claude += [claude_line(10 + 3 * n, "user", "Review this"),
+                       reply(11 + 3 * n, f"m{n}", [], model="claude-opus-5-5"),
+                       record(12 + 3 * n, "system", subtype="turn_duration")]
+        sources = [balance_usage.Source(self.root, write(self.root / (program + ".jsonl"), lines), program, "main")
+                   for program, lines in (("codex", codex), ("claude", claude))]
+
+        def targets(reg, root, state, by_role, sample, local):
+            return {(s.root, s.program, s.role): [None] * 7 for s, _, _ in sample}
+
+        with patch.object(board, "projects", return_value=[self.root]), \
+                patch.object(board, "project_settings", return_value=({}, {})), \
+                patch.object(balance_usage, "_sources", return_value=sources), \
+                patch.object(balance_usage, "_targets", side_effect=targets), \
+                patch("colony.bench.standings", return_value=[]), patch.object(selection, "read", return_value={}), \
+                patch.object(selection, "pools", return_value={}), patch.object(tokens, "price", return_value=1.0):
+            combined = balance_usage.preview({})["default"]
+            codex_only = balance_usage.preview({}, program="codex")["default"]
+            claude_only = balance_usage.preview({}, self.root, "claude")["own"]
+        self.assertEqual(combined, codex_only)
+        self.assertEqual(combined["turns"], 100)
+        self.assertEqual(claude_only["turns"], 100)
+        self.assertEqual(claude_only["span"], (18, 315))
+        self.assertEqual({seat[1] for seat in claude_only["use"]}, {"claude"})
+
+
+class ForecastTest(unittest.TestCase):
+    def test_comparison_uses_one_sample_and_adjusts_for_effort_and_for_missing_benchmarks(self):
+        root = Path("project")
+        sources = [balance_usage.Source(root, root / role, "codex", role)
+                   for role in ("main", "routine", "rote", "other")]
+        sample = [(source, 8 - i, {pair: [1_000_000, 0, 0, 0]})
+                  for i, (source, pair) in enumerate(zip(sources, (("one", "medium"), ("one", None), ("unpriced", None), ("two", None))))]
+        targets = {(root, "codex", source.role): [None] * 7 for source in sources}
+        targets[root, "codex", "main"] = [("one", "high"), ("one", "high"), ("one", "medium"),
+                                         ("one", "medium"), ("one", "low"), ("one", "low"), ("one", "low")]
+        targets[root, "codex", "routine"][0] = ("two", "high")
+        costs = {("codex", "one", "low"): 1, ("codex", "one", "medium"): 2, ("codex", "one", "high"): 4}
+        with patch("colony.bench.token_price", side_effect={"one": (2, 10), "two": (8, 40)}.get), patch.object(tokens, "_PRICES", {}):
+            result = balance_usage.compare(sample, targets, costs)
+        self.assertEqual((result["turns"], result["priced"], result["actual"]), (4, 3, 12))
+        self.assertEqual(result["span"], (5, 8))
+        self.assertEqual(sum(result["use"].values()), 4)
+        self.assertAlmostEqual(result["options"][0][1], 100 * 8 / 12)
+        self.assertEqual(result["options"][0][::2], (20, 1))
+        self.assertEqual(result["options"][3], (12, 0.0, 0))
+        self.assertAlmostEqual(result["options"][6][1], -100 / 12)
+        with patch("colony.bench.name", side_effect=lambda model: model):
+            html = balance_chart.workload({"default": result})
+        self.assertIn("3 of 4 turns priced", html)
+        self.assertIn("+66.7%", html)
+        self.assertIn("-8.3%", html)
+        self.assertIn("Other helper", html)
+
+    def test_project_scope_holds_other_programs_and_pins_and_uses_accepted_until_approval(self):
+        root = Path("project")
+        sample = [(balance_usage.Source(root, root / program, program, role), 1, {})
+                  for program, role in (("codex", "main"), ("codex", "rote"), ("claude", "routine"))]
+        state = selection.empty()
+        local = selection.key("codex", "main", root)
+        state["accepted"][local] = dict(model="local", effort="low")
+        state["accepted"]["claude:routine"] = dict(model="elsewhere", effort="medium")
+        state["blocked"][local] = [dict(model="excluded", effort="low")]
+        reg = {"settings": {"model_adoption": "ask"}}
+        unapproved = dict(model="pending", effort="high")
+        with patch.object(selection, "pin_of", side_effect=lambda root, role, family: {"model": "pin"} if role == "rote" else None), \
+             patch.object(providers, "of", return_value=providers.get("codex")), \
+             patch.object(selection, "recommended", return_value=unapproved) as recommend:
+            own = balance_usage._targets(reg, root, state, {}, sample, True)
+            self.assertTrue(all(c.args[-1] == state["blocked"][local] for c in recommend.call_args_list))
+            default = balance_usage._targets(reg, root, state, {}, sample, False)
+        self.assertEqual(own[root, "codex", "main"], [("local", "low")] * 7)
+        self.assertEqual(own[root, "claude", "routine"], [None] * 7)
+        self.assertEqual(default[root, "claude", "routine"], [("elsewhere", "medium")] * 7)
+        self.assertEqual(default[root, "codex", "rote"], [None] * 7)
 
 
 if __name__ == "__main__":

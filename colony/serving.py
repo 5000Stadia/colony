@@ -192,6 +192,36 @@ def served(root):
     return [(tailscale.url(r["https"]), r["port"]) for r in records().get(str(Path(root).resolve()), [])]
 
 
+TILE = 12                   # the characters of its name an Apps tile shows (the person's phone, Nov 28: names cut there)
+
+
+def tile_check(root, port):
+    """What stands in the way of telling this app apart on the Apps sheet, as lines for its agent: a name its tile cuts,
+    or one starting with the same word as another of the project's tiles (seven of one project's, Nov 28, each cut
+    after the same first words, so they read alike; the person asked what they all were)."""
+    called = {p: theirs or own for p, (own, theirs) in names(root).items()}
+    name = called.get(int(port)) or ""
+    out = []
+    if len(name) > TILE:
+        out.append(f"Its tile on the person's Apps sheet shows about {TILE} characters: it reads '{name[:TILE].rstrip()}…'.")
+    first = (name.split() or [""])[0].lower()
+    alike = [n for p, n in called.items() if p != int(port) and n and n.split()[0].lower() == first]
+    if first and alike:
+        out.append(f"It starts with the same word as '{alike[0]}', another of its tiles: give each a first word of its own.")
+    return out
+
+
+def tiles_line(root):
+    """For an approved try: the apps a project serves, named as the Apps sheet shows them; "" where it serves none."""
+    called = names(root)
+    shown = [f"'{theirs or own or board.name_of(Path(root))}' (:{p})" for p, (own, theirs) in called.items()]
+    if not shown:
+        return ""
+    return ("You serve " + (f"{len(shown)} apps" if len(shown) > 1 else "an app") + " on the person's Apps sheet: "
+            + ", ".join(shown) + ". One served for this try comes off now that the try is settled, unless the person "
+            "still uses it: colony serve PORT --off, then stop what started it, keeping its data.")
+
+
 def names(root):
     """What each app a project serves is called: {local port: (the project's name for it, the person's)}, "" where
     none was given."""
@@ -231,8 +261,7 @@ _started = {}                # (project, local port): when colony last started i
 
 
 def given(url):
-    """The https port of an address colony gives a project's server (this machine's tailnet name, a port of the
-    projects' range), or None: any other address is left as it is."""
+    """The https port on this machine's tailnet name in the projects' range, or None."""
     global _name
     try:
         parts = urllib.parse.urlsplit(url)
@@ -293,13 +322,16 @@ def tapped(root, url, since=None, now=None):
     every = records()
     rows = every.get(key, [])
     row = next((r for r in rows if r["https"] == https), None)
-    theirs = None if row or https in gone(key) else next(
+    old = row is None and https in gone(key)
+    theirs = None if row or old else next(
         ((k, r) for k, rs in every.items() if k != key for r in rs if r["https"] == https), None)
     if theirs:                                        # another project's address, never this one's: opened as written
         key, row = theirs
         root, name = Path(key), board.name_of(Path(key))
         ask = f" To have it looked at, ask {name}'s agent in its Chat."
-    if row is None:                                   # not this project's address now: its own site, where it has one
+    if row is None and not old:
+        return None                                  # another service using that port range has its own origin
+    if row is None:                                   # a recorded old address: the project's own site, if it has one
         if len(rows) != 1:
             return "down", (f"This link is to an address {name} no longer has, and {name} "
                             + ("serves nothing now." if not rows else "serves several sites, so colony cannot tell "

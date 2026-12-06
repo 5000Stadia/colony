@@ -87,14 +87,15 @@ class BackupTest(unittest.TestCase):
         board.set_setting("backup", str(self.disk))
         night = time.mktime((2026, 11, 15, 3, 30, 0, 0, 0, -1))
         self.assertTrue(backup.due(night + 60), "a folder just chosen gets its first copy at once")
-        with patch.object(backup.subprocess, "Popen") as began, patch.object(backup, "running", return_value=False):
+        with patch.object(backup.time, "time", return_value=night + 60), \
+                patch.object(backup.subprocess, "Popen") as began, patch.object(backup, "running", return_value=False):
             self.assertTrue(backup.tick())
             self.assertFalse(backup.tick(), "tried tonight: not again")
             self.assertEqual(began.call_count, 1)
             self.assertEqual(began.call_args[0][0][-2:], ["backup", "--now"])
         tried = backup.state()["tried"]
         self.assertFalse(backup.due(tried + 60))
-        next_night = time.mktime(time.localtime(tried)[:3] + (3, 30, 0, 0, 0, -1)) + (86400 if time.localtime(tried)[3:5] >= (3, 30) else 0)
+        next_night = time.mktime((2026, 11, 16, 3, 30, 0, 0, 0, -1))
         self.assertFalse(backup.due(next_night - 60), "not before the hour")
         self.assertTrue(backup.due(next_night + 60), "the next night, or whenever the machine is next on after it")
         backup._keep(tried=0)

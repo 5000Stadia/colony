@@ -16,8 +16,11 @@ And the questions they answer, each a few words, or "":
 - with_console: what a restart of its console would cut off (turn, behind): reloads and moves wait for it
 Apart from what runs, held(root): why colony starts nothing of its own there now (the person's pause, a usage limit's).
 """
+import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from pathlib import Path
+from threading import Lock
 
 from . import board, console
 
@@ -52,13 +55,48 @@ def on_screen(snap):
     return chat.running(lines, chat.helpers(snap))
 
 
-def shown(snap):
+STATUS_BACKGROUND_SECONDS = 5.0
+_status_lock = Lock()
+_status_reads = {}
+_status_checks = ThreadPoolExecutor(max_workers=2, thread_name_prefix="colony-background-status")
+
+
+def _check_background(root, snap):
+    word = of(root, snap=snap).behind
+    return time.monotonic(), word
+
+
+def _background_status(root, snap):
+    """Sample hidden work for the board outside the request, with one in-flight check per project."""
+    from . import providers
+    provider = providers.of(root)
+    if provider.screen_reports_background:
+        return ""
+    key = (str(board.home()), str(Path(root).resolve()), providers.key(provider))
+    now = time.monotonic()
+    with _status_lock:
+        checked, word, pending = _status_reads.get(key, (float("-inf"), "", None))
+        if pending is not None and pending.done():
+            try:
+                checked, word = pending.result()
+            except Exception:
+                checked, word = now, ""
+            pending = None
+        if pending is None and now - checked >= STATUS_BACKGROUND_SECONDS:
+            pending = _status_checks.submit(_check_background, root, snap)
+        _status_reads[key] = checked, word, pending
+    return word
+
+
+def shown(snap, root=None):
     """What runs behind a console as its screen and colony's records show it, in a few words ("2 helpers, 1 shell,
-    1 helper on Codex running"), or "". The board's label and dots read only this, off each snapshot: a look at its
-    processes each poll would cost more than it shows."""
+    1 helper on Codex running"), or "". For the board's label and dots, also sample work hidden by the program's
+    screen when given the project, without holding the poll on a process or an app host."""
     said = on_screen(snap)
     parts = [said[:-len(" running")] if said else "", handed_words(snap.get("handed") or [])]
-    return ", ".join(p for p in parts if p) + " running" if any(parts) else ""
+    if any(parts):
+        return ", ".join(p for p in parts if p) + " running"
+    return _background_status(root, snap) if root is not None else ""
 
 
 class Work:

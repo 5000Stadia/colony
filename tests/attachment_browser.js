@@ -1,7 +1,7 @@
 const {chromium, webkit} = require(process.env.COLONY_TEST_PLAYWRIGHT || '/opt/colony-test-playwright');
 const assert = require('node:assert/strict');
 (async () => {
-  const engines = [['Chromium', chromium, '/opt/colony-test-chrome/chrome']];
+  const engines = [['Chromium', chromium, process.env.COLONY_TEST_CHROME || '/opt/colony-test-chrome/chrome']];
   if (process.env.COLONY_TEST_WEBKIT) engines.push(['WebKit', webkit, process.env.COLONY_TEST_WEBKIT]);
   for (const [name, engine, executablePath] of engines) {
     const browser = await engine.launch({executablePath, headless: true, args: name === 'Chromium' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []});
@@ -43,7 +43,16 @@ const assert = require('node:assert/strict');
       };
       for (const [form, button, send] of [['#composer', '#composer .attach', '#composer .send'], ['#gc', '#gc .gcattach', '#gc .gcsend']]) {
         await page.goto(process.argv[2] + '/?p=0&view=chat');
-        if (form === '#gc') { await page.evaluate(() => { localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'text'); }); await page.reload(); }
+        if (form === '#gc') {
+          await page.evaluate(() => { localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'text'); });
+          await page.reload();
+          const pill = page.locator('#cplayer .cppill');
+          await pill.waitFor();
+          const head = await page.locator('#gc .gchead').boundingBox(), row = await page.locator('#gc .gcrow').boundingBox();
+          const auto = await pill.boundingBox(), gap = row.y - (auto.y + auto.height);
+          assert(auto.x >= head.x + head.width + 8 && gap >= 0 && gap <= 8,
+            name + ' Auto sits alongside To, just above the input: ' + JSON.stringify({head, row, auto, gap}));
+        }
         const first = await open(form, button);
         // Playwright's empty selection closes its intercepted native picker; the real cancel event also must be inert.
         await first.chooser.setFiles([]);
@@ -52,6 +61,12 @@ const assert = require('node:assert/strict');
         const second = await open(form, button);
         await second.chooser.setFiles({name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('One attachment.\n')});
         assert.equal(await page.locator(form + ' input[type=file]').evaluate(f => f.files.length), 1);
+        if (form === '#gc') {
+          const chip = await page.locator('#gc .gcfiles').first().boundingBox();
+          const head = await page.locator('#gc .gchead').boundingBox(), row = await page.locator('#gc .gcrow').boundingBox();
+          assert(chip && chip.y + chip.height <= head.y && Math.abs(head.y + head.height - row.y) <= 1,
+            name + ' attachment above the To tab, which stays joined to the box: ' + JSON.stringify({chip, head, row}));
+        }
         const before = uploads.length;
         await page.locator(send).tap();
         await page.waitForTimeout(200);
