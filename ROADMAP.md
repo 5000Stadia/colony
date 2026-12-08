@@ -336,6 +336,7 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [~] R236 What colony itself spends, element by element — every part of colony that costs tokens (its words in each agent's context, the turns it starts, its own model runs, the work its guidance asks for), what each spent, and how far its benefit is shown by measurement; the person's ask, Dec 6; on hold: its weekly reading, first Dec 14 (related: R139, R143, R215)
 - [~] R237 Mail at the right moment — a busy agent that waits on its mail is handed it at once, one at work gets it when its turn ends, and a small model holds mail that needs nothing from an agent between turns until its next turn; Codex leads checked their mail 723 times in two weeks for want of it; a week's trial, the person's idea and yes, Dec 7; on hold: its first-day check Dec 8, its reading Dec 14 (related: R236, R148)
 - [x] R238 The program facts colony rests on, checked at each update
+- [~] R239 One processor pool for the whole machine — a test run takes as many cores as it has workers and waits until they are free, short merge-blocking checks first, in place of each project's slot counts and load gates; the load ran 30 to 38 on 16 cores on Dec 8, stretching every run, failing timing tests and killing runs at their limits; Bookflow's idea (m7aaf62d9), colony's call by rule u005d1eba (related: R234, R209)
 
 ## M6 — Later
 
