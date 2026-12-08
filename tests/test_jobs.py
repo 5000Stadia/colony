@@ -382,6 +382,40 @@ class JobsTest(unittest.TestCase):
         self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 11000)[0], 2 + 4,
                                msg="the version with its details file parked gives it no share")
 
+    def test_the_agents_turns_go_to_the_items_its_next_commit_names_before_the_items_in_progress(self):
+        # a standing item at [~] took the work committed under other items' names while they weren't marked (Dec 7)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
+
+        def commit(subject, t, plan=None):
+            if plan:
+                (self.root / "ROADMAP.md").write_text(plan)
+                subprocess.run(git + ["add", "ROADMAP.md"], check=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", subject], check=True,
+                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{int(t)} +0000", GIT_AUTHOR_DATE=f"@{int(t)} +0000"))
+        commit("plan", T0, "# Plan\n\n## M1 — First\n- [~] R1 Follow-through\n- [ ] R2 The second part\n"
+                           "- [ ] R3 The third part\n")
+        commit("R2, R3: the first pieces of both", T0 + 1500)
+        commit("Upkeep: answered the mail", T0 + 4500)
+        commit("Books' R2 done on their side", T0 + 8100)                # another project's R2: not this one's
+        commit("The second part's last piece (R2)", T0 + 11700)
+        lead = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
+        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),          # $4: R2 and R3, named
+                           reply(T0 + 4200, "l2", [], usage=(1_000_000, 0, 0, 0)),          # $4: none named, R1's
+                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0)),          # $4: R1's
+                           reply(T0 + 11400, "l4", [], usage=(1_000_000, 0, 0, 0)),         # $4: R2, named after
+                           reply(T0 + 14400, "l5", [], usage=(1_000_000, 0, 0, 0))])        # $4: no commit yet, R1's
+        share = {i: jobs.lead_share(self.root, i, T0 - 60, now=T0 + 15000)[0] for i in ("R1", "R2", "R3")}
+        self.assertAlmostEqual(share["R1"], 4 + 4 + 4)
+        self.assertAlmostEqual(share["R2"], 2 + 4)
+        self.assertAlmostEqual(share["R3"], 2)
+        self.assertEqual(jobs.named_in("R18, R39: the runs still owed"), {"R18", "R39"})
+        self.assertEqual(jobs.named_in("Register: Bookflow's R204 part 1 started"), set())
+        # a project with no repository of its own reads none of the one it sits in
+        inner = self.root / "inner"
+        (inner / ".board").mkdir(parents=True)
+        self.assertEqual(jobs._commits(inner, {}), [])
+
 
 class WeeksTest(unittest.TestCase):
     def setUp(self):

@@ -839,22 +839,68 @@ def _doing_at(marks, now_doing, t):
     return last or set()
 
 
+LINK = 3600         # the agent's cost before a commit that names items, from this long before it, is those items'
+_OWN_ITEMS = re.compile(r"((?:R\d+\b[\s,:/&+-]*(?:and\s+)?)+)")
+_OWN_ITEMS_AFTER = re.compile(r"\((R\d+[^)]*)\)\s*$")
+
+
+def named_in(subject):
+    """The items a commit's subject names as its own: a list leading it ("R18:", "R18, R39:") or closing it in brackets
+    ("... (R238)"). One named mid-subject is often another project's ("Books' R280 done"), so it counts for nothing."""
+    m = _OWN_ITEMS.match(subject) or _OWN_ITEMS_AFTER.search(subject)
+    return set(re.findall(r"R\d+", m.group(1))) if m else set()
+
+
+def _commits(root, cache):
+    """The project's line of commits, its first parents (the agent's own, and its merges of helpers' work): [(time,
+    the items it names)], oldest first, read again only when its head moves. None where the project has no repository
+    of its own (one inside another's would read that one's commits, and its items' numbers)."""
+    import os
+    top = board.git(root, "rev-parse", "--show-toplevel").strip()
+    if not top or os.path.realpath(top) != os.path.realpath(root):
+        return []
+    head = board.git(root, "rev-parse", "HEAD").strip()
+    kept = cache.get("commits_named") or {}
+    if kept.get("head") != head:
+        rows = []
+        for line in board.git(root, "log", "--first-parent", "--reverse", "-n", "20000", "--format=%ct %s").splitlines():
+            t, _, subject = line.partition(" ")
+            if t.isdigit():
+                rows.append([int(t), sorted(named_in(subject))])
+        kept = cache["commits_named"] = {"head": head, "rows": rows}
+    return [(t, set(ids)) for t, ids in kept["rows"]]
+
+
+def _named_at(commits, known, b):
+    """The items named by the first commit made in or after the ten minutes from b, where it comes within LINK of
+    their end; none where it names none of the plan's items."""
+    k = bisect.bisect_left(commits, b, key=lambda c: c[0])
+    if k < len(commits) and commits[k][0] <= b + BUCKET + LINK:
+        return commits[k][1] & known
+    return set()
+
+
 def lead_share(root, iid, since, now=None, cache=None, split=False):
-    """The project's own agent's cost while an item was in progress, each ten minutes' cost split evenly among the
-    items in progress then: (dollars, how many of its ten-minute stretches it shared with other items, of how many);
-    split, the dollars by program: ({program: dollars}, shared, spans)."""
+    """The project's own agent's cost spent on an item: each ten minutes' cost goes to the items the agent's next commit
+    names as its own (named_in), where it comes within LINK and names any, else split evenly among the items in
+    progress then. By what was in progress alone, a standing item at [~] took the work committed under other items'
+    names while they weren't marked (one project's follow-through item, Dec 7: $51 of its lead's $52, over the line
+    for a reading of a costly item; by the names, $35). (dollars, how many of its ten-minute stretches it shared with
+    other items, of how many); split, the dollars by program: ({program: dollars}, shared, spans)."""
     now = time.time() if now is None else now
     roots = _roots()
     own = cache is None
     cache = _load_cache(root) if own else cache
     costs = _lead_costs(Path(root), roots, cache, since, split=split)
     marks, now_doing = _marks(root, cache)
+    commits = _commits(root, cache)
+    known = set(board.items(board.roadmap(root))) if commits else set()
     if own:
         _save_cache(root, cache)
     total, shared, seen = collections.Counter() if split else 0.0, 0, set()
     for k, v in costs.items():
         b = k[0] if split else k
-        doing = _doing_at(marks, now_doing, b + BUCKET / 2)
+        doing = _named_at(commits, known, b) or _doing_at(marks, now_doing, b + BUCKET / 2)
         if iid in doing:
             if split:
                 total[k[1]] += v / len(doing)
