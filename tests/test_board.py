@@ -9081,10 +9081,14 @@ class FirstProgramTest(BoardBase):
         down = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "ERROR: unexpected status 503 Service Unavailable")
         self.assertEqual(codex.answers(run=down)["code"], "server-error")
 
+        folders = []
+
         def answered(cmd, **kw):
+            folders.append(kw["cwd"])
             Path(cmd[cmd.index("-o") + 1]).write_text("ok")
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        self.assertTrue(codex.answers(run=answered)["ok"])
+        self.assertTrue(codex.answers(run=answered)["ok"], "its answer is read before its folder goes")
+        self.assertFalse(Path(folders[0]).exists(), "a probe leaves no folder behind")
 
 
 class SignInTest(BoardBase):
@@ -12541,6 +12545,32 @@ class RulesTest(BoardBase):
         self.assertIn("Cut for size", out, "past even the short forms: the tail gives way, pointed to")
         self.assertIn(f"[{more[-1]['id']}]", kept.read_text())
 
+    def test_a_nests_shared_vision_gives_way_before_the_open_notes_at_a_long_session_start(self):
+        # Dec 7: a nest's shared vision and the rules filled a session start, and the open notes after them were left
+        # to the pointer, which that agent didn't open
+        import io
+        from colony import cli, rules, context, nest
+        board.track(self.root)
+        def start():
+            payload = json.dumps({"session_id": "s1", "source": "startup", "hook_event_name": "SessionStart"})
+            out = io.StringIO()
+            with patch.object(board, "root_of", return_value=self.root), patch("sys.stdin", io.StringIO(payload)), \
+                    patch("sys.stdout", out), patch("colony.providers.discover"):
+                cli.main(["notes", "--deliver", "--session"])
+            return out.getvalue()
+        vision = "The shared why, said at length. " * 150
+        with patch.object(nest, "nest_of", return_value="Suite"), \
+                patch.object(nest, "nests", return_value={"Suite": {"vision": vision}}):
+            for i in range(14):
+                rules.add(self.root, f"Rule {i}: " + "say it plainly " * 8, f"rule {i}", context="as written " * 10)
+            board.add_note(self.root, None, "Open direction still to act on", author='person')
+            board.deliver(self.root)              # handed once: back at the session's start as still open
+            out = start()
+        self.assertLessEqual(len(out.encode()), context.OUTPUT_BUDGET + 1)
+        self.assertNotIn(vision[:300], out, "the vision gave way to a pointer")
+        self.assertIn("Its shared vision, the why your own vision serves, is in", out)
+        self.assertIn(vision[:300], (self.root / ".board" / cli.HANDED).read_text(), "kept whole there")
+        self.assertIn("Open direction still to act on", out, "the open note stays in view")
 
 class ReadyChecksTest(BoardBase):
     """What colony checks itself before the person is shown work: a showcase link opens, a ready item is committed."""

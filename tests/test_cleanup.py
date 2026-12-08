@@ -486,6 +486,192 @@ class SweepTest(Base):
         self.assertEqual(self.m.state()["told"][str(self.root)], sorted([str(self.temp / "dirty"), str(self.temp / "evidence")]))
 
 
+class FactsTest(Base):
+    """The program facts colony rests on (R238): each probe's reading kept night to night in colony's home; a changed
+    one is one note to colony's own agent, said once; a probe that errs is unknown, never a change. No program runs
+    here: each probe's program side is stood in for."""
+
+    def setUp(self):
+        super().setUp()
+        from colony import maintenance
+        self.m = maintenance
+        self.colony = self.base / "colony"
+        (self.colony / ".board").mkdir(parents=True)
+        board.save_registry(dict(roots=[], projects=[str(self.root), str(self.colony)], settings={"messaging": False}))
+        for p in (patch.object(providers, "SOURCE", self.colony), patch.object(providers, "installed", return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.readings = {}                            # {fact key: a reading other than it was built on, or an error}
+        self.stand_ins = [patch.object(prov, name, side_effect=self.reading(name, key))
+                          for key, prov in providers.PROVIDERS.items()
+                          for name in {f.probe for f in providers.FACTS if f.program == key and f.probe}]
+        for key, prov in providers.PROVIDERS.items():
+            self.stand_ins.append(patch.object(prov, "version", return_value=f"{key} 1.0"))
+        for p in self.stand_ins:
+            p.start()
+        self.addCleanup(self.unstand)
+
+    def unstand(self):
+        """The probes as they are, with nothing stood in for them."""
+        for p in self.stand_ins:
+            p.stop()
+        self.stand_ins = []
+
+    def reading(self, name, program):
+        def probe():
+            f = next(f for f in providers.FACTS if f.probe == name and f.program == program)
+            got = self.readings.get(f.key, f.expect)
+            if isinstance(got, Exception):
+                raise got
+            return got, f"saw {json.dumps(got)}"
+        return probe
+
+    def notes(self):
+        try:
+            return [json.loads(line) for line in (self.colony / ".board" / "notes.jsonl").read_text().splitlines()]
+        except OSError:
+            return []
+
+    def test_every_fact_has_a_probe_or_says_why_not_and_what_rests_on_it(self):
+        keys = [f.key for f in providers.FACTS]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertGreaterEqual(len(keys), 7, "the six found by accident, and R223's control")
+        for f in providers.FACTS:
+            self.assertTrue(f.says and f.rests and f.source and f.program in providers.PROVIDERS, f.key)
+            self.assertTrue(bool(f.probe) != bool(f.unprobed), f"{f.key}: a probe, or why there is none")
+            if f.probe:
+                self.assertTrue(callable(getattr(providers.get(f.program), f.probe)), f.key)
+                self.assertEqual(json.loads(json.dumps(f.expect)), f.expect, f"{f.key}: its reading is kept as JSON")
+
+    def test_each_changed_reading_is_one_note_naming_it_and_not_again_the_next_night(self):
+        self.m.facts(1000)
+        self.assertEqual(self.notes(), [], "all as colony was built on: nothing to say")
+        changed = {"claude-hook-shown": {"whole": True, "cut": False},             # its limit raised
+                   "codex-hook-shown": {"whole": False, "cut": True},              # its limit lowered
+                   "codex-compaction": {"told": False, "at_88": False, "at_92": True},
+                   "codex-shell-wait": {"exec_command_ms": 60_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000},
+                   "codex-credits-reported": {"credits": True, "hasCredits": False},  # its key renamed
+                   "codex-start-controls": ["TurnStartParams.creditLimit"],
+                   "codex-repeated-count": {"same_total": False}}
+        self.assertEqual(set(changed), {f.key for f in providers.FACTS if f.probe}, "every probe is made to change")
+        for night, (key, value) in enumerate(changed.items(), start=2):
+            self.readings[key] = value
+            self.m.facts(1000 * night)
+            said = [n for n in self.notes() if key in n["text"]]
+            self.assertEqual(len(said), 1, key)
+            fact = next(f for f in providers.FACTS if f.key == key)
+            self.assertEqual((said[0]["author"], said[0]["kind"]), ("colony", "fact"))
+            for words in (fact.says, fact.rests, json.dumps(value), json.dumps(fact.expect)):
+                self.assertIn(words, said[0]["text"], key)
+            self.m.facts(1000 * night + 500)
+            self.assertEqual(len([n for n in self.notes() if key in n["text"]]), 1, f"{key}: said once")
+        self.assertEqual(len(self.notes()), len(changed))
+        self.assertFalse((self.root / ".board" / "notes.jsonl").exists(), "a project's own agent hears none of it")
+        self.assertEqual(self.m.facts_state()["facts"]["codex-start-controls"]["value"], ["TurnStartParams.creditLimit"])
+
+    def test_a_probe_that_errs_is_unknown_and_never_a_change(self):
+        self.m.facts(1000)
+        self.readings["claude-hook-shown"] = OSError("no such file: settings.json")
+        self.readings["codex-compaction"] = KeyError("path")
+        self.m.facts(2000)
+        self.assertEqual(self.notes(), [])
+        kept = self.m.facts_state()["facts"]
+        self.assertIn("no such file", kept["claude-hook-shown"]["unknown"])
+        self.assertEqual(kept["claude-hook-shown"]["value"], {"whole": True, "cut": True}, "the last reading stands")
+        del self.readings["claude-hook-shown"], self.readings["codex-compaction"]
+        self.m.facts(3000)
+        self.assertEqual(self.notes(), [], "back as it was: no change")
+        self.assertNotIn("unknown", self.m.facts_state()["facts"]["claude-hook-shown"])
+
+    def test_a_program_not_here_is_unknown_and_its_first_reading_against_what_colony_was_built_on(self):
+        with patch.object(providers, "installed", side_effect=lambda p: p is providers.get("claude")):
+            self.m.facts(1000)
+        kept = self.m.facts_state()["facts"]
+        self.assertIn("not installed", kept["codex-compaction"]["unknown"])
+        self.assertNotIn("value", kept["codex-compaction"])
+        self.readings["codex-compaction"] = {"told": True, "at_88": True, "at_92": True}
+        self.m.facts(2000)
+        self.assertEqual(len(self.notes()), 1, "Codex arrives already changed from what colony was built on")
+
+    def test_with_no_colony_agent_on_the_board_a_change_waits_on_record(self):
+        self.m.facts(1000)
+        self.readings["codex-shell-wait"] = {"exec_command_ms": 10_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000}
+        board.save_registry(dict(roots=[], projects=[str(self.root)], settings={"messaging": False}))
+        self.m.facts(2000)
+        self.assertEqual(self.m.facts_state()["facts"]["codex-shell-wait"]["value"]["exec_command_ms"], 30_000)
+        board.save_registry(dict(roots=[], projects=[str(self.root), str(self.colony)], settings={"messaging": False}))
+        self.m.facts(3000)
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_the_probes_read_a_changed_limit_a_changed_key_and_a_missing_file(self):
+        """The probes' own reading, with only the program's side stood in for."""
+        self.unstand()
+        claude, codex = providers.get("claude"), providers.get("codex")
+        texts = {10_000: "colony-probe-0 " + "a" * 9_985, 10_001: "colony-probe-1 " + "b" * 9_986}
+        sent = lambda *shown: [("/v1/messages", json.dumps({"messages": [{"content": "\n".join(shown)}]}).encode())]
+        self.assertEqual(providers._hook_reading(sent(texts[10_000], texts[10_001][:2_000]), texts)[0],
+                         {"whole": True, "cut": True})
+        self.assertEqual(providers._hook_reading(sent(texts[10_000], texts[10_001]), texts)[0],
+                         {"whole": True, "cut": False}, "a raised limit")
+        self.assertEqual(providers._hook_reading(sent(texts[10_000][:2_000], texts[10_001][:2_000]), texts)[0],
+                         {"whole": False, "cut": True}, "a lowered limit")
+        with self.assertRaises(LookupError):
+            providers._hook_reading(sent("nothing of it"), texts)
+        schema = {"RateLimitSnapshot": {"properties": {"credits": {}}}, "CreditsSnapshot": {"properties": {"balance": {}}},
+                  "TurnStartParams": {"properties": {"input": {}, "spendLimit": {}}}, "ThreadStartParams": {"properties": {}}}
+        with patch.object(codex, "_app_schema", return_value=schema):
+            self.assertEqual(codex.probe_credit_report()[0], {"credits": True, "hasCredits": False}, "a changed key")
+            self.assertEqual(codex.probe_start_controls()[0], ["TurnStartParams.spendLimit"])
+        told = ("### `exec_command`\nWait before yielding output. Defaults to 10000 ms; effective range is 250-60000 ms.\n"
+                "`yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 30000 ms.\n"
+                "### `write_stdin`\nNon-empty writes default to 250 ms; empty polls wait 5000-300000 ms by default.")
+        with patch.object(codex, "_stand_in_exec", return_value=("", [("/responses", json.dumps({"input": told}).encode())], None)):
+            self.assertEqual(codex.probe_shell_wait()[0],
+                             {"exec_command_ms": 60_000, "cell_ms": 30_000, "pragma": False, "poll_ms": 300_000})
+        with self.assertRaises((KeyError, OSError, ValueError, StopIteration)):
+            codex.probe_compaction()                            # no model catalog here: a missing file is no reading
+        with patch.object(codex, "version", return_value="codex-cli 9.9.9"):
+            with self.assertRaises(LookupError):
+                codex.probe_repeated_count()                    # no transcripts of the installed version
+            day = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "07"
+            day.mkdir(parents=True)
+            count = lambda total, last: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": total}, "last_token_usage": {"total_tokens": last}}}})
+            rows = [json.dumps({"type": "session_meta", "payload": {"cli_version": "9.9.9"}})]
+            rows += [count(100 * k, k) for k in range(1, 30)] + [count(2_900, 29)]       # each step its own usage
+            (day / "rollout-a.jsonl").write_text("\n".join(rows) + "\n")
+            self.assertEqual(codex.probe_repeated_count()[0], {"same_total": True}, "a repeat with its total")
+            (day / "rollout-a.jsonl").write_text("\n".join(rows + [count(3_000, 29)]) + "\n")
+            self.assertEqual(codex.probe_repeated_count()[0], {"same_total": False}, "a repeat the ledger would count")
+
+    def test_a_start_text_past_what_its_program_shows_is_one_note_while_it_stays_past(self):
+        texts = {}
+        with patch.object(self.m, "_session_start", side_effect=lambda r: texts.get(Path(r).name, "short")):
+            self.m.start_texts(1000)
+            self.assertEqual(self.notes(), [], "every text within")
+            texts["garden"] = "x" * (providers.get("claude").hook_shown + 1)
+            self.m.start_texts(2000)
+            self.assertEqual(len(self.notes()), 1)
+            self.assertIn("garden's session start", self.notes()[0]["text"])
+            self.assertIn("10,001 bytes, past Claude Code's 10,000", self.notes()[0]["text"])
+            self.assertEqual(self.notes()[0]["kind"], "start-text")
+            self.m.start_texts(3000)
+            self.assertEqual(len(self.notes()), 1, "said once while it stays past")
+            texts["garden"] = "short"
+            self.m.start_texts(4000)
+            texts["garden"] = "x" * 12_000
+            self.m.start_texts(5000)
+            self.assertEqual(len(self.notes()), 2, "back past after it came within: said again")
+            self.assertEqual(self.m.facts_state()["texts"][f"start:{self.root}"], 12_000)
+        from colony import context
+        with patch.object(context, "OUTPUT_BUDGET", 10_500):
+            self.m.start_texts(6000)
+        self.assertIn("context.OUTPUT_BUDGET", self.notes()[-1]["text"], "the most any hook hands, past both programs")
+        self.assertIn("past Codex's 10,000", self.notes()[-1]["text"])
+
+    def test_the_nightly_check_runs_them_after_the_sweep(self):
+        self.assertEqual(self.m.ELEMENTS, [self.m.sweep, self.m.facts, self.m.start_texts])
+
 
 class ArchitectTest(unittest.TestCase):
     """The architect (R211, R215): one plan reading due by money at stake, a look at the items it names, trouble on

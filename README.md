@@ -397,7 +397,11 @@ there. "Allow all but the dangerous" lets the program judge what's risky and ask
 mode, Codex's automatic review). Ask each time, accept edits, and plan only are the rest. The **provider** (the program that runs the agent) is Claude Code or Codex. Another joins
 as a class in `colony/providers.py` built on `Provider`, which names everything colony asks of a program, with a
 default where colony has one; `colony doctor` shows what each program supplies itself and what it lacks. Every place
-specific to one program is marked `PROVIDER:` in the code.
+specific to one program is marked `PROVIDER:` in the code. What colony relies on in each program (how much of a
+hook's text the agent sees, when Codex compacts, how long its shell call may run, its credit fields) is listed in
+`providers.FACTS`, each with what rests on it, and read again each night with no model, against a local stand-in for
+the program's API; where colony's own folder is a project on the board, a reading that changes reaches its agent as
+a note.
 
 **Where projects live.** Any folder can be a project. Folders you put in `~/colony/projects` join the
 board by themselves, new projects are created there, and Settings adds other folders that work the same way.

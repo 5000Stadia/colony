@@ -1443,6 +1443,7 @@ def cmd_notes(a):
             if a.session or (job.get('phase') == 'emitted' and job.get('session') == payload['session_id']):
                 goal_line = continuation.session_line(root, payload['session_id'])
         rules_text = rules.session_text(root) if a.session else ''
+        nest_text = nest.session_text(root) if a.session else ''
         text = _fit(root, [
             goal_line,
             standing,
@@ -1451,7 +1452,7 @@ def cmd_notes(a):
             board.open_gates_line(root) if spoke else "",
             lead.role_text(root) if a.session else '',
             rules_text,
-            nest.session_text(root) if a.session else '',
+            nest_text,
             nest_line,
             engagement,
             board.render_notes([n for n in fresh if n.get("author") not in board.NOT_PERSON], "The person left notes for you on the board:"),
@@ -1468,6 +1469,7 @@ def cmd_notes(a):
             mail.render(new_mail, "Mail from other projects in the colony:"),
             mail.render(open_asks, "Questions from the colony you haven't answered yet:")],
             [(standing, lambda kept: bench.plan_text(root, kept)),
+             (nest_text, lambda kept: nest.session_text(root, kept)),      # a nest's shared vision, before the rules
              (rules_text, lambda kept: rules.session_text(root, kept))])
     else:
         # Vision changes still open read as the one digest the hooks hand over, never each in full (Nov 24: a new lead's

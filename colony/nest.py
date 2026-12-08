@@ -167,19 +167,21 @@ def standard(name, words, source="", replaces=None):
         return len(rows)
 
 
-def _about(root):
+def _about(root, kept=None):
     name = nest_of(root)
     mates = ", ".join(p.name for p in nestmates(root)) or "no other projects yet"
     vision = nests().get(name, {}).get("vision", "")
-    shared = (f" Its shared vision, in the person's words, is the why your own vision serves:\n{vision}" if vision
+    shared = (f" Its shared vision, in the person's words, is the why your own vision serves:\n{vision}" if vision and
+              not kept else f" Its shared vision, the why your own vision serves, is in {kept}: read it there." if vision
               else " It has no shared vision yet.")
     return f"Its nestmates: {mates} (colony projects; write to them with colony send).{shared}"
 
 
-def session_text(root):
-    """What a member hears at each session start: its nest, nestmates and shared vision. Nothing outside a nest."""
+def session_text(root, kept=None):
+    """What a member hears at each session start: its nest, nestmates and shared vision. Nothing outside a nest. With
+    kept, where the whole session start is kept when it is too long to hand over (cli._fit): the vision there."""
     name = nest_of(root)
-    return f"This project is in the {name} nest. {_about(root)}" if name else ""
+    return f"This project is in the {name} nest. {_about(root, kept)}" if name else ""
 
 
 # ---------------------------------------------------------------- R185: the person's answers on nestmates' boards

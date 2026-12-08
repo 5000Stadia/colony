@@ -273,6 +273,9 @@ class Provider:
     # Whether a line typed into its console mid-turn reaches the agent at its next step, its prompt hook handing over
     # the mail with it: then mail goes in at once to an agent that waits on it (waiting.py, monitor.py; R237).
     MAIL_MIDTURN = False
+    # How much of a hook's text the program hands its agent whole (None: not known); past it, less. Every hook text
+    # colony hands is kept within context.OUTPUT_BUDGET, under this (a fact in FACTS, read each night: R238).
+    hook_shown = None
 
     def command(self, label, s, resume=None, root=None):
         """The shell command that starts its interactive agent in tmux with the settings in `s`: provider, model,
@@ -412,9 +415,16 @@ class Provider:
         return dict(ok=None, code=None, reason="")
 
     def _probe(self, cmd, run, timeout, env=None, read=None):
-        import subprocess
+        import shutil
         import tempfile
         here = tempfile.mkdtemp(prefix="colony-probe-")
+        try:                                    # its folder goes once it is read (Dec 7: 1,770 were left behind)
+            return self._probe_in(here, cmd, run, timeout, env, read)
+        finally:
+            shutil.rmtree(here, ignore_errors=True)
+
+    def _probe_in(self, here, cmd, run, timeout, env, read):
+        import subprocess
         try:
             r = (run or subprocess.run)(cmd(here), input="Reply with: ok", capture_output=True, text=True,
                                         cwd=here, timeout=timeout, env=env or dict(os.environ))
@@ -1435,6 +1445,29 @@ class ClaudeCode(Provider):
 
     def version(self):
         return _run([self.program, "--version"])
+
+    # PROVIDER: past 10,000 characters of a hook's text, Claude Code hands its agent a 2,000-character preview and the
+    # path of a file holding the rest (2.1.339; R236: 230 of ~350 lead starts lost the person's rules that way).
+    hook_shown = 10_000
+
+    def probe_hook_shown(self):
+        """R238: Claude Code started against a stand-in for its API (no account, no model), with two SessionStart hooks
+        printing hook_shown characters and one more: how much of each reached its request."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
+            folder = Path(folder)
+            texts, hooks = _hook_texts(folder, (self.hook_shown, self.hook_shown + 1))
+            (folder / "config").mkdir()
+            (folder / "config" / "settings.json").write_text(json.dumps({"hooks": {"SessionStart": hooks}}))
+            refuse = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "stand-in"}})
+            with _StandIn(lambda path, n: (400, "application/json", refuse.encode())) as stand:
+                env = _probe_env(folder, ("ANTHROPIC_", "CLAUDE", "COLONY_"), CLAUDE_CONFIG_DIR=str(folder / "config"),
+                                 ANTHROPIC_BASE_URL=stand.url, ANTHROPIC_API_KEY="stand-in", DISABLE_AUTOUPDATER="1",
+                                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+                subprocess.run([self.program, "-p", "hi", "--max-turns", "1"], cwd=folder, env=env, capture_output=True,
+                               timeout=PROBE_WAIT, stdin=subprocess.DEVNULL)
+            return _hook_reading(stand.requests, texts)
 
     def catalog(self):
         """The model menu Claude Code keeps for this account (~/.claude/cache/model-catalog/*-cc.json), refreshed
@@ -2654,6 +2687,154 @@ class Codex(Provider):
                 return int(window * self.COMPACT_SHARE) or None
         return None
 
+    # --- the probes of its facts (FACTS, R238): no account and no model, each run against a stand-in for its API
+    # PROVIDER: Codex counts a hook's text at 4 bytes a token and keeps 2,500 tokens of it, its start and end, the middle
+    # left out and the whole put in a file (0.174; R236: on Nov 27 it cut a 9,274-character message at 416); a hook's
+    # own additionalContextLimit raises that.
+    hook_shown = 10_000
+
+    def _probe_model(self):
+        """A model this account's catalog lists, with its nominal window: (slug, context_window)."""
+        rows = json.loads(Path(self.catalog_snapshot()[1]["path"]).read_text()).get("models") or []
+        return next((m["slug"], m["context_window"]) for m in rows
+                    if m.get("visibility") == "list" and isinstance(m.get("context_window"), int))
+
+    def _stand_in_exec(self, folder, args=(), reply=None):
+        """`codex exec` against a stand-in for its API, in a home of its own holding a copy of this account's model
+        catalog (its tools and windows come from there): (what it printed, the requests it made, its home)."""
+        import shutil
+        import subprocess
+        from .codex_remote import toml
+        home, work = folder / "home", folder / "work"
+        home.mkdir()
+        work.mkdir()
+        (home / "auth.json").write_text("{}")
+        shutil.copy(self.catalog_snapshot()[1]["path"], home / "models_cache.json")
+        with _StandIn(reply or (lambda path, n: _responses(_said("ok")))) as stand:
+            (home / "config.toml").write_text(
+                'model_provider="stand-in"\n[model_providers.stand-in]\n' + "".join(
+                    f"{k}={toml(v)}\n" for k, v in dict(name="stand-in", base_url=stand.url, wire_api="responses",
+                                                        requires_openai_auth=False, supports_websockets=False).items()))
+            env = _probe_env(folder, ("OPENAI_", "CODEX_", "COLONY_"), CODEX_HOME=str(home))
+            done = subprocess.run([self.program, "exec", "--skip-git-repo-check", "-c", "check_for_update_on_startup=false",
+                                   "-c", "analytics.enabled=false", "--disable", "apps", "-s", "read-only",
+                                   "-m", self._probe_model()[0], *args, "hi"], cwd=work, env=env, capture_output=True,
+                                  text=True, timeout=PROBE_WAIT, stdin=subprocess.DEVNULL)
+        return done.stdout + done.stderr, list(stand.requests), home
+
+    def probe_hook_shown(self):
+        """R238: two SessionStart hooks printing hook_shown bytes and one more: how much of each reached the request."""
+        import tempfile
+        from .codex_remote import toml
+        with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
+            texts, hooks = _hook_texts(Path(folder), (self.hook_shown, self.hook_shown + 1))
+            _, requests, _ = self._stand_in_exec(Path(folder), ["-c", f"hooks.SessionStart={toml(hooks)}",
+                                                                "--dangerously-bypass-hook-trust"])
+        return _hook_reading(requests, texts)
+
+    def probe_compaction(self):
+        """R238, as R230's native test: a turn whose first step reports its conversation's size, then calls a tool; whether
+        Codex compacts before its next step. Told a limit of 1,000 at 5,000; left alone at 88% and 92% of the window."""
+        import tempfile
+        model, window = self._probe_model()
+        step = dict(type="custom_tool_call", name="exec", call_id="probe", id="probe-call", input='text("probe")')
+        found = {}
+        for name, tokens, args in (("told", 5_000, ["-c", "model_auto_compact_token_limit=1000"]),
+                                   ("at_88", int(window * .88), []), ("at_92", int(window * .92), [])):
+            with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
+                said, requests, home = self._stand_in_exec(Path(folder), args, lambda path, n, tokens=tokens: _responses(
+                    step if n == 1 else _said("ok"), tokens if n == 1 else 10))
+                if len(requests) < 2:
+                    raise RuntimeError(f"the turn ended after {len(requests)} step(s): {said[-300:]}")
+                found[name] = any(b'"type":"compacted"' in f.read_bytes() for f in (home / "sessions").rglob("*.jsonl"))
+        return found, (f"{model} ({window:,} window): told 1,000, compacted at 5,000: {found['told']}; left alone, at 88%: "
+                       f"{found['at_88']}, at 92%: {found['at_92']}")
+
+    def probe_shell_wait(self):
+        """R238: what Codex tells its model of its shell tools' waits (their declarations, sent with each request)."""
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
+            _, requests, _ = self._stand_in_exec(Path(folder))
+        told = "\n".join(s for _, body in requests[:1] for s in _strings(json.loads(body)))
+        if "exec_command" not in told:
+            raise LookupError("no shell tool in its first request")
+
+        def number(part, pattern):
+            """The number a declaration says, read within its first lines after `part`; None where it no longer does."""
+            found = re.search(pattern, told[told.find(part):][:3000]) if part in told else None
+            return int(found[1]) if found else None
+        got = {"exec_command_ms": number("### `exec_command`", r"effective range is \d+-(\d+) ms"),
+               "cell_ms": number("yield early if the script is still running", r"Defaults to (\d+) ms"),
+               "pragma": "// @exec:" in told,
+               "poll_ms": number("### `write_stdin`", r"empty polls wait \d+-(\d+) ms")}
+        return got, (f"exec_command returns within {got['exec_command_ms']} ms; an exec cell yields at {got['cell_ms']} ms"
+                     f"{', its pragma asks longer' if got['pragma'] else ', no pragma'}; write_stdin polls up to "
+                     f"{got['poll_ms']} ms")
+
+    def _app_schema(self):
+        """The app-server's own JSON schema, as the installed Codex generates it: its definitions."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
+            env = _probe_env(Path(folder), ("OPENAI_", "CODEX_", "COLONY_"), CODEX_HOME=folder)
+            subprocess.run([self.program, "app-server", "generate-json-schema", "--out", folder], env=env,
+                           capture_output=True, timeout=PROBE_WAIT, stdin=subprocess.DEVNULL, check=True)
+            return json.loads((Path(folder) / "codex_app_server_protocol.v2.schemas.json").read_text())["definitions"]
+
+    def probe_credit_report(self):
+        """R238: whether its rate-limit report still carries credits.hasCredits, which colony's credit stop reads."""
+        defs = self._app_schema()
+        fields = lambda name: set((defs.get(name) or {}).get("properties") or ())
+        got = {"credits": "credits" in fields("RateLimitSnapshot"), "hasCredits": "hasCredits" in fields("CreditsSnapshot")}
+        return got, (f"RateLimitSnapshot.credits: {got['credits']}; CreditsSnapshot: "
+                     f"{', '.join(sorted(fields('CreditsSnapshot'))) or 'none'}")
+
+    def probe_start_controls(self):
+        """R238: any field on thread/start or turn/start about credits, spending, billing or the subscription."""
+        defs = self._app_schema()
+        if "TurnStartParams" not in defs:
+            raise LookupError("no TurnStartParams in its schema")
+        got = sorted(f"{name}.{field}" for name in ("ThreadStartParams", "TurnStartParams")
+                     for field in (defs.get(name) or {}).get("properties") or ()
+                     if re.search(r"credit|spend|billing|subscription|overage|allowance|budget", field, re.I))
+        return got, ", ".join(got) or "none on thread/start or turn/start"
+
+    def probe_repeated_count(self):
+        """R238: in Codex's newest own transcripts by the installed version (its home's and colony's hosts'), each token
+        count repeating the one before it (the same last_token_usage), and whether its running total repeats too."""
+        version = re.search(r"\d+\.\d+\.\d+", self.version() or "")
+        if not version:
+            raise LookupError("no installed version")
+        from . import board
+        files = [*self.config_home().glob("sessions/*/*/*/rollout-*.jsonl"),
+                 *board.codex_homes().glob("*/sessions/*/*/*/rollout-*.jsonl")]
+        read = counts = repeats = missed = 0
+        for f in sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)[:300]:
+            try:
+                with open(f, "rb") as fh:
+                    if ((json.loads(fh.readline()).get("payload") or {}).get("cli_version")) != version[0]:
+                        continue
+                    read, last = read + 1, None
+                    for raw in fh:
+                        if b'"token_count"' not in raw:
+                            continue
+                        info = (json.loads(raw).get("payload") or {}).get("info") or {}
+                        usage, total = info.get("last_token_usage"), (info.get("total_token_usage") or {}).get("total_tokens")
+                        if not usage:
+                            continue
+                        counts += 1
+                        if last and usage == last[0]:
+                            repeats, missed = repeats + 1, missed + (total != last[1])
+                        last = (usage, total)
+            except (OSError, ValueError):
+                continue
+            if read >= 40:
+                break
+        if counts < 20:
+            raise LookupError(f"only {counts} token counts from Codex {version[0]} to read")
+        return {"same_total": not missed}, (f"{repeats} repeated count(s) in {counts:,} across {read} transcripts of "
+                                            f"Codex {version[0]}; {missed} with another running total")
+
     @property
     def models(self):
         """Stable suggestions plus the new generation only once this installation advertises it."""
@@ -3502,6 +3683,191 @@ def approving(provider, screen):
 
 
 PROVIDERS = {"claude": ClaudeCode(), "codex": Codex()}
+
+
+# --- The program facts colony rests on (R238) -----------------------------------------------------------------------
+# How a program behaves, where colony's guidance, settings, holds or size limits rest on it. Six were found by accident
+# from Nov 24, each after it had cost for weeks. Each has a probe here that needs no model where it can; the nightly
+# maintenance check runs them (maintenance.facts), and a reading that changes is one note to colony's own agent. A new
+# program starts as this list to fill in.
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Fact:
+    key: str                # its name in the record (facts.json in colony's home)
+    program: str            # the program it is about (a key of PROVIDERS)
+    says: str               # the fact, as colony rests on it
+    rests: str              # what rests on it: a guide line, a setting, a hold, a size limit in code, by file and name
+    source: str             # where it was found
+    probe: str = ""         # the program's method that reads it now: (its reading, what it saw, in a line)
+    expect: object = None   # the reading while it holds, as colony was built on it (until a reading is on record)
+    unprobed: str = ""      # where nothing can read it: why
+
+
+FACTS = (
+    Fact("claude-hook-shown", "claude",
+         "A hook's text reaches the agent whole up to 10,000 characters (hook_shown); past that, a 2,000-character "
+         "preview and the path of a file with the rest.",
+         "context.OUTPUT_BUDGET (9,000 bytes), within which cli._fit keeps each session start's and prompt's hook text "
+         "and context.py each restoration; maintenance.start_texts",
+         "R236 (230 of ~350 Claude lead starts got the preview, without the person's rules); 7b0541c",
+         "probe_hook_shown", {"whole": True, "cut": True}),
+    Fact("codex-hook-shown", "codex",
+         "A hook's text reaches the agent whole up to 2,500 tokens, counted at 4 bytes a token (10,000 bytes, "
+         "hook_shown); past that, cut to its start and end, the middle left out, the whole in a file. A hook's own "
+         "additionalContextLimit (tokens) raises it.",
+         "context.OUTPUT_BUDGET and cli._fit, as on Claude Code; hook_entries' additionalContextLimit for restoration",
+         "R236 (Nov 27: a 9,274-character message cut at 416, .board/kept/production/mail-rereads.md); 7b0541c",
+         "probe_hook_shown", {"whole": True, "cut": True}),
+    Fact("codex-compaction", "codex",
+         "Left alone, Codex compacts at 90% of its model's nominal window; told model_auto_compact_token_limit, it "
+         "compacts there, mid-turn too.",
+         "Codex.COMPACT_SHARE and compact_limit, passed by codex_remote.overrides and Codex.local_command; context.SOFT "
+         "below it",
+         "R230 (12% of Codex spending ran on to 90%); tests/test_codex_remote.py, the native compaction test",
+         "probe_compaction", {"told": True, "at_88": False, "at_92": True}),
+    Fact("codex-shell-wait", "codex",
+         "exec_command returns within 30 s; an exec cell yields at 30 s unless its first line's pragma "
+         "(// @exec: {\"yield_time_ms\": N}) asks longer; write_stdin's empty poll waits up to 300 s. Read from what "
+         "Codex tells its model of these tools, which R231's trial matched in use: no call is needed.",
+         "guides/tests.md, its sentence on waiting a run out in one exec cell with a write_stdin loop",
+         "R231 (checks while a test ran: 20-24% of two projects' Codex tokens)",
+         "probe_shell_wait", {"exec_command_ms": 30_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000}),
+    Fact("codex-credits-run-on", "codex",
+         "Past its usage limit, Codex runs on, drawing the person's credits, without asking.",
+         "usage.stop_point and the `credits` setting: colony pauses what runs there at the limit itself",
+         "R183 (it ran on, drawing credits, on Oct 31 and Nov 13-19)",
+         unprobed="Billing on OpenAI's side, seen only when a week reaches its limit with credits on the account; "
+                  "what colony's stop reads of it is codex-credits-reported."),
+    Fact("codex-credits-reported", "codex",
+         "Its rate-limit report says whether credits would carry it on: credits.hasCredits (has_credits in its "
+         "transcripts).",
+         "usage._credits and on_credits, which the credit stop reads (usage.stop_point)",
+         "R183; R223 (Codex 0.174's app-server schema, Dec 4)",
+         "probe_credit_report", {"credits": True, "hasCredits": True}),
+    Fact("codex-start-controls", "codex",
+         "Nothing in starting a thread or a turn keeps it within the subscription: no credit, spending or billing "
+         "control on thread/start or turn/start.",
+         "R223's hold on the one-reply and reserve-task exceptions (roadmap/R223.md, On hold)",
+         "R223 (Codex 0.174's app-server schema, Dec 4)",
+         "probe_start_controls", []),
+    Fact("codex-repeated-count", "codex",
+         "Where Codex repeats a token count (a run's last, at its end), it repeats the running total with it.",
+         "tokens.py's ledger, jobs.py's job usage and turn_usage._codex_records, which skip a count whose running total "
+         "is the last one's",
+         "R191 (counted twice: 15% on a one-minute run)",
+         "probe_repeated_count", {"same_total": True}),
+)
+
+
+class _StandIn:
+    """A stand-in for a program's model API on this machine, for its probes: it keeps each request, (path, body), and
+    answers with reply(path, n), n counting them: (status, content type, body)."""
+
+    def __init__(self, reply):
+        self.reply, self.requests = reply, []
+
+    def __enter__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        stand = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                stand.requests.append((self.path, body))
+                status, kind, data = stand.reply(self.path, len(stand.requests))
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _said(text):
+    return dict(type="message", role="assistant", id="probe-message", content=[dict(type="output_text", text=text)])
+
+
+def _responses(item, tokens=10):
+    """One model step in the Responses API's stream: the item, and the conversation's size it reports."""
+    events = [{"type": "response.created", "response": {"id": "probe"}},
+              {"type": "response.output_item.done", "item": item},
+              {"type": "response.completed", "response": {"id": "probe", "usage": {
+                  "input_tokens": tokens, "output_tokens": 0, "total_tokens": tokens}}}]
+    return 200, "text/event-stream", "".join("data: " + json.dumps(e) + "\n\n" for e in events).encode()
+
+
+def _strings(doc):
+    """Every string in a parsed request."""
+    if isinstance(doc, str):
+        yield doc
+    elif isinstance(doc, dict):
+        for v in doc.values():
+            yield from _strings(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from _strings(v)
+
+
+def _probe_env(folder, drop, **extra):
+    """This environment less what would point a probe's program at the person's own (its prefixes in drop), in a
+    folder of its own: its home and temp."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+    return dict(env, HOME=str(folder), TMPDIR=str(folder), **extra)
+
+
+def _hook_texts(folder, sizes):
+    """A text of each size (ASCII, so characters are bytes), each told apart from its first words, and a SessionStart
+    hook printing each: ({size: text}, the hooks' entries)."""
+    texts, hooks = {}, []
+    for k, size in enumerate(sizes):
+        text = (f"colony-probe-{k} " + " ".join(f"w{i:05d}" for i in range(size // 6 + 1)))[:size]
+        (folder / f"hook-{k}.txt").write_text(text)
+        texts[size] = text
+        hooks.append({"hooks": [{"type": "command", "command": "cat " + shlex.quote(str(folder / f"hook-{k}.txt"))}]})
+    return texts, hooks
+
+
+def _hook_reading(requests, texts):
+    """How much of each hook's text reached the program's requests, from its start: the smaller size whole, the larger
+    cut short of whole."""
+    kept = {}
+    for size, text in texts.items():
+        head, best = text[:16], 0
+        for _, body in requests:
+            try:
+                found = list(_strings(json.loads(body)))
+            except ValueError:
+                continue
+            for s in found:
+                at = s.find(head)
+                while at >= 0:
+                    best = max(best, len(os.path.commonprefix([s[at:at + size], text])))
+                    at = s.find(head, at + 1)
+        kept[size] = best
+    if not any(kept.values()):
+        raise LookupError(f"no hook text reached its {len(requests)} request(s)")
+    small, large = sorted(kept)
+    return ({"whole": kept[small] == small, "cut": kept[large] < large},
+            f"of {small:,} characters, the first {kept[small]:,} reached the agent unbroken; of {large:,}, the first "
+            f"{kept[large]:,}")
 
 
 def claude_memory(root):
