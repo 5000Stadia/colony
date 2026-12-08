@@ -160,12 +160,16 @@ def options(root):
 
 
 def queued(root):
-    """Work queued for this project's agent: an item of its own to do or under way in a milestone (never Later, nor
-    a heading no version takes, nor one its words put on hold), and within the version under way where there is one."""
+    """Work queued for this project's agent: an item of its own to do or under way, not put on hold by its words: one
+    the version under way names, where there is one, whatever heading it sits under; else one in a milestone (never
+    Later, nor a heading no version takes)."""
     from . import progress
     me, version, aside = str(Path(root).resolve()), progress.current(root), progress.unscheduled(root)
-    return any(i["state"] in ("todo", "doing") and not i.get("held") and i.get("owner", me) == me and i["id"] not in aside
-               and (not version or i["id"] in version["items"]) for i in board.items(board.roadmap(root)).values())
+    # a version's own items are agreed by naming them (Dec 8: a "Going live" version's item, under no M-number, read
+    # as set aside, so turbo said a project with eight items under way had no queued work)
+    agreed = (lambda i: i in version["items"]) if version else (lambda i: i not in aside)
+    return any(i["state"] in ("todo", "doing") and not i.get("held") and i.get("owner", me) == me and agreed(i["id"])
+               for i in board.items(board.roadmap(root)).values())
 
 
 def wanted(root, opts=None):

@@ -210,6 +210,10 @@ class TurboTest(TurboBase):
             self.assertFalse(turbo.queued(self.root), "a version under way: only its items are agreed, and R1 is done")
             group["checkpoints"][0]["items"] = ["R2"]
             self.assertTrue(turbo.queued(self.root))
+            (self.root / "ROADMAP.md").write_text("# Roadmap\n\n## Going live\n\n- [~] R2 water log\n")
+            self.assertTrue(turbo.queued(self.root), "a version names its items: under no M-number, still agreed")
+            group["checkpoints"][0]["items"] = ["R1"]
+            self.assertFalse(turbo.queued(self.root), "nor does the heading admit an item the version leaves out")
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2", "- [x] R2").replace("- [ ] R3", "- [x] R3"))
         board.project_settings(self.root, {"turbo_research": "on"})
         self.assertEqual(turbo.wanted(self.root), {}, "research ticked, but no topic: nothing to do")
