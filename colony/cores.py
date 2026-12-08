@@ -1,0 +1,174 @@
+"""One pool of the machine's cores for every project's test runs (R239).
+
+`colony run [--cpus N] [--short] -- CMD...` takes N cores, then becomes CMD, which holds them until it exits, however
+it exits: each core is a lock file in the pool's folder, held through an open file CMD inherits, so the kernel gives it
+back when the last process holding it ends. No service runs, and there is nothing to clean up.
+
+Long runs leave RESERVE cores to short ones (a check that holds up a merge), so those never wait behind long suites.
+Runs of one kind that wait take turns, so a run that needs four is not starved by runs that need one; it keeps the
+cores it has while it waits for the rest. A short run takes all its cores at once or none, so the two kinds never
+each hold part of what the other waits for. A run inside a run (COLONY_CPUS already set) has its parent's cores and
+goes straight on. Where the pool can't be reached, the command runs anyway: the pool must never stop a test.
+"""
+import argparse
+import fcntl
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+RESERVE = 2          # cores long runs leave to short ones
+POLL = 2.0           # seconds between looks while waiting
+
+
+def folder():
+    """The pool's folder: one per machine user, beside the board's home."""
+    from . import board
+    return Path(os.environ.get("COLONY_CORES_DIR") or board.home() / "cores")
+
+
+def total():
+    return os.cpu_count() or 1
+
+
+def pool(short, cores=None):
+    """The cores a run of this kind may take, in the order it tries them: short runs the reserve first."""
+    cores = cores or total()
+    reserve = min(RESERVE, cores - 1)
+    return list(range(cores)) if short else list(range(reserve, cores))
+
+
+def _try(where, i):
+    f = open(where / f"core{i}", "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except BlockingIOError:
+        f.close()
+        return None
+
+
+def take(n, short=False, where=None, cores=None, label="", patience=None, say=None):
+    """Hold n cores of the pool (clamped to what a run of this kind may have): the open files that hold them, once
+    held, or None if patience (seconds) runs out first. say(text) hears once that the run is waiting."""
+    where = Path(where or folder())
+    where.mkdir(parents=True, exist_ok=True)
+    order = pool(short, cores)
+    n = max(1, min(n, len(order)))
+    turn = open(where / ("short.turn" if short else "long.turn"), "a+")
+    start = time.monotonic()
+    held = {}
+    try:
+        fcntl.flock(turn, fcntl.LOCK_EX)                 # waiting runs of one kind go one at a time
+        told = False
+        while True:
+            for i in order:
+                if len(held) >= n:
+                    break
+                if i not in held:
+                    f = _try(where, i)
+                    if f:
+                        held[i] = f
+            if len(held) >= n:
+                break
+            if short:                                    # all at once or none
+                for f in held.values():
+                    f.close()
+                held = {}
+            if patience is not None and time.monotonic() - start >= patience:
+                for f in held.values():
+                    f.close()
+                return None
+            if say and not told:
+                say(f"waiting for {n} {'core' if n == 1 else 'cores'} of the machine's pool: other runs hold "
+                    f"{len(busy(where, order, held))} of the {len(order)} a {'short' if short else 'long'} run may use")
+                told = True
+            time.sleep(POLL)
+    finally:
+        fcntl.flock(turn, fcntl.LOCK_UN)
+        turn.close()
+    for f in held.values():
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps({"pid": os.getpid(), "label": label, "at": time.time()}) + "\n")
+        f.flush()
+    _log(where, dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
+                     label=label))
+    return list(held.values())
+
+
+def busy(where, order, mine=()):
+    """The cores of order that another run holds."""
+    out = []
+    for i in order:
+        if i in mine:
+            continue
+        f = _try(Path(where), i)
+        if f:
+            fcntl.flock(f, fcntl.LOCK_UN)
+            f.close()
+        else:
+            out.append(i)
+    return out
+
+
+def held(where=None, cores=None):
+    """[(core, {pid, label, at})] for each core a run holds now."""
+    where = Path(where or folder())
+    out = []
+    for i in busy(where, range(cores or total())):
+        try:
+            out.append((i, json.loads((where / f"core{i}").read_text() or "{}")))
+        except (OSError, ValueError):
+            out.append((i, {}))
+    return out
+
+
+def _log(where, row):
+    """Each run's wait, for the reading of whether the pool pays (R239)."""
+    try:
+        with open(where / "runs.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="colony run", description="Run a command on cores of the machine's shared pool: "
+                                 "it waits until they are free, then holds them until it exits (R239).")
+    ap.add_argument("--cpus", type=int, default=1, help="cores it uses: its worker count (default 1)")
+    ap.add_argument("--short", action="store_true", help="a short check that holds up a merge: it goes ahead of long runs")
+    ap.add_argument("--label", default="", help="what it is, for the pool's list (default: the folder and command)")
+    ap.add_argument("--status", action="store_true", help="which cores are held now, and by what")
+    ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- then the command")
+    a = ap.parse_args(argv)
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if a.status:
+        got = held()
+        print(f"{len(got)} of {total()} cores held" + (":" if got else "."))
+        for i, who in got:
+            print(f"  core {i}: {who.get('label') or '?'} (pid {who.get('pid', '?')})")
+        return 0
+    if not cmd:
+        ap.error("give the command after --")
+    say = lambda text: print(f"colony run: {text}", file=sys.stderr, flush=True)
+    if not os.environ.get("COLONY_CPUS"):
+        label = a.label or f"{Path.cwd().name}: {' '.join(cmd)[:80]}"
+        start = time.monotonic()
+        try:
+            files = take(a.cpus, short=a.short, label=label, say=say)
+        except OSError as err:
+            say(f"the pool can't be reached ({err}); running without it")
+            files = []
+        waited = time.monotonic() - start
+        if waited >= 60:
+            say(f"took {len(files)} {'core' if len(files) == 1 else 'cores'} after {waited / 60:.0f} min")
+        for f in files:
+            os.set_inheritable(f.fileno(), True)         # CMD holds them from here
+        os.environ["COLONY_CPUS"] = str(len(files) or a.cpus)
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as err:
+        say(f"{cmd[0]}: {err.strerror}")
+        return 127

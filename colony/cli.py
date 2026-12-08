@@ -2432,6 +2432,10 @@ def main(argv=None):
         # before every message an agent sends a helper: a large finished one starts its next round fresh (R205)
         from . import compaction
         return compaction.resume_hook(args[4] if args[3:4] == ["--console"] and len(args) > 4 else None, sys.stdin, sys.stdout)
+    if args[:1] == ["run"]:
+        # a test run on the machine's shared cores (R239): it becomes its command, so nothing else loads first
+        from . import cores
+        return cores.main(args[1:])
     if args[:2] == ["hand", "--hook"]:
         # before every helper an agent starts: answered before the parser is built (colony/hand.py)
         from . import hand
@@ -2623,6 +2627,8 @@ def main(argv=None):
     p = sub.add_parser("pin", help="keep a file in the project or a URL in its Library, for the person and you")
     p.add_argument("target"); p.add_argument("--title"); p.add_argument("--why")
     p.add_argument("--group", help="the Library heading it goes under"); p.set_defaults(fn=cmd_pin)
+    p = sub.add_parser("run", help="run a test command on cores of the machine's shared pool: it waits until they are free (--cpus N, --short, --status)")
+    p.set_defaults(fn=lambda a: 0)                   # answered in main before the parser (colony/cores.py)
     p = sub.add_parser("wake", help="a note to this project at a later time, to check back on something (no sleeping process, no cron)")
     p.add_argument("words", nargs="*", metavar="[NAME] WHY", help="the project (this one by default), then what to check")
     p.add_argument("--at", help="HH:MM (today, or tomorrow once past) or a local date-time, 2026-10-29T09:00")

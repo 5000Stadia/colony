@@ -1,0 +1,126 @@
+"""The machine's shared pool of cores for test runs (R239, colony/cores.py)."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from colony import cores
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Pool(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.where = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def take(self, n, short=False, patience=0.1):
+        got = cores.take(n, short=short, where=self.where, cores=6, label=f"t{n}", patience=patience)
+        if got:
+            self.addCleanup(lambda: [f.close() for f in got])
+        return got
+
+    def test_a_long_run_takes_its_cores_and_leaves_the_reserve(self):
+        got = self.take(3)
+        self.assertEqual(len(got), 3)
+        self.assertEqual([i for i, _ in cores.held(self.where, cores=6)], [2, 3, 4])
+        self.assertEqual(cores.held(self.where, cores=6)[0][1]["label"], "t3")
+
+    def test_a_long_run_asks_at_most_what_long_runs_may_have(self):
+        self.assertEqual(len(self.take(99)), 4)            # six cores, two kept for short runs
+
+    def test_a_second_run_waits_while_the_cores_are_held(self):
+        first = self.take(3)
+        self.assertIsNone(self.take(2))                    # one long core left, two wanted
+        for f in first:
+            f.close()
+        self.assertEqual(len(self.take(2)), 2)
+
+    def test_a_waiting_long_run_gives_back_what_it_gathered_when_it_gives_up(self):
+        self.take(3)
+        self.assertIsNone(self.take(2))
+        self.assertEqual(len(cores.held(self.where, cores=6)), 3)
+
+    def test_a_short_run_goes_ahead_of_long_runs_on_the_reserve(self):
+        self.take(4)
+        self.assertIsNone(self.take(1))
+        self.assertEqual(len(self.take(2, short=True)), 2)
+        self.assertEqual(sorted(i for i, _ in cores.held(self.where, cores=6)), [0, 1, 2, 3, 4, 5])
+
+    def test_a_short_run_takes_all_its_cores_at_once_or_none(self):
+        self.take(4)
+        self.take(1, short=True)
+        self.assertIsNone(self.take(2, short=True))        # one free: it holds nothing while it waits
+        self.assertEqual(len(cores.held(self.where, cores=6)), 5)
+
+    def test_waiting_is_said_once(self):
+        self.take(4)
+        heard = []
+        cores.take(1, where=self.where, cores=6, patience=cores.POLL * 1.5, say=heard.append)
+        self.assertEqual(len(heard), 1)
+        self.assertIn("waiting for 1 core", heard[0])
+
+    def test_each_run_is_logged_with_its_wait(self):
+        self.take(2)
+        row = (self.where / "runs.jsonl").read_text().splitlines()[-1]
+        self.assertIn('"cpus": 2', row)
+        self.assertIn('"waited"', row)
+
+
+class Command(unittest.TestCase):
+    """colony run itself: it becomes its command, which holds the cores until it exits."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = dict(os.environ, COLONY_CORES_DIR=self.tmp.name, COLONY_BOARD_HOME=self.tmp.name,
+                        PYTHONPATH=str(ROOT))
+        self.env.pop("COLONY_CPUS", None)
+
+    def run_(self, *args, env=None, **kw):
+        return subprocess.run([sys.executable, "-m", "colony", "run", *args], env=env or self.env, cwd=self.tmp.name,
+                              capture_output=True, text=True, timeout=60, **kw)
+
+    def test_the_exit_status_and_core_count_are_the_commands(self):
+        got = self.run_("--cpus", "2", "--", "sh", "-c", "echo $COLONY_CPUS; exit 3")
+        self.assertEqual(got.returncode, 3)
+        self.assertEqual(got.stdout.strip(), "2")
+
+    def test_the_cores_come_back_when_the_command_is_killed(self):
+        p = subprocess.Popen([sys.executable, "-m", "colony", "run", "--cpus", "3", "--", "sleep", "30"],
+                             env=self.env, cwd=self.tmp.name)
+        self.addCleanup(p.kill)
+        for _ in range(100):
+            if len(cores.held(self.tmp.name)) == 3:
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(cores.held(self.tmp.name)), 3)
+        self.assertEqual(cores.held(self.tmp.name)[0][1]["pid"], p.pid)   # the command itself holds them
+        p.kill(); p.wait()
+        self.assertEqual(cores.held(self.tmp.name), [])
+
+    def test_a_run_inside_a_run_goes_straight_on(self):
+        hold = cores.take(cores.total(), short=True, where=self.tmp.name, patience=1)
+        self.addCleanup(lambda: [f.close() for f in hold])
+        got = self.run_("--", "true", env=dict(self.env, COLONY_CPUS="2"))
+        self.assertEqual(got.returncode, 0)
+
+    def test_without_the_pool_the_command_still_runs(self):
+        got = self.run_("--", "echo", "ran", env=dict(self.env, COLONY_CORES_DIR="/proc/no-pool-here"))
+        self.assertEqual(got.stdout.strip(), "ran")
+        self.assertIn("running without it", got.stderr)
+
+    def test_status_lists_the_cores_held(self):
+        hold = cores.take(2, where=self.tmp.name, label="a suite", patience=1)
+        self.addCleanup(lambda: [f.close() for f in hold])
+        got = self.run_("--status")
+        self.assertIn(f"2 of {cores.total()} cores held", got.stdout)
+        self.assertIn("a suite", got.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
