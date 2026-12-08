@@ -3946,11 +3946,12 @@ def trouble_bar():
 NOTICE_DAYS = 7          # a notice not dismissed shows this long, then drops off by itself
 
 
-def notice(text):
+def notice(text, **about):
     """Something colony's own work tells the person (a project closed, a console that keeps freezing, a folder
     followed where it moved): a line kept in notices.jsonl, shown at the top of the front page and of Needs you
-    until they dismiss it or a week passes. Its id."""
-    row = {"id": random_secrets.token_hex(4), "at": now(), "text": " ".join(str(text).split())}
+    until they dismiss it, colony takes it down when it no longer holds, or a week passes. about: what colony needs
+    to know when (the projects a usage limit wound down). Its id."""
+    row = {"id": random_secrets.token_hex(4), "at": now(), "text": " ".join(str(text).split()), **about}
     _notice_row(row)
     return row["id"]
 
@@ -3992,11 +3993,12 @@ def notices():
     return fresh
 
 
-def dismiss_notice(nid):
-    """The person's Dismiss on a notice: recorded in the same file, so it stays gone."""
+def dismiss_notice(nid, by=None):
+    """The person's Dismiss on a notice, or colony's (by="colony") once it no longer holds: recorded in the same file,
+    so it stays gone."""
     if not nid or not any(r["id"] == nid for r in notices()):
         return False
-    _notice_row({"dismissed": nid, "at": now()})
+    _notice_row({"dismissed": nid, "at": now(), **({"by": by} if by else {})})
     return True
 
 

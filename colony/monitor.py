@@ -488,7 +488,7 @@ class Watcher:
         self.usage_checked = time.time()
         from . import turbo, usage
         try:
-            winding = [p.name for p, what in usage.check() if what == "paused"]
+            changed = usage.check()
         except Exception:
             turbo.stand_down("the safe pause can't read usage", stale=True)    # turbo never runs past it
             raise
@@ -501,9 +501,16 @@ class Watcher:
             usage.log_weeks()                       # each week's use as it moves: a job's week at its start (R191)
         except Exception:
             pass
+        winding = [p for p, what in changed if what == "paused"]
         if winding:
-            board.notice(f"Winding down at a usage limit: {', '.join(winding)}. Each agent says where things stand on "
-                         "its next turn; colony wakes them at the reset.")
+            board.notice(f"Winding down at a usage limit: {', '.join(p.name for p in winding)}. Each agent says where "
+                         "things stand on its next turn; colony wakes them at the reset.",
+                         winding=[str(p) for p in winding])
+        if any(what == "resumed" for _, what in changed):
+            held = set(usage.paused())              # woken, it comes down by itself: left up, it read as still paused
+            for n in board.notices():               # (Dec 8: up four hours past a reset, until the person dismissed it)
+                if n.get("winding") and not held & set(n["winding"]):
+                    board.dismiss_notice(n["id"], by="colony")
         try:
             turbo.tick()
         except Exception as err:                # turbo is extra: its trouble stops nothing else; lasting, it stands down

@@ -7652,6 +7652,26 @@ class UsageTest(BoardBase):
         self.assertEqual([x for _, x in usage.check()], ["resumed"])
         self.assertEqual(len(board.notes(self.root)), told, "no wind-down, no carry-on: nothing to wake it for")
 
+    def test_the_winding_down_notice_comes_down_when_its_projects_are_woken(self):
+        from colony import usage
+        board.track(self.root)
+        w = monitor.Watcher()
+
+        def tick():
+            w.usage_checked = 0
+            with patch.object(console, "snapshot", return_value={"state": "working", "lines": []}):
+                w.usage()
+        self.claude_at(98.5)
+        tick()
+        [n] = [n for n in board.notices() if n["text"].startswith("Winding down at a usage limit")]
+        self.assertIn(self.root.name, n["text"])
+        self.claude_at(98.5, resets_in=-1)                   # the reset: the project is woken
+        tick()
+        self.assertFalse(usage.paused())
+        self.assertEqual([n for n in board.notices() if "Winding down" in n["text"]], [],
+                         "left up past the reset, it read as still paused (Dec 8)")
+        self.assertIn('"by": "colony"', (board.home() / "notices.jsonl").read_text())
+
     def test_a_week_limit_pauses_a_project_on_its_own_program_and_only_stops_new_work_on_another(self):
         from colony import providers, usage
         board.track(self.root)
