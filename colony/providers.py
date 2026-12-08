@@ -2720,6 +2720,8 @@ class Codex(Provider):
                                    "-c", "analytics.enabled=false", "--disable", "apps", "-s", "read-only",
                                    "-m", self._probe_model()[0], *args, "hi"], cwd=work, env=env, capture_output=True,
                                   text=True, timeout=PROBE_WAIT, stdin=subprocess.DEVNULL)
+        # stdin closed: with one left open `codex exec` waits on it until the timeout; `--disable apps` keeps it off
+        # the network (its apps connector); its hook spill goes under TMPDIR, the probe's own folder (_probe_env)
         return done.stdout + done.stderr, list(stand.requests), home
 
     def probe_hook_shown(self):
@@ -2801,7 +2803,8 @@ class Codex(Provider):
 
     def probe_repeated_count(self):
         """R238: in Codex's newest own transcripts by the installed version (its home's and colony's hosts'), each token
-        count repeating the one before it (the same last_token_usage), and whether its running total repeats too."""
+        count repeating the one before it (the same last_token_usage), and whether its running total repeats too. Real
+        transcripts, not a stand-in run: the repeats came with rate-limit readings, which a stand-in sends none of."""
         version = re.search(r"\d+\.\d+\.\d+", self.version() or "")
         if not version:
             raise LookupError("no installed version")
