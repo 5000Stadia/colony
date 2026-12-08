@@ -4,7 +4,8 @@ A project's address is its name on the board. A message is kept in the recipient
 and copied to the sender's, so each project holds its own conversation. It reaches the recipient's
 agent through the board's hooks on its next turn; if that session is idle or not running, the watcher
 wakes it. `--ask` marks a message that expects an answer; `colony reply` answers it. `--urgent` is typed
-in even while the recipient is mid-turn (Claude Code queues it); otherwise mail waits for the turn to end.
+in even while the recipient is mid-turn (Claude Code queues it); otherwise mail waits for the turn to end, unless
+the recipient waits on its mail then (R237, below).
 Mail itself is provider-agnostic: files and the `colony` command. PROVIDER: only the mid-turn typing assumes
 Claude Code (see console.type_into).
 """
@@ -130,8 +131,9 @@ def says_no_reply(text):
 def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None):
     """`dev`: a report of where colony's shape got in the way (R148), tagged and quiet. `quiet`: any mail with nothing
     to act on at once (the person, Nov 28: a low-priority note needn't take a turn of its own). Quiet mail waits for
-    the recipient's next turn, handed with its prompt, and never wakes it, asleep or idle. `by`: who writes, where it
-    is colony's own code and not the project or person it runs beside ("colony": the daily check, R210)."""
+    the recipient's next turn, handed with its prompt, or its idle mark (50 minutes quiet: monitor.py, Dec 7); past
+    the mark or asleep, a small model reads it and it wakes them only if it needs them. `by`: who writes, where it is colony's own code and not the project or person it runs
+    beside ("colony": the daily check, R210)."""
     if not board.registry()["settings"]["messaging"]:
         raise PermissionError("messaging between projects is off (colony settings messaging on)")
     try:
@@ -440,3 +442,81 @@ def instruction(dest, text):
 
 def read_text(value):
     return sys.stdin.read() if value == "-" else value
+
+
+# Mail at the right moment (R237, the person's idea and yes, Dec 7). A busy agent that waits on its mail (waiting.py)
+# is handed new mail at once; one that works gets it when its turn ends. To an agent between turns, plain mail (not
+# urgent, not a question, not the answer to one of its questions) is read first by a small model, which holds what
+# needs nothing until the agent's next turn: senders' own marks miss most questions (Nov 22 - Dec 5: 121 of the 541
+# messages that got answers had been marked as asks), so the marks alone can't decide it. When unsure, it goes through.
+JUDGED = "mail-judged.jsonl"        # in the recipient's .board: one verdict per message read
+JUDGE_PATIENCE = 180                # seconds a message waits on its verdict before it goes through anyway
+WAIT_LONGEST = 2 * 3600             # a waiting mark older than this is taken as left behind
+JUDGE_BRIEF = """You sort one message between two AI agents, each building its own project for the same person. The
+recipient's agent is idle. If this message wakes it, the agent starts a whole working session just for it, which costs
+real money. If it is held, the agent reads it at the start of its next session anyway (usually within hours), so
+nothing in it is lost.
+
+WAKE if the recipient has something to do because of it: answer a question (asked outright or implied), act, check,
+decide, fix, or change its current work; or if it answers a question the recipient asked and is waiting on; or if it
+is urgent.
+HOLD if it only informs, acknowledges, thanks, agrees, confirms or closes a thread, so the recipient has nothing to do
+about it before then.
+When it truly could go either way, WAKE.
+
+Reply with one line only: WAKE or HOLD, then ' — ' and a short reason.
+"""
+
+
+def waiting_on(root):
+    """When this project's agent began waiting on its mail mid-turn (waiting.py's mark), or None."""
+    import time
+    from . import waiting
+    try:
+        at = float((Path(root) / ".board" / waiting.WAITING).read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return at if time.time() - at < WAIT_LONGEST else None
+
+
+def plain(m, every, quiet=False):
+    """Mail a small model reads before it starts a turn: not urgent, not a question, not quiet (that waits for the
+    next turn or the idle mark) unless it reaches an agent past its mark (quiet), not the answer to a question the
+    recipient asked. every: this project's messages by id."""
+    if m.get("urgent") or m["ask"] or (m.get("quiet") and not quiet):
+        return False
+    original = every.get(m.get("re"))
+    return not (original and original["ask"])
+
+
+def verdicts(root):
+    """Each message's verdict so far, by id."""
+    return {e["of"]: e for e in board.read(root, JUDGED) if e.get("type") == "judged"}
+
+
+def judge(root, m, original=None, ask=None):
+    """Whether mail to an agent between turns should start a turn: a small model reads it (Claude's rote helper
+    while Claude is on, else the project's program's) and its verdict is recorded. Any failure wakes."""
+    from . import providers, selection
+    wake, why, model, cost, error = True, "", "", None, None
+    try:
+        family = "claude" if providers.usable(providers.get("claude")) else providers.key(providers.of(root))
+        pick = selection.resolve(family, "rote", None, root)
+        model = pick["model"]
+        text = m["text"] if len(m["text"]) <= 8000 else m["text"][:8000] + " […]"
+        brief = JUDGE_BRIEF + f"\nFrom {shown(m['from'])} to {m['to']}:\n{text}\n"
+        if original:
+            earlier = original["text"] if len(original["text"]) <= 3000 else original["text"][:3000] + " […]"
+            brief += f"\nIn reply to the recipient's own message:\n{earlier}\n"
+        said = (ask or providers.get(family).consult)(brief, model, pick.get("effort") or "low", str(root))
+        cost, error = said.get("cost"), said.get("error")
+        line = " ".join((said.get("text") or "").strip().splitlines()[:1]).strip(" *#\"'")
+        if not error and line.upper().startswith("HOLD"):
+            wake = False
+        why = line.split("—", 1)[1].strip()[:300] if "—" in line else line[:300]
+    except Exception as err:
+        error = type(err).__name__
+    board.append(root, JUDGED, {"type": "judged", "of": m["id"], "at": board.now(), "wake": wake, "why": why,
+                                "model": model, "cost": cost, **({"error": error} if error else {}),
+                                **({"quiet": True} if m.get("quiet") else {})})
+    return wake

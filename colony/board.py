@@ -1064,6 +1064,14 @@ def exclude(root):
                     "it (git rm --cached ROADMAP.md) is yours.")
     elif work == Path(root):                          # a second agent's plan lives in colony's home, not here
         files.append("ROADMAP.md")
+    if work == Path(root):                            # each item's details, as private as the plan: one pattern, so an
+        files.append("roadmap/R*.md")                 # item laid out tomorrow stays out without a line of its own
+        kept = git(work, "ls-files", "--", "roadmap/R*.md").split()
+        if kept:
+            many = len(kept) > 1
+            said.append(f"{len(kept)} item file{'s are' if many else ' is'} in roadmap/ already tracked, so "
+                        f"{'they stay' if many else 'it stays'} in its history (new ones stay out); whether to untrack "
+                        f"{'them' if many else 'it'} (git rm --cached 'roadmap/R*.md') is yours.")
     path = Path(path)
     have = path.read_text() if path.exists() else ""
     lines = set(have.splitlines())
@@ -11176,6 +11184,113 @@ def link_given(p, given):
         raise ValueError("--open takes an address (https://...) or the title of a Showcase entry or Library link; "
                          "this project's: " + (", ".join(repr(t) for t, _, _ in things[:12]) or "none"))
     return f"{hit[0]}:{hit[1]['id']}"
+
+
+def card_address(p, given="", *words):
+    """The address a card opens, where it opens one (an address given or named in its words, or a Library link to
+    one); else None."""
+    got = card_link(p, given, *words)
+    if got and got[0] == "url":
+        return got[1]
+    if got and got[0] == "pin" and got[1].get("kind") == "url":
+        return got[1].get("target")
+    return None
+
+
+def _loopback(host):
+    import ipaddress
+    if host in ("localhost", "0.0.0.0") or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _this_machine(host):
+    """Whether a host names this machine as the person's phone might reach it: its tailnet name (or that name's first
+    part), or its own host name."""
+    import socket
+    from . import serving
+    name = (registry()["settings"].get("tailscale") or (serving._name if serving._name != "-" else "") or "").lower()
+    me = socket.gethostname().lower()
+    return host in {name, name.split(".")[0], me, me + ".local"} - {"", ".local"}
+
+
+def link_check(p, given="", *words, redo="say it's ready again"):
+    """Whether the address a card opens can open from the person's phone (R226), said to its agent as the card is
+    written, at no cost of tokens: (refused, the line) or None. A card is read on the phone, often hours later, with only
+    its link: one to this machine's own loopback (localhost, 127.0.0.1) never opens there, so it is refused, saying what
+    to give instead; one to a port of this machine this project doesn't serve (one it gave up, say, since moving) is
+    said, and the card still goes up. The board's own pages, Library and Showcase links, files of the project, an
+    address another project serves (one card may open another's site, R162) and outside sites pass as they are. redo:
+    how its agent puts the card up again (a decision's: asked again, R235)."""
+    from . import relay, serving
+    url = card_address(p, given, *words)
+    if not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return None
+    rest = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, parts.fragment))
+    key, name = str(Path(p).resolve()), name_of(Path(p))
+    every = serving.records()
+    mine = {r["port"]: r["https"] for r in every.get(key, [])}
+    said = "--open's address" if (given or "").strip() else "the address its words name"
+    at = lambda https: serving.tailscale.url(https).rstrip("/") + rest
+    now = lambda: (f"; {name} serves " + ", ".join(u for u, _ in serving.served(p)) + f" now: {redo} with the one to "
+                   "open" if mine else f", and {name} serves nothing over https now: serve it (colony serve PORT) and "
+                   f"{redo} with the address that prints")
+    if _loopback(host):
+        ours = relay.board_port()
+        reach = next((u for u in urls(ours) if not _loopback((urllib.parse.urlsplit(u).hostname or ""))), None)
+        instead = (f"give --open its address through colony serve, {at(mine[port])}" if port in mine
+                   else (f"give --open the board's page at {reach.rstrip('/')}{rest}" if reach else
+                         "give --open the title of its Showcase entry or Library link") if port == ours
+                   else f"serve it first (colony serve {port or 'PORT'}, bound to 127.0.0.1) and give --open the https "
+                        "address it prints, with this page's path")
+        return True, (f"Not put up: {said}, {url}, is this machine's own and never opens from the person's phone: "
+                      f"{instead}.")
+    https = serving.given(url)
+    if https is not None:
+        if https in mine.values() or any(r["https"] == https for k, rs in every.items() if k != key for r in rs):
+            return None                     # this project's site, or another's, opened as written (R162)
+        what = (f"an address {name} no longer serves (it gave it up)" if https in serving.gone(key)
+                else "an address on this machine no project serves")
+        return False, f"Colony's check: the card is up, but {said}, {url}, is {what}{now()}."
+    if _this_machine(host) and port and port not in (443, relay.board_port()):
+        if port in mine:
+            return False, (f"Colony's check: the card is up, but {said}, {url}, is port {port} of this machine as it "
+                           f"is, which may not open from the person's phone: its address through colony serve is "
+                           f"{at(mine[port])}; {redo} with that.")
+        return False, (f"Colony's check: the card is up, but {said}, {url}, is port {port} of this machine, which "
+                       f"{name} doesn't serve through colony, so it may not open from the person's phone: serve it "
+                       f"(colony serve {port}) and {redo} with the https address it prints"
+                       + (", or with one it serves now: " + ", ".join(u for u, _ in serving.served(p)) if mine else "")
+                       + ".")
+    return None
+
+
+def cards_opening(p, https):
+    """The try cards on the person's list (items at [?] with their ready record) whose link is one of these https ports
+    of this machine, or that open the project's one live site by default where it is one of them: [(item, address)]."""
+    from . import serving
+    told, out = ready_notes(p), []
+    live = serving.served(p)
+    for it in (i for i in items(roadmap(p)).values() if i["state"] == "verify"):
+        r = told.get(it["id"])
+        if not r:
+            continue
+        url = card_address(p, r.get("open", ""), r.get("check", ""), r.get("what", ""))
+        if url and serving.given(url) in https:
+            out.append((it["id"], url))
+        elif not url and not card_link(p, r.get("open", ""), r.get("check", ""), r.get("what", "")) \
+                and len(live) == 1 and serving.given(live[0][0]) in https:
+            out.append((it["id"], live[0][0]))
+    return out
 
 
 def open_html(pid, p, got=None):

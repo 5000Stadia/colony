@@ -814,6 +814,9 @@ class PrivateTest(BoardBase):
         self.assertEqual(cfg["statusLine"]["command"], "colony statusline")
         self.assertTrue((self.repo / ".board").is_dir())
         (self.repo / "ROADMAP.md").write_text(ROADMAP)          # the plan its agent lays out with the person
+        (self.repo / "roadmap").mkdir()                         # and its items' details, each as it is laid out
+        for n in (1, 27):
+            (self.repo / "roadmap" / f"R{n}.md").write_text("# The person's words, and my reading\n")
         # its helpers too, at whatever tiers the project has
         providers.get("claude").write_helpers(self.repo, {"routine": {"model": "claude-sonnet-5", "effort": None}})
         self.assertTrue((self.repo / ".claude" / "agents" / "colony-routine.md").exists())
@@ -849,10 +852,14 @@ class PrivateTest(BoardBase):
 
     def test_a_tracked_roadmap_stays_and_is_named(self):
         (self.repo / "ROADMAP.md").write_text(ROADMAP)
+        (self.repo / "roadmap").mkdir()
+        (self.repo / "roadmap" / "R1.md").write_text("# laid out before it was private\n")
         self.save("plan")
         out = self.cli("track", str(self.repo), "--private")
         self.assertIn("ROADMAP.md is already tracked", out.stdout)
+        self.assertIn("1 item file is in roadmap/ already tracked, so it stays", out.stdout)
         self.assertNotIn("/ROADMAP.md", (self.repo / ".git" / "info" / "exclude").read_text())
+        (self.repo / "roadmap" / "R2.md").write_text("# laid out since: stays out\n")
         self.assert_nothing_for_git()
 
     def test_without_git_it_stays_local_and_says_so(self):
@@ -950,6 +957,116 @@ class ServingTest(BoardBase):
             self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "apps"]), 1, "none served: no note")
         finally:
             httpd.shutdown()
+
+    # R226: a try card is all the person has, on their phone, hours later. Links to localhost opened only on this
+    # machine; one project moved its address after its card went out, and the card still opened the old one
+    ASK = ("--ask", "Does it work as you expect?")
+
+    def trying(self):
+        """The project on the board, serving one site on this machine's tailnet name; `colony` run as its agent would,
+        as (exit status, its output, its errors)."""
+        from colony import cli
+        from contextlib import redirect_stderr
+        board.track(self.root)
+        here = patch.object(self.serving, "_name", "colony.tail1.ts.net")
+        here.start()
+        self.addCleanup(here.stop)
+
+        def run(*a):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"COLONY_PROJECT": str(self.root)}), redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(list(a))
+            return code, out.getvalue(), err.getvalue()
+        site = self.serving.add(self.root, 8766)
+        self.assertEqual(site, "https://colony.tail1.ts.net:8443/")
+        return run, site
+
+    def test_a_try_card_to_this_machines_loopback_is_refused_with_what_to_give_instead(self):
+        run, site = self.trying()
+        plan = self.root / "ROADMAP.md"
+        for loop, instead in (("http://localhost:8766/log?d=1", "https://colony.tail1.ts.net:8443/log?d=1"),
+                              ("http://127.0.0.1:5173/", "colony serve 5173"), ("http://[::1]:5173/", "colony serve 5173"),
+                              ("http://0.0.0.0:8766/", site)):
+            with self.subTest(loop=loop):
+                code, out, err = run("ready", "R2", "You can log each watering.", "--open", loop, *self.ASK)
+                self.assertEqual(code, 2)
+                self.assertIn("never opens from the person's phone", err)
+                self.assertIn(instead, err)
+                self.assertEqual(err.count("\n"), 1, "one line")
+                self.assertNotIn("[?] R2", plan.read_text(), "no card went up")
+        code, out, err = run("ready", "R2", "Open http://localhost:8766/ and log a watering.", *self.ASK)
+        self.assertEqual(code, 2, "the address its words name is what its card opens: checked the same")
+
+    def test_a_try_card_to_a_port_of_this_machine_the_project_doesnt_serve_goes_up_and_is_said(self):
+        run, site = self.trying()
+        plan = self.root / "ROADMAP.md"
+        for unknown, said in (("https://colony.tail1.ts.net:8450/", "no project serves"),
+                              ("http://colony.tail1.ts.net:5173/", "port 5173 of this machine"),
+                              ("http://colony.tail1.ts.net:8766/", "its address through colony serve is " + site)):
+            with self.subTest(unknown=unknown):
+                code, out, err = run("ready", "R2", "You can log each watering.", "--open", unknown, *self.ASK)
+                self.assertEqual(code, 0, err)
+                self.assertIn("Colony's check: the card is up, but", out)
+                self.assertIn(said, out)
+                self.assertIn(site, out, "what it serves now")
+                self.assertIn("[?] R2", plan.read_text())
+
+    def test_a_try_card_to_what_the_phone_can_open_passes_with_nothing_said(self):
+        # its own served address, a Library link, an outside site, another project's site (R162: opened as written)
+        run, site = self.trying()
+        pins.add(self.root, "https://plants.example/log", "Water log", by="agent")
+        other = Path(self.tmp.name) / "ferns"; other.mkdir()
+        board.track(other)
+        theirs = self.serving.add(other, 5000)
+        for fine in (site + "log", "Water log", "https://plants.example/x", theirs):
+            with self.subTest(fine=fine):
+                self.assertIsNone(board.link_check(self.root, board.link_given(self.root, fine)))
+                code, out, err = run("ready", "R2", "You can log each watering.", "--open", fine, *self.ASK)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("the card is up, but", out)
+        self.assertEqual(board.ready_notes(self.root)["R2"]["open"], theirs)
+
+    def test_a_decisions_link_is_checked_as_its_card_goes_up(self):
+        # R235: a decision that turns on something to see links a page made for it, checked as a try card's is
+        run, site = self.trying()
+        pins.add(self.root, "https://plants.example/compare", "Two layouts", by="agent")
+        for loop in ("http://localhost:8766/compare", "http://127.0.0.1:5173/"):
+            with self.subTest(loop=loop):
+                code, out, err = run("gate", "Which layout?", "--why", "Two drawn.", "--open", loop)
+                self.assertEqual(code, 2)
+                self.assertIn("never opens from the person's phone", err)
+                self.assertEqual(board.gates(self.root), [], "no gate written")
+        code, out, err = run("gate", "Which layout? See http://localhost:8766/compare", "--why", "Two drawn.")
+        self.assertEqual(code, 2, "the address its words name is what its card opens: checked the same")
+        self.assertEqual(board.gates(self.root), [])
+        code, out, err = run("gate", "Which layout?", "--why", "Two drawn.", "--open", "https://colony.tail1.ts.net:8450/")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Colony's check: the card is up, but", out)
+        gid = board.gates(self.root)[-1]["id"]
+        self.assertIn(f"ask it again (colony gate --reframes {gid})", out, "a decision is put up again its own way")
+        for fine in (site + "compare", "Two layouts", "https://plants.example/x"):
+            with self.subTest(fine=fine):
+                code, out, err = run("gate", f"Which layout, {fine}?", "--why", "Two drawn.", "--open", fine)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("the card is up, but", out)
+                self.assertEqual(board.gates(self.root)[-1]["question"], f"Which layout, {fine}?")
+
+    def test_taking_a_site_off_names_each_try_card_that_opens_it(self):
+        run, site = self.trying()
+        run("ready", "R2", "You can log each watering.", "--open", site + "log", *self.ASK)
+        run("ready", "R3", "A reminder comes by text.", *self.ASK)    # no link of its own: it opens the one live site
+        code, out, err = run("serve", "8766", "--off")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"R2's try card, on the person's list, opens {site}log, which this takes off", out)
+        self.assertIn(f"R3's try card, on the person's list, opens {site}", out)
+        self.assertIn("colony ready R2", out)
+        self.assertIn("take the card back", out)
+        # the address it gave up, given again for a card: said
+        code, out, err = run("ready", "R2", "You can log each watering.", "--open", site + "log", *self.ASK)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no longer serves", out)
+        self.assertIn("serves nothing over https now", out)
+
 
     def test_each_project_that_serves_gets_an_https_port_of_its_own_kept_and_let_go_with_it(self):
         # the person, via Bookflow: "Yes: turn it on, Colony builds shared https serving", "without any friction
@@ -2628,6 +2745,197 @@ class CarryOnTest(BoardBase):
             board.project_settings(self.root, {"carry_on": ""})
             self.assertNotIn("R2", carryon.startable(self.root), "a decision open on it: not startable")
 
+    def carrying_on(self, typed, snap=None):
+        """carryon.tick's world: one idle project, its console's typing kept in `typed`."""
+        from contextlib import ExitStack
+        from colony import carryon
+        stack = ExitStack()
+        for name, kw in (("running", dict(return_value=True)), ("drafting", dict(return_value=False)),
+                         ("attached", dict(return_value=False)),
+                         ("snapshot", dict(side_effect=lambda root, lines=6, name=None: dict(snap or {"state": "idle", "lines": []}))),
+                         ("type_into", dict(side_effect=lambda name, text: typed.append(text) or True))):
+            stack.enter_context(patch.object(carryon.console, name, **kw))
+        stack.enter_context(patch.object(carryon.board, "projects", return_value=[self.root]))
+        carryon._idle.clear()
+        return stack
+
+    def test_a_try_or_question_waiting_on_the_person_holds_only_its_own_item_and_the_wake_names_it(self):
+        # R227: Nov 15 - Dec 5, most of ~300 idle hours sat behind one wait on the person while other approved work waited
+        from colony import carryon
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [?] R1 a\n- [ ] R2 b\n")
+        self.commit("R1 at the person's try")
+        board.record_ask(self.root, "turn-1", "Built the pot list.\n\nShall the water log come first?", explicit=True,
+                         question="Shall the water log come first?")
+        typed = []
+        with self.carrying_on(typed):
+            carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+            self.assertEqual(len(typed), 1, "R2 is free of both waits: woken for it")
+            self.assertIn("roadmap items that can start: R2.", typed[0], "not R1, at the person's try")
+            self.assertIn('Waiting on the person: your question "Shall the water log come first?"; R1 at their try. '
+                          "Build nothing that rests on those.", typed[0])
+            carryon.tick(now=1000 + 3 * carryon.IDLE)
+            self.assertEqual(len(typed), 1, "once a stretch: not nudged again until something changes")
+        self.assertTrue(board.asks(self.root), "colony's wake answers nothing")
+        # the wake reaches the agent through its prompt hook: only the person's own words answer the question's card
+        board.mark_needs_you(self.root, "Which pot?")
+        board.hold_needs_you(self.root)                     # a turn that asked, its words unreadable: kept for the next
+        payload = {"hook_event_name": "UserPromptSubmit", "prompt": typed[0]}
+        r = subprocess.run([sys.executable, "-m", "colony", "notes", "--deliver"], cwd=self.root, input=json.dumps(payload),
+                           capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [ask] = board.asks(self.root)
+        self.assertEqual(ask["question"], "Shall the water log come first?", "the card stays on the person's list")
+        self.assertTrue((self.root / ".board" / "needs-you").read_text().startswith("held "), "and the kept word too")
+        self.assertFalse(any(r.get("text") == typed[0] for r in board.read(self.root, "said.jsonl")),
+                         "nor is the wake kept as the person's words")
+        payload["prompt"] = "The water log first, please."
+        r = subprocess.run([sys.executable, "-m", "colony", "notes", "--deliver"], cwd=self.root, input=json.dumps(payload),
+                           capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
+        self.assertEqual((r.returncode, board.asks(self.root)), (0, []), "the person's own words answer it")
+
+    def test_an_item_naming_a_prerequisite_at_the_persons_try_waits_with_it_and_the_wake_says_so(self):
+        # the architect's reading, Dec 7: the wake said "build nothing that rests on it" and offered R3 (after R1) beside it
+        from colony import carryon, turbo
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [?] R1 a\n- [ ] R2 b\n"
+                                              "- [ ] R3 c (after R1)\n")
+        self.commit("R1 at the person's try")
+        rests = []
+        self.assertEqual(carryon.roadmap_work(self.root, rests), (["R2"], []), "R2 follows R1 by list order alone: free")
+        self.assertEqual(rests, [("R3", ["R1"])])
+        self.assertEqual(turbo.free(self.root, []), ["R2"], "turbo doesn't count it either")
+        typed = []
+        with self.carrying_on(typed):
+            carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+        self.assertEqual(len(typed), 1)
+        self.assertIn("roadmap items that can start: R2.", typed[0])
+        self.assertIn("Waiting on the person: R1 at their try. Build nothing that rests on it: R3 (after R1) waits with it.",
+                      typed[0])
+        [line] = board.read(self.root, "carryon.jsonl")
+        self.assertEqual((line["waits"], line["resting"]), (["verify:R1"], ["R3"]), "what it carried on beside, kept")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [?] R1 a\n- [x] R2 b\n"
+                                              "- [ ] R3 c (after R1)\n")
+        self.assertEqual(carryon.roadmap_work(self.root), ([], []), "with only R3 left, nothing is offered")
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [x] R1 a\n- [x] R2 b\n"
+                                              "- [ ] R3 c (after R1)\n")
+        self.assertEqual(carryon.roadmap_work(self.root), (["R3"], []), "accepted, R1 frees it")
+
+    def test_a_wait_holding_all_the_approved_work_wakes_nothing_and_a_choice_on_screen_holds_everything(self):
+        from colony import carryon
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [?] R1 a\n- [ ] R2 b\n")
+        gate = board.add_gate(self.root, "Which pot for R2?", item="R2")
+        typed = []
+        with self.carrying_on(typed):
+            carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+            self.assertEqual(typed, [], "R1 at their try, R2 behind its gate: nothing free, nothing woken")
+        board.clear_gate(self.root, gate["id"])
+        choice = [{"kind": "choice", "key": "choice:1", "question": ["Allow?"], "options": ["Yes", "No"]}]
+        self.assertFalse(carryon.wanted(self.root, waits=choice), "typing in would answer the menu on its screen")
+        self.assertFalse(carryon.wanted(self.root, waits=[{"kind": "screen", "key": "draft:1"}]), "nor over their draft")
+        with self.carrying_on(typed), patch.object(board, "waiting_items", return_value=choice):
+            carryon.tick(now=2000); carryon.tick(now=2000 + carryon.IDLE + 1)
+            self.assertEqual(typed, [], "R2 is free, but a choice is drawn on its screen")
+        board.add_gate(self.root, "Keep the old pots at all?")      # a gate naming no item holds nothing but itself
+        with self.carrying_on(typed):
+            carryon.tick(now=3000); carryon.tick(now=3000 + carryon.IDLE + 1)
+        self.assertEqual(len(typed), 1)
+        self.assertIn("roadmap items that can start: R2.", typed[0])
+        self.assertIn('Waiting on the person: the gate "Keep the old pots at all?"; R1 at their try.', typed[0])
+
+    def told_holds(self):
+        return [n for n in board.notes(self.root) if n.get("kind") == "hold"]
+
+    def test_a_hold_on_the_person_with_nothing_on_their_list_is_told_once_until_its_words_change(self):
+        # R232: a decision sat in a plan 27 days before it reached the person's list; they answered in 9 minutes
+        from colony import carryon
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n"
+                        "- [~] R1 a; on hold: waiting on the person's answer on which trays come first\n- [ ] R2 b\n")
+        with patch.object(carryon.board, "projects", return_value=[self.root]):
+            carryon.holds()
+            [n] = self.told_holds()
+            self.assertTrue(n.get("quiet"), "it reaches the agent on its next turn, waking nothing")
+            self.assertEqual(n["author"], "colony")
+            self.assertIn("R1 is on hold for the person (\"on hold: waiting on the person's answer on which trays "
+                          "come first\")", n["text"])
+            self.assertIn("colony gate \"the question\" --item R1", n["text"])
+            self.assertIn("or say in the hold what else it waits on", n["text"])
+            carryon.holds()
+            self.assertEqual(len(self.told_holds()), 1, "once: its words haven't changed")
+            plan.write_text(plan.read_text().replace("which trays come first", "the tray sizes"))
+            carryon.holds()
+            self.assertEqual(len(self.told_holds()), 2, "its hold said anew: told again")
+            self.assertIn("the tray sizes", self.told_holds()[-1]["text"])
+            carryon.holds()
+            self.assertEqual(len(self.told_holds()), 2)
+
+    def test_a_hold_naming_the_person_by_the_name_the_plans_give_them_is_told(self):
+        # R232, round 2: the plans name the person by name ("waits for <name>'s R38 and R43 verdicts"), and the board
+        # keeps no name: it is learned from how the plans attribute their words, only where one name clearly leads
+        from colony import carryon
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+
+        def write(said, other=0):
+            plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n"
+                            "- [~] R1 a; on hold: waits for Ada's R3 and R4 verdicts\n"
+                            "- [~] R2 b; on hold: waiting on Ada's talk with the seed seller\n"     # an act of theirs
+                            "- [~] R5 c; on hold: until Ada decides the tray sizes\n"
+                            "- [ ] R6 d\n" + "".join(f"  Scope narrowed (Ada, 2026-11-{n + 1:02d}).\n" for n in range(said))
+                            + "".join(f"  Seen (Bo, Nov {n + 1}).\n" for n in range(other)))
+        with patch.object(carryon.board, "projects", return_value=[self.root]):
+            write(9)
+            carryon.holds()
+            self.assertEqual(self.told_holds(), [], "nine attributions: no name taken, nothing told")
+            write(12, other=3)
+            carryon.holds()
+            self.assertEqual(self.told_holds(), [], "twelve to the next name's three: none clearly leads")
+            write(15, other=3)
+            carryon.holds()
+            self.assertEqual(sorted(n["text"][:2] for n in self.told_holds()), ["R1", "R5"],
+                             "the name leads: holds on its verdicts and decisions are told; its talk is an act, left alone")
+
+    def test_a_hold_with_its_card_on_the_list_or_waiting_on_something_else_is_left_alone(self):
+        from colony import carryon
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        holds = ["waits for your OK on the pot list",
+                 "awaiting the seed project's R4 export",                      # another project
+                 "until Dec 14",                                               # a date
+                 "its reading, Dec 9",                                         # a reading
+                 "the Dec 6 reading found some checks still reaching the person",  # mentions them, waits on nothing of theirs
+                 "awaiting fresh listings for your stand",                     # theirs, but not their word
+                 "waiting only on the person's review. Approved 2026-11-20"]   # their word came after it
+        plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n"
+                        + "".join(f"- [~] R{n} item {n}; on hold: {h}\n" for n, h in enumerate(holds, 1))
+                        + "- [ ] R9 on hold: waiting on the person's answer\n")   # not under way
+        self.assertEqual([i for i, _ in carryon.on_the_person(self.root)], ["R1"], "only the plain wait on their word")
+        gate = board.add_gate(self.root, "Which pots go first?", item="R1")
+        with patch.object(carryon.board, "projects", return_value=[self.root]):
+            carryon.holds()
+            self.assertEqual(self.told_holds(), [], "its gate is on their list")
+            board.clear_gate(self.root, gate["id"])
+            board.record_ask(self.root, "turn-1", "Is the pot list in R1 right?")
+            carryon.holds()
+            self.assertEqual(self.told_holds(), [], "a question naming it is on their list")
+            board.answer_asks(self.root, "test")
+            carryon.holds()
+            self.assertEqual([n["text"][:2] for n in self.told_holds()], ["R1"], "nothing on their list now: told")
+
+    def test_an_answer_counts_only_with_its_date_not_a_word_of_the_items_prose(self):
+        from colony import carryon
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text(
+            "## Vision\nPlants.\n\n## M1 — Build\n"
+            "- [~] R1 Pots; on hold: waits for your R2 and R3 verdicts. The shared page is the agreed shape.\n"
+            "- [~] R2 Soil; on hold: waits for your review. Approved (2026-11-20).\n"
+            "- [~] R3 Seeds; on hold: waiting on the person's answer. Go-ahead given Nov 16.\n")
+        self.assertEqual([i for i, _ in carryon.on_the_person(self.root)], ["R1"],
+                         "a dated answer ends the wait; an undated word of the item's own prose does not")
+
     def test_an_item_taken_up_unasked_is_met_once_with_a_line_asking_for_its_shape(self):
         from colony import carryon
         board.track(self.root)
@@ -3801,7 +4109,8 @@ class GlanceTest(BoardBase):
         self.assertIn("it reports as it goes rather than waiting", helpers,
                       "helpers keep their assigner aware of the shape of their work")
         self.assertIn("talk at hand-offs", helpers, "paired projects: roles, not running updates")
-        self.assertIn("what it owns and where it ends", helpers, "an unsized job gets an end")
+        self.assertIn("Brief a helper with what it owns", helpers, "a helper knows its territory")
+        self.assertIn("and where it ends", helpers, "an unsized job gets an end")
         # the project's own choice for a tier, and back to the default
         self.cli("models", "set", "routine", "claude-opus-5-5", "high")
         self.assertIn("effort: high", (self.root / ".claude" / "agents" / "colony-routine.md").read_text())
@@ -5292,6 +5601,100 @@ class MailWakeTest(BoardBase):
         w.mail()
         self.assertEqual(self.typed, ["[colony] You have a note from the person on the board and a note relaying the person's words and an update from Colony."])
 
+    def test_at_its_idle_mark_an_agent_at_its_prompt_is_handed_its_quiet_mail_and_notes(self):
+        # Dec 7: a project sat five hours with the quiet message that freed its work, handed over only inside colony's
+        # carry-over request. The person's idea: an idle agent with quiet mail is at a fine moment to read it
+        from colony import context
+        w, read = monitor.Watcher(), []
+        w.judge = lambda p, m, original: read.append(m["text"])
+        mail.send("plants", "Done on our side: pin your main run to 7809223b.", quiet=True)
+        board.add_note(self.root, None, 'A quiet status receipt', author='colony', quiet=True)
+        with patch.object(context, "quiet_mark", return_value=False):
+            w.mail()
+        self.assertEqual(self.typed, [], "before its mark, quiet mail waits for the next turn")
+        self.state["state"] = "working"
+        with patch.object(context, "quiet_mark", return_value=True):
+            w.mail()
+        self.assertEqual(self.typed, [], "an agent at work is left to finish")
+        self.assertFalse(any(m["delivery"]["status"] == "delayed" for m in mail.inbox(self.root)),
+                         "and no sender is told of a delay")
+        self.state["state"] = "off"
+        with patch.object(context, "quiet_mark", return_value=True):
+            w.mail()
+        self.assertEqual((self.typed, self.started), ([], []), "nor is a stopped console started for it")
+        self.state["state"] = "idle"
+        with patch.object(context, "quiet_mark", return_value=True):
+            w.mail()
+            w.mail()
+        self.assertEqual(self.typed, ["[colony] You have an update from Colony and mail from another project in the colony, "
+                                      "sent quiet: handed over now, while you're idle."], "once, at its mark")
+        self.assertEqual(read, [], "no small model reads it: the mark alone decides")
+        [turn] = board.read(self.root, "quiet-turns.jsonl")
+        self.assertEqual((len(turn["mail"]), len(turn["notes"]), turn["with"]), (1, 1, []), "each such turn, counted")
+        fresh, _ = mail.deliver(self.root, mark=False)
+        self.assertIn("pin your main run", mail.render(fresh, "Mail:"), "the hook hands it over with that turn")
+
+    def test_past_its_idle_mark_quiet_mail_is_read_and_what_needs_the_agent_has_its_turn(self):
+        # Dec 7: quiet mail reaching an agent already idle past its mark waited for a turn that might not come. The
+        # person: no project idle with mail. A small model reads it, as it reads plain mail between turns. Not
+        # colony's quiet notes: read, its set-aside notices with their dates gone by were taken as needing a turn
+        import time as clock
+        from colony import context, hibernate
+        w, read = monitor.Watcher(), []
+        def judge(p, m, original):
+            read.append(m["text"])
+            board.append(p, mail.JUDGED, {"type": "judged", "of": m["id"], "at": board.now(),
+                                          "wake": "pin" in m["text"], "why": "stub", **({"quiet": True} if m.get("quiet") else {})})
+        w.judge = judge
+        def settle():
+            for _ in range(200):
+                if all(i in mail.verdicts(self.root) for i in w.judging):
+                    return
+                clock.sleep(0.01)
+        mail.send("plants", "FYI: our export moved to v2.", quiet=True)
+        board.add_note(self.root, None, "The person set this aside until Sun Dec 6: comes back by itself", author="colony",
+                       quiet=True)
+        board.add_note(self.root, None, "For your next turn", author="person", low=True)
+        with patch.object(context, "quiet_mark", return_value=False), patch.object(context, "quiet_cold", return_value=False):
+            w.mail()
+        self.assertEqual(read, [], "before its mark, nothing reads them")
+        with patch.object(context, "quiet_mark", return_value=False), patch.object(context, "quiet_cold", return_value=True):
+            w.mail(); settle(); w.mail()
+            self.assertEqual(read, ["FYI: our export moved to v2."],
+                             "past it, the quiet mail is read; colony's quiet note and the person's next-turn note are not")
+            self.assertEqual(self.typed, [], "what needs nothing waits for the next turn")
+            mail.send("plants", "Done on our side: pin your main run to 7809223b.", quiet=True)
+            self.state["state"] = "working"
+            w.mail()
+            self.assertEqual(len(read), 1, "an agent at work is not read for: it hears it at its next turn")
+            self.state["state"] = "idle"
+            w.mail(); settle(); w.mail(); w.mail()
+        self.assertEqual(self.typed, ["[colony] You have mail from another project in the colony, "
+                                      "sent quiet: handed over now, while you're idle."], "what needs the agent has its turn, once")
+        [turn] = board.read(self.root, "quiet-turns.jsonl")
+        self.assertEqual((len(turn["mail"]), turn["notes"], turn.get("past_mark")), (1, [], True), "counted apart")
+        self.assertTrue(all(e.get("quiet") for e in mail.verdicts(self.root).values()), "and its verdicts")
+        fresh, _ = mail.deliver(self.root, mark=False)
+        self.assertIn("pin your main run", mail.render(fresh, "Mail:"), "the hook hands it over with that turn")
+
+    def test_quiet_mail_that_needs_a_sleeping_agent_wakes_it(self):
+        import time as clock
+        from colony import context, hibernate
+        w = monitor.Watcher()
+        w.judge = lambda p, m, original: board.append(p, mail.JUDGED, {"type": "judged", "of": m["id"],
+                                                                       "at": board.now(), "wake": True, "why": "stub"})
+        self.state["state"] = "off"
+        mail.send("plants", "Done on our side: your held item can run.", quiet=True)
+        with patch.object(hibernate, "asleep", return_value={"at": "2026-12-06T00:00:00Z"}):
+            self.assertTrue(context.quiet_cold(self.root), "asleep is past its mark")
+            w.mail()
+            for _ in range(200):
+                if all(i in mail.verdicts(self.root) for i in w.judging):
+                    break
+                clock.sleep(0.01)
+            w.mail()
+        self.assertEqual(self.started, [self.root], "a sleeper is woken for what needs it")
+
     def test_busy_projects_wait_unless_the_mail_is_urgent(self):
         w = monitor.Watcher()
         self.state["state"] = "working"
@@ -5301,6 +5704,97 @@ class MailWakeTest(BoardBase):
         mail.send("plants", "stop: the export format changed", urgent=True)
         w.mail()
         self.assertEqual(len(self.typed), 1, "urgent mail is typed in even mid-turn")
+
+    def test_a_busy_agent_waiting_on_its_mail_is_handed_it_at_once_and_one_at_work_is_not(self):
+        from colony import waiting
+        w = monitor.Watcher()
+        self.state["state"] = "working"
+        shell = lambda command: {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.root)}
+        program = type(providers.of(self.root))
+        with patch.object(program, "MAIL_MIDTURN", True), patch.dict(os.environ, {"COLONY_PROJECT": str(self.root)}):
+            os.environ.pop("COLONY_HAND", None)
+            mail.send("plants", "here is the export you asked about")
+            w.mail()
+            self.assertEqual(self.typed, [], "an agent at work is not interrupted")
+            waiting.mark(shell("date; colony mail --last 1 | cut -c1-150"), ("Bash",))
+            self.assertIsNotNone(mail.waiting_on(self.root), "checking its mail marks it waiting")
+            w.mail()
+            self.assertEqual(self.typed, ["[colony] You have mail from another project in the colony."],
+                             "while it waits, new mail goes in at once, mid-turn")
+            waiting.mark(shell('rg "colony mail" colony/mail.py'), ("Bash",))
+            self.assertIsNone(mail.waiting_on(self.root), "any other command ends the wait")
+            waiting.mark(shell("colony mail"), ("Bash",))
+            waiting.mark({"tool_name": "apply_patch", "tool_input": {"input": "x"}, "cwd": str(self.root)}, ("Bash",))
+            self.assertIsNotNone(mail.waiting_on(self.root), "a tool that runs no shell command leaves it")
+            with patch.dict(os.environ, {"COLONY_HAND": "1"}):
+                waiting.mark(shell("pytest -q"), ("Bash",))
+            self.assertIsNotNone(mail.waiting_on(self.root), "a helper handed to another program leaves it")
+        with patch.object(program, "MAIL_MIDTURN", False):
+            mail.send("plants", "one more thing")
+            w.mail()
+        self.assertEqual(len(self.typed), 1, "nor mid-turn where the program wouldn't hand the line over")
+
+    def test_between_turns_plain_mail_is_read_first_and_what_needs_nothing_waits_for_the_next_turn(self):
+        import time as clock
+        w, read = monitor.Watcher(), []
+        def judge(p, m, original):
+            read.append((m["text"], original and original["text"]))
+            board.append(p, mail.JUDGED, {"type": "judged", "of": m["id"], "at": board.now(),
+                                          "wake": "thanks" not in m["text"].lower(), "why": "stub"})
+        w.judge = judge
+        def settle():
+            for _ in range(200):
+                if all(i in mail.verdicts(self.root) for i in w.judging):
+                    return
+                clock.sleep(0.01)
+        thanks = mail.send("plants", "Thanks, all clear on my side.")
+        w.mail()
+        self.assertEqual(self.typed, [], "nothing starts a turn while its verdict is on its way")
+        settle()
+        w.mail()
+        self.assertEqual(self.typed, [], "what needs nothing waits for the next turn")
+        self.assertFalse(next(m for m in mail.inbox(self.root) if m["id"] == thanks["id"])["delivered_at"])
+        mail.send("plants", "Which format should the export use?", ask=True)
+        w.mail()
+        self.assertEqual(self.typed, ["[colony] You have mail from another project in the colony."],
+                         "a question goes through at once, unread")
+        self.assertEqual(len(read), 1)
+        self.state["state"] = "working"
+        mail.send("plants", "FYI: the export moved to v2")
+        w.mail()
+        self.assertEqual(len(read), 1, "mail to an agent at work is not read: it waits for its turn's end")
+        self.state["state"] = "idle"
+        w.mail()
+        settle()
+        w.mail()
+        self.assertEqual(len(self.typed), 2, "what needs the agent wakes it once read")
+        failing = monitor.Watcher()
+        failing.judge = lambda *a: 1 / 0
+        with patch.object(mail, "JUDGE_PATIENCE", 0):
+            mail.send("plants", "renamed the export column")
+            failing.mail()
+        self.assertEqual(len(self.typed), 3, "no verdict: it goes through")
+
+    def test_a_small_models_verdict_on_plain_mail_is_recorded_and_doubt_wakes(self):
+        from colony import selection
+        m = mail.send("plants", "Thanks, merged.")
+        answers = iter([{"text": "HOLD — only thanks", "cost": 0.001, "error": None},
+                        {"text": "WAKE — asks for a check", "cost": 0.001, "error": None},
+                        {"text": "", "cost": None, "error": "TimeoutExpired"},
+                        {"text": "Maybe", "cost": 0.001, "error": None}])
+        briefs = []
+        def ask(brief, model, effort, project):
+            briefs.append(brief)
+            return next(answers)
+        with patch.object(selection, "resolve", return_value={"model": "small", "effort": "low"}):
+            said = [mail.judge(self.root, m, {"text": "Please merge it."}, ask=ask) for _ in range(4)]
+        self.assertEqual(said, [False, True, True, True], "only a plain HOLD holds")
+        self.assertIn("Thanks, merged.", briefs[0])
+        self.assertIn("Please merge it.", briefs[0], "a reply is read with what it answers")
+        kept = [e for e in board.read(self.root, mail.JUDGED)]
+        self.assertEqual([e["wake"] for e in kept], [False, True, True, True])
+        self.assertEqual(kept[0]["why"], "only thanks")
+        self.assertEqual(kept[2]["error"], "TimeoutExpired")
 
     def test_mail_reaches_the_lead_while_background_helpers_are_running(self):
         rule = "─" * 48
@@ -7516,6 +8010,25 @@ class UsageTest(BoardBase):
         self.assertEqual([s for _, s in usage.check()], ['resumed'])
         self.assertEqual(usage.check(), [], 'resume only once')
 
+    def test_an_idle_consoles_old_limits_do_not_replace_a_newer_reading(self):
+        # Dec 6: idle consoles handed their status lines what the week stood at days before (0, 26, 36) between
+        # readings of 50; the pool read two in a row as a cut and placed builds on the other program
+        from colony import usage
+        busy, idle = Path(self.tmp.name) / "busy.jsonl", Path(self.tmp.name) / "idle.jsonl"
+        busy.write_text("{}\n"); idle.write_text("{}\n")
+        os.utime(idle, (time.time() - 3 * 86400,) * 2)
+        def report(used, transcript):
+            usage.record_claude({"transcript_path": str(transcript),
+                                 "rate_limits": {"seven_day": {"used_percentage": used, "resets_at": time.time() + 86400}}})
+        report(50, busy)
+        report(0, idle)
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 50, "a console idle for days says nothing new")
+        os.utime(idle, None)                    # it answers again: its report is as new as any
+        report(52, idle)
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 52)
+        report(53, Path(self.tmp.name) / "gone.jsonl")
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 53, "no conversation to date it by: taken as now")
+
     def test_pause_keeps_both_blocking_windows_until_each_clears(self):
         from colony import usage
         board.track(self.root)
@@ -8123,9 +8636,11 @@ class HandoverTest(BoardBase):
 
     def test_the_mark_waits_until_every_program_the_sessions_ran_has_exited(self):
         """Finding 1a: Claude Code outlives its session by a second or so, and a copy taken before it exits isn't
-        clean. Here a program that ignores the hang-up keeps running two seconds after its session ends."""
+        clean. Here a program that ignores the hang-up keeps running past its session's end, and leaves a file as it
+        exits: the mark is compared with that moment, since how long finding it took under load moves the end."""
         from colony import handover
-        name = self.session("sh -c 'trap \"\" HUP TERM; sleep 2; sleep 0'")
+        gone = Path(self.tmp.name) / "exited"
+        name = self.session(f"sh -c 'trap \"\" HUP TERM; sleep 3; touch {gone}; sleep 0'")
         deadline = time.time() + patience(10)
         while time.time() < deadline and not any("sleep" in row[2] for row in handover.programs([name]).values()):
             time.sleep(0.1)
@@ -8139,7 +8654,9 @@ class HandoverTest(BoardBase):
             ended.append(time.time())
         with patch.object(handover, "settle", return_value=[]):
             self.assertEqual(handover.stop_still(stop_sessions, say=lambda s: None, sessions=[name]), 0)
-        self.assertGreater(handover.mark_path().stat().st_mtime, ended[0] + 1, "marked only once they had exited")
+        self.assertGreater(gone.stat().st_mtime, ended[0], "the program outlived its session")
+        self.assertGreaterEqual(handover.mark_path().stat().st_mtime, gone.stat().st_mtime,
+                                "marked only once they had exited")
         self.assertFalse([pid for pid, row in ran.items() if handover._start(pid) == row[0]], "nothing outlived it")
 
     def test_a_program_outliving_the_wait_leaves_the_stop_unmarked_and_named(self):
@@ -9339,8 +9856,9 @@ class NoHoursTest(HoursBase):
         from colony import turbo
         snap = {"state": "idle", "lines": []}
         with self.clock(3):
-            board.add_gate(self.root, "Which reminders first?")
-            self.assertEqual(turbo.held(self.root, snap), "waiting on the person", "theirs at once: turbo leaves it be")
+            board.add_gate(self.root, "Which pot for the water log?", item="R2")     # R2: the one startable item
+            self.assertEqual(turbo.held(self.root, snap), "waiting on the person",
+                             "theirs at once: turbo leaves the work it holds be")
             note = turbo.note("Claude Code", self.at(12, day=9), deeper=True, research="companion planting")
             self.assertNotIn("?", note, "turbo asks the person nothing")
             board.add_note(self.root, None, note, author="colony", quiet=True)
@@ -11984,6 +12502,44 @@ class RulesTest(BoardBase):
         seat.mkdir()
         with patch("colony.lead.plan_root", return_value=self.root):
             self.assertEqual([x["id"] for x in rules.rules(seat)], [r["id"]])
+
+    def test_a_session_start_too_long_to_hand_over_keeps_every_rule_in_view_and_the_whole_in_a_file(self):
+        # Past 10,000 characters Claude hands an agent a 2 KB preview of a hook's output (R236: 230 of ~350 lead
+        # session starts lost every rule that way); the hook keeps within its budget and the whole in the project
+        import io
+        from colony import cli, rules, context
+        board.track(self.root)
+        def start():
+            payload = json.dumps({"session_id": "s1", "source": "startup", "hook_event_name": "SessionStart"})
+            out = io.StringIO()
+            with patch.object(board, "root_of", return_value=self.root), patch("sys.stdin", io.StringIO(payload)), \
+                    patch("sys.stdout", out), patch("colony.providers.discover"):
+                cli.main(["notes", "--deliver", "--session"])
+            return out.getvalue()
+        kept = self.root / ".board" / cli.HANDED
+        rules.add(self.root, "Keep it short.", "keep it short", context="one line where one will do")
+        short = start()
+        self.assertIn("In practice: one line where one will do", short)
+        self.assertFalse(kept.exists(), "within the budget: handed over whole, nothing kept aside")
+        made = [rules.add(self.root, f"Rule {i}: " + "say it plainly " * 20, f"rule {i}",
+                          context=f"practice {i}: " + "read it as written " * 20) for i in range(20)]
+        note = board.add_note(self.root, None, "The person's note at the end", author='person')
+        board.deliver(self.root)          # delivered once: back at the session's start as still open
+        out = start()
+        self.assertLessEqual(len(out.encode()), context.OUTPUT_BUDGET + 1)
+        for r in made:
+            self.assertIn(f"[{r['id']}] Rule", out, "every rule stays in view")
+        self.assertNotIn("In practice: practice 3", out, "their readings gave way first")
+        self.assertIn(str(kept), out)
+        whole = kept.read_text()
+        for part in ("In practice: practice 3", "The person's note at the end", "standing rules"):
+            self.assertIn(part, whole, "the whole is kept, readings and notes too")
+        self.assertTrue("The person's note at the end" in out or "Cut for size" in out, "the tail is shown or pointed to")
+        more = [rules.add(self.root, f"Long rule {i}: " + "word " * 120, f"long {i}") for i in range(12)]
+        out = start()
+        self.assertLessEqual(len(out.encode()), context.OUTPUT_BUDGET + 1)
+        self.assertIn("Cut for size", out, "past even the short forms: the tail gives way, pointed to")
+        self.assertIn(f"[{more[-1]['id']}]", kept.read_text())
 
 
 class ReadyChecksTest(BoardBase):
@@ -15992,8 +16548,23 @@ class HibernateWakesTest(HibernateBase):
         self.assertEqual(got["resume"], "conv-1")
         self.assertEqual(hibernate.asleep(self.root)["conversation"], "conv-1")
 
+    def holding_watcher(self):
+        """A watcher pass whose small model finds the quiet mail needs nothing (mail.judge, stubbed), run to its verdict."""
+        import time as clock
+        from colony import mail
+        w = monitor.Watcher()
+        w.judge = lambda p, m, original: board.append(p, mail.JUDGED, {"type": "judged", "of": m["id"],
+                                                                       "at": board.now(), "wake": False, "why": "stub"})
+        w.mail()
+        for _ in range(200):
+            if all(i in mail.verdicts(self.root) for i in w.judging):
+                break
+            clock.sleep(0.01)
+        w.mail()
+
     def test_dev_mail_leaves_a_sleeper_asleep_and_plain_mail_wakes_it(self):
-        """R148: a dev report waits for colony's next turn; it never wakes a sleeping colony, as plain mail does."""
+        """R148: a dev report waits for colony's next turn; it wakes a sleeping colony only where a small model reading
+        it finds it needs the agent (the person, Dec 7: no project idle with mail), as plain mail always does."""
         from colony import mail
         board.set_setting("messaging", "on")
         self.sleep_now()
@@ -16002,8 +16573,8 @@ class HibernateWakesTest(HibernateBase):
         order = []
         with ExitStack() as stack:
             self.watch_ensure(stack, order)
-            monitor.Watcher().mail()
-        self.assertNotIn(("ensure", self.root), order, "dev mail wakes no one")
+            self.holding_watcher()
+        self.assertNotIn(("ensure", self.root), order, "dev mail that needs nothing wakes no one")
         self.assertTrue(hibernate.asleep(self.root))
         with ExitStack() as stack:
             self.quiet(stack)
@@ -16024,13 +16595,14 @@ class HibernateWakesTest(HibernateBase):
         board.set_setting("messaging", "on")
         self.sleep_now()
         said = self.cli("send", mail.address(self.root), "My name is Lattice; Ferns is only my folder.", "--quiet")
-        self.assertIn("it waits for their next turn and starts none", said.stdout)
+        self.assertIn("it waits for their next turn or 50 minutes of their sitting idle; idle longer or asleep, it "
+                      "wakes them only if a small model reading it finds it needs them", said.stdout)
         self.assertNotIn("session handoff", said.stdout)
         order = []
         with ExitStack() as stack:
             self.watch_ensure(stack, order)
-            monitor.Watcher().mail()
-        self.assertNotIn(("ensure", self.root), order, "quiet mail wakes no one")
+            self.holding_watcher()
+        self.assertNotIn(("ensure", self.root), order, "quiet mail that needs nothing wakes no one")
         self.assertTrue(hibernate.asleep(self.root))
         fresh, _ = mail.deliver(self.root, mark=False)
         self.assertIn("writes (low priority): My name is Lattice", mail.render(fresh, "Mail:"),

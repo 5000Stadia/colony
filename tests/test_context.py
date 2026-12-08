@@ -44,14 +44,16 @@ class ContextTest(unittest.TestCase):
     def task(self, kind, ident='personal-turn'):
         self.event('event_msg', dict(type=kind, turn_id=ident))
 
-    def assert_refresh_waits(self):
+    def assert_refresh_waits(self, holds=True):
+        """Nothing is sent while the work is unfinished; a refresh due stays recorded through it, holding
+        continuation, so the hold is in place as the turn ends (R230)."""
         from colony import continuation
         with patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold') as held, \
                 patch.object(console, 'type_into') as typed:
             context.tick(self.root)
         held.assert_not_called()
         typed.assert_not_called()
-        self.assertFalse(context.refreshing(self.root), 'unfinished work must not acquire a refresh hold')
+        self.assertEqual(context.refreshing(self.root), holds)
 
     def usage(self, tokens=125_000, total=900_000):
         self.event('event_msg', dict(type='token_count', info=dict(last_token_usage=dict(total_tokens=tokens),
@@ -223,7 +225,7 @@ class ContextTest(unittest.TestCase):
         self.message('user', 'First request.'); self.message('assistant', 'First answer.')
         self.state(carry_turn='earlier-carry-turn')
         calls = 0
-        def looks_idle(root):
+        def looks_idle(root, why=None):
             nonlocal calls
             calls += 1
             if calls == 2:
@@ -318,11 +320,46 @@ class ContextTest(unittest.TestCase):
         self.assertIsNone(context.due(self.root, {}, 130_000, 1_000_000, time.time(), 52 * 60))
         self.assertEqual(context.due(self.root, {}, 700_000, 1_000_000, time.time(), 52 * 60), 'context threshold')
 
+    def test_quiet_mail_at_the_idle_mark_has_its_turn_before_the_quiet_refresh(self):
+        # Dec 7: the quiet refresh asked a project for its carry-over with the quiet message that freed its work
+        # waiting, the request handed it over, and no turn followed for five hours. The person's idea: an agent idle
+        # with quiet mail is at a fine moment to read it, so at that mark it gets a turn (monitor.py) and the refresh
+        # waits for the next quiet stretch
+        from colony import mail
+        def mark(minutes):
+            stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - minutes * 60))
+            with self.path.open('a') as stream:
+                stream.write(json.dumps(dict(type='assistant', timestamp=stamp, message=dict(
+                    content=[dict(type='text', text='Done.')], stop_reason='end_turn', usage=dict(input_tokens=130_000)))) + '\n')
+            return context.quiet_mark(self.root)
+        self.claude(130_000)
+        self.assertEqual([mark(m) for m in (40, 52, 58)], [False, True, False], "the quiet refresh's own stretch")
+        self.assertTrue(context.quiet_cold(self.root), "past it, a small model reads what reaches it (monitor.py)")
+        mark(52)
+        self.assertFalse(context.quiet_cold(self.root), "at its mark it is not past it")
+        due = lambda: context.due(self.root, {}, 130_000, 1_000_000, time.time(), 52 * 60)
+        quiet = [{'id': 'm1', 'delivered_at': None, 'quiet': True}]
+        with patch.object(mail, 'inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=None):
+            self.assertIsNone(due(), 'quiet mail waiting: its turn first')
+        paused = {'code': 'project-paused', 'reason': 'the person paused it'}
+        with patch.object(mail, 'inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=paused):
+            self.assertEqual(due(), 'quiet before its cache runs out', 'mail that cannot be handed over holds nothing')
+        self.assertEqual(due(), 'quiet before its cache runs out', 'nothing waiting: refreshed as before')
+        board.add_note(self.root, None, 'A quiet status receipt', author='colony', quiet=True)
+        self.assertEqual(len(context.quiet_waiting(self.root)[1]), 1, 'a quiet note has its turn too')
+        board.add_note(self.root, None, 'For your next turn', author='person', low=True)
+        self.assertEqual(len(context.quiet_waiting(self.root)[1]), 1, "not one the person left for the next turn")
+        board.save_registry({'projects': [], 'settings': {'provider': 'codex', 'messaging': False}})
+        self.assertFalse(context.quiet_mark(self.root), "not the program its conversation is on: no mark")
+        from colony import hibernate
+        with patch.object(hibernate, 'asleep', return_value={'at': '2026-12-06T00:00:00Z'}):
+            self.assertTrue(context.quiet_cold(self.root), "asleep is past its mark, whatever its program")
+
     def test_a_closed_topic_waits_for_the_turn_that_closed_it_then_compacts_with_its_line_carried(self):
         self.claude(400_000, stop='tool_use')
         told = context.close_topic(self.root, 'The send box is type and Enter; the person chose it.')
         self.assertIn('next pause', told)
-        self.assert_refresh_waits()                  # mid-turn: nothing typed, and the closing is not dropped
+        self.assert_refresh_waits(holds=False)       # mid-turn: nothing typed, and the closing is not dropped
         job = context.read(context.file(self.root))['job']
         self.assertEqual((job['phase'], job['closed']), ('ready', True))
         context.close_topic(self.root, 'R150, whether helpers compact too', parked=True)
@@ -333,6 +370,112 @@ class ContextTest(unittest.TestCase):
         carry = context.read(context.file(self.root))['job']['carry']
         self.assertIn('- Settled: The send box is type and Enter', carry)
         self.assertIn('- Parked: R150, whether helpers compact too', carry)
+
+    def running_turn(self, tokens):
+        """A Codex turn still at work, its conversation at `tokens` of a 200k window."""
+        self.task('task_started', 'long-turn')
+        self.message('user', 'Build the next item.')
+        self.message('assistant', 'Editing the export.', phase='commentary')
+        self.usage(tokens)
+
+    def test_a_closed_topic_past_the_refresh_size_holds_continuation_as_its_turn_ends(self):
+        """R230: a topic closed at a turn's end, and Codex's goal began the next turn a second later; the closed
+        topic's refresh held nothing, and kept the size's refresh, which would have, from being recorded."""
+        self.running_turn(100_000)                       # under the refresh size (120k of 200k)
+        self.assertIn('next pause', context.close_topic(self.root, 'The export settled.'))
+        self.assertFalse(context.refreshing(self.root), 'under the size, a closed topic still holds nothing')
+        self.usage(130_000)
+        self.assertTrue(context.refreshing(self.root), 'past it, the closed topic holds in place of the size refresh')
+        self.assert_refresh_waits(holds=True)
+        self.task('task_complete', 'long-turn')
+        from colony import continuation
+        with patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True), \
+                patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        self.assertEqual(typed.call_args.args[1], '/compact', 'its line is the carry-over: it compacts at the pause')
+
+    def test_a_refresh_due_mid_turn_stays_recorded_until_the_turn_ends(self):
+        """R230: deferred while the turn ran, and recorded only after it, the refresh's hold came after Codex's goal
+        had begun the next turn; now it is in place as the turn ends, and then sent."""
+        from colony import continuation
+        self.running_turn(130_000)
+        for _ in range(3):
+            self.assert_refresh_waits(holds=True)
+        job = context.read(context.file(self.root))['job']
+        self.assertEqual((job['phase'], job['reason']), ('due', 'context threshold'))
+        self.usage(140_000)
+        self.assert_refresh_waits(holds=True)
+        self.assertEqual(context.read(context.file(self.root))['job']['before'], 140_000, 'the size it will refresh')
+        self.assertNotIn('deferred', [r['status'] for r in board.read(self.root, 'context-history.jsonl')])
+        self.task('task_complete', 'long-turn')
+        with patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True), \
+                patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        self.assertIn('Context carry-over (' + job['id'], typed.call_args.args[1], 'the same refresh, sent at the pause')
+
+    def test_a_turn_that_never_seems_to_end_stops_holding_continuation(self):
+        """A transcript that missed its turn's end must not hold the project's continuation for ever."""
+        self.running_turn(130_000)
+        self.assert_refresh_waits(holds=True)
+        st = context.read(context.file(self.root)); st['job']['at'] = time.time() - context.TURN_WAIT - 1
+        atomic_json(context.file(self.root), st)
+        self.assert_refresh_waits(holds=False)
+        st = context.read(context.file(self.root))
+        self.assertEqual(st['job']['phase'], 'deferred')
+        self.assertGreater(st['retry_after'], time.time() + context.COOLDOWN - 60, 'not recorded again at the next tick')
+        self.assert_refresh_waits(holds=False)
+        row = board.read(self.root, 'context-history.jsonl')[-1]
+        self.assertEqual(row['status'], 'deferred')
+        self.assertIn('It stayed so for 60 minutes', row['reason'])
+
+    def test_a_waiting_refresh_says_why_once_for_each_stretch(self):
+        """R230: refreshes waited ten minutes to nine hours past their size with nothing in the history to say why."""
+        from colony import continuation
+        self.running_turn(100_000)
+        context.close_topic(self.root, 'The export settled.')
+        for _ in range(3):
+            with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into') as typed:
+                context.tick(self.root)
+        typed.assert_not_called()
+        waits = lambda: [r['reason'] for r in board.read(self.root, 'context-history.jsonl') if r['status'] == 'waiting']
+        self.assertEqual(waits(), ['The latest provider turn has not completed.'], "the closed topic's wait, once")
+        self.task('task_complete', 'long-turn')
+        reasons = iter(['Its console is open on a screen.'] * 3 + ['Mail waits to be delivered first.'] * 2)
+        with patch.object(context, 'unsafe', side_effect=lambda root: next(reasons)), \
+                patch.object(continuation, 'hold', return_value=True), patch.object(console, 'type_into') as typed:
+            for _ in range(5):
+                context.tick(self.root)
+        typed.assert_not_called()
+        self.assertEqual(waits(), ['The latest provider turn has not completed.', 'Its console is open on a screen.',
+                                   'Mail waits to be delivered first.'], 'one line as each wait begins')
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'ready', 'still waiting, not dropped')
+
+    def test_each_reason_a_refresh_may_not_be_sent_is_named(self):
+        from colony import usage, mail
+        with patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False), \
+                patch.object(console, 'drafting', return_value=False), \
+                patch.object(console, 'snapshot', return_value={'state': 'idle'}) as screen, \
+                patch.object(usage, 'paused', return_value={}) as paused, \
+                patch.object(board, 'open_notes', return_value=[]) as notes, patch.object(mail, 'inbox', return_value=[]) as inbox:
+            why = []
+            self.assertTrue(context.safe(self.root, why)); self.assertEqual(why, [])
+            for expected, change in (
+                    ("Its console's screen reads working, not idle.", lambda: setattr(screen, 'return_value', {'state': 'working'})),
+                    ('A usage pause holds it.', lambda: setattr(paused, 'return_value', {str(self.root): {}})),
+                    ('A note waits to be delivered first.', lambda: setattr(notes, 'return_value', [dict(delivered_at=None)])),
+                    ('Mail waits to be delivered first.', lambda: setattr(inbox, 'return_value', [dict(delivered_at=None)]))):
+                with self.subTest(expected=expected):
+                    screen.return_value, paused.return_value, notes.return_value, inbox.return_value = {'state': 'idle'}, {}, [], []
+                    change()
+                    why = []
+                    self.assertFalse(context.safe(self.root, why))
+                    self.assertEqual(why, [expected])
+            screen.return_value, paused.return_value, notes.return_value, inbox.return_value = {'state': 'idle'}, {}, [], []
+            for name, expected in (('attached', 'Its console is open on a screen.'), ('drafting', 'Text is being written in its box.')):
+                with patch.object(console, name, return_value=True):
+                    self.assertEqual(context.unsafe(self.root), expected)
+            with patch.object(console, 'running', return_value=False):
+                self.assertEqual(context.unsafe(self.root), 'Its console is not running.')
 
     def test_a_closing_line_over_the_shared_room_is_told_how_much_room_is_left(self):
         self.claude(400_000)
@@ -742,8 +885,12 @@ class ContextTest(unittest.TestCase):
             self.assertTrue(context.safe(self.root), 'held by the usage hold the move leaves: not waited for')
             atomic_json(context.file(self.root), {'job': {'phase': 'due'}})
             self.assertFalse(context.safe(self.root), 'a refresh that is not a move: held, as today')
-        self.assertIn('print view', self.hook('[colony] Context carry-over (1234567890abcdef).'),
-                      "a refresh's request is no move's: it hands notes over as today")
+        # Dec 7: a refresh's request handed a project the quiet message that freed its work, summed up as not yet
+        # acted on, and no turn followed for five hours; the request now takes nothing with it, as a move's does
+        atomic_json(context.file(self.root), {'job': {'phase': 'requested', 'id': '1234567890abcdef'}})
+        self.assertNotIn('print view', self.hook('[colony] Context carry-over (1234567890abcdef).'),
+                         "a refresh's request takes nothing with it")
+        self.assertIn('print view', self.hook('Carry on.'), 'the next ordinary prompt hands it over')
 
     def test_quiet_mail_does_not_hold_a_refresh(self):
         # Dec 2: quiet mail waits for the next turn, the due refresh waited for the mail, and turbo held the project for
@@ -1252,6 +1399,24 @@ class HelperCompactionTest(unittest.TestCase):
         self.helper([(120_000, "Bash", {"command": "ls"}, "x", False)], finished=True)
         self.assertIsNone(send())
         self.assertIsNone(send("nobody"))
+
+    def test_sent_again_soon_after_it_was_turned_back_a_large_finished_helper_is_resumed_once(self):
+        def send(to="a1"):
+            return self.c.resume_guard({"tool_name": "SendMessage", "transcript_path": str(self.parent),
+                                        "tool_input": {"to": to, "message": "Nine questions about your session."}}, home=self.dir)
+        self.helper([(300_000, "Bash", {"command": "ls"}, "x", False)], finished=True)
+        why = send()
+        self.assertIn("send it again", why)
+        self.assertIsNone(send(), "the lead chose it, with the cost named")
+        self.assertIsNotNone(send(), "the next round after that is turned back again")
+        self.helper([(300_000, "Bash", {"command": "ls"}, "x", False)], agent="a2", finished=True)
+        self.assertIsNotNone(send("a2"), "another helper's turn-back lets nothing through")
+        with open(self.dir / "compactions.jsonl", "a") as f:     # a turn-back from long ago
+            f.write(json.dumps({"kind": "resume", "agent": "a3", "go": False, "at": time.time() - self.c.AGAIN - 60}) + "\n")
+        self.helper([(300_000, "Bash", {"command": "ls"}, "x", False)], agent="a3", finished=True)
+        self.assertIsNotNone(send("a3"))
+        logged = [json.loads(x) for x in (self.dir / "compactions.jsonl").read_text().splitlines() if '"a1"' in x]
+        self.assertEqual([False, True, False], [x["go"] for x in logged])
 
     def test_tier_helpers_carry_the_compaction_size_and_the_notes_and_waiting_lines(self):
         from colony import providers

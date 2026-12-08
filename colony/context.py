@@ -22,6 +22,10 @@ CARRY_SLACK = 600      # taken past it: refused, one a few bytes over cost its t
 OUTPUT_BUDGET = 9_000
 TIMEOUT = 15 * 60
 COOLDOWN = 3600
+# R230: a refresh due while a turn runs stays recorded through it, so continuation is held as the turn ends (Codex's
+# goal began the next turn within 1-3 seconds of the last, before the watcher looked). One whose turn never seems to
+# end (a transcript that missed its end) stops holding after this long, and the size's refresh waits COOLDOWN.
+TURN_WAIT = 3600
 LIVE = ('due', 'requested', 'ready', 'compacting', 'prepared', 'emitted', 'unknown', 'moved')
 TRANSCRIPT_VERSION = 2
 # R144: the agent closes a topic when it ends (colony topic-closed). Below the floor a closed topic's detail costs
@@ -613,11 +617,25 @@ def delivered(root, payload):
             atomic_json(file(root), st)
 
 
-def safe(root):
+def safe(root, why=None):
+    """Whether a refresh may be sent into the console now. `why`, a list, is given the reason it may not (R230: a
+    refresh that waited unlogged for a free console left nothing to say why)."""
+    reason = unsafe(root)
+    if reason and why is not None:
+        why.append(reason)
+    return not reason
+
+
+def unsafe(root):
+    """Why a refresh may not be sent into the console now, or ''."""
     from . import mail, usage as limits
     name = seat(root)
-    if not console.running(name) or console.attached(name) or console.drafting(name):
-        return False
+    if not console.running(name):
+        return 'Its console is not running.'
+    if console.attached(name):
+        return 'Its console is open on a screen.'
+    if console.drafting(name):
+        return 'Text is being written in its box.'
     held = limits.paused()
     leaving = (read(file(root)).get('job') or {}).get('move_to')
     # a pause holds a refresh, but not the move out of the program it holds the project on (R189): that move is
@@ -625,36 +643,52 @@ def safe(root):
     # a turn over while its helpers still work is no turn to wait for: a lead that waits hours on them would otherwise
     # pass its cache's hour, and the report that wakes it write the whole conversation back (R193, Nov 28)
     screen = console.snapshot(root, name=name, lines=1)
-    if (screen['state'] != 'idle' and not screen.get('resting')) or (str(root) in held and not (
-            leaving and leaving != held[str(root)].get('provider'))):
-        return False
+    if screen['state'] != 'idle' and not screen.get('resting'):
+        return f"Its console's screen reads {screen['state']}, not idle."
+    if str(root) in held and not (leaving and leaving != held[str(root)].get('provider')):
+        return 'A usage pause holds it.'
     if str(root) in held and (mail.blocker(root) or {}).get('code') == 'usage-pause':
         # only a move gets here (above): it doesn't wait for what the same hold keeps from delivery, or it waits till
         # the week resets (Nov 30); the carry-over request takes nothing with it (holds_delivery), and what was kept
         # reaches the new session at its first prompt. Urgent mail the hold lets through is still waited for.
-        return not any(not m['delivered_at'] and m.get('urgent') for m in mail.inbox(root))
-    # quiet mail, like a quiet note, waits for the next turn and is typed to no one: waited for, it held the refresh,
-    # the refresh held the turn, and the project sat (Dec 2); a refresh's request hands it over, as it does notes
-    return not any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)) \
-        and not any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root))
+        urgent = any(not m['delivered_at'] and m.get('urgent') for m in mail.inbox(root))
+        return 'Urgent mail waits to be delivered first.' if urgent else ''
+    # quiet mail, like a quiet note, waits for the next turn or the idle mark (quiet_mark), never for the refresh:
+    # waited for, it held the refresh, the refresh held the turn, and the project sat (Dec 2)
+    if any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)):
+        return 'A note waits to be delivered first.'
+    if any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root)):
+        return 'Mail waits to be delivered first.'
+    return ''
 
 
 def holds_delivery(root, prompt):
-    """Whether a prompt is the carry-over request of a move (R189): it is answered with nothing else, so the notes and
-    mail not yet handed over wait for the new session's first prompt, where the move's carry-over is taken up too."""
+    """Whether a prompt is colony's carry-over request, a refresh's or a move's (R189): it is answered with nothing
+    else, so the notes and mail not yet handed over wait for the next ordinary prompt (after a move, the new session's
+    first, where the move's carry-over is taken up too). Handed with a refresh's request, they were summed up as not
+    yet acted on and no turn followed: a project sat five hours, Dec 7, with the quiet message that freed its work."""
     job = read(file(root)).get('job') or {}
-    return bool(job.get('move_to') and job.get('id') and f"[colony] Context carry-over ({job['id']})" in (prompt or ''))
+    return bool(job.get('id') and f"[colony] Context carry-over ({job['id']})" in (prompt or ''))
 
 
 def refreshing(root):
-    """Only a live refresh of the current conversation holds continuation; a dropped or finished one never does, nor
-    a closed topic still waiting for its pause: it holds nothing until it is dispatched."""
+    """Only a live refresh of the current conversation holds continuation; a dropped or finished one never does. A
+    closed topic still waiting for its pause holds nothing until it is dispatched, unless the conversation has also
+    passed the refresh size: then it stands in for the size's refresh, which would hold (R230, Dec 4: a topic closed
+    at a turn's end, and Codex's goal began the next turn a second later, before colony looked)."""
     s, job = session(root), read(file(root)).get('job') or {}
     if job.get('move_to') and job.get('phase') in ('moving', 'moved'):
         return time.time() - (job.get('moved_at') or job.get('asked') or time.time()) < TIMEOUT
-    return bool(s and s['provider'] == providers.key(program(root))
-                and job.get('session') == s['id'] and job.get('phase') in LIVE
-                and not (job.get('closed') and job['phase'] == 'ready'))
+    if not (s and s['provider'] == providers.key(program(root))
+            and job.get('session') == s['id'] and job.get('phase') in LIVE):
+        return False
+    if job.get('closed') and job['phase'] == 'ready':
+        try:
+            tokens, window = occupancy(root, s, transcript(s))
+        except (OSError, ValueError, KeyError):
+            return False
+        return bool(window and tokens is not None and tokens >= window * SOFT)
+    return True
 
 
 def due(root, st, tokens, window, now, quiet=None):
@@ -666,8 +700,54 @@ def due(root, st, tokens, window, now, quiet=None):
         return 'context threshold'
     life = program(root).cache_life
     if life and quiet is not None and tokens >= QUIET_FLOOR and life * QUIET[0] <= quiet < life * QUIET[1]:
+        from . import mail
+        if any(quiet_waiting(root)) and not mail.blocker(root):
+            return None             # the idle mark gives them a turn first; the refresh comes at the next quiet stretch
         return 'quiet before its cache runs out'
     return None
+
+
+def _quiet_for(root, now=None):
+    """(seconds since the conversation's last call, its cache's life), or None where that can't be read."""
+    s = session(root)
+    if not s or s['provider'] != providers.key(program(root)):
+        return None
+    try:
+        at = transcript(s).get('call_at')
+    except (OSError, ValueError, KeyError):
+        return None
+    return ((now or time.time()) - at, program(root).cache_life or 3600) if at else None
+
+
+def quiet_mark(root, now=None):
+    """Whether the conversation sits at its idle mark: quiet for the same stretch of its cache's life as the quiet
+    refresh (50 to 57 minutes of an hour; of an hour where the program names no cache life). Quiet mail and notes
+    waiting then get an ordinary turn (monitor.py), while it costs a cache read: the person's idea, Dec 7, after First
+    Shift sat five hours with the quiet message that freed its work."""
+    quiet = _quiet_for(root, now)
+    return bool(quiet) and quiet[1] * QUIET[0] <= quiet[0] < quiet[1] * QUIET[1]
+
+
+def quiet_cold(root, now=None):
+    """Whether quiet mail reaching this project now finds it past its idle mark: asleep, or quiet longer than the
+    mark's stretch. A small model then reads it, as it reads plain mail between turns (monitor.py): what needs the
+    agent gets a turn now, what needs nothing waits for the next one (the person, Dec 7: no project idle with mail).
+    Colony's quiet notes wait for the next turn or the mark."""
+    from . import hibernate
+    if hibernate.asleep(root):
+        return True
+    quiet = _quiet_for(root, now)
+    return bool(quiet) and quiet[0] >= quiet[1] * QUIET[1]
+
+
+def quiet_waiting(root):
+    """(mail, notes): the quiet ones not yet handed over that the idle mark hands to an agent at its prompt (and its
+    mail a small model reads past it). Not what the person left for the next turn (R214: they chose it wake no one), nor a
+    vision update."""
+    from . import mail, vision
+    return ([m for m in mail.inbox(root) if not m['delivered_at'] and m.get('quiet')],
+            [n for n in board.open_notes(root) if not n['delivered_at'] and n.get('quiet') and not n.get('low')
+             and not vision.is_update(n)])
 
 
 def carry_finishing(job, snapshot):
@@ -737,9 +817,14 @@ def tick(root):
             st.pop('ineffective', None)
         reason = due(root, st, tokens, window, now, now - snap['call_at'] if snap.get('call_at') else None)
         mute = silent(root, job, s, now)
-        # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it)
-        if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not (
+        # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it),
+        # and so does a refresh still due (R230), for a while
+        through = phase == 'due' and reason and now - job.get('at', now) < TURN_WAIT
+        if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not through and not (
                 phase == 'ready' and (carry_finishing(job, snap) or job.get('closed'))):
+            if phase == 'due' and reason:
+                unfinished = f'{unfinished} It stayed so for {TURN_WAIT // 60} minutes; the refresh waits a while.'
+                st['retry_after'] = now + COOLDOWN
             job.update(phase='deferred', reason=unfinished)
             log(root, job, 'deferred', unfinished)
         elif phase == 'requested' and now - job['asked'] > TIMEOUT and not mute:
@@ -757,30 +842,38 @@ def tick(root):
         elif phase == 'due' and not reason and not job.get('move_to'):
             st.pop('job')
             job = {}
-        elif phase not in LIVE and reason and not unfinished:
-            # Recorded before anything is sent, so continuation stays held while the input becomes idle.
-            job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', before=tokens, reason=reason)
+        elif phase not in LIVE and reason:
+            # Recorded before anything is sent, a turn still running or not, so continuation stays held while the
+            # input becomes idle: held only once the turn had ended, Codex's goal had begun the next one (R230)
+            job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', before=tokens, reason=reason,
+                                   at=now)
+        elif phase == 'due' and reason:
+            job['before'] = tokens                   # what it refreshes, when it does
         atomic_json(file(root), st)
     if mute:
         return _unasked(root, job, s, mute)          # R189, out of room: moved with no call to the program it leaves
     if job.get('phase') not in ('due', 'ready'):
         return
     if unfinished:
-        return
+        return waiting(root, job, unfinished)
     snap = transcript(s)
     try:
         tail(snap, budget, source=s['path'])
     except ValueError as err:
-        # a closed topic waits for the turn that closed it, and any after it, to end
-        if job.get('phase') != 'ready' or not (carry_finishing(job, snap) or job.get('closed')):
-            defer(root, job, str(err))
+        # a closed topic waits for the turn that closed it, and any after it, to end; a refresh still due, for the turn
+        # that has just begun
+        if (job.get('phase') == 'due' and not job.get('move_to')) or (
+                job.get('phase') == 'ready' and (carry_finishing(job, snap) or job.get('closed'))):
+            return waiting(root, job, str(err))
+        defer(root, job, str(err))
         return
     from . import continuation
     if not continuation.hold(root, reason='context refresh'):
         defer(root, job, 'Native work did not stop; refresh postponed.')
         return
-    if not safe(root):
-        return
+    why = []
+    if not safe(root, why):
+        return waiting(root, job, why[0] if why else 'The console was not free.')
     if job.get('move_to') and job.get('phase') == 'ready' and work.of(root, name=seat(root)).with_console:
         return              # a move restarts the console, and what it still runs out of sight would end with it (Nov
                             # 24: a project's full suites, run in the background, were cut off): it waits for them
@@ -993,6 +1086,19 @@ def _move(root, job, s):
     log(root, job, 'moved', f"from {providers.get(s['provider']).label} to {providers.get(to).label}",
         **({'unasked': job['unasked']} if job.get('unasked') else {}))
     first_word(root)                                # if its box isn't up yet, each tick tries again
+
+
+def waiting(root, job, why):
+    """A refresh due or ready waits, and why, in the history: one line as it starts to wait on something, not one
+    each tick (R230: refreshes waited unlogged, ten minutes to nine hours, past the size they were due at)."""
+    with locked(root):
+        st = read(file(root))
+        current = st.get('job') or {}
+        if current.get('id') != job.get('id') or current.get('phase') not in ('due', 'ready') or current.get('waiting') == why:
+            return
+        current['waiting'] = why
+        log(root, current, 'waiting', why)
+        atomic_json(file(root), st)
 
 
 def defer(root, job, reason, unknown=False):

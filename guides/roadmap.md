@@ -18,7 +18,8 @@ follows the mark: to take one back off their list (another project's card holds 
 and say why in its line. Only what is on their list waits on them (an item at `[?]`, a gate): a hold for their word
 written only into an item's line reaches no one, so make it a gate. An item at `[~]` that only waits (a reading on a
 date, another's step) says `on hold: what, when` in its line: the board shows it as waiting, not as what the project
-is working on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
+is working on. One that shipped a part and waits for the rest splits: the shipped part `[x]`, the rest its own item,
+held with what it waits on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
 the item's details if the hold was recorded there. Start the next approved checkpoint when work can proceed.
 Work outside the milestone's purpose goes under `## Later`.
 
@@ -100,6 +101,21 @@ however large: it does what the item said, in a pattern they have already accept
 eye or their use can settle (a new kind of screen or flow, a look or a voice, whether it is worth having or sits in
 the right place) goes to their try: `colony ready`, holding the one question for them and a few things to try. Where
 you can't tell which it is, make the call and say which; don't ask them to sort it.
+
+A try card is all the person has to go on: they read it on their phone, away from this machine, often hours later,
+signed in as themselves or not at all. Write it from there, not from where you sit:
+- What's ready: what was built, in a line or two, in their words.
+- Where (`--open`): the address of the very page to judge, one colony serves for this project now (`colony serve`
+  lists them); never localhost or 127.0.0.1, which open only here. Where the project serves several companies,
+  samples or accounts, one that lands on the one that shows it.
+- The way in: whether they are already signed in there; if not, which user, and where its password comes from (a
+  one-time link must open from their phone too). Where what they are to try is off by default (a setting, a flag),
+  turn it on where they will try it, or say how, first.
+- The path: from where the link lands to the thing, in taps, by the words on the screen.
+- What to try (`--check`): a few things, in order, each with what they should see.
+- The question (`--ask`): what their Approve answers.
+When later work changes what a try on their list points to (its screen, its address, the way in), say it's ready
+again with `colony ready`, with what changed.
 
 Before calling it done, see whether finishing it shows something the vision needs that has no place on the roadmap, and give it one.
 

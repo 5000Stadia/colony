@@ -27,13 +27,30 @@ def folder():
 
 
 def record_claude(payload):
-    """Claude Code's limits, from what it hands its status line: kept for the board and the watcher."""
+    """Claude Code's limits, from what it hands its status line: kept for the board and the watcher.
+
+    PROVIDER: each console hands over the limits of its own last answer, so one idle for days still says what the week
+    stood at then (Dec 6: 0, 26 and 36 from idle consoles between readings of 50, read as a cut, placed builds on the
+    other program). A report counts as of its conversation's last change, and one older than the reading kept is
+    passed over."""
     limits = payload.get("rate_limits") or {}
     windows = {NAMES[k]: {"used": v["used_percentage"], "resets_at": v["resets_at"]}
                for k, v in limits.items() if k in NAMES and v and v.get("used_percentage") is not None}
     if windows:
+        now = time.time()
+        try:
+            seen = min(Path(payload["transcript_path"]).stat().st_mtime, now)
+        except (KeyError, TypeError, OSError):
+            seen = now
+        path = folder() / "claude.json"
+        try:
+            kept = json.loads(path.read_text())
+            if seen < kept.get("seen", kept.get("at", 0)):
+                return
+        except (OSError, ValueError, AttributeError):
+            pass
         folder().mkdir(parents=True, exist_ok=True)
-        (folder() / "claude.json").write_text(json.dumps({"at": time.time(), "windows": windows, "raw": limits}))
+        path.write_text(json.dumps({"at": now, "seen": seen, "windows": windows, "raw": limits}))
 
 
 def codex_live():

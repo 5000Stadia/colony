@@ -14,6 +14,11 @@ agent's next shell command is turned back once with the word to stop at a safe p
 of the pause only on its next turn, and a long turn ran on past the limit on the person's credits (Nov 24). A helper
 handed to another program is paused by its run instead (hand.py), and is not told.
 
+Waiting on mail (R237). A command that checks the project's mail (`colony mail`) leaves a mark that the agent now waits
+on it; its next shell command, or its turn's end, takes the mark away. While it stands, the watcher types new mail in
+at once, mid-turn (monitor.py), where the program hands a line typed mid-turn to the agent (providers.MAIL_MIDTURN):
+a reply then reaches a waiting agent without its checking again, and never breaks into work.
+
 Any doubt lets the command through: this runs before every shell command, so it imports almost nothing.
 """
 import os
@@ -36,6 +41,8 @@ TESTS = (r"(?:\bpytest\b|\bunittest\b|\btests?/run\.py\b|\b(?:npm|yarn|pnpm|bun)
 PIPED_TEST = re.compile(
     TESTS + r"(?P<run>(?:(?!\n|;|&&|\|\|).)*?)(?<![|>])\|(?!\|)&?\s*(?:tail|head|grep|egrep|rg|tee|sed|awk|wc)\b"
     r"[\s\S]*?(?:&&|\|\||;|\n|\bthen\b|\bdo\b)\s*(?:[^\n;&|]*\s)?git\s+(?:-C\s+\S+\s+)?commit\b")
+MAIL_CHECK = re.compile(_START + r"colony\s+mail\b")
+WAITING = "waiting-on-mail"            # in the project's .board: the mark, holding when it was set
 UNREAD = ("This commit is chained to a test run read through a pipe. A pipe reports its reader's result, not the "
           "tests', so it would commit over a failing run. Run the tests alone and commit on their own exit status, or "
           "start the command with `set -o pipefail;`.")
@@ -84,25 +91,59 @@ def commits_unread(command):
     return any(not re.search(r"--co(?:llect-only)?\b", match.group("run")) for match in PIPED_TEST.finditer(command))
 
 
-def verdict(payload, shells, background_field=None):
-    """The command a hook payload would run, judged: "wait" or "unread" to turn it back, "" to let it through.
-    shells: the tool names that run a shell command; background_field: the tool_input field that says it already
-    runs in the background (where waiting is free; a commit over an unread test is not)."""
+def command_of(payload, shells):
+    """The shell command a hook payload would run, with its tool_input; (None, None) for any other tool."""
     if not isinstance(payload, dict) or payload.get("tool_name") not in shells:
-        return ""
+        return None, None
     args = payload.get("tool_input")
     if isinstance(args, str):
         args = json.loads(args)
     if not isinstance(args, dict):
-        return ""
+        return None, None
     command = args.get("command") if "command" in args else args.get("cmd")
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
-    if not isinstance(command, str):
+    return (command, args) if isinstance(command, str) else (None, None)
+
+
+def verdict(payload, shells, background_field=None):
+    """The command a hook payload would run, judged: "wait" or "unread" to turn it back, "" to let it through.
+    shells: the tool names that run a shell command; background_field: the tool_input field that says it already
+    runs in the background (where waiting is free; a commit over an unread test is not)."""
+    command, args = command_of(payload, shells)
+    if command is None:
         return ""
     if commits_unread(command):
         return "unread"
     return "wait" if not (background_field and args.get(background_field) is True) and waits(command) else ""
+
+
+def project_of(payload):
+    """The project whose console this agent runs in: COLONY_PROJECT, else the nearest folder with a .board."""
+    from pathlib import Path
+    mine = os.environ.get("COLONY_PROJECT")
+    here = Path(payload.get("cwd") or ".")
+    return Path(mine) if mine and (Path(mine) / ".board").is_dir() else next(
+        (d for d in (here, *here.parents) if (d / ".board").is_dir()), None)
+
+
+def mark(payload, shells):
+    """Set the waiting-on-mail mark when the command checks the project's mail; take it away on any other shell
+    command. A helper handed to another program is not the lead and leaves it alone."""
+    if os.environ.get("COLONY_HAND") or not isinstance(payload, dict):
+        return
+    command, _ = command_of(payload, shells)
+    if command is None:
+        return
+    root = project_of(payload)
+    if root is None:
+        return
+    stamp = root / ".board" / WAITING
+    if MAIL_CHECK.search(HEREDOC.sub("", command)):
+        import time
+        stamp.write_text(f"{time.time():.0f}\n")
+    elif stamp.exists():
+        stamp.unlink(missing_ok=True)
 
 
 def pause_word(payload):
@@ -110,11 +151,7 @@ def pause_word(payload):
     a shell command meets it; else None."""
     if os.environ.get("COLONY_HAND") or not isinstance(payload, dict):
         return None
-    from pathlib import Path
-    mine = os.environ.get("COLONY_PROJECT")
-    here = Path(payload.get("cwd") or ".")
-    root = Path(mine) if mine and (Path(mine) / ".board").is_dir() else next(
-        (d for d in (here, *here.parents) if (d / ".board").is_dir()), None)
+    root = project_of(payload)
     if root is None or not (root / ".board" / "winding.json").is_file():
         return None
     word = json.loads((root / ".board" / "winding.json").read_text())
@@ -136,6 +173,10 @@ def hook(console, stdin=None, stdout=None):
         provider = get(console, strict=True)
         payload = json.loads(stdin.read() or "null")
         why = verdict(payload, provider.SHELL_TOOLS, provider.SHELL_BACKGROUND)
+        try:
+            mark(payload, provider.SHELL_TOOLS)
+        except (OSError, ValueError):
+            pass
         try:
             pause = pause_word(payload) if isinstance(payload, dict) and payload.get("tool_name") in provider.SHELL_TOOLS else None
         except (OSError, ValueError):

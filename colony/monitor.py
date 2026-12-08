@@ -26,6 +26,7 @@ RELOAD_AFTER = 300              # seconds a stale console must sit idle, untouch
 RENUDGE = 600                   # seconds before a safe pause's end, still not handed over, is nudged again
 
 
+
 class Watcher:
     """Colony's own work, every few seconds and with no tokens: reads every project's screen, delivers mail and
     notes, keeps the safe and week pauses, wakes at resets, recovers, refreshes context, and keeps the board's order."""
@@ -36,6 +37,8 @@ class Watcher:
         self.close_idle = {}                 # a closing project's looks in a row at idle, its note handed over
         self.nudged, self.nudged_at = set(), {}
         self.woke_for = set()                # quiet notes a sleeping console is woken for (R142)
+        self.judging = {}                    # mail a small model is reading before it may wake anyone: id -> since
+        self.judge = None                    # how it reads one: mail.judge, from start(); None reads none (tests)
         self.mail_lock = threading.Lock()
         self.settling = {}                      # a stop not yet confirmed
         self.discovered = time.time() if os.environ.get("COLONY_CONSOLE_CMD") else 0   # tests look for nothing
@@ -166,7 +169,7 @@ class Watcher:
     def _mail_project(self, p, closing, woke_starting):
         from . import mail, vision
         incoming = mail.inbox(p)
-        # Quiet mail (`colony send --dev`, R148) waits for the next turn and wakes no one, a sleeper included.
+        # Quiet mail (`colony send --dev`, R148) waits for the next turn or the idle mark (below); past it, it is read.
         letters = [m for m in incoming if not m['delivered_at'] and not m.get('quiet')]
         asks = [m for m in incoming if m['delivered_at'] and m['ask'] and not m['answer']]
         # A quiet note waits for the next turn, except to a sleeping console (R142): any message wakes it, and once
@@ -179,7 +182,18 @@ class Watcher:
         notes = [n for n in opened if not n['delivered_at'] and (not n.get('quiet') or n['id'] in self.woke_for)
                  and not vision.is_update(n)]
         waiting = {m['id'] for m in letters} | {n['id'] for n in notes}
-        if not waiting and not asks:
+        # at its idle mark an agent at its prompt is handed its quiet mail and notes in a turn of their own (the
+        # person's idea, Dec 7): read the moment it sits idle while its conversation is still cached, not left for a
+        # turn that may not come
+        from . import context
+        quiet_mail, quiet_notes = context.quiet_waiting(p)
+        marked = bool(quiet_mail or quiet_notes) and context.quiet_mark(p)
+        # past its mark, or asleep, a small model reads its quiet mail as it reads plain mail between turns: what needs
+        # the agent has a turn now, what needs nothing waits for its next one (the person, Dec 7: no project idle with
+        # mail). Not colony's quiet notes: colony marked them as needing no turn, and read, its set-aside notices with
+        # their dates gone by were taken as needing one (one project, Dec 7)
+        cold = bool(quiet_mail) and not marked and context.quiet_cold(p)
+        if not waiting and not asks and not marked and not cold:
             return woke_starting
 
         def delayed(known, *, retry=True, replies=True):
@@ -233,6 +247,20 @@ class Watcher:
         snap = console.snapshot(p, lines=12)
         state = snap['state']
         known = health(snap)
+        quietly, coldly = set(), set()
+        if marked and not known and (state == 'idle' or snap.get('resting')):
+            quietly = {m['id'] for m in quiet_mail} | {n['id'] for n in quiet_notes}
+            letters, notes, waiting = letters + quiet_mail, notes + quiet_notes, waiting | quietly
+        elif cold and not known and (state != 'working' or snap.get('resting')):
+            more = [m for m in quiet_mail if m['id'] not in waiting]
+            coldly = {m['id'] for m in more}
+            letters, waiting = letters + more, waiting | coldly
+        if (letters or coldly) and (state != 'working' or snap.get('resting')):
+            # Between turns, plain mail is read first: what needs nothing waits for the next turn, as quiet mail does
+            held = self._held(p, [m for m in letters if m['id'] not in quietly], quiet=coldly)
+            if held:
+                letters = [m for m in letters if m['id'] not in held]
+                waiting -= held
         urgent = any(m.get('urgent') for m in letters)
         resume = [n['id'] for n in notes if n.get('kind') == 'resume']
         if known:
@@ -282,7 +310,9 @@ class Watcher:
                 self.nudged.difference_update(m['id'] for m in unclaimed)
         if waiting <= self.nudged:
             return woke_starting
-        if not at_prompt and not ((urgent or resume) and state == 'working'):
+        # An agent waiting on its mail mid-turn (waiting.py) is handed it at once where its program takes a line then
+        waits_on_mail = bool(letters) and provider.MAIL_MIDTURN and mail.waiting_on(p) is not None
+        if not at_prompt and not ((urgent or resume or waits_on_mail) and state == 'working'):
             return woke_starting
         starting = console.age(name) < STARTUP_WINDOW
         if starting and woke_starting:
@@ -296,11 +326,18 @@ class Watcher:
             "a note from another agent or process" if any(n.get('author') == 'agent' for n in notes) else "",
             "an observed file change" if any(n.get('author') == 'observation' for n in notes) else "",
             "mail from another project in the colony" if letters else ""]))
+        if (quietly or coldly) and waiting <= quietly | coldly:
+            what += ", sent quiet: handed over now, while you're idle"
         try:
             accepted = console.type_into(name, f"[colony] You have {what}.")
         except Exception:
             accepted = False
         if accepted:
+            if quietly or coldly:                   # each such turn, for the Dec 14 reading of mail's timing (R237)
+                ours = (quietly | coldly) & waiting
+                board.append(p, "quiet-turns.jsonl", {"at": board.now(), "mail": sorted(m['id'] for m in letters if m['id'] in ours),
+                             "notes": sorted(n['id'] for n in notes if n['id'] in ours), "with": sorted(waiting - ours),
+                             **({"past_mark": True} if coldly else {})})
             self.nudged |= waiting
             self.nudged_at.update((i, now) for i in ({m['id'] for m in letters} | set(resume)))
             return woke_starting or starting
@@ -310,6 +347,38 @@ class Watcher:
                                  'reason': 'recipient console did not accept notification; underlying cause is unknown'}
         delayed(known)
         return woke_starting
+
+    def _held(self, p, letters, quiet=()):
+        """The ids of letters to an agent between turns that wait for its next turn: those a small model judged to
+        need nothing, and those whose verdict is still on its way (for JUDGE_PATIENCE, then they go through).
+        quiet: the ids of quiet ones past the idle mark, read too."""
+        from . import mail
+        if self.judge is None:
+            return set()
+        every = {m['id']: m for m in mail.messages(p)}
+        plain = [m for m in letters if mail.plain(m, every, quiet=m['id'] in quiet)]
+        if not plain:
+            return set()
+        known, held, now = mail.verdicts(p), set(), time.time()
+        for m in plain:
+            if m['id'] in known:
+                if not known[m['id']].get('wake', True):
+                    held.add(m['id'])
+                continue
+            if m['id'] not in self.judging:
+                self.judging[m['id']] = now
+                original = every.get(m.get('re'))
+                original = original if original and original['to'] != m['to'] else None    # the recipient's own
+                threading.Thread(target=self._judge_one, args=(p, m, original), daemon=True).start()
+            if now - self.judging[m['id']] < mail.JUDGE_PATIENCE:
+                held.add(m['id'])
+        return held
+
+    def _judge_one(self, p, m, original):
+        try:
+            self.judge(p, m, original)
+        except Exception:
+            pass                                 # no verdict: it goes through once its patience is up
 
     def close(self):
         """Each project being closed (`colony close`) comes off the board once the turn its note started has ended with
@@ -556,6 +625,11 @@ class Watcher:
         except Exception:
             pass
         try:
+            from . import carryon
+            carryon.holds()                         # a hold on the person with nothing on their list: told (R232)
+        except Exception:
+            pass
+        try:
             from . import lingering
             lingering.tick()                        # background work gone quiet: named to its agent once
         except Exception:
@@ -682,6 +756,8 @@ def passed():
 
 def start():
     """The watcher, alongside the board: the safe pause, turbo, mail and the rest of colony's own work."""
+    from . import mail
     watcher = Watcher()
+    watcher.judge = mail.judge                  # plain mail to an agent between turns is read first (R237)
     threading.Thread(target=watcher.run, daemon=True).start()
     return watcher

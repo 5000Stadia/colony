@@ -52,16 +52,20 @@ def retire(root, rid, why, by="agent"):
     board.append(home(root), FILE, {"type": "retire", "of": rid, "at": board.now(), "why": why.strip(), "by": by})
 
 
-def session_text(root):
+def session_text(root, kept=None):
     """What an agent is handed as each session starts: each rule and the reading of what it asks in practice. Their
     words and why stay in the record (the Overview, `colony rule`), out of every step's context: blind-tested (R141),
     text with its practice held full adherence at about half the tokens, while text alone lost what lives in the
-    practice (a push under the person's own email, not the noreply address)."""
+    practice (a push under the person's own email, not the noreply address). With kept, where the whole session
+    start is kept when it is too long to hand over (cli._fit): each rule alone, its reading there."""
     found = rules(root)
     if not found:
         return ""
     def one(r):
-        return f"- [{r['id']}] {r['text']}" + (f" In practice: {r['context']}" if r.get("context") else "") + "\n"
+        practice = r.get("context") and not kept
+        return f"- [{r['id']}] {r['text']}" + (f" In practice: {r['context']}" if practice else "") + "\n"
+    told = (f"; how each applies in practice: {kept}"
+            if kept and any(r.get("context") for r in found) else "")
     return ("The person's standing rules for this project, kept by colony (they hold until the person lifts them; "
             "`colony rule --retire ID \"why\"` when they do; a new one: `colony rule \"the rule\" --words \"their words\" "
-            "--why \"what led to it\"`):\n" + "".join(one(r) for r in found)).rstrip()
+            f"--why \"what led to it\"`{told}):\n" + "".join(one(r) for r in found)).rstrip()

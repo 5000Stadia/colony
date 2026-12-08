@@ -6,21 +6,25 @@ read by hand (`print(supply.hours(since))`, `print(supply.output())`), with no c
            and helpers handed to another program: board.seen, the board's own dot), or colony refreshes its context
 - paused   the person paused it, or paused its shared version (work.held, progress.hold)
 - held     a usage limit holds it (work.held)
-- waiting  at rest, and what comes next waits on the person: anything on their list for it (a due gate, a choice on
-           its screen, a question it asked, an item at their try), or a shared version not continuing (turbo.held)
-- queued   at rest with approved work it could start (turbo.queued)
+- waiting  at rest, and what comes next waits on the person: a choice on its screen, or something on their list for
+           it (a due gate, a question it asked, an item at their try) with no other approved work to start; or a
+           shared version not continuing (turbo.held)
+- queued   at rest with approved work it could start (turbo.queued); its line says beside_wait where something on the
+           person's list waits beside that work (R227: a wait holds only its own item; before Dec 6, these hours were
+           logged as waiting)
 - empty    at rest, with nothing approved to start
 Where two hold at once, the first in that order wins. Working comes first: the question is whether the week was
 being spent, and a turn the person's pause or a limit lets finish still spends it. Then why nothing starts, the
 person's own stop before colony's (a pause is a decision; the limit is colony's guard). Waiting comes before queued
-because that is colony's own rule for starting work: turbo leaves a project with anything waiting on the person be
-(turbo.held), so approved work behind a question is not work colony would have started; queued means it would have.
+because that is colony's own rule for starting work: turbo leaves a project be while what waits on the person holds
+all its approved work (turbo.held), so that is not work colony would have started; queued means it would have.
 
 The watcher's pass already reads each screen; the rest of a state costs little (work.held reads two small files),
 except queued and waiting (the plan, gates, notes, questions: about 20 ms a project), so those are read again at most
 once a minute while a project rests, and at once when it comes to rest. Not counted as working: a background command
 its screen doesn't show (work.of's process walk, about a quarter of a second a console, is too dear every pass).
-A line is written only when a project's state changes: usage/supply.jsonl, {at, project, state}.
+A line is written only when a project's state changes: usage/supply.jsonl, {at, project, state}, and beside_wait
+true on a queued line with something waiting on the person beside its work (a change of that writes a line too).
 
 (b) Output. Per project per week (weeks ending at Claude's weekly reset): items finished (reaching [?] or [x] from
 open), and of those how many were later corrected (a helper job on the item begun after it finished, its outcome
@@ -60,7 +64,8 @@ def decide(working, held="", turbo_held="", queued=False):
     return "queued" if queued else "empty"
 
 
-_last = None                    # project: (state logged, when queued and waiting were last read, the rest state then)
+_last = None                    # project: ((state, beside_wait) logged, when queued and waiting were last read, the
+                                # rest state and its beside_wait then)
 
 
 def _logged():
@@ -70,7 +75,7 @@ def _logged():
         for raw in path().read_text().splitlines():
             try:
                 x = json.loads(raw)
-                out[x["project"]] = x["state"]
+                out[x["project"]] = (x["state"], bool(x.get("beside_wait")))
             except (ValueError, KeyError, TypeError):
                 continue
     except OSError:
@@ -89,19 +94,22 @@ def observe(root, working, snap=None, now=None):
     was, read_at, rest = _last.get(key, (None, 0, None))
     held = "" if working else work.held(root)
     if working or held:
-        state = decide(working, held)
+        mark = (decide(working, held), False)
     else:
-        if rest is None or was not in ("waiting", "queued", "empty") or now - read_at >= REST_EVERY:
+        if rest is None or (was or (None,))[0] not in ("waiting", "queued", "empty") or now - read_at >= REST_EVERY:
             why = turbo.held(root, snap)
-            rest, read_at = decide(False, "", why, not why and turbo.queued(root)), now
-        state = rest
-    _last[key] = (state, read_at, rest if not (working or held) else None)
-    if state != was:
+            state = decide(False, "", why, not why and turbo.queued(root))
+            # R227: queued with something waiting on the person beside it, hours the Dec 1-5 baseline logged as waiting
+            rest, read_at = (state, state == "queued" and bool(board.waiting_items(root, snap))), now
+        mark = rest
+    _last[key] = (mark, read_at, rest if not (working or held) else None)
+    if mark != was:
         p = path()
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a") as fh:
-            fh.write(json.dumps({"at": round(now, 1), "project": key, "state": state}) + "\n")
-    return state
+            fh.write(json.dumps({"at": round(now, 1), "project": key, "state": mark[0],
+                                 **({"beside_wait": True} if mark[1] else {})}) + "\n")
+    return mark[0]
 
 
 def forget():
@@ -125,10 +133,11 @@ class Table:
 
 
 class Supply(Table):
-    """Hours in each state over a period: .projects {project: {state: hours}}, .total {state: hours}."""
+    """Hours in each state over a period: .projects {project: {state: hours}}, .total {state: hours}; .beside
+    {project: hours} of queued with something waiting on the person beside its work (R227)."""
 
-    def __init__(self, projects, since, until):
-        self.projects, self.since, self.until = projects, since, until
+    def __init__(self, projects, since, until, beside=None):
+        self.projects, self.since, self.until, self.beside = projects, since, until, beside or {}
         self.total = {s: sum(p.get(s, 0) for p in projects.values()) for s in STATES}
         name = lambda p: Path(p).name or p
         rows = [[name(p)] + [f"{h.get(s, 0):.1f}" for s in STATES] + [f"{sum(h.values()):.1f}"]
@@ -137,7 +146,11 @@ class Supply(Table):
         stamp = lambda t: time.strftime("%a %b %-d %-I:%M %p", time.localtime(t))
         super().__init__(["hours"] + list(STATES) + ["total"], rows,
                          [f"From {stamp(since)} to {stamp(until)}. A state runs until the project's next line, the "
-                          "last to the period's end; while the board was down, the state before it runs on."])
+                          "last to the period's end; while the board was down, the state before it runs on."]
+                         + ([f"Of queued, {sum(self.beside.values()):.1f} h had something waiting on the person beside "
+                             "the work (" + ", ".join(f"{name(p)} {h:.1f}" for p, h in sorted(self.beside.items(),
+                                                       key=lambda kv: name(kv[0]).lower())) + ")."]
+                            if self.beside else []))
 
 
 def hours(since, until=None, lines=None):
@@ -152,16 +165,18 @@ def hours(since, until=None, lines=None):
     by = {}
     for x in sorted((x for x in lines if isinstance(x, dict) and x.get("state") in STATES), key=lambda x: x["at"]):
         by.setdefault(x["project"], []).append(x)
-    out = {}
+    out, beside = {}, {}
     for project, seq in by.items():
         h = {}
         for x, nxt in zip(seq, seq[1:] + [None]):
             a, b = max(x["at"], since), min(nxt["at"] if nxt else until, until)
             if b > a:
                 h[x["state"]] = h.get(x["state"], 0) + (b - a) / HOUR
+                if x["state"] == "queued" and x.get("beside_wait"):
+                    beside[project] = beside.get(project, 0) + (b - a) / HOUR
         if h:
             out[project] = h
-    return Supply(out, since, until)
+    return Supply(out, since, until, beside)
 
 
 # ---------------------------------------------------------------- (b) output: items finished each week, and how they held

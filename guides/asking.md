@@ -4,10 +4,12 @@ Whatever waits on them ends in one question, the reason it needs them: one sente
 it can be, else the choice and what decides it. Everything above it is the brief that lets them answer: the situation,
 what you checked, the options. An answer to a clear question also records what was approved, and why.
 
-When an example would help them answer, put one in the card's brief or link straight to the relevant example.
-For a comparison, show the same case for each option. Open the link from the board before asking and check
-that it shows the version they are being asked about. Link it in the brief for `colony needs-you`, or use
-`--open` on a gate to point to the example.
+When they would need to see something to choose (a look, a layout, a flow) or a breakdown (figures, a cost), make a
+short page for that decision, a phone page (`chat.md`): the example or the breakdown, the options side by side, and
+yours. Link it with `--open` on the gate (an address, or the title you gave it with `colony pin`), never a whole
+report it sits in; for `colony needs-you`, in the brief. For a comparison, show the same case for each option. Open the
+link from the board before asking and check that it shows the version they are being asked about. A choice with
+nothing to see stays a plain card. A small example that fits on the card goes in its brief.
 
 Foresee the decisions an item will need and ask them together. A choice with an obvious best is not one to ask:
 take it and say so. What you do ask waits for their answer: nothing stands because they skipped it.

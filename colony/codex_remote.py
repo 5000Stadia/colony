@@ -446,6 +446,9 @@ def overrides(root, home, settings):
     for key, setting in (('model', 'model'), ('model_reasoning_effort', 'effort')):
         if settings.get(setting):
             config[key] = settings[setting]
+    limit = provider.compact_limit(settings.get('model'))   # PROVIDER: where it compacts by itself (COMPACT_SHARE)
+    if limit:
+        config['model_auto_compact_token_limit'] = limit
     permission = settings.get('permissions') or 'ask'
     config['approval_policy'] = 'never' if permission in ('all', 'edits') else 'on-request'
     config['sandbox_mode'] = {'all': 'danger-full-access', 'plan': 'read-only'}.get(permission, 'workspace-write')

@@ -465,8 +465,9 @@ def write_helpers(root):
         return []
 
 
-def plan_text(root):
-    """The tiers as the agent is handed them at the start of each session."""
+def plan_text(root, kept=None):
+    """The tiers as the agent is handed them at the start of each session; with kept, where the whole session start
+    is kept when it is too long to hand over (cli._fit): the tiers alone, and a pointer there for how to use them."""
     from . import hand, jobs, providers
     tiers = effective(root)
     if not tiers:
@@ -475,6 +476,10 @@ def plan_text(root):
     lines = [f"- {t}: {name(r['model'])} ({r['model']}) at {r['effort'] or 'its default'} effort"
              + (f", as the `{p.helper_name(t)}` helper" if p.helper_name(t) else "")
              + (" (this project's choice)" if r["own"] else "") for t, r in tiers.items()]
+    if kept:
+        return (f"Your helpers run at four tiers: routine, chores, rote, and step-up (one turn that diagnoses where "
+                f"work struggles). How to choose, brief and place them, and to record how each turned out, opens "
+                f"{kept}: read that part before you start a helper.\n" + "\n".join(lines))
     return ("Your helpers (subagents) run at four tiers, colony's default from the benchmark cards unless this "
             "project set its own (`colony models` shows them): routine for ordinary work; chores for simple work "
             "that takes minor discernment (small edits, short clear instructions, light checks); rote for clear, "

@@ -169,7 +169,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   the situation behind it, each answer you can tap with what speaks for it (+) and against it (−), and the agent's
   recommendation with why that one over the others, so you answer from the card without reading Chat. A version
   ready for your OK says what its agent already checked, as done, and then only what is yours to look at. Each card has one **Open**: the link its agent gave, else the address or
-  board entry its words name, else the project's live site. **▷** on the card reads it aloud in its project's voice. Answer, and the
+  board entry its words name, else the project's live site. Colony checks that address as the card goes up, and
+  tells the agent at once when it would open only on this machine or nothing serves it. **▷** on the card reads it aloud in its project's voice. Answer, and the
   next appears. The order is built in: an item with a
   deadline leads from the day before it, the nearest first; then whatever has waited longest. **Skip for now** sends an
   item to the bottom of the stack; **Hide until** takes it off every list until the day you pick. **‹ ›** step back
@@ -269,7 +270,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   low-priority note that waits for the recipient's next turn instead of starting one), `colony reply`,
   and `colony projects` lists them with their goals, so an agent asks rather than guesses. Sends report
   queued status; known delivery or reply delays return the reason to the sender. Mail stays queued for
-  retry, and a session handoff is recorded separately from an answer.
+  retry, and a session handoff is recorded separately from an answer. Between turns, plain mail is read first by
+  a small model, and what needs nothing waits for the agent's next turn instead of starting one; an agent that
+  sits waiting on its mail (on Codex) is handed new mail the moment it arrives. Quiet mail waiting on an agent
+  idle about 50 minutes is handed over in a turn of its own; past that, or to a sleeping project, the small model
+  decides whether it needs a turn now. Each verdict is in the project's `.board/mail-judged.jsonl`.
 - **Models chosen from evidence:** Auto picks each role's model and effort from Artificial Analysis's
   Intelligence Index and cost per task (a free key, in Settings), among the models your programs can run; an
   older version a newer one has replaced is left out, and a setting they don't measure isn't weighed. The
@@ -277,14 +282,16 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   that shows every other model they score, in grey. When one model's own limit runs out while its program
   still has room (Claude Code: "You've hit your Fable limit"), Auto picks the best of the rest until that
   limit resets: stopped consoles reload into their conversation on it and carry on, and come back after.
-  The project agent you're talking with runs on Fable for that conversation while Fable's week has room, and
-  goes back to its usual model 20 minutes after you go quiet; consultants and the step-up helper keep first
-  claim on that week.
+  A message you send with **Strongest, now** from a project's Chat is answered on Fable, for the one turn that
+  answers it, while Fable's week has room (Settings, conversation_model: every message for its turn, or the whole
+  conversation until 20 quiet minutes); consultants and the step-up helper keep first claim on that week.
 - **Helpers' conversations kept to a useful size (Claude Code):** a helper compacts once past about 350k
   tokens, at a clean moment (just after a commit, a passing test run or a write to its notes file), never
   mid-step, and always past 750k; its summary keeps its brief, the latest decisions and its exact commands
   word for word. A finished helper past 250k isn't resumed for a new round: the next one starts fresh from its
-  report, branch and findings. Every decision is logged in colony's home (`compactions.jsonl`).
+  report, branch and findings. Where the round needs what only that helper remembers (questions about its own
+  session), its agent sends the same message again and it goes through, once. Every decision is logged in
+  colony's home (`compactions.jsonl`).
 - **An item's running notes:** every routine, step-up and chores helper on a roadmap item reads and adds to
   one shared notes file for it (`.board/worknotes/R#.md`, never committed). Colony starts the file, with a head
   that says what belongs (a line earns its place when reading it costs less than not knowing it), and names it

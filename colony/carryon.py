@@ -1,15 +1,19 @@
 """Carry on: an agent sitting idle with roadmap work it can start is told so, by rule, with no model.
 
-Once a project's console has sat idle a while, with nothing typed into it and no one looking at it, no question of
-its own waiting on the person, the person not talking with it lately, no version under way (that carries on by
-itself), its program not at a usage limit, and roadmap items it owns that can start (not done, not under Later,
-nothing they wait on unfinished, no decision about them open), colony types one short wake into its console: those
+Once a project's console has sat idle a while, with nothing typed into it and no one looking at it, no choice drawn
+on its screen, the person not talking with it lately, no version under way (that carries on by itself), its program
+not at a usage limit, and roadmap items it owns that can start (not done, not under Later, nothing they wait on
+unfinished, no decision about them open, not at the person's try), colony types one short wake into its console: those
 items, and to carry on with the smartest next one or record what holds it where this rule reads it (a gate on the
-item, or "on hold" in its text), since a reply is read by no one. Once per stretch: it is woken again only after something
-has changed (a commit, the plan, the person's words); that memory is the project's own carryon.jsonl, so a restart of
-the board forgets nothing. An item the person parked (its text says so) is not work to start. A project can turn it
+item, or "on hold" in its text), since a reply is read by no one. A wait on the person (a gate, a question, a try)
+holds only its own item (R227): the wake names what waits, so nothing is built on top of it, and the question's card
+stays on their list (only their own words answer it, cli._persons). Once per stretch: it is woken again only after
+something has changed (a commit, the plan, the person's words); that memory is the project's own carryon.jsonl, so a
+restart of the board forgets nothing. An item the person parked (its text says so) is not work to start. A project can turn it
 off (its carry_on setting).
 """
+import collections
+import functools
 import re
 import subprocess
 import time
@@ -25,17 +29,19 @@ TALKING = 15 * 60            # the person spoke to it this recently: they're in 
 _idle = {}
 
 
-def roadmap_work(root):
-    """Owned items ready now, and those waiting only by their position in a sequence."""
+def roadmap_work(root, rests=None):
+    """Owned items ready now, and those waiting only by their position in a sequence. An item that names a
+    prerequisite at the person's try or under their open gate rests on what waits, so it is neither: `rests`, a list
+    given, gets each as (id, the prerequisites it waits with). The wake says "build nothing that rests on it", and
+    offered such an item beside it (R227; the architect's reading, Dec 7: 19 repeat tries on 78 items in two weeks)."""
     from . import progress
     road = board.roadmap(root)
     its = board.items(road)
-    gates = board.gates(root)
-    if any(board.due(g) and not g.get("item") for g in gates):
-        return [], []
+    gates = board.gates(root)          # a gate naming no item holds nothing but itself (R227)
     open_gates = {g.get("item") for g in gates if not g.get("answer")}
     later = progress.unscheduled(root, include_unnumbered=False)
     owner = str(Path(root).resolve())
+    waits_on = {i for i, x in its.items() if x["state"] == "verify"} | {g for g in open_gates if g}
     ready, ordered = [], []
     for m in road["milestones"]:
         if "later" in (m["id"] + " " + m["title"]).lower():
@@ -48,6 +54,10 @@ def roadmap_work(root):
             if it["owner"] != owner:
                 continue
             if board.predecessors_done(it, its):
+                if on := [i for i in it["links"] if i in waits_on]:      # named only: list order alone is not resting
+                    if rests is not None:
+                        rests.append((it["id"], on))
+                    continue
                 ready.append(it["id"])
             elif not it["links"]:
                 ordered.append(it["id"])
@@ -86,8 +96,43 @@ def woke(root):
     return sent[-1]["sig"] if sent else None
 
 
-def wanted(root, *, handoff=False):
-    """Whether this project may be woken to carry on now, by everything but time."""
+ON_SCREEN = ("choice", "screen")     # waits drawn in its console: typing in would answer the menu or send their draft
+
+
+def talking(root):
+    """The person spoke to it in the last quarter hour: they're in a conversation, leave it to them."""
+    said = [r for r in board.read(root, "said.jsonl") if r.get("text")]
+    return bool(said) and time.time() - board.epoch(said[-1]["at"]) < TALKING
+
+
+def waits_line(waits, rests=()):
+    """What waits on the person, as a sentence for a wake (R227), or "": the agent carries on beside it, building
+    nothing on top of it; `rests` (roadmap_work's) names the items that wait with it."""
+    said = []
+    for w in waits:
+        if w["kind"] == "gate":
+            g = w["gate"]
+            said.append(f'the gate "{board.short(g["question"], 80)}"' + (f" on {g['item']}" if g.get("item") else ""))
+        elif w["kind"] == "ask":
+            a = w["ask"]
+            asked = a.get("question") or (board.questions(a["text"]) or [a["text"]])[-1]
+            said.append(f'your question "{board.short(asked, 80)}"')
+        elif w["kind"] == "verify":
+            said.append(f"{w['item']['id']} at their try")
+        elif w["kind"] == "checkpoint":
+            said.append(f"{w['checkpoint']['id']} at their review")
+    if not said:
+        return ""
+    rest = ", ".join(f"{i} (after {', '.join(on)})" for i, on in rests[:6]) + (" and more" if len(rests) > 6 else "")
+    return (f"Waiting on the person: {'; '.join(said[:3])}{' and more' if len(said) > 3 else ''}. "
+            f"Build nothing that rests on {'it' if len(said) == 1 else 'those'}"
+            + (f": {rest} {'waits' if len(rests) == 1 else 'wait'} with {'it' if len(said) == 1 else 'them'}." if rests else "."))
+
+
+def wanted(root, *, handoff=False, waits=None):
+    """Whether this project may be woken to carry on now, by everything but time. What waits on the person holds only
+    its own item (startable leaves it out), except a choice drawn on its screen: typing in would answer it. `waits`:
+    board.waiting_items, where the caller has read them."""
     from . import lead, progress
     if board.project_settings(root)[1].get("carry_on") == "off" or work.held(root) or board.fenced(root):
         return False
@@ -98,13 +143,9 @@ def wanted(root, *, handoff=False):
         return False
     if not handoff and progress.under_way(root):     # a version under way normally carries itself on
         return False
-    if board.asks(root) or board.waiting_items(root) and any(
-            w["kind"] in ("ask", "choice", "screen") for w in board.waiting_items(root)):
+    if any(w["kind"] in ON_SCREEN for w in (board.waiting_items(root) if waits is None else waits)):
         return False
-    said = [r for r in board.read(root, "said.jsonl") if r.get("text")]
-    if said and time.time() - board.epoch(said[-1]["at"]) < TALKING:
-        return False
-    return True
+    return not talking(root)
 
 
 def tick(now=None):
@@ -141,17 +182,20 @@ def tick(now=None):
             accepted = None if version else accepted_handoff(root)
             if accepted:
                 sig = (*sig, accepted)
-            check_order = False
+            check_order, rests = False, []
             if version:
                 items = version['items']
             else:
-                items, ordered = roadmap_work(root)
+                items, ordered = roadmap_work(root, rests)
                 if not items and ordered and accepted:
                     if any(r.get('order_checked') == accepted for r in board.read(root, 'carryon.jsonl')):
                         continue
                     items, check_order = ordered, True
                     sig = ('order', *accepted)
-            if not items or woke(root) == list(sig) or not wanted(root, handoff=bool(version)):
+            if not items or woke(root) == list(sig):
+                continue
+            waits = board.waiting_items(root)
+            if not wanted(root, handoff=bool(version), waits=waits):
                 continue
             if version and not continuation.missing_handoff(root, version):
                 continue
@@ -172,9 +216,14 @@ def tick(now=None):
                     f"{', '.join(items[:6])}. Check whether any approved work can proceed independently. "
                     "If so, put it in the appropriate order and start its checkpoint with colony progress --start ID. "
                     "Otherwise record the dependency or that the approved work is finished.")
+        aside = "" if version else waits_line(waits, rests)   # R227: it carries on beside what waits, never on top of it
+        if aside:
+            text += " " + aside
         if console.type_into(name, text):
             _idle.pop(key, None)
             board.append(root, "carryon.jsonl", {"at": board.now(), "items": items[:6], "sig": list(sig),
+                                                 "waits": [w["key"] for w in waits or []],   # what it carried on beside
+                                                 **({"resting": [i for i, _ in rests]} if rests else {}),
                                                  **({"order_checked": accepted} if check_order else {})})
 
 
@@ -229,5 +278,121 @@ def shape(now=None):
                     f"If they did, nothing is needed.")
             if console.type_into(console.session_name(root), text):
                 board.append(root, "carryon.jsonl", {"at": board.now(), "shape": [i for i, _ in due]})
+        except Exception:
+            continue
+
+
+# --- a hold on the person that never reached their list (R232) ------------------------------------------------------
+
+# An item under way whose hold waits on the person's word, said only in the plan, reaches no one: one decision sat in a
+# plan 27 days before it reached their list, and they answered in 9 minutes. The words must name the person plainly
+# (the person's, your or their name's review, answer, OK, verdicts on named items; the person, you or their name to
+# answer, decide, approve), after a word of waiting: a wrong nudge costs more than a missed one, so a hold on another
+# project, a date or a reading, an act of theirs (a talk, the asks they make), or one that only mentions the person, is
+# left alone. Read on the plans across the board, Dec 6: "waiting only on the person's review", "waits for <name>'s R38
+# and R43 verdicts" are one; "its reading, Dec 9", "checks still reaching the person", "for your generator" are not.
+_WAITING = r"\b(?:wait(?:s|ing)?(?:\s+only)?\s+(?:on|for)|on\s+hold\s+for|await(?:s|ing)?|until|pending|needs?)\b"
+_WORD = (r"(?:word|answer|decision|approval|ok|okay|go-ahead|yes|review|read|try|sign-off|say|call|choice|verdict|"
+         r"feedback)s?")
+_ACT = r"(?:answers?|decides?|approves?|signs?\s+off|tr(?:y|ies)|says?|chooses?|confirms?|reviews?)"
+# Plans say who said what as "(Name, 2026-11-12)", "(Name, Nov 12)" or "(Name 9 and 10 Nov)": the person's name is the
+# one that clearly leads (Dec 6, across every plan: 130 to the next name's 3). Learned as colony runs, never written in.
+ATTRIBUTED = re.compile(r"\(([A-Z][a-z]+)(?:,\s*|\s+)(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?:\s+and\s+\d{1,2})?\s+[A-Z][a-z]{2}|"
+                        r"[A-Z][a-z]{2}\s+\d{1,2})\b")
+NAMED, LEADS = 10, 5            # times said, and times the next name: below either, no name is taken
+
+
+def person_name(texts):
+    """The name the plans attribute the person's words to, or None where none clearly leads."""
+    counts = collections.Counter(m[1] for t in texts for m in ATTRIBUTED.finditer(t)).most_common(2)
+    if not counts or counts[0][1] < NAMED or len(counts) > 1 and counts[0][1] < LEADS * counts[1][1]:
+        return None
+    return counts[0][0]
+
+
+@functools.lru_cache(maxsize=8)
+def person_hold(name=None):
+    """What a hold says when it waits on the person's word, with their name where the plans give it."""
+    name = [re.escape(name)] if name else []
+    theirs = r"\b(?:" + "|".join([r"the person['’]s", "your"] + [n + "['’]s" for n in name]) + r")\s+(?:own\s+)?"
+    they = r"\b(?:" + "|".join(["the person", "you"] + name) + r")\s+(?:to\s+)?"
+    return re.compile(_WAITING + r"[^.]*?(?:" + theirs + r"(?:(?:R\d+|and)[\s,]+){0,6}" + _WORD + r"\b|" + they + _ACT
+                      + r"\b)", re.I)
+
+
+PERSON_HOLD = person_hold()
+# Their word recorded after the hold, with its date, has come: the hold waits on no one now (one held "on the
+# person's review" was followed by "Approved 2026-11-20"), and telling it again would be a wrong nudge. Undated, the word
+# is the item's own prose ("the agreed shape", in a hold on two verdicts that waited 4 days, Nov 16-20), not an answer.
+_DATE = r"(?:20\d\d-\d\d-\d\d|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))"
+ANSWERED = re.compile(r"\b(?:approved|answered|accepted|signed off|go-ahead given|agreed)\b\W{0,3}(?:[A-Z][\w’']*,?\s+)?"
+                      + _DATE, re.I)
+
+
+def hold_words(it):
+    """The sentence an item's hold is said in, from its plan line and indented lines: the hold to the sentence's end,
+    and what its words say after it."""
+    words = it["text"] + "\n" + it["desc"]
+    held = board.still_held(words)
+    if not held:
+        return "", ""
+    start = held.start() + len(re.match(r"[\s.;:,(—–]*", words[held.start():]).group())
+    end = re.search(r"\.(?:\s|$)|\n", words[held.end():])
+    stop = held.end() + (end.end() if end else len(words))
+    return " ".join(words[start:stop].split()), words[stop:]
+
+
+def on_the_person(root, name=None, road=None):
+    """This project's own items under way whose hold, in its plan, waits on the person: [(id, the hold's words)].
+    `name`: the person's, as the plans give it (person_name); `road`: a plan to read in place of today's."""
+    me, says = str(Path(root).resolve()), person_hold(name)
+    out = []
+    for it in board.items(road or board.roadmap(root)).values():
+        if it["state"] != "doing" or not it.get("held") or it.get("owner", me) != me:
+            continue
+        said, after = hold_words(it)
+        if said and says.search(said) and not ANSWERED.search(after):
+            out.append((it["id"], said))
+    return out
+
+
+def unlisted(root, name=None):
+    """Holds on the person with nothing of their item on the person's list (no open gate on it or naming it, no open
+    question naming it), not yet told in these words: [(id, words)]."""
+    held = on_the_person(root, name)
+    if not held:
+        return []
+    told = {}
+    for r in board.read(root, "carryon.jsonl"):
+        if r.get("hold"):
+            told[r["hold"]] = r.get("words")
+    gates = [g for g in board.gates(root) if not g["answer"]]
+    listed = " ".join([g["question"] for g in gates] + [a.get("question", "") + " " + a["text"] for a in board.asks(root)])
+    gated = {g.get("item") for g in gates}
+    return [(i, w) for i, w in held if told.get(i) != w and i not in gated
+            and not re.search(rf"\b{re.escape(i)}\b", listed)]
+
+
+def holds():
+    """Called by the watcher: tell each project's agent, quietly and once for each wording, of an item it holds on the
+    person that has nothing on their list. The plans are read for the person's name once a pass."""
+    from . import lead
+    roots, plans = [r for r in board.projects() if r.exists()], {}
+    for root in roots:
+        try:
+            path = lead.plan_path(root).resolve()
+            if path not in plans and path.exists():
+                plans[path] = path.read_text()
+        except (OSError, ValueError):
+            continue
+    name = person_name(plans.values())
+    for root in roots:
+        try:
+            for iid, words in unlisted(root, name):
+                board.add_note(root, None, f"{iid} is on hold for the person (\"{board.short(words, 160)}\"), but "
+                               "nothing of it is on their list, so they don't know it waits on them. Put it to them as "
+                               f"a gate (colony gate \"the question\" --item {iid}), or say in the hold what else it "
+                               "waits on.", author="colony", quiet=True, kind="hold")
+                board.append(root, "carryon.jsonl", {"at": board.now(), "hold": iid, "words": words})
         except Exception:
             continue

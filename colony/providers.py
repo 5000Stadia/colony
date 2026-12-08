@@ -270,6 +270,9 @@ class Provider:
     # command); the tool names that run a shell command, the field saying it already runs in the background, what
     # the agent is told instead of sleeping, and whether its hooks answer in JSON even when they let a call through.
     tool_hooks, SHELL_TOOLS, SHELL_BACKGROUND, WAIT_FREE, HOOK_NEEDS_JSON = {}, (), None, "", False
+    # Whether a line typed into its console mid-turn reaches the agent at its next step, its prompt hook handing over
+    # the mail with it: then mail goes in at once to an agent that waits on it (waiting.py, monitor.py; R237).
+    MAIL_MIDTURN = False
 
     def command(self, label, s, resume=None, root=None):
         """The shell command that starts its interactive agent in tmux with the settings in `s`: provider, model,
@@ -2091,7 +2094,8 @@ class ClaudeCode(Provider):
 
         def give_up():
             # Escape only while the picker or its question is up: on a turn it interrupts, and twice on an empty box
-            # opens its rewind
+            # opens its rewind. The look is the whole screen, so either phrase quoted in the conversation above reads
+            # as the picker still up (not seen live, Nov 30)
             for _ in range(3):
                 if not re.search(rf"{re.escape(self.PICKER)}|Switch model\?", console.screen(name)):
                     break
@@ -2626,6 +2630,30 @@ class Codex(Provider):
         return found, dict(source=str(source.resolve()), path=path, identity=catalog.get('identity'), client_version=catalog.get('client_version'),
                            fetched_at=catalog.get('fetched_at'))
 
+    # PROVIDER: left alone, Codex compacts a conversation at 90% of its model's nominal window (its catalog sets no
+    # limit): leads ran to ~450k of the 475k window it reports, past colony's refresh at context.SOFT of it, because
+    # colony refreshes only between turns and a Codex lead works an item through in one turn (R230: a quarter of
+    # their input past 150k, Nov 15 - Dec 5). Told a limit, it compacts there, mid-turn too, and colony's hooks
+    # restore what its compaction leaves out as they do at its own. A little above SOFT, so colony's refresh at a
+    # pause, with its carry-over, still comes first where a turn ends in time.
+    COMPACT_SHARE = 0.65
+
+    def compact_limit(self, model):
+        """The size Codex is told to compact a conversation of `model` at (model_auto_compact_token_limit):
+        COMPACT_SHARE of the window it reports for the model, which context.py reads from its token counts (the
+        catalog's context_window times its effective_context_window_percent). None where the catalog lacks it."""
+        if not model:
+            return None
+        try:
+            rows = json.loads(Path(self.catalog_snapshot()[1]['path']).read_text()).get('models') or []
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            return None
+        for m in rows:
+            if isinstance(m, dict) and m.get('slug') == model and isinstance(m.get('context_window'), int):
+                window = m['context_window'] * (m.get('effective_context_window_percent') or 100) // 100
+                return int(window * self.COMPACT_SHARE) or None
+        return None
+
     @property
     def models(self):
         """Stable suggestions plus the new generation only once this installation advertises it."""
@@ -2660,6 +2688,10 @@ class Codex(Provider):
     tool_hooks = {"PreToolUse": [("Bash", "colony context --hook wait --console codex"),
                                  (".*spawn_agent", "colony hand --hook --console codex")]}
     SHELL_TOOLS, HOOK_NEEDS_JSON = ("Bash", "exec_command", "shell", "shell_command", "local_shell"), True
+    # PROVIDER: of 126 `[colony]` lines typed into a Codex console mid-turn (Nov 22 - Dec 5), 124 were followed at once
+    # by its prompt hook's text (.board/kept/production/mail-rereads.md). Not yet checked on Claude Code, which
+    # rarely checks its mail mid-turn.
+    MAIL_MIDTURN = True
     WAIT_FREE = ("Waiting on a clock means coming back to check. Start the command and wait on its running cell, or "
                  "use one long sleep or wait_agent with a long timeout: both end when news arrives. Or wait inside one "
                  "command until it's true: `until <check>; do sleep 2; done`.")
@@ -2830,6 +2862,9 @@ class Codex(Provider):
             parts += ["-m", shlex.quote(s["model"])]
         if s.get("effort"):
             parts += ["-c", shlex.quote(f"model_reasoning_effort={s['effort']}")]
+        limit = self.compact_limit(s.get("model"))     # PROVIDER: where it compacts by itself (COMPACT_SHARE)
+        if limit:
+            parts += ["-c", f"model_auto_compact_token_limit={limit}"]
         # Codex 0.154 discovers project hook files in the main checkout even when cwd is a linked worktree.
         # Session flags work for both fresh and resumed consoles, without editing another checkout or user config.
         for event, entries in hook_entries(self).items():

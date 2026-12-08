@@ -1,8 +1,12 @@
 # Working with helpers and other agents
 
-Brief a helper with what it owns and where it ends; it reports as it goes rather than waiting. When work divides
-cleanly, run helpers in parallel on separate files, review each result before it lands, and have each commit only its
-own paths. Paired with another project's agent, keep to your agreed role and talk at hand-offs.
+Brief a helper with what it owns (the files and areas its item touches), the command that checks it, and where it
+ends; it reports as it goes rather than waiting. Named files and a check took Claude helpers to their first edit in
+about 12 steps, against about 51 without (Nov 15 - Dec 5). Items that share no file build side by side (none of 41
+such pairs conflicted); items that share one wait their turn. Review each result before it lands, have each commit
+only its own paths, and when one lands, tell the helpers still running what changed. A helper's review fixes go back
+to it, resumed or by message, not to a fresh helper that reads the item again. Paired with another project's agent,
+keep to your agreed role and talk at hand-offs.
 
 Helpers run at four tiers (routine, step-up, chores, rote), handed to you at each session start. A helper
 spends about 40% of its run getting up to speed before its first edit (measured in November 2026, on Claude Code

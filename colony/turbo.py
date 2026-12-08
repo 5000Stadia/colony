@@ -10,8 +10,10 @@ Each project ticks what turbo means for it (stronger models, going deeper on its
 the person typed), and only projects with queued work, or research ticked, are turned up.
 
 It only ever adds to a project's work. Its note is quiet, and turbo itself wakes a console only at a moment it has
-checked: idle, nothing typed, no one at it, nothing waiting on the person; a note that waits is let go once that
-changes, and an agent that answers there's nothing worth doing hears no more until its roadmap changes shape.
+checked: idle, nothing typed, no one at it, nothing on the person's list that holds all its approved work (a wait
+holds only its own item, a choice drawn on its screen all of it: R227), and its note says what waits; a note that
+waits is let go once that changes, and an agent that answers there's nothing worth doing hears no more until its
+roadmap changes shape.
 Stronger models come through the idle reload, once a turbo episode, and leave the same way; nothing is written into
 any instructions. Once a day, apart from the agent, the program's consultant writes each turned-up project research
 advice: a report left in the project, with a quiet note for the agent to weigh. Off, it is nothing at all. It runs in
@@ -118,11 +120,12 @@ def raised(balance):
     return max(0, position(balance) - RAISE)
 
 
-def note(label, resets_at, deeper=False, research="", stretch=False, early=False, home=""):
+def note(label, resets_at, deeper=False, research="", stretch=False, early=False, home="", waiting=""):
     """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work. In a
     week's last stretch, also: start the next approved items now, where the project's rules allow. A week the person
     resets as soon as it is used up (early) has its room until then. A project whose agent runs on another program
-    (home) is told its builds go there."""
+    (home) is told its builds go there. What waits on the person meanwhile (waiting: carryon.waits_line) is said, so
+    nothing is built on top of it."""
     until = ("until the person resets it, as soon as it is used up: use what your work needs, nothing held back"
              if early else f"until it resets {usage.when(resets_at)}")
     parts = [f"{label} has spare capacity this week, {until}."
@@ -143,6 +146,8 @@ def note(label, resets_at, deeper=False, research="", stretch=False, early=False
         parts.append(f"Research the person asked for here: {research}. Give it to a read-only helper (it searches and "
                      "reads, and changes nothing), and keep its report in this project, under research/, ending with "
                      f"this line: {NOTICE}")
+    if waiting:
+        parts.append(waiting)
     return " ".join(parts + ["Only work worth doing. If there's nothing worth doing, run `colony turbo --nothing` and stop."])
 
 
@@ -175,16 +180,30 @@ def wanted(root, opts=None):
                               ("research", topic)) if v}
 
 
+def free(root, waits):
+    """The approved work no wait on the person holds (R227): the items carry-on could start (none with a gate open on
+    it, none at their try), less a version's at their review, within the version under way where there is one. None
+    while a choice is drawn in its console (it can't take input there) or the person is talking with it (their turn)."""
+    from . import carryon, progress
+    if any(w["kind"] in carryon.ON_SCREEN for w in waits) or carryon.talking(root):
+        return []
+    version = progress.current(root)
+    review = {i for c in progress.reviews(root) for i in c["items"]}
+    return [i for i in carryon.startable(root) if i not in review and (not version or i in version["items"])]
+
+
 def held(root, snap=None):
-    """Why turbo leaves a project be now, or None: paused at a usage limit, waiting on the person (a gate, a question,
-    a choice on its screen, a version or an item for their eye), or held for them: their pause, a hand-off, a context
-    refresh, or a project working in versions that isn't continuing one now (one finished with no next released, a
-    helper's item delivered). Turbo never buries what is in their hands, nor starts what they stopped."""
+    """Why turbo leaves a project be now, or None: paused at a usage limit, waiting on the person with nothing else
+    approved to do (a gate, a question, a version or an item for their eye hold only their own work; a choice on its
+    screen, all of it), or held for them: their pause, a hand-off, a context refresh, or a project working in versions
+    that isn't continuing one now (one finished with no next released, a helper's item delivered). Turbo never buries
+    what is in their hands, nor starts what they stopped."""
     from . import context, continuation, lead, progress, work
     why = work.held(root)
     if why:
         return why
-    if board.waiting_items(root, snap):
+    waits = board.waiting_items(root, snap)
+    if waits and not free(root, waits):
         return "waiting on the person"
     if context.refreshing(root):
         return "refreshing its context"
@@ -609,9 +628,11 @@ def visit(state, rec, root, key, now, paused, cross=False):
             done.append((root, "stronger models"))
     if ((pending and not mine.get("woke")) or (wake and not pending)) and ready(root, snap) and settled(root):
         if not pending:
+            from . import carryon
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
                                                 want.get("research", ""), rec.get("stretch"), rec.get("early"),
-                                                providers.of(root).label if cross else ""),
+                                                providers.of(root).label if cross else "",
+                                                carryon.waits_line(board.waiting_items(root, snap))),
                                author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))

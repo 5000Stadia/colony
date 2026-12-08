@@ -666,6 +666,10 @@ def cmd_gate(a):
         from . import inbox
         a.question = board.one_question(a.question, "The gate's question")      # R199: the reason it needs them
         link = board.link_given(root, a.open)
+        words = (a.question, a.why, a.told or "", a.default or "", *a.option)     # what its card opens from (R235)
+        checked = board.link_check(root, link, *words)
+        if checked and checked[0]:
+            raise ValueError(checked[1])
         gate = board.add_gate(root, a.question, a.item, a.why, consultation=a.consult, points=points, when=a.when, link=link,
                               default=a.default, options=a.option, recommended=a.recommended, reframes=a.reframes,
                               sides=_sides(a), because=a.because or "",
@@ -676,6 +680,8 @@ def cmd_gate(a):
         print(str(err), file=sys.stderr)
         return 2
     gid = gate["id"]
+    if checked:                          # up, but its address may not open from the person's phone: said at once
+        print(board.link_check(root, link, *words, redo=f"ask it again (colony gate --reframes {gid})")[1])
     board.turn_gate(root, gid)           # this turn's question in Chat, if it asks one, is this decision
     if a.reframes:                       # the old question comes off their list: this one says it whole
         try:
@@ -1335,7 +1341,8 @@ def cmd_turn(a):
         from . import codex_remote
         if not codex_remote.accepts_hook(root, payload):
             return 0
-    from . import context
+    from . import context, waiting
+    (root / ".board" / waiting.WAITING).unlink(missing_ok=True)     # a turn's end ends its wait on mail (R237)
     payload.setdefault("hook_event_name", "Stop")
     opened = board.take_turn_gates(root)            # the gates this turn opened: its question in Chat is theirs
     if context.carry_reply(root, a.console or providers.key(context.program(root)), payload):
@@ -1435,14 +1442,15 @@ def cmd_notes(a):
             job = context.read(context.file(root)).get('job') or {}
             if a.session or (job.get('phase') == 'emitted' and job.get('session') == payload['session_id']):
                 goal_line = continuation.session_line(root, payload['session_id'])
-        text = "\n\n".join(filter(None, [
+        rules_text = rules.session_text(root) if a.session else ''
+        text = _fit(root, [
             goal_line,
             standing,
             board.PAUSED_TEXT if board.paused(root) else "",
             _week_limit_line(root),
             board.open_gates_line(root) if spoke else "",
             lead.role_text(root) if a.session else '',
-            rules.session_text(root) if a.session else '',
+            rules_text,
             nest.session_text(root) if a.session else '',
             nest_line,
             engagement,
@@ -1458,7 +1466,9 @@ def cmd_notes(a):
             board.render_notes([n for n in fresh if n.get("author") == "observation"], "Observed file changes (no author or agreement inferred):"),
             board.render_notes(still, "Still open from earlier (delivered, not yet acted on):"),
             mail.render(new_mail, "Mail from other projects in the colony:"),
-            mail.render(open_asks, "Questions from the colony you haven't answered yet:")]))
+            mail.render(open_asks, "Questions from the colony you haven't answered yet:")],
+            [(standing, lambda kept: bench.plan_text(root, kept)),
+             (rules_text, lambda kept: rules.session_text(root, kept))])
     else:
         # Vision changes still open read as the one digest the hooks hand over, never each in full (Nov 24: a new lead's
         # listing printed 32 old notices, about 171k tokens, and the rest was cut off); noted on it covers them all
@@ -1477,6 +1487,35 @@ def cmd_notes(a):
         lead.acknowledge_engagement(root, engagement_receipt)
         nest.told(root, nest_receipt)
     return 0
+
+
+# Where a hook's whole text is kept when it is too long to hand over. Past 10,000 characters Claude Code hands an agent
+# only a 2 KB preview of a hook's output, and Codex cuts it too: Nov 22 - Dec 5, 230 of ~350 Claude lead session
+# starts lost the person's rules that way (R236).
+HANDED = "handed-in.md"
+
+
+def _fit(root, parts, shorter):
+    """The hook's parts joined, within context.OUTPUT_BUDGET: past it, the whole is kept in .board/HANDED and each
+    long part in shorter, (its text, its short form given that path), gives way in turn; then the tail, with a
+    pointer there."""
+    from . import context
+    budget = context.OUTPUT_BUDGET
+    text = "\n\n".join(filter(None, parts))
+    if len(text.encode()) <= budget:
+        return text
+    kept = root / ".board" / HANDED
+    kept.write_text(text + "\n")
+    parts = list(parts)
+    for long, short in shorter:
+        if long and long in parts:
+            parts[parts.index(long)] = short(kept)
+            text = "\n\n".join(filter(None, parts))
+            if len(text.encode()) <= budget:
+                return text
+    tail = f"\n\n[Cut for size: the rest of what colony handed you here is in {kept}. Read it now.]"
+    cut = text.encode()[:budget - len(tail.encode())].decode(errors="ignore")
+    return (cut[:cut.rfind("\n")] if "\n" in cut else cut).rstrip() + tail
 
 
 def cmd_rename(a):
@@ -1880,7 +1919,8 @@ def cmd_send(a):
         raise SystemExit(str(err))
     delivery = m.get('delivery', {})
     # what happens to it, said plainly: "for session handoff" read as "at their next session" (a project, Nov 28)
-    when = ("it waits for their next turn and starts none" if m.get("quiet") else
+    when = ("it waits for their next turn or 50 minutes of their sitting idle; idle longer or asleep, it wakes them "
+             "only if a small model reading it finds it needs them" if m.get("quiet") else
             "it reaches them even mid-turn" if m.get("urgent") else
             "it reaches them when their current turn ends, and starts a turn if they are idle or asleep")
     print(f"queued {m['id']} to {m['to']}" + (f" (who leads {a.to} now)" if m['to'] != a.to else "") + f": {when}" + (" (answer expected via colony reply)" if m["ask"] else "")
@@ -1920,6 +1960,10 @@ def cmd_mail(a):
         state = delivery.get('status', 'handed' if m.get('delivered_at') else 'queued')
         detail = f" [{state}" + (f": {delivery['reason']}" if delivery.get('reason') else "") + "]"
         print(f"{m['id']}  {m['at'][:16]}  {way}{flag}{detail}: {m['text']}")
+    from . import providers
+    if providers.of(root).MAIL_MIDTURN:
+        print("New mail is handed to you the moment it arrives while you wait on it: rather than checking again, "
+              "wait (one long sleep ends when it comes).")
     return 0
 
 
@@ -2071,6 +2115,10 @@ def cmd_ready(a):
         print(f"{err} Give it as --ask \"the question\": what their Approve answers, as in \"Does the split read right "
               "on the time card?\"", file=sys.stderr)
         return 2
+    checked = board.link_check(root, link, a.check, a.what)        # R226: what its phone can open, said at once
+    if checked and checked[0]:
+        print(checked[1], file=sys.stderr)
+        return 2
     from . import lead
     if not lead.group(root) and a.item not in board.items(board.roadmap(root)):
         print(f"{a.item} isn't on your plan, so nothing would reach the person: their list holds what the plan marks [?]. "
@@ -2082,6 +2130,8 @@ def cmd_ready(a):
           + (f"; its mark in your plan went from [{was}] to [?]" + (", committed" if committed else "")
              if was not in (None, "?") else "") + ". "
           + board.opens_line(root, link, a.check, a.what))
+    if checked:
+        print(checked[1])
     left = _uncommitted(root)
     if left:
         print(f"Colony's check: {len(left)} tracked file{'s' * (len(left) != 1)} not committed ({', '.join(left[:5])}"
@@ -2102,8 +2152,13 @@ def cmd_serve(a):
     name = Path(root).name
     if a.off:
         what = f"port {a.port}" if a.port else "every port it served"
+        going = {r["https"] for r in serving.records().get(str(Path(root).resolve()), []) if a.port in (None, r["port"])}
+        cards = board.cards_opening(root, going) if going else []      # R226: a card the person holds, left pointing here
         print(f"{name}: https off for {what}" if serving.remove(root, a.port)
               else f"{name} wasn't served over https" + (f" for port {a.port}" if a.port else ""))
+        for item, url in cards:
+            print(f"{item}'s try card, on the person's list, opens {url}, which this takes off: say it's ready again "
+                  f"with colony ready {item} and the address it has now (--open), or take the card back (its mark to [~]).")
         return 0
     called, opens = serving.names(root), serving.paths(root)
     shown = lambda port: ("".join(f"  ({w}: {n})" for w, n in zip(("its name", "the person calls it"), called.get(port, ("", ""))) if n)
@@ -2440,8 +2495,8 @@ def main(argv=None):
     p.add_argument("--against", action=_InOrder, metavar="TEXT", help="what the --option before it costs or risks")
     p.add_argument("--recommended", help="the option you recommend: shown first, marked, one tap to choose")
     p.add_argument("--because", help="with --recommended: why that one over the others")
-    p.add_argument("--open", metavar="LINK", help="what its card opens for the person: an address, or a Library link's "
-                   "title (default: the first address in its words, else the project's live site)")
+    p.add_argument("--open", metavar="LINK", help="what its card opens for the person: a page this project serves now "
+                   "(colony serve), never localhost, or a Library link's title (default: the first address in its words)")
     p.add_argument("--reframes", metavar="ID", help="this question replaces gate ID, asked again with what it was missing")
     p.add_argument("--told", help="with --reframes: your answer to the person's question, shown with the decision")
     p.add_argument("--answered", metavar="ID", help="the person answered gate ID in conversation; QUESTION is their answer")
@@ -2549,9 +2604,11 @@ def main(argv=None):
     p.add_argument("--ask", action="store_true", help="it expects an answer")
     p.add_argument("--urgent", action="store_true", help="deliver even mid-turn, not when the turn ends")
     p.add_argument("--dev", action="store_true", help="a report of where colony's shape got in your way: tagged, and "
-                   "quiet (it waits for the recipient's next turn and wakes no one)")
+                   "quiet (it waits for the recipient's next turn or idle mark; past that, it wakes them only if it needs them)")
     p.add_argument("--quiet", action="store_true", help="low priority, nothing to act on at once: it waits for the "
-                   "recipient's next turn, handed with its prompt, and starts none")
+                   "recipient's next turn, handed with its prompt, or for 50 minutes of their sitting idle (a turn "
+                   "of its own then); reaching them idle longer or asleep, a small model reads it and wakes them "
+                   "only if it needs them")
     p.set_defaults(fn=cmd_send)
     p = sub.add_parser("reply"); p.add_argument("id"); p.add_argument("text"); p.set_defaults(fn=cmd_reply)
 
@@ -2675,11 +2732,14 @@ def main(argv=None):
     p.add_argument('--history', action='store_true'); p.set_defaults(fn=cmd_vision)
     p = sub.add_parser("ready", help="tell the person, plainly, what's ready for their OK and how to check it (the card "
                        "follows the item's [?] mark: set it to [~] or [x] to take the card back off their list)")
-    p.add_argument("item"); p.add_argument("what"); p.add_argument("--check")
+    p.add_argument("item"); p.add_argument("what")
+    p.add_argument("--check", help="a few things to try, in order, each with what they should see")
     p.add_argument("--ask", default="", help="what their Approve answers, one sentence ending in '?' (R199): the card's "
                    "last line, and the approval carries it back to you")
-    p.add_argument("--open", metavar="LINK", help="what its card opens for the person: an address, or a Library link's "
-                   "title (default: the first address in its words, else the project's live site)")
+    p.add_argument("--open", metavar="LINK", help="the very page to judge: an address this project serves now (colony "
+                   "serve), never localhost, or a Library link's title; where it serves several companies, samples or "
+                   "accounts, one that lands on the one that shows it (default: the first address in its words, else "
+                   "the project's live site)")
     p.set_defaults(fn=cmd_ready)
     p = sub.add_parser("remove", help="take a project off the board (its files stay)"); p.add_argument("name"); p.set_defaults(fn=cmd_remove)
     p = sub.add_parser("serve", help="serve a project's own local port over https, through Tailscale; keep only the "

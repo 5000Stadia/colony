@@ -370,6 +370,7 @@ class TurboTest(TurboBase):
         with patch.object(console, "type_into", lambda name, text: False):    # someone began typing just then
             turbo.tick(self.now)
         [n] = self.turbo_notes()
+        gate = board.add_gate(self.root, "Which pot for the water log?", item="R2")   # its only startable item
         board.record_ask(self.root, "turn-2", "Shall I start on reminders?")   # its turn ends asking the person
         monitor.Watcher().mail()
         self.assertEqual(self.keys, [], "a quiet note: nothing types it in over their question")
@@ -377,6 +378,7 @@ class TurboTest(TurboBase):
         turbo.tick(self.now + 60)
         self.assertTrue(next(x for x in board.notes(self.root) if x["id"] == n["id"])["addressed_at"], "let go")
         board.answer_asks(self.root, "test")
+        board.clear_gate(self.root, gate["id"])
         self.read_at(self.now + 120)
         turbo.tick(self.now + 120)
         [m] = [x for x in self.turbo_notes() if not x["addressed_at"]]
@@ -455,7 +457,7 @@ class TurboTest(TurboBase):
         self.assertEqual(len(self.turbo_notes()), 1, "idle and untouched: now")
         self.assertEqual(self.keys, [turbo.NUDGE])
 
-    def test_it_never_wakes_a_project_waiting_on_the_person(self):
+    def test_it_never_wakes_a_project_whose_approved_work_all_waits_on_the_person(self):
         from colony import continuation, lead, progress
 
         def nothing(why):
@@ -466,14 +468,14 @@ class TurboTest(TurboBase):
             self.assertEqual(self.consulted, [], f"{why}: nor research advice")
             monitor.Watcher().mail()
             self.assertEqual(self.keys, [], why)
-        gate = board.add_gate(self.root, "Which reminders first?")
-        nothing("an open gate")
-        board.clear_gate(self.root, gate["id"])
+        gate = board.add_gate(self.root, "Which pot for the water log?", item="R2")   # R2: its one startable item
+        nothing("an open gate on its only startable work")
         board.record_ask(self.root, "turn-1", "Shall I start on reminders?")
-        nothing("a question to the person")
+        nothing("a question to the person, and nothing else free")
         board.answer_asks(self.root, "test")
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [x] R1", "- [?] R1"))
-        nothing("an item waiting for their eye")
+        nothing("an item waiting for their eye, and nothing else free")
+        board.clear_gate(self.root, gate["id"])
         (self.root / "ROADMAP.md").write_text(ROADMAP)
         usage.folder().mkdir(parents=True, exist_ok=True)
         (usage.folder() / "paused.json").write_text(json.dumps({str(self.root): {"provider": "claude", "window": "weekly"}}))
@@ -496,6 +498,30 @@ class TurboTest(TurboBase):
                 self.assertIn((self.root, "noted"), turbo.tick(self.now),
                               "a project not working in versions: no version is its everyday state")
         self.assertEqual(self.keys, [turbo.NUDGE], "nothing in their hands: now it hears")
+
+    def test_a_wait_on_the_person_holds_only_its_own_item(self):
+        # R227: one wait on the person left the whole project at rest; most of ~300 idle hours, Nov 15 - Dec 5
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [x] R1", "- [?] R1"))     # R1 at their try; R2 free
+        board.record_ask(self.root, "turn-1", "Shall I start on reminders?")
+        self.assertIsNone(turbo.held(self.root), "R2 is held by neither")
+        self.assertIn((self.root, "noted"), turbo.tick(self.now))
+        [n] = self.turbo_notes()
+        self.assertIn('Waiting on the person: your question "Shall I start on reminders?"; R1 at their try. '
+                      "Build nothing that rests on those.", n["text"])
+        self.assertEqual(self.keys, [turbo.NUDGE], "turned up, and woken for it")
+        self.assertTrue(board.asks(self.root), "the question stays on their list")
+        gate = board.add_gate(self.root, "Which pot for the water log?", item="R2")
+        self.assertEqual(turbo.held(self.root), "waiting on the person", "R2 behind its gate, R1 at their try: none free")
+        board.clear_gate(self.root, gate["id"])
+        self.assertIsNone(turbo.held(self.root))
+        board.said(self.root, "About that question: let me think.")
+        self.assertEqual(turbo.held(self.root), "waiting on the person", "they're talking it over with it: theirs")
+        (self.root / ".board" / "said.jsonl").unlink()
+        found = (["Allow this command?"], ["Yes", "No"], None)
+        with patch.object(providers.get("claude"), "choice", lambda screen: found, create=True), \
+                patch.object(console, "screen", lambda name: ""):
+            self.assertEqual(turbo.held(self.root, {"state": "needs you", "lines": []}), "waiting on the person",
+                             "a choice drawn on its screen holds everything: typing in would answer it")
 
     def test_when_unsure_it_does_nothing(self):
         for r, why in ((None, "no reading"), ({"at": self.now, "windows": {}}, "no weekly window"),
@@ -723,10 +749,10 @@ class AdviceTest(TurboBase):
         turbo.tick(self.now + 120)
         self.assertEqual(self.consulted, [], "paused at its program's usage limit: none")
         (usage.folder() / "paused.json").write_text("{}")
-        gate = board.add_gate(self.root, "Which reminders first?")
+        gate = board.add_gate(self.root, "Which pot for the water log?", item="R2")
         self.read_at(self.now + 180)
         turbo.tick(self.now + 180)
-        self.assertEqual(self.consulted, [], "waiting on the person: it waits too")
+        self.assertEqual(self.consulted, [], "its only startable work waits on the person: it waits too")
         board.clear_gate(self.root, gate["id"])
         self.read_at(self.now + 240)
         self.assertIn((self.root, "research advice"), turbo.tick(self.now + 240))
@@ -1052,6 +1078,25 @@ class SupplyTest(TurboBase):
         self.why["turbo"] = ""
         self.assertEqual(supply.observe(self.root, False, now=t + 72), "queued", "read at once on coming to rest")
         self.assertEqual(self.reads, 3)
+
+    def test_queued_beside_a_wait_on_the_person_is_logged_apart(self):
+        # R227's live check reads these hours against Dec 1-5, when they were logged as waiting
+        t, h = float(int(self.now)), 3600
+        self.why["queued"] = True
+        supply.observe(self.root, False, now=t)
+        gate = board.add_gate(self.root, "Keep the old pots at all?")
+        supply.observe(self.root, False, now=t + h)
+        board.clear_gate(self.root, gate["id"])
+        supply.observe(self.root, False, now=t + 3 * h)
+        self.assertEqual([(x["state"], x.get("beside_wait")) for x in self.lines()],
+                         [("queued", None), ("queued", True), ("queued", None)])
+        supply.forget()                                             # the board restarted
+        supply.observe(self.root, False, now=t + 4 * h)
+        self.assertEqual(len(self.lines()), 3, "the same state after a restart writes nothing")
+        got = supply.hours(t, t + 5 * h)
+        self.assertEqual(got.projects[str(self.root)], {"queued": 5}, "still queued in the table")
+        self.assertEqual(got.beside, {str(self.root): 2})
+        self.assertIn("Of queued, 2.0 h had something waiting on the person beside the work (plants 2.0).", str(got))
 
     def test_the_watchers_pass_logs_each_project(self):
         self.why["queued"] = True

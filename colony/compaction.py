@@ -27,6 +27,8 @@ WINDOW = 400_000            # the compaction size colony's tier helpers are writ
 ARM = 350_000               # below this, a compaction waits
 CEILING = 750_000           # past this, it always goes ahead
 RESUME_MAX = 250_000        # a finished helper past this starts its next round fresh
+AGAIN = 30 * 60             # unless its lead sends the same helper a message again this soon after one turned back: a
+                            # round whose value is the helper's own memory (an interview, a debrief) can't start fresh
 TAIL = 3_000_000            # bytes of a transcript read from its end: enough for its last steps
 
 COMMIT = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b")
@@ -197,11 +199,39 @@ def resume_guard(payload, home=None):
     if n <= RESUME_MAX:
         return None
     kind = meta.get("agentType") or "helper"
+    if _turned_back(to, home):
+        log(dict(kind="resume", agent=to, type=kind, cwd=payload.get("cwd"), tokens=n, go=True, why="sent again"), home)
+        return None
     log(dict(kind="resume", agent=to, type=kind, cwd=payload.get("cwd"), tokens=n, go=False, why="finished and large"), home)
     return (f"This helper ({kind}) handed in at {n // 1000}k tokens. Resumed, it carries all of that into every step "
             f"of the next round. Start the next round fresh instead: a {kind} helper given its report, its branch "
-            "and worktree, the new findings or request, and its notes file if it kept one. (Colony turns back "
-            f"resuming a finished helper past {RESUME_MAX // 1000}k; one still at work can always be messaged.)")
+            "and worktree, the new findings or request, and its notes file if it kept one. Only where the round "
+            "needs what this helper alone remembers (questions about its own session, a debrief), send it again: "
+            f"it goes through, at that cost. (Colony turns back resuming a finished helper past {RESUME_MAX // 1000}k "
+            "once; one still at work can always be messaged.)")
+
+
+def _turned_back(agent, home=None, now=None):
+    """Whether a message to this helper was turned back within AGAIN: the log's last few hundred lines."""
+    now = time.time() if now is None else now
+    try:
+        if home is None:
+            from . import board
+            home = board.home()
+        with open(Path(home) / "compactions.jsonl", "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 200_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("kind") == "resume" and r.get("agent") == agent:
+            return r.get("go") is False and now - (r.get("at") or 0) < AGAIN
+    return False
 
 
 def _meta(path):

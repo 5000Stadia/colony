@@ -342,6 +342,32 @@ class NativeRemoteTest(unittest.TestCase):
             self.assertEqual(text.count('colony-restored-' + job['id']), 1)
             self.assertTrue('Ask me to choose paint, then finish.' in text, 'active input survives native automatic compaction')
 
+    def test_codex_compacts_mid_turn_at_the_size_colony_tells_it(self):
+        """R230: the limit colony derives from the catalog is the one native Codex compacts at, mid-turn; left to its
+        own 90% of the window, this turn would not have compacted."""
+        from colony import context
+        root, settings = self.roots[0], self.settings[0]
+        (self.source / 'models_cache.json').write_text(json.dumps({'models': [dict(
+            slug=settings['model'], visibility='list', context_window=160_000, effective_context_window_percent=95)]}))
+        self.server.question = True
+        self.server.usage_sequence = [120_000, 0, 0]          # over 0.65 x 152k, under 90% of any window it knows
+        with self.native(root, settings) as (client, cfg, home):
+            self.assertEqual(cfg.get('model_auto_compact_token_limit'), 98_800)
+            tid = remote.attach(client, root, cfg, None)
+            client.call('turn/start', dict(threadId=tid, input=[dict(type='text', text='Ask me to choose paint, then finish.', text_elements=[])],
+                        collaborationMode=dict(mode='plan', settings=dict(model=settings['model'], reasoning_effort='low', developer_instructions=None))))
+            deadline = time.monotonic() + patience(45)
+            while True:
+                event = client.receive(deadline)
+                if event.get('method') == 'item/tool/requestUserInput':
+                    client.send(dict(id=event['id'], result=dict(answers={'color': {'answers': ['Blue']}})))
+                if event.get('method') == 'turn/completed':
+                    self.assertEqual(event['params']['turn']['status'], 'completed')
+                    break
+            job = context.read(context.file(root)).get('job') or {}
+            self.assertTrue(job.get('automatic'), 'Codex compacted by itself, mid-turn')
+            self.assertEqual(job.get('phase'), 'restored')
+
     def test_transfer_preserves_id_and_original_history_and_excludes_another_project(self):
         root, settings = self.roots[0], self.settings[0]
         original = remote.home_for(root)
@@ -620,6 +646,40 @@ class ConsoleConfigTest(unittest.TestCase):
             self.assertEqual(status['thread'], 'existing-thread')
             drain.assert_called_once_with(remote.home_for(root))
             local.assert_called_once()
+
+
+class CompactLimitTest(unittest.TestCase):
+    """R230: Codex compacts by itself at 90% of its model's nominal window; a lead's turn ran on past colony's refresh
+    size to there. Both ways colony starts Codex tell it to compact a little above that size instead."""
+
+    def test_both_launches_tell_codex_where_to_compact_from_the_window_it_reports(self):
+        import tomllib
+        from colony import context, providers
+        codex = providers.get('codex')
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, COLONY_BOARD_HOME=folder), \
+                patch.object(bench, 'effective', return_value={}), \
+                patch.object(codex, 'config_home', return_value=Path(folder) / 'source'):
+            (Path(folder) / 'source').mkdir()
+            (Path(folder) / 'source' / 'models_cache.json').write_text(json.dumps({'models': [
+                dict(slug='big-model', visibility='list', context_window=500_000, effective_context_window_percent=95),
+                dict(slug='plain-model', visibility='list', context_window=200_000)]}))
+            root = Path(folder) / 'project'
+            root.mkdir()
+            board.save_registry({'roots': [], 'settings': {'messaging': False}})
+            self.assertGreater(codex.COMPACT_SHARE, context.SOFT, "colony's own refresh at a pause comes first")
+            self.assertEqual(codex.compact_limit('big-model'), int(475_000 * codex.COMPACT_SHARE), 'of the 475k it reports')
+            self.assertEqual(codex.compact_limit('plain-model'), int(200_000 * codex.COMPACT_SHARE))
+            self.assertIsNone(codex.compact_limit('unknown-model'), 'a model its catalog lacks keeps its own')
+            self.assertIsNone(codex.compact_limit(None))
+            config = remote.overrides(root, remote.home_for(root), {'model': 'big-model', 'permissions': 'all'})
+            self.assertEqual(config['model_auto_compact_token_limit'], 308_750)
+            for values in (config, remote.console_config(config), remote.console_config(config, resume=True)):
+                parsed = tomllib.loads('\n'.join(remote.flags(values)[1::2]))
+                self.assertEqual(parsed['model_auto_compact_token_limit'], 308_750)
+            args = shlex.split(codex.local_command(root.name, {'model': 'big-model'}, root=root))
+            self.assertIn('model_auto_compact_token_limit=308750', [args[i + 1] for i, a in enumerate(args) if a == '-c'])
+            self.assertNotIn('model_auto_compact_token_limit', remote.overrides(root, remote.home_for(root), {}))
+            self.assertNotIn('model_auto_compact_token_limit', codex.local_command(root.name, {}, root=root))
 
 
 class CheckWantedTest(unittest.TestCase):
