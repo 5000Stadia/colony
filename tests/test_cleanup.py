@@ -899,6 +899,19 @@ class ArchitectTest(unittest.TestCase):
         self.assertTrue(go["nothing"])
         self.assertEqual(len(self.notes()), 2, "a look that says Go tells no one")
 
+    def test_a_pick_stands_through_later_readings_until_its_item_starts(self):
+        """Nov 30 to Dec 8: two of eleven picked items that started had lost their look to the next reading's picks."""
+        self.plan(self.items(1, 9))
+        self.a.due(self.root, self.t0)
+        st = self.a.state(self.root)
+        st.update(named={"R4": "a0"})
+        board.save_json(self.a.state_path(self.root), st)
+        rec, _ = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="1. Merge R3.\n\nBefore building: R7"))
+        self.assertEqual(self.a.state(self.root)["named"], {"R4": "a0", "R7": rec["id"]}, "the earlier pick kept")
+        self.mark("R4", "~")
+        what = self.a.due(self.root, self.t0 + 4000)
+        self.assertEqual((what["kind"], what["items"], what["reading"]), ("look", ["R4"], "a0"))
+
     def come_back(self, iid):
         """The item finished, then taken up again, each move seen by the board."""
         for m in ("x", "~"):

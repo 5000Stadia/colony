@@ -19,7 +19,7 @@ look, then the plan:
   rewritten vision makes the open plan unseen again; new unseen items settle first, as a fresh plan does;
 - a look: each plan reading ends naming at most NAMED open items it wants to see before they are built
   (`Before building: R4, R7`, or none); as each goes in progress, one look at it alone: go, or what to change. Once
-  an item;
+  an item; a pick stands through later readings until its item starts or closes;
 - trouble, one diagnosis of one item, once an item for each cause: back from finished RETURNS or more times (each later
   return, one more: board.moved counts them); its helper jobs said corrected or redone CORRECTED or more times
   (jobs.outcomes); in progress and its use so far past COSTLY times the median finished item (looked at at most
@@ -935,7 +935,8 @@ def visit(root, what=None, now=None):
             every = [i for m in road["milestones"] for i in m["items"]]
             st.update(answered_at=end, read=True, vision=_vision(road), seen=[i["id"] for i in every],
                       counted=[i["id"] for i in every if i["state"] in FINISHED], unseen=[], unseen_since=end,
-                      named={i: vid for i in names if i not in set(st["looked"])}, plan_note=nid,
+                      # a pick stands until its item starts: a later reading adds its own, never drops one
+                      named={**st["named"], **{i: vid for i in names if i not in set(st["looked"])}}, plan_note=nid,
                       plans=(st["plans"] + [{"id": vid, "note": nid, "nothing": bool(quiet)}])[-2:])
         elif not limit:
             st["failed_at"] = end
