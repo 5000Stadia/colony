@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from colony import board, cli, console, continuation, lead, progress, providers, vision
 
@@ -356,6 +356,29 @@ class LeadTest(unittest.TestCase):
         later = self.commit(self.root, 'Reminders')
         with self.assertRaisesRegex(ValueError, r'colony item R3 --start, then --handback'):
             progress.ready(self.root, str(artifact), later, 'fixture passed', actor=self.root)
+
+    def test_a_url_version_is_told_how_to_record_its_deployment_and_that_alone_records_it(self):
+        # Dec 8 (dev report): the refusal named no command, and lead --deployed without --tested recorded nothing and
+        # said nothing; a lead spent six calls and read two files to find the one call that worked
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[x] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        lead.tested(self.root, commit, 'fixture passed', actor=self.root)
+        url = 'https://example.invalid/app'
+        with self.assertRaisesRegex(ValueError, 'colony lead --deployed$'):
+            progress.ready(self.root, url, commit, 'fixture passed', deployed=True, actor=self.root)
+        self.assertEqual(lead.deployed(self.root, actor=self.root), commit)       # as it says, alone
+        with self.assertRaisesRegex(ValueError, 'Add --deployed'):
+            progress.ready(self.root, url, commit, 'fixture passed', actor=self.root)
+        ok = MagicMock(status=200); ok.__enter__.return_value = ok
+        with patch.object(progress.urllib.request, 'urlopen', return_value=ok):
+            ready = progress.ready(self.root, url, commit, 'fixture passed', deployed=True, actor=self.root)
+        self.assertEqual(ready['candidate']['commit'], commit)
+        with self.assertRaisesRegex(ValueError, 'Only .*the lead'):
+            lead.deployed(self.root, actor=self.helper)
 
     def test_one_plan_owner_inheritance_and_generation(self):
         self.pair()

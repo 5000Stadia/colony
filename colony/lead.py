@@ -548,6 +548,18 @@ def tested(root, commit, checks, *, actor=None):
     return update(root, change, generation=g['generation'])
 
 
+
+def deployed(root, *, actor=None):
+    """The recorded tested integration is what now runs where it is deployed (Dec 8, dev report: --deployed without
+    --tested recorded nothing and said nothing, and a lead spent six calls finding the one that worked)."""
+    g = require_lead(root, actor)
+    if not g.get('integrated'):
+        raise ValueError('No tested commit is recorded yet: colony lead --tested <full commit> --checks "what passed" '
+                         '--deployed')
+    update(root, lambda g: g.update(deployed_commit=g['integrated']), generation=g['generation'])
+    return g['integrated']
+
+
 def start_item(root, item, *, actor=None):
     g = info(root)
     if g.get('handoff') or g.get('paused'):

@@ -1987,8 +1987,8 @@ def cmd_lead(a):
                 print('Private project: ROADMAP.md recorded locally in .board/plan.jsonl; no Git commit was created.')
         if a.tested:
             lead.tested(root, a.tested, a.checks or '', actor=root)
-            if a.deployed:
-                lead.update(root, lambda g: g.update(deployed_commit=g['integrated']))
+        if a.deployed:
+            print(f'Recorded as deployed: {lead.deployed(root, actor=root)}', file=sys.stderr)
         print(json.dumps(lead.info(root), indent=2))
     except (OSError, ValueError) as err:
         raise SystemExit(f'colony: {err}')
@@ -2021,6 +2021,9 @@ def cmd_progress(a):
     root = board.root_of()
     source = root if os.environ.get('COLONY_CONSOLE') == console.session_name(root) else None
     try:
+        if a.deployed and not a.ready:
+            raise ValueError('--deployed goes with --ready (colony progress --ready URL --commit C --deployed); '
+                             'the deployment itself is recorded with colony lead --deployed')
         if a.define:
             c = progress.define(root, a.define, a.outcome or '', a.done or '', a.check or '',
                                 items=a.items.split(',') if a.items else None, mode=a.mode,

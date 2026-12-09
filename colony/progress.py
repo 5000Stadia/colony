@@ -303,8 +303,13 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         raise ValueError('Name the exact tested commit for this version.')
     if artifact.startswith(('http://', 'https://')):
         receipt = g.get('deployed_commit') == commit or any(a.get('deployed_commit') == commit for a in g['assignments'].values())
-        if not deployed or not receipt:
-            raise ValueError('Record deployment of this exact tested commit before offering running behavior for review.')
+        if not receipt:
+            how = ('colony lead --deployed' if commit == g.get('integrated') else
+                   f'colony lead --tested {commit} --checks "what passed" --deployed')
+            raise ValueError(f'Record that this exact tested commit is what the URL runs, before offering it for '
+                             f'review: {how}')
+        if not deployed:
+            raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
         with urllib.request.urlopen(artifact, timeout=3) as response:
             if response.status >= 400:
                 raise ValueError('The deployed deliverable is unavailable.')
