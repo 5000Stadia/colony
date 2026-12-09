@@ -2094,6 +2094,8 @@ def cmd_vision(a):
         except ValueError as err:
             raise SystemExit(str(err))
         print('Vision updated from the agreed conversation.' if event else 'Vision is unchanged.')
+        if long := vision.past_screen(text):
+            print(long, file=sys.stderr)
     else:
         vision.observe(root)
         if a.history:

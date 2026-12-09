@@ -94,7 +94,7 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
         f.write(json.dumps({"pid": os.getpid(), "label": label, "at": time.time()}) + "\n")
         f.flush()
     _log(where, dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
-                     label=label))
+                     label=label, project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd())))
     return list(held.values())
 
 

@@ -670,7 +670,78 @@ class FactsTest(Base):
         self.assertIn("past Codex's 10,000", self.notes()[-1]["text"])
 
     def test_the_nightly_check_runs_them_after_the_sweep(self):
-        self.assertEqual(self.m.ELEMENTS, [self.m.sweep, self.m.facts, self.m.start_texts])
+        self.assertEqual(self.m.ELEMENTS, [self.m.sweep, self.m.facts, self.m.start_texts, self.m.reckon])
+
+
+class ReckoningTest(Base):
+    """The reckoning's count (R244): each open milestone's open items now and weeks back, from the plan's history in
+    git, once a night with no model; one quiet note to the lead when they grew two weeks running, again only after two
+    more weeks; Later, and a milestone nobody works on, aside."""
+
+    def setUp(self):
+        super().setUp()
+        from colony import reckoning
+        self.r = reckoning
+        self.now = time.time()
+
+    def plan(self, weeks_ago, open_, done=0, later=0):
+        items = [f"- [x] R{k} Done {k}" for k in range(1, done + 1)]
+        items += [f"- [{'~' if k == done + 1 else ' '}] R{k} Open {k}" for k in range(done + 1, done + open_ + 1)]
+        text = "# Garden\n\n## M1 — First use\n\nPurpose: the first version someone uses.\n\n" + "\n".join(items) + "\n"
+        text += "\n## Later\n\n" + "".join(f"- [ ] R{900 + k} Some day {k}\n" for k in range(later))
+        (self.root / "ROADMAP.md").write_text(text)
+        at = f"@{int(self.now - weeks_ago * 7 * DAY)} +0000"
+        subprocess.run(["git", "-C", str(self.root), "commit", "-qam", f"plan {weeks_ago}"], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_AUTHOR_DATE=at, GIT_COMMITTER_DATE=at))
+
+    def notes(self):
+        return [n for n in board.notes(self.root) if n.get("kind") == "maintenance"]
+
+    def test_a_milestone_grown_two_weeks_running_is_one_note_asking_for_the_reckoning(self):
+        for weeks, open_, done in ((4.5, 3, 1), (2.5, 6, 2), (1.5, 9, 3)):
+            self.plan(weeks, open_, done, later=weeks > 2)
+        self.plan(0, 14, 4, later=5)
+        got = self.r.count(self.root, self.now)
+        self.assertEqual(list(got), ["M1"], "Later aside")
+        self.assertEqual(got["M1"]["open"], [14, 9, 6, 3])
+        self.assertEqual((got["M1"]["added"], got["M1"]["finished"]), (10, 2))
+        self.assertTrue(got["M1"]["grown"])
+        self.r.check(self.now)
+        self.assertEqual(len(self.notes()), 1)
+        text = self.notes()[0]["text"]
+        self.assertIn("M1 — First use has grown two weeks running", text)
+        self.assertIn("4 weeks ago 3 · 2 weeks ago 6 · a week ago 9 · now 14", text)
+        self.assertIn("reckoning with the person", text)
+        self.assertIn("closes nothing", text)
+        self.r.check(self.now + DAY)
+        self.assertEqual(len(self.notes()), 1, "said once")
+        self.r.check(self.now + 15 * DAY)
+        self.assertEqual(len(self.notes()), 1, "two weeks on with no more growth: not again")
+        kept = self.r.kept()
+        kept[str(self.root)]["told"]["M1"] = self.now - 15 * DAY
+        self.r._path().write_text(json.dumps(kept))
+        self.r.check(self.now)
+        self.assertEqual(len(self.notes()), 2, "again once two weeks have passed while it still grows")
+        self.assertEqual(self.r.figures(self.root)["M1"]["open"][0], 14, "kept for the page and the brief")
+
+    def test_one_that_shrank_last_week_or_nobody_works_on_is_not_told(self):
+        for weeks, open_, done in ((2.5, 6, 2), (1.5, 9, 3)):
+            self.plan(weeks, open_, done)
+        self.plan(0, 7, 6)
+        self.r.check(self.now)
+        self.assertFalse(self.r.figures(self.root)["M1"]["grown"])
+        self.assertEqual(self.notes(), [])
+        (self.root / "ROADMAP.md").write_text("# Garden\n\n## M1 — First use\n\n"
+                                              + "".join(f"- [ ] R{k} Open {k}\n" for k in range(1, 30)))
+        self.assertEqual(self.r.count(self.root, self.now), {}, "nothing under way or finished in two weeks: parked")
+
+    def test_a_paused_project_is_left_as_it_is(self):
+        for weeks, open_, done in ((2.5, 6, 2), (1.5, 9, 3)):
+            self.plan(weeks, open_, done)
+        self.plan(0, 14, 4)
+        with patch.object(board, "paused", return_value={"at": 1}):
+            self.r.check(self.now)
+        self.assertEqual(self.notes(), [])
 
 
 class ArchitectTest(unittest.TestCase):
@@ -821,6 +892,29 @@ class ArchitectTest(unittest.TestCase):
         [note] = self.notes()
         self.reply(note["id"], "taken up 1 of 1")
         self.assertIsNone(self.a.due(self.root, self.t0 + 3), "read: a milestone closed before counts once")
+
+    def test_a_milestones_own_lines_and_its_count_reach_the_page_and_the_brief(self):
+        (self.root / "ROADMAP.md").write_text(
+            "# Orchard\n\n## Vision\n\nAn orchard that feeds the street.\n\n## M1 — First harvest\n\n"
+            "Purpose: a first basket someone takes home.\nShown by: a neighbour's basket.\n\n"
+            "- [x] R1 Plant\n- [~] R2 Water\n- [ ] R3 Pick\n\n### Notes\n\n## Later\n\n- [ ] R9 Jam\n")
+        road = board.roadmap(self.root)
+        self.assertEqual(road["milestones"][0]["about"], "Purpose: a first basket someone takes home.\nShown by: a neighbour's basket.")
+        self.assertEqual(road["milestones"][1]["about"], "")
+        from colony import reckoning
+        count = {"title": "First harvest", "open": [2, 1, 1, None], "added": 2, "finished": 1, "grown": False}
+        (Path(os.environ["COLONY_BOARD_HOME"])).mkdir(parents=True, exist_ok=True)
+        reckoning._path().write_text(json.dumps({str(self.root): {"milestones": {"M1": count}}}))
+        road["milestones"][0]["count"] = count
+        page = board.journey_html(road)
+        self.assertIn("Purpose: a first basket someone takes home.<br>Shown by: a neighbour&#x27;s basket.", page)
+        self.assertIn("Open items: 2 weeks ago 1 · a week ago 1 · now 2; over two weeks 2 added, 1 finished", page)
+        text = self.a.brief(self.root, {"kind": "plan", "items": ["R1", "R2", "R3"], "done": [], "open": ["R2", "R3"],
+                                        "first": True})
+        self.assertIn("### M1 — First harvest (sequence)\nPurpose: a first basket someone takes home.\nShown by: a "
+                      "neighbour's basket.\n(colony's nightly count) Open items: 2 weeks ago 1", text)
+        self.assertIn("- First: what does the open milestone's arrival not need? A point that adds an item to an open "
+                      "milestone says why its arrival needs it, or places it after.", text)
 
     def test_with_fewer_than_three_finished_the_colonys_median_stands_in(self):
         other = self.base / "grove"

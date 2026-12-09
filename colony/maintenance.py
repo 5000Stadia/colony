@@ -1,6 +1,7 @@
 """The daily maintenance check (R210): run by colony's own code once a night, no model and no tokens. Its elements are
 a list (ELEMENTS); others join it as they come up. The first is the scratch sweep; then the program facts colony
-rests on (providers.FACTS, R238), and the texts it hands at a start or a prompt against what each program shows.
+rests on (providers.FACTS, R238), the texts it hands at a start or a prompt against what each program shows, and
+each open milestone's count of open items (reckoning.py, R244).
 
 The sweep: each project's consoles start with a temp folder of their own (TMPDIR, console.ensure), so what their tools
 put in temp is known as the project's and This computer counts it to it. An entry there, or in the scratch a program
@@ -554,4 +555,13 @@ def start_texts(now=None):
     return s
 
 
-ELEMENTS = [sweep, facts, start_texts]       # the check's elements, in order: others join as they come up
+def reckon(now=None):
+    """Each open milestone's count, and a lead told when its open items grew two weeks running (reckoning.py, R244)."""
+    from . import reckoning
+    try:
+        reckoning.check(now)
+    except Exception:
+        pass
+
+
+ELEMENTS = [sweep, facts, start_texts, reckon]   # the check's elements, in order: others join as they come up

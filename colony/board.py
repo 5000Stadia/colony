@@ -1210,7 +1210,7 @@ def _roadmap(text, shared):
     for line in text.splitlines():
         if m := MILESTONE.match(line):
             title, kind = (k.group(1), k.group(2).lower()) if (k := KIND.match(m.group(2))) else (m.group(2), "sequence")
-            current = {"id": m.group(1), "title": title, "kind": kind, "items": []}
+            current = {"id": m.group(1), "title": title, "kind": kind, "items": [], "about": ""}
             milestones.append(current)
             last = heading = None
             if kind != "sequence":
@@ -1222,7 +1222,7 @@ def _roadmap(text, shared):
             if current is None:
                 if heading is None:
                     continue
-                current = {"id": heading, "title": "", "kind": "sequence", "items": []}
+                current = {"id": heading, "title": "", "kind": "sequence", "items": [], "about": ""}
                 milestones.append(current)
             # In a sequence an item builds on the one before it unless it says otherwise: `(after R2, R3)` branches.
             # In a menu, lanes, findings or sections nothing waits on anything it doesn't name, so they may run at once.
@@ -1246,6 +1246,9 @@ def _roadmap(text, shared):
             continue
         else:
             last = None
+            if current is not None and not line.lstrip().startswith(("#", "<!--")):
+                # a milestone's own lines (its purpose, how its arrival will be shown, its result: R245)
+                current["about"] = (current["about"] + "\n" + line.strip()).strip()
     for m in milestones:
         for it in m["items"]:
             it["held"] = it["state"] in ("todo", "doing") and bool(still_held(it["text"] + "\n" + it["desc"]))
@@ -8808,6 +8811,10 @@ def render(reg, pid, view="overview", show_all=""):
                         + note_box(pid, "item", it["id"], "A note the agent reads when it works on this item", back=f"{project_url(root)}&view=roadmap")
                         + f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p></div></details>")
                 return part_body(m, drawn)
+            from . import reckoning
+            counted = reckoning.figures(root)
+            for m in road["milestones"]:
+                m["count"] = counted.get(m["id"])
             out.append(journey_html(road, times, inside, live, pid))
             out.append(f"<script>{TICK}</script>")
         else:
@@ -9573,6 +9580,16 @@ def name_items(page, root, *, links=True):
     return "".join(out)
 
 
+def milestone_about(m):
+    """A milestone's own lines (its purpose, how its arrival will be shown, its result: R245) and colony's nightly count
+    of its open items (reckoning.py, R244), above its items."""
+    from . import reckoning
+    about = "<br>".join(e(line) for line in (m.get("about") or "").splitlines())
+    count = m.get("count")
+    return ((f"<p class='jabout'>{about}</p>" if about else "")
+            + (f"<p class='jcount{' grown' if count.get('grown') else ''}'>{e(reckoning.line(count))}</p>" if count else ""))
+
+
 def journey_html(road, times=None, inside=None, live="", pid=0):
     """The roadmap as one list down the page, in the plan's order: the path to the vision (P3; it replaces R32's cards,
     latest started first, which listed every open milestone a second time). What's finished shows as medals; each
@@ -9623,7 +9640,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0):
                    f"<small>/{len(its)}</small></span><span class='jbody'><span class='jtitle'>{agent}<b>{e(m['id'])}</b> "
                    f"{e(short(m['title'], 70))}<span class='jkind' title='{e(kind)}'>{KIND_MARK.get(kind, '')}</span></span>"
                    f"{dots if its else ''}{now}" + (f"<span class='jtook muted'>{took_}</span>" if took_ else "")
-                   + f"</span></summary><div class='jitems'>"
+                   + f"</span></summary><div class='jitems'>{milestone_about(m)}"
                    + (inside(m) if its else "<p class='muted'>No items yet.</p>") + "</div></details>")
     vision = first_sentence_of(road.get("vision") or road.get("goal") or "")
     if vision:
@@ -14763,6 +14780,8 @@ a.jmedal { flex:none; width:118px; scroll-snap-align:start; display:flex; flex-d
 .jms > .jstop .jtitle::after { content:' ▸'; color:var(--muted) } .jms[open] > .jstop .jtitle::after { content:' ▾' }
 .jstop .msdot { display:inline-block; vertical-align:middle; margin-right:6px } .jtook .timer { font-size:12px }
 .jitems { position:relative; padding:0 0 10px 60px } .jitems > .lanes, .jitems > .pieces { margin-top:4px }
+.jabout, .jcount { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
+.jcount.grown { color:var(--flag) }
 .jring { flex:none; z-index:1; width:48px; height:48px; border-radius:50%; display:flex; align-items:center; justify-content:center;
   background:conic-gradient(var(--accent) calc(var(--p) * 1%), var(--line) 0); position:relative; font-size:13px }
 .jring::after { content:''; position:absolute; inset:5px; border-radius:50%; background:var(--bg) }

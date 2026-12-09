@@ -27,6 +27,8 @@ creative with them about what would make it incredible. Where they can't answer,
 three contrasting options, never a single draft. Say back what you take for the work and what you leave with them:
 what they share of their own life explains why it matters, never becomes tasks of yours, and stays in this project.
 Settle a detail only when the work comes to depend on it; detail that matters to a few items lives in those items.
+What a rewrite takes out keeps the person's words: in the items it concerns, else in `roadmap/vision-notes.md`
+beside your plan, which items can cite; a standing order becomes a rule (`orders.md`), never the vision's text.
 
 When a request or a correction contradicts the vision, or leaves it unclear, go back to the questions it touches.
 Say once what the change would cost (the aim, the bar, what must stay true, a step something depends on), how sure

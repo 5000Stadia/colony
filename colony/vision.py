@@ -8,6 +8,20 @@ import secrets
 import tempfile
 
 
+SCREEN = 700        # words: one screen, the length the vision guide sets (colony's own, confirmed Dec 9, runs to 529)
+
+
+def past_screen(text):
+    """What `colony vision` says when a saved vision runs past one screen, or '' (R243: nothing else stops it
+    regrowing as each of the person's words is written in)."""
+    n = len((text or '').split())
+    if n <= SCREEN:
+        return ''
+    return (f"It runs to {n} words, past the one screen the vision guide sets (about {SCREEN}). Detail that matters to "
+            "a few items belongs in those items; the rest goes, in the person's words, to roadmap/vision-notes.md "
+            "beside your plan, which items can cite (vision.md).")
+
+
 def section(text, title='Vision'):
     """Find a level-two section outside fences, retaining exact offsets for edits."""
     headings, fence, offset = [], None, 0

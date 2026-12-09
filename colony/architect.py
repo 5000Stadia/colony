@@ -540,17 +540,33 @@ def _plan(root, road, st, now, unseen, open_ids, states, wakes):
 
 # ---------------------------------------------------------------- the brief and the note
 
-def _roadmap_text(road, marks):
-    out = []
+def _roadmap_text(road, marks, counts=None):
+    """The plan for the brief: each milestone with its own lines (its purpose, showing, result: R245) and, for one
+    being worked, colony's nightly count of its open items (reckoning.py), then its items."""
+    from . import reckoning
+    out, counts = [], counts or {}
     for m in road["milestones"]:
         if not m["items"]:
             continue
         out.append(f"### {m['id']}" + (f" — {m['title']}" if m["title"] else "") + f" ({m['kind']})")
+        if m.get("about"):
+            out.append(m["about"])
+        if m["id"] in counts:
+            out.append(f"(colony's nightly count) {reckoning.line(counts[m['id']])}")
         for it in m["items"]:
             out.append(f"- {it['id']} [{board.LABEL.get(it['state'], it['state'])}"
                        + (", on hold" if it.get("held") else "") + f"] {it['text']}"
                        + (f"   ← {marks[it['id']]}" if it["id"] in marks else ""))
     return "\n".join(out)
+
+
+def _counts(root):
+    """The plan's nightly counts, where colony keeps them (reckoning.py); none where it can't be read."""
+    from . import reckoning
+    try:
+        return reckoning.figures(root)
+    except Exception:
+        return {}
 
 
 def _when(at):
@@ -610,6 +626,8 @@ def brief(root, what):
     else:
         task = ["Read the plan as one thing, against the vision, not item by item"
                 + (": what was finished since your last reading, and the open plan ahead." if done else "."),
+                "- First: what does the open milestone's arrival not need? A point that adds an item to an open "
+                "milestone says why its arrival needs it, or places it after.",
                 "- What idea, assumption or design do these items share? If it were wrong, what would have to change? Is it right?",
                 "- Is there a simpler or stronger way to the vision than this path: something to drop, merge, reorder, or "
                 "build once instead of many times?",
@@ -636,7 +654,7 @@ def brief(root, what):
              "The project's own agent does the work on a capable but weaker model. It wrote this plan and cannot see its "
              "own blind spots: you are here for what it cannot see.",
              "## In the person's own words", road["vision"].strip(),
-             "## The roadmap", _roadmap_text(road, marks),
+             "## The roadmap", _roadmap_text(road, marks, _counts(root)),
              "## What to read",
              read + f"\nRead under {folder}, read-only: the marked items' details files first, then whatever your "
              "judgement turns on (code, documents, results). Don't survey the project for its own sake.",

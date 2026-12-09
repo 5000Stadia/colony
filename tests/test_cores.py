@@ -69,6 +69,7 @@ class Pool(unittest.TestCase):
         row = (self.where / "runs.jsonl").read_text().splitlines()[-1]
         self.assertIn('"cpus": 2', row)
         self.assertIn('"waited"', row)
+        self.assertIn('"project"', row, "whose run it was, for the week's reading of core-hours queued")
 
 
 class Command(unittest.TestCase):
