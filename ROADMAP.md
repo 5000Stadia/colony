@@ -342,10 +342,16 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 
 ## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
 
+Purpose: projects reach finished versions instead of growing milestones, each steered by a vision on one screen.
+Shown by: a business project's first-use version reached under this shape, or re-cut by the person's informed word at a
+reckoning (How we'll know: projects reach real use, none absorbed in the wrong thing).
+
 - [x] R240 Colony's vision set by the eight questions
 - [x] R241 Two checks from records before the text changes
 - [x] R242 The guidance, shorter than now
 - [~] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses; on hold: each project's next milestone close, and the person's word on Backbone's chart (after R242)
+- [~] R244 The reckoning counted — each open milestone's open items now and one, two and four weeks back, counted nightly from the plan's history and drawn under it; past the guide's line one quiet note asks the lead to reckon with the person; an agent sees its plan, never its trend (Bookflow's first-use milestone 2 to 15 to 37 open in two weeks, flowSmith's 9 to 16 to 52); the architect's reading, Dec 9; on hold: its reading, Dec 14 (related: R241, R243)
+- [x] R245 A milestone's own lines read with the plan
 
 ## M6 — Later
 
