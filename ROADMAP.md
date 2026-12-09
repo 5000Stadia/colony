@@ -5,47 +5,42 @@ One board to follow and steer a person's long projects, each driven by its own a
 
 ## Vision
 
-**The aim (zenith).** One person brings ambitious, long projects to an excellent finish with AI agents, from their
-phone as easily as their desk: many works at once, carried over years. Each project's own agent shares its vision
-with the person, lays the path and builds each step to fit the finished whole; the person steers, and is brought
-only what truly needs them. The projects work as one colony: they speak to and work for each
-other, carry what one learns to the rest and hold together over years, with colony keeping watch across them for the
-person, so the whole stands as an impressive execution of many projects as one system.
+**The aim.** Colony is the person's platform for many projects at once, run from phone or PC, each carried far on a
+long, productive course. Its projects make software for real use: software businesses deploy, or that the person
+can otherwise earn from. At its height colony is productive enough to stand out as a way of building: the most
+impressive work that frontier models' intelligence can reach. It has no finish line: it keeps evolving as each newer
+model finds the upgrades that raise what colony's projects can reach.
 
-**How we'll know (sightings).** Drafted Dec 8 from the aim, for the person to confirm; each is read against the month
-before. Activity (commits, tests, items opened) is not a sighting: progress guessed from effort is dead reckoning.
-1. Projects reach their finish: each project's own sightings rise, and its milestones close, up to its done.
-2. More is finished, and stays finished: items finished per week across the active projects, less those reopened or
-   sent back at the person's try.
-3. The person's attention goes further: what reaches them (asks, tries) per finished item, and how long finished work
-   waits on them, fall; none of their words is lost.
-4. Wiser with every project: rework falls (helper work corrected or redone, items reopened, a lesson's mistake
-   recurring), and a new project reaches its first finished milestone sooner than the last comparable one.
-5. Lighter on the pool: what a finished item takes of the person's subscriptions falls, or holds while the rest rise.
+**The bar.** The guidance colony gives its agents yields exemplary outcomes for its projects; this is not traded,
+even to finish twice as fast. *Agent's reading, to confirm:* exceptional where outcomes are decided (the agents'
+judgement of what to build next, and of when it is finished and good), sound enough elsewhere (the board's look, its
+machinery). The real example it is held to is still open.
 
-Projects' own measures, helper outcomes and recurring lessons are taken today; the rest are not yet, and taking them
-is the plan's first step.
+**What must stay true** (ranked: where two clash, the higher wins).
+1. The bar.
+2. Each project is its own: colony is the harness, never part of a project's product, and builds nothing for one.
+3. The person's word is never lost and never assumed: what is theirs waits for them, and nothing is chosen for them
+   because they did not answer.
+4. Nothing is lost at a pause or a limit: work stops so that it carries on where it stopped.
+5. One board for every project, usable on phone or PC.
 
-**What must stay true (horizon stars).** None may set, whatever the heading. The aim chooses among the options that
-keep them all; where two of them pull apart, that goes to the person.
-- One board: every project, its vision, its path and what waits on the person, readable and usable on a phone.
-- The person's word reaches one project or many, is never lost and never assumed: what is theirs to decide waits for
-  them, and nothing is chosen for them because they did not answer.
-- Each project is its own: colony is the harness, never part of a project's product, and builds nothing for one.
-- Nothing is lost at a pause or a limit: work stops so that it carries on where it stopped.
-- Intelligence and research where they count: the smartest models for judgement, lighter ones elsewhere, research at
-  the moment it pays; the person's subscriptions are one pool; no spend without a clear gain.
-- Provider-agnostic: works from a fresh install on whichever agent programs are there (Claude Code, Codex and those to
-  come), and follows new models and keeps itself current on its own.
-- Light machinery: guidance as principles, mechanics as exact commands, hard limits in code; structure only where the
-  work shows it helps, and taking something out weighed as readily as adding it.
+*Agent's reading, to confirm:* 2 to 5 come from the person's standing rules, and the ranking is the agent's. The
+pool of subscriptions, working on any agent program and light machinery left this list; the rules and instructions
+still hold them.
+
+**How we'll know.**
+1. Some months in, the projects drive themselves and do more than prove they work: each moves forward what a project
+   of its kind can be, and the person sees it without asking an agent.
+2. No project is absorbed in the wrong thing: down a path that improves nothing, or polishing a part that is minor
+   or off its true measures of success. *Agent's addition, to confirm:* each finished version is read against those
+   measures, so a stretch off course is caught there.
+3. *Agent's addition, to confirm:* colony's projects reach real use: software a business runs, or that earns.
 
 **Heading for now (set Dec 8, 2026).** Finish more: more work completed well, and more of each project carried
 forward, across the colony each day. Why: the projects are taking far longer than expected on a machine this size.
-Among options that keep every horizon star, take the one that finishes more, sooner: smaller items, shorter waits on
-the person, no large build without its sightings, the machine shared for the most finished in a day. It does not lower
-the bar: an item is finished when its check passes. A heading is expected to change; a new one is dated here, and the
-old one stays in the vision's history.
+Among options that keep everything above, take the one that finishes more, sooner: smaller items, shorter waits on
+the person, no large build without its test, the machine shared for the most finished in a day. It does not lower
+the bar. A heading is expected to change; a new one is dated here, and the old one stays in the vision's history.
 
 ## Working agreement
 
