@@ -2264,6 +2264,51 @@ class ChatTest(BoardBase):
             self.assertEqual(len(made), len(voice.VOICES) + 3, "made already: not again")
         self.assertIn("jazz quartet", board.player_js(), "the player asks for the very words made ahead")
 
+    def test_clips_made_ahead_are_the_very_clips_the_player_asks_for(self):
+        from colony import voice
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("no node here to run the player's own split")
+        js = board.player_js()
+        code = js[js.index("  const chunks = (text) => {"):js.index("  // The line (R123)")]
+        texts = ["Done. Yes. Next it goes on.", "One.", "e.g. this works. Dr. Smith said $1.50 is 3.14 in board.py! Really? Yes.",
+                 "A " * 400 + "end.", "Sentence number one is here. " * 40 + "\n\n" + "Another para. " * 60,
+                 "Emoji 🎉🎉 and more 🎉. " * 50, "x\u00a0y. z\u2003w.\n \n\nNext para here. And more.",
+                 "Short.\n\nTwo words.\n\nThen a longer third paragraph, which carries on for a while. " * 12]
+        node = ("const texts = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n" + code + "\nprocess.stdout.write("
+                "JSON.stringify(texts.map((t) => [].concat(...sectionsOf(t).map(chunks)).filter((p) => p.trim()))));")
+        out = subprocess.run(["node", "-e", node], input=json.dumps(texts), capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([voice.pieces(t) for t in texts], json.loads(out.stdout),
+                         "made ahead, a clip is of use only if it is the one Chat's player will ask for")
+
+    def test_clips_are_made_ahead_only_where_turned_on_and_while_the_machine_is_quiet(self):
+        from colony import voice
+        self.assertFalse(board.DEFAULT_SETTINGS["voice_ahead"], "off unless the person turns it on: no CPU spent for nothing")
+        with patch.object(voice, "ready", return_value=True):
+            self.assertFalse(voice.ahead_on())
+            board.set_setting("voice_ahead", "on")
+            self.assertTrue(voice.ahead_on())
+            board.set_setting("read_aloud", "off")
+            self.assertFalse(voice.ahead_on(), "nothing is read aloud: nothing is made ahead")
+            board.set_setting("read_aloud", "on")
+        made, asked = [], []
+
+        def spare(line):
+            made.append(line["text"])
+            Path(line["out"]).write_bytes(b"ID3mp3")
+            return {}
+        want = [("First clip here.", "am_echo"), ("Second clip here.", "am_echo"), ("Third clip here.", "bm_george")]
+        loads = iter([0.2, 0.5, 0.9])
+        with patch.object(voice, "ready", return_value=True), patch.object(voice, "wanted", return_value=want), \
+                patch.object(voice, "_spare_ask", spare), patch.object(voice, "_ask", lambda line: asked.append(line) or {}):
+            self.assertEqual(voice.make_ahead([], busy=lambda: next(loads)), 2, "the third waits: the machine is 90% in use")
+            self.assertEqual(made, ["First clip here.", "Second clip here."])
+            self.assertEqual(voice.make_ahead([], busy=lambda: 0.1), 1, "what is made already isn't made again")
+            self.assertTrue(voice.speak("Third clip here.", "bm_george"))
+            self.assertEqual(asked, [], "played, a clip made ahead plays at once: the voice isn't asked again")
+            self.assertEqual(voice.make_ahead([], still=lambda: False, busy=lambda: 0.1), 0, "turned off: it stops")
+
     def test_the_voice_says_money_times_and_symbols_as_spoken(self):
         from colony import voice
         said = {"It costs $100.": "It costs 100 dollars.", "About $1.50 each.": "About 1 dollar and 50 cents each.",
@@ -2337,6 +2382,13 @@ class ChatTest(BoardBase):
             more = urllib.request.urlopen(base + "&n=60").read().decode()
             self.assertIn(">question 0<", more, "earlier ones a tap away")
             self.assertNotIn("Show earlier", more, "all of them shown")
+            k = re.search(r"data-k='(s[^']+)'[^>]*>(?:<[^>]+>)*answer 5<", more).group(1)
+            back = urllib.request.urlopen(base + "&to=" + urllib.parse.quote(k)).read().decode()
+            self.assertIn(">answer 5<", back, "the part being read, further back than those shown, is fetched to be gone to")
+            self.assertNotIn(">question 4<", back, "and no further")
+            self.assertIn("const reach = (k) =>", board.CHAT)
+            self.assertIn("if (!el) { if (follow && k && go) reach(k); return; }", board.CHAT)
+            self.assertEqual(board.chat_feed("0", self.root, to="s2020-01-01T00:00:00Z-0"), feed, "one not in this session: as it was")
             first = urllib.request.urlopen(base)
             tag = first.headers["ETag"]
             self.assertTrue(tag)

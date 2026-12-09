@@ -9,7 +9,15 @@ from kokoro_onnx import Kokoro
 
 LEAD = 0.2
 folder = sys.argv[1]
-kokoro = Kokoro(f"{folder}/kokoro-v1.0.onnx", f"{folder}/voices-v1.0.bin")
+if len(sys.argv) > 2:          # a thread count: the clips made ahead, on a few of the machine's threads (voice.py)
+    import onnxruntime
+    from kokoro_onnx.session import resolve_providers
+    opts = onnxruntime.SessionOptions()
+    opts.intra_op_num_threads, opts.inter_op_num_threads = int(sys.argv[2]), 1
+    kokoro = Kokoro.from_session(onnxruntime.InferenceSession(f"{folder}/kokoro-v1.0.onnx", opts, providers=resolve_providers()),
+                                 f"{folder}/voices-v1.0.bin")
+else:
+    kokoro = Kokoro(f"{folder}/kokoro-v1.0.onnx", f"{folder}/voices-v1.0.bin")
 print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     try:

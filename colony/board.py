@@ -346,7 +346,7 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
-                    "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "dev_bar": True,
+                    "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "voice_ahead": False, "dev_bar": True,
                     "credits": "stop", "hairline": True, "scratch_clear": 0, "architect": False,
                     "conversation_model": "marked"}
 # PROVIDER: the keys are the person's provider-neutral choices; the values are Claude Code's permission modes.
@@ -369,6 +369,7 @@ SETTING_HELP = {
     "messaging": "project agents can message each other (colony send, colony reply)",
     "hairline": "a hairline per program at the foot of the board's top bar (on a desk, across the window's top): its week used, split by project as Usage splits it (off: none)",
     "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
+    "voice_ahead": "the voice makes the clips of the newest 30 replies waiting in Chat ahead of their playing, so playing one starts at once: at the lowest priority, on a quarter of the machine's threads, and only while the machine is less than 70% in use (off: each clip is made as it is played)",
     "dev_bar": "colony's bar over the apps projects serve while they are built, and on their pages: ⌖ to point at a thing and say what to change (off: no bar, and the apps are reached straight)",
     "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and the phone's thumb button has ⌖ to point at a thing on the board itself",
     "trust": "a new console's start-up questions (folder trust, permission mode, Remote Control, hooks) are answered so it runs as set up",
@@ -420,7 +421,7 @@ def set_setting(key, value):
         if reg["new_root"] not in reg["roots"]:
             reg["roots"].append(reg["new_root"])
     elif key in ("remote", "lan", "messaging", "trust", "consult", "architect", "auto_update", "dev_mode", "read_aloud", "dev_bar",
-                 "hairline"):
+                 "hairline", "voice_ahead"):
         was = reg["settings"].get(key)
         reg["settings"][key] = str(value).lower() in ("on", "true", "yes", "1")
         if key == "lan" and reg["settings"][key] != was:
@@ -4077,6 +4078,12 @@ PAGE_TOOK = [0]
 NO_VOICE = "button.inplay, button.listen, button.needplay, .readaudio, #cplayer { display:none !important }"
 
 
+def voice_ready():
+    """Whether Kokoro's voice is set up here (colony voice --setup)."""
+    from . import voice
+    return voice.ready()
+
+
 def voice_on(reg=None):
     """Whether the person has the voice on: play buttons and the player, on the board and on project pages."""
     return (reg or registry())["settings"].get("read_aloud", True) is not False
@@ -7335,13 +7342,17 @@ def context_used(held, window=None):
     return f"<span class='ctx' title='In context as this turn ended: {n:,} tokens{of}'>{short(n)} context</span>"
 
 
-def chat_feed(key, root, shown=SHOWN):
+def chat_feed(key, root, shown=SHOWN, to=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
-    `shown` turns, with a button for earlier ones above them."""
+    `shown` turns, with a button for earlier ones above them; and back to the turn of part `to`, where that is further
+    back (the part being read, which the page goes to)."""
     from . import chat, context
     s = context.session(root)
     turns = chat.turns(chat.events(s["provider"], s["path"])) if s else []
+    if to.startswith("s"):                       # a part's key: s<its turn's time>-<its place in the turn>
+        at = to[1:].rsplit("-", 1)[0]
+        shown = min(MOST, max(shown, next((len(turns) - i for i, t in enumerate(turns) if t["at"] == at), 0)))
     out = []
     if len(turns) > shown:
         out.append(f"<div class='earlier' data-k='earlier'><button type='button' class='quiet more' "
@@ -7869,6 +7880,7 @@ CHAT = """
     refreshLeft = true; clearInterval(refreshTimer); if (refreshAbort) refreshAbort.abort();
   }, {once: true});
   let moving = 0, shown = 0, tag = '';             // shown: the earlier turns asked for; tag: the feed as last fetched
+  let to = '';                                    // a part being read from further back than those shown, gone to (focus)
   const workTime = () => {
     const el = box.querySelector('[data-work-start]'); if (!el) return;
     const s = Math.max(0, Math.floor(Date.now() / 1000 - Number(el.dataset.workStart)));
@@ -7886,7 +7898,7 @@ CHAT = """
         document.activeElement.matches('textarea, select, input')) return;
     refreshing = true; refreshAbort = new AbortController();
     try {
-      const r = await fetch('/chat/feed?p=' + key + (shown ? '&n=' + shown : ''), {cache: 'no-store', signal: refreshAbort.signal,
+      const r = await fetch('/chat/feed?p=' + key + (shown ? '&n=' + shown : '') + (to ? '&to=' + encodeURIComponent(to) : ''), {cache: 'no-store', signal: refreshAbort.signal,
         headers: tag ? {'If-None-Match': tag} : {}});
       if (r.status === 304 || !r.ok || refreshLeft || !box.isConnected) return;
       const html = await r.text(); if (refreshLeft || !box.isConnected || document.documentElement.classList.contains('media-open')) return;
@@ -8105,7 +8117,8 @@ CHAT = """
   const focus = (k, go) => { if (!box.isConnected) return;
     const follow = P.following();
     box.querySelectorAll('.say.reading').forEach((x) => { if (!follow || x.dataset.k !== k) x.classList.remove('reading'); });
-    const el = follow && k && box.querySelector(`.say[data-k="${CSS.escape(k)}"]`); if (!el) return;
+    const el = follow && k && box.querySelector(`.say[data-k="${CSS.escape(k)}"]`);
+    if (!el) { if (follow && k && go) reach(k); return; }
     el.classList.add('reading');
     if (!go || typingNow()) return;
     const said = P.sentence ? P.sentence(view.key, k) : '', r = said ? find(k, said, true)[1] : null;
@@ -8113,6 +8126,15 @@ CHAT = """
     const target = r || el;
     const nav = document.querySelector('nav'), under = nav && getComputedStyle(nav).position === 'sticky' ? nav.getBoundingClientRect().bottom : 0;
     stick = false; scrollReading(() => window.scrollBy({top: target.getBoundingClientRect().top - under - 12, behavior: 'smooth'})); };
+  // A part being read from further back than the turns shown (the person, Dec 9: a tap to go to the words being read
+  // went nowhere): the chat is fetched back to its turn, kept so as it updates, and the page goes to it once it is there
+  const reach = (k) => { if (to === k) return;
+    to = k; tag = ''; moving = 0;
+    let tries = 0;
+    const look = () => { if (to !== k || !box.isConnected) return;
+      if (box.querySelector(`.say[data-k="${CSS.escape(k)}"]`)) return focus(k, true);
+      if (++tries <= 6) refresh().then(() => setTimeout(look, 400)); };       // a fetch already under way: once more
+    look(); };
   // The sentence about to be heard, in Audio + text (the person, 2026-10-28: "if the sentence that is about to be read,
   // continues off the visible page then the page should adjust such that the first visible sentence in the viewer window
   // becomes that sentence"): where any of it is below what shows (above the box and the player), the page turns to put
@@ -12720,6 +12742,9 @@ def settings_page(reg):
         + f"<label><input type='checkbox' name='read_aloud' value='on'{check('read_aloud')}> Read aloud "
         f"<span class='muted'>(the play buttons and the player, on the board and on the pages projects show you; off, "
         f"nothing is read aloud)</span></label>"
+        + (f"<label><input type='checkbox' name='voice_ahead' value='on'{check('voice_ahead')}> Make clips ahead "
+           f"<span class='muted'>(the newest 30 replies waiting in Chat are voiced before you play them, so they start at "
+           f"once; only while the machine is less than 70% busy, at the lowest priority)</span></label>" if voice_ready() else "")
         + f"<label><input type='checkbox' name='hairline' value='on'{check('hairline')}> Usage hairlines "
         f"<span class='muted'>(one thin line per program under the top bar, its week used, each project in its colour; "
         f"the numbers are on <a href='/usage'>Usage</a>)</span></label>"
@@ -13574,7 +13599,7 @@ class Handler(BaseHTTPRequestHandler):
                 shown = min(MOST, max(SHOWN, int((q.get("n") or [SHOWN])[0])))
             except ValueError:
                 shown = SHOWN
-            body = chat_feed(key, root, shown).encode()
+            body = chat_feed(key, root, shown, (q.get("to") or [""])[0]).encode()
             # unchanged since the page last looked: said so in a line, so the phone neither fetches nor compares it again
             tag = '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
             if self.headers.get("If-None-Match") == tag:
@@ -14033,6 +14058,8 @@ class Handler(BaseHTTPRequestHandler):
             set_setting("trust", form.get("trust", "off"))
             set_setting("auto_update", form.get("auto_update", "off"))
             set_setting("read_aloud", form.get("read_aloud", "off"))
+            if voice_ready():                            # shown only once the voice is set up
+                set_setting("voice_ahead", form.get("voice_ahead", "off"))
             set_setting("hairline", form.get("hairline", "off"))
             was = reg["settings"].get("dev_bar", True) is not False
             set_setting("dev_bar", form.get("dev_bar", "off"))
@@ -14766,6 +14793,7 @@ def serve(port, lan=False, watch=True):
     rewire_projects()
     from . import serving, voice
     threading.Thread(target=voice.make_samples, daemon=True).start()   # every voice's sample, made once and kept
+    threading.Thread(target=voice.ahead_keep, daemon=True).start()     # clips made ahead, where the person turned it on
     threading.Thread(target=serving.keep, args=(port,), daemon=True).start()   # https as it was, and once it can be
     threading.Thread(target=line_keep, daemon=True).start()            # the unheard line, fed with no page open
     if watch:

@@ -32,7 +32,7 @@ DEFAULT = "am_echo"          # the voice out of the box; the person's own choice
 SAMPLE = ("Here's how I sound. The quick brown fox jumps over the lazy dog, and at 3:45 on a breezy Thursday, "
           "would you believe it, the jazz quartet played twelve encores!")
 IDLE = 600                 # seconds without a word before Kokoro is let go: its memory back, a moment's start next time
-KEEP = 300                 # clips kept, newest first: a reply played again plays at once
+KEEP = 1000                # clips kept, newest first (about 63 KB each): a reply played again, or made ahead, plays at once
 _lock, _worker = threading.Lock(), {}
 _line, _asks, _serving, _order = threading.Condition(), [], [], itertools.count(1)
 
@@ -292,18 +292,25 @@ def _free():
         _line.notify_all()
 
 
+def _where(text, voice):
+    """(the voice, the words as said, the file their clip is kept in); no file where there is nothing to say."""
+    voice = voice if voice in dict(VOICES) else DEFAULT
+    text = spoken(" ".join(text.split()))[:1200]
+    if not text:
+        return voice, text, None
+    kept = folder() / "samples" if text == spoken(" ".join(sample(voice).split()))[:1200] else folder() / "cache"
+    kept.mkdir(parents=True, exist_ok=True)
+    return voice, text, kept / (hashlib.sha1(f"{voice}\n{text}\nlead\n".encode()).hexdigest() + ".mp3")
+
+
 def speak(text, voice=None, ahead=False, gone=None):
     """An MP3 of the text in the voice: kept, so the same words again come at once. None where it can't be made, or
     where the asker left before its turn (gone, a check the asker gives; ahead: made ahead of the listening)."""
-    voice = voice if voice in dict(VOICES) else DEFAULT
-    text = spoken(" ".join(text.split()))[:1200]
-    if not text or not ready():
+    if not ready():
         return None
-    cache = folder() / "cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    kept = folder() / "samples" if text == spoken(" ".join(sample(voice).split()))[:1200] else cache
-    kept.mkdir(parents=True, exist_ok=True)
-    out = kept / (hashlib.sha1(f"{voice}\n{text}\nlead\n".encode()).hexdigest() + ".mp3")
+    voice, text, out = _where(text, voice)
+    if not out:
+        return None
     if out.exists():
         return out
     mine = _turn(out, ahead, gone)
@@ -324,6 +331,13 @@ def speak(text, voice=None, ahead=False, gone=None):
                     os.replace(part, out)
         finally:
             _free()
+    _trim()
+    return out if out.exists() else None
+
+
+def _trim():
+    """The cache kept to its newest KEEP clips."""
+    cache = folder() / "cache"
     def made(f):                                         # another ask may have trimmed it a moment ago
         try:
             return f.stat().st_mtime
@@ -332,7 +346,195 @@ def speak(text, voice=None, ahead=False, gone=None):
     old = list(cache.glob("*.wav")) + sorted(cache.glob("*.mp3"), key=made)[:-KEEP]
     for f in old:
         f.unlink(missing_ok=True)
-    return out if out.exists() else None
+
+
+# ---------------------------------------------------------------- clips made ahead (the person's ask, Dec 9)
+# With "voice_ahead" on (Settings → Make clips ahead; off by default, so a machine whose person doesn't listen spends
+# nothing on it), the newest AHEAD replies waiting in Chat's line have their clips made before they are played, so
+# playing them starts at once. It runs in a voice of its own, at the lowest priority and on THREADS of the machine's
+# threads, so a clip the person asks for is never held up behind one made ahead; and only while the machine is less
+# than BUSY in use, looked at before each clip.
+AHEAD = 30                 # replies, the newest waiting in the line
+BUSY = 0.70                # the share of the machine in use from which nothing is made ahead
+THREADS = 4
+LOOK = 60                  # seconds between looks at the line
+_spare = {}
+
+# Chat's player splits a reply's part into clips (board.py: chunks, sectionsOf, piecesOf), and a clip made ahead is of
+# use only if it is the very one the player will ask for: these follow it step for step, lengths counted as a page
+# counts them (UTF-16) and spaces as its \s and trim() take them. tests/test_board.py holds the two to the same clips.
+_WS = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_S = f"[{_WS}]"
+_SENT = re.compile(r"[^\n\r\u2028\u2029]+?(?:" + "".join(f"(?<!(?<![A-Za-z0-9_]){a})" for a in (
+    r"e\.g", r"i\.e", "vs", "Dr", "Mr", "Mrs", "Ms", "St", "[A-Z]")) + rf"[.!?]+(?={_S}|\Z)|\Z)")
+SECTION, HEADING = 600, 80
+
+
+def _n(s):
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _bare(s):
+    return re.sub(f"^{_S}+|{_S}+$", "", s)
+
+
+def _sentences(p):
+    return [x for x in map(_bare, _SENT.findall(p) or [p]) if x]
+
+
+def _chunks(text):
+    """chunks(): a quick start of two sentences, then each clip as long as all that has played lets it be made in time."""
+    out, want, heard, made, lead, said = [], 80, 0, 0, "", 0
+    def push(c):
+        nonlocal want, heard, made
+        if out:
+            made += _n(c)
+        out.append(c)
+        heard += _n(c)
+        want = min(600, max(40, heard / 0.85 - made))
+    for p in re.split(f"\n{_S}*\n", text):
+        p = _bare(re.sub(f"{_S}+", " ", p))
+        if not p:
+            continue
+        cur = ""
+        for x in _sentences(p):
+            if not out:
+                lead, said = f"{lead} {x}" if lead else x, said + 1
+                if said >= 2 and len(lead.split(" ")) >= 4:
+                    push(lead)
+                continue
+            if cur and _n(cur + " " + x) > want:
+                push(cur)
+                cur = ""
+            cur = f"{cur} {x}" if cur else x
+        if cur:
+            push(cur)
+    if not out and lead:
+        push(lead)
+    return out
+
+
+def _sections(text):
+    """sectionsOf(): a long part in sections of about SECTION, each to start with a short clip."""
+    if _n(text) <= SECTION:
+        return [text]
+    out, cur = [], ""
+    for p in filter(None, map(_bare, re.split(f"\n{_S}*\n", text))):
+        cut = [p]
+        if _n(p) > SECTION:
+            cut = []
+            for x in _sentences(re.sub(f"{_S}+", " ", p)):
+                if cut and _n(cut[-1] + " " + x) <= SECTION:
+                    cut[-1] += " " + x
+                else:
+                    cut.append(x)
+        for q in cut:
+            if _n(cur) >= HEADING:
+                out.append(cur)
+                cur = ""
+            cur = f"{cur}\n\n{q}" if cur else q
+    if cur:
+        out.append(cur)
+    return out
+
+
+def pieces(text):
+    """A part's clips, as Chat's player asks for them."""
+    return [c for s in _sections(text) for c in _chunks(s) if _bare(c)]
+
+
+def wanted(plist, n=AHEAD):
+    """The clips of the newest n replies in the line, in the order Play reads them: each one's project named, in its
+    voice, then its parts."""
+    got = board.line(plist)
+    out = []
+    for x in got["line"][-n:]:
+        info = got["projects"].get(x["p"]) or {}
+        v = info.get("voice")
+        if info.get("name"):
+            out.append((info["name"] + ".", v))
+        for b in board.line_text(plist[int(x["p"])], [k for k, _ in x["b"]]):
+            out += [(c, v) for c in pieces(b["text"])]
+    return out
+
+
+def in_use(gap=3.0):
+    """The share of the machine in use over the next gap seconds, from /proc/stat (0 where it can't be read)."""
+    def look():
+        f = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+        return sum(f), f[3] + (f[4] if len(f) > 4 else 0)
+    try:
+        t0, i0 = look()
+        time.sleep(gap)
+        t1, i1 = look()
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    return 1 - (i1 - i0) / (t1 - t0) if t1 > t0 else 0.0
+
+
+def ahead_on(reg=None):
+    s = (reg or board.registry())["settings"]
+    return bool(s.get("voice_ahead")) and s.get("read_aloud", True) is not False and ready()
+
+
+def _spare_ask(line):
+    w = _spare.get("proc")
+    if not w or w.poll() is not None:
+        nice = ["nice", "-n", "19"] if Path("/usr/bin/nice").exists() or Path("/bin/nice").exists() else []
+        w = subprocess.Popen(nice + [str(python()), "-u", str(Path(__file__).with_name("voice_worker.py")), str(folder()),
+                                     str(THREADS)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+        _spare["proc"] = w
+        json.loads(w.stdout.readline() or "{}")
+    w.stdin.write(json.dumps(line) + "\n")
+    w.stdin.flush()
+    return json.loads(w.stdout.readline() or '{"error": "the voice stopped"}')
+
+
+def _spare_go():
+    w = _spare.pop("proc", None)
+    if w and w.poll() is None:
+        w.terminate()
+        try:
+            w.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            w.kill()
+
+
+def make_ahead(plist, still=lambda: True, busy=in_use):
+    """One pass: each wanted clip not made yet, while still() holds and the machine is less than BUSY in use. How
+    many were made."""
+    n = 0
+    try:
+        for piece, v in wanted(plist):
+            v, text, out = _where(piece, v)
+            if not out or out.exists():
+                continue
+            if not still() or busy() >= BUSY:
+                break
+            part = out.with_name("ahead-" + out.name)
+            if _spare_ask({"text": text, "voice": v, "out": str(part)}).get("error"):
+                part.unlink(missing_ok=True)
+                continue
+            os.replace(part, out)
+            n += 1
+    finally:
+        _spare_go()                                      # its memory back (about 800 MB) until the next look
+        if n:
+            _trim()
+    return n
+
+
+def ahead_keep(every=LOOK):
+    """The look, every few seconds, for clips to make ahead; for the board it was started for, as make_samples."""
+    mine = board.home()
+    while board.home() == mine:
+        try:
+            if ahead_on():
+                make_ahead(board.projects(board.registry()), still=lambda: board.home() == mine and ahead_on())
+        except Exception as x:
+            board.line_trouble(f"a pass making clips ahead failed: {x.__class__.__name__}: {x}")
+        time.sleep(every)
 
 
 def heard(ask, agent, made):
