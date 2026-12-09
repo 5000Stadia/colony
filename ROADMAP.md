@@ -338,7 +338,7 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [~] R236 What colony itself spends, element by element — every part of colony that costs tokens (its words in each agent's context, the turns it starts, its own model runs, the work its guidance asks for), what each spent, and how far its benefit is shown by measurement; the person's ask, Dec 6; on hold: its weekly reading, first Dec 14 (related: R139, R143, R215)
 - [~] R237 Mail at the right moment — a busy agent that waits on its mail is handed it at once, one at work gets it when its turn ends, and a small model holds mail that needs nothing from an agent between turns until its next turn; Codex leads checked their mail 723 times in two weeks for want of it; a week's trial, the person's idea and yes, Dec 7; on hold: its first-day check Dec 8, its reading Dec 14 (related: R236, R148)
 - [x] R238 The program facts colony rests on, checked at each update
-- [~] R239 One processor pool for the whole machine — a test run takes as many cores as it has workers and waits until they are free, short merge-blocking checks first, in place of each project's slot counts and load gates; the load ran 30 to 38 on 16 cores on Dec 8, stretching every run, failing timing tests and killing runs at their limits; a business project's idea (dev report m7aaf62d9), colony's call by rule u005d1eba (related: R234, R209)
+- [~] R239 One processor pool for the whole machine — a test run takes as many cores as it has workers and waits until they are free, short merge-blocking checks first, in place of each project's slot counts and load gates; the load ran 30 to 38 on 16 cores on Dec 8, stretching every run, failing timing tests and killing runs at their limits; a business project's idea (dev report m7aaf62d9), colony's call by rule u005d1eba; built and live, on hold: its reading, Dec 14, then the cores card (related: R234, R209)
 
 ## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
 
@@ -354,7 +354,7 @@ none absorbed in the wrong thing).
 - [x] R245 A milestone's own lines read with the plan
 - [x] R246 A nest's flagship — the person's idea, Dec 9: a new project can be made a nest's lead, with the lead's posture in its instructions (it holds the nest's shared vision and chart with the person, builds no part of it, weighs each idea against the whole, and brings the nest's decisions as one card), and its nestmates told who leads; Accord already does this by its own vision, and is marked first; the person's yes, Dec 9 (related: R243)
 - [~] R247 The nest's register of who owns what — the register a flagship keeps becomes the nest's: each member told where it is; items tagged by the piece they touch, `(piece: key)`; colony tells both projects when one starts an item on a piece the register gives the other; the nest page shows each piece with every member's items, and draws the nest as a map; the person's yes, Dec 9 (related: R246, R228)
-- [~] R248 The roadmap tab, redesigned — a few design proposals drawn from real plans, for the person to choose from; the person's ask, Dec 9 (related: R178, R244)
+- [~] R248 The roadmap tab, redesigned — a few design proposals drawn from real plans, for the person to choose from; the person's ask, Dec 9; on hold: their choice (gate g827a7fde) (related: R178, R244)
 
 ## M6 — Later
 
