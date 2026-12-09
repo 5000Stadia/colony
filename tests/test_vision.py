@@ -480,12 +480,16 @@ class NestTest(BoardBase):
                        "| `leads` Leads and the sales pipeline | flow, for every owner | books hands over paid |\n"
                        "| `invoices` Amounts, prices, **invoices** | Books (built) | none |\n"
                        "| `todo` To-dos | Each keeps its own | |\n"
+                       "| `billing` The job and what bills it | Split: the work, flow's; what is billed, books' | |\n"
+                       "| `approvals` Approving a bill | **Open:** not decided | |\n"
                        "| A row with no key | flow | |\n")
         r = self.cli("nest", "suite", "--register", str(reg))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("3 piece(s)", r.stdout)
+        self.assertIn("5 piece(s)", r.stdout)
         rows = nest.register("suite")
-        self.assertEqual(list(rows), ["leads", "invoices", "todo"])
+        self.assertEqual(list(rows), ["leads", "invoices", "todo", "billing", "approvals"])
+        self.assertEqual(set(rows["billing"]["parties"]), {str(flow.resolve()), str(books.resolve())}, "a split names both")
+        self.assertTrue(rows["approvals"]["open"] and not rows["billing"]["open"])
         self.assertEqual((rows["leads"]["home"], rows["invoices"]["home"], rows["todo"]["home"]),
                          (str(flow.resolve()), str(books.resolve()), None), "a home by the member its cell starts with")
         self.assertIn(f"register of who owns what is {reg}", nest.session_text(books))
@@ -497,7 +501,9 @@ class NestTest(BoardBase):
         nest.check_pieces(flow)
         plan = (books / "ROADMAP.md").read_text()
         (books / "ROADMAP.md").write_text(plan + "\n- [~] R90 Chase leads from the books (piece: leads, invoices) (related: R1)"
-                                          "\n- [~] R91 Price list (piece: invoices)\n- [~] R92 Loyalty points (piece: loyalty)\n")
+                                          "\n- [~] R91 Price list (piece: invoices)\n- [~] R92 Loyalty points (piece: loyalty)"
+                                          "\n- [~] R93 Bill a job in parts (piece: billing)\n- [~] R94 Approve bills (piece: approvals)"
+                                          "\n- [~] R95 Shared lists (piece: todo)\n")
         nest.check_pieces(books)
         told = [n["text"] for n in board.notes(books) if "R90" in n["text"] and "tagged with pieces" in n["text"]]
         self.assertEqual(len(told), 1, "the starter is told once")
@@ -506,8 +512,15 @@ class NestTest(BoardBase):
         heard = [n["text"] for n in board.notes(flow) if "books started R90" in n["text"]]
         self.assertEqual(len(heard), 1, "and the home project")
         self.assertFalse([n for n in board.notes(books) if "R91" in n["text"] and "tagged" in n["text"]], "on its own piece")
-        self.assertTrue([n for n in board.notes(books) if "R92" in n["text"] and "no row for `loyalty`" in n["text"]
+        self.assertTrue([n for n in board.notes(books) if "R92" in n["text"] and "no decided home, for `loyalty`" in n["text"]
                          and "send plants one line" in n["text"]])
+        self.assertTrue([n for n in board.notes(books) if "R93" in n["text"] and "split with flow" in n["text"]])
+        self.assertEqual(len([n for n in board.notes(flow) if "books started R93" in n["text"]
+                              and "splits with you" in n["text"]]), 1, "the other side of a split hears it")
+        self.assertTrue([n for n in board.notes(books) if "R94" in n["text"] and "no decided home" in n["text"]],
+                        "an undecided piece goes to the keeper first")
+        self.assertFalse([n for n in board.notes(books) + board.notes(flow) if "R95" in n["text"]],
+                         "a piece each keeps its own, naming no one, is no one's news")
         nest.check_pieces(books)
         self.assertEqual(len([n for n in board.notes(flow) if "books started R90" in n["text"]]), 1, "said once")
 

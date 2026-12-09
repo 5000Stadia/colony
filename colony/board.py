@@ -10730,7 +10730,7 @@ def nest_register_html(name, members):
 
     def chip(k, row):
         home = row["home"] if row else None
-        warn = (clash(k, home) if home else False) or not row
+        warn = (clash(k, home) if home else bool(row and row["open"] and work.get(k))) or not row
         tip = (row["piece"] if row else "No row in the register for this tag")
         return (f"<span class='nmchip{' nmwarn' if warn else ''}{' idle' if not work.get(k) else ''}' title='{e(tip)}'>"
                 f"{e(row['key'] if row else k)}{dots(k)}</span>")
@@ -10758,8 +10758,8 @@ def nest_register_html(name, members):
     out = [f"<h2>Who owns what</h2><div class='card nestmap'>{top}<div class='nmcols'>{''.join(cols)}</div>"
            "<p class='muted small nmkey'><i class='nmdot doing'></i> being built · <i class='nmdot todo'></i> planned · "
            "<i class='nmdot verify'></i> waiting for your try, each in its project's colour · "
-           "<span class='nmchip nmwarn'>amber</span> another project is building on a piece it doesn't own, or a tag "
-           "has no row</p>" + ("" if tagged else "<p class='muted small'>No item is tagged with a piece yet: members "
+           "<span class='nmchip nmwarn'>amber</span> another project is building on a piece it doesn't own, or on one "
+           "with no row or no decided home</p>" + ("" if tagged else "<p class='muted small'>No item is tagged with a piece yet: members "
                                "tag theirs <code>(piece: key)</code> as they lay them out or start them.</p>") + "</div>"]
     if tagged:
         lines = []

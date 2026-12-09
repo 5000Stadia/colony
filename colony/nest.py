@@ -253,8 +253,9 @@ REGISTER = ("The nest's register of who owns what is {path}, kept by {keeper}. B
             "it, read its row. Tag each item with the pieces it touches, `(piece: key)` after its text, by the key in "
             "backticks that starts each row. A piece with no row goes to {keeper} before anyone builds it.")
 KEEPS = ("You keep the nest's register of who owns what, {path}; your nestmates read it and tag their items by its "
-         "keys. Each row's Piece cell starts with its key in backticks, and its Home cell with the member that owns it "
-         "(or Each, Both, Split where no one does alone). You alone edit it.")
+         "keys. Each row's Piece cell starts with its key in backticks, and its Home cell with the member that owns it, "
+         "or with Each, Both or Split, naming the members it is shared by (each hears when another starts there), or "
+         "Open where it isn't decided. You alone edit it.")
 SEEN_PIECES = "piece-seen.json"     # in the starter's .board: {"states": {item: state}, "told": {item: when}}
 
 
@@ -312,8 +313,9 @@ def _plain(text):
 
 
 def register(name):
-    """The register's rows, {key: {"key", "piece", "home" (a member's path, or None where shared), "line"}}, in its
-    order; {} where the nest has none or it can't be read."""
+    """The register's rows, {key: {"key", "piece", "home" (a member's path, or None where shared), "line",
+    "parties" (on a shared row, the members its Home cell names), "open" (its Home cell starts Open: not decided)}},
+    in its order; {} where the nest has none or it can't be read."""
     path = register_path(name)
     if not path:
         return {}
@@ -341,7 +343,11 @@ def register(name):
             continue
         home_text = re.sub(r"^[\s*]+", "", cells[1])
         home = next((m for n, m in names if re.match(re.escape(n) + r"(?![\w-])", home_text, re.I)), None)
-        rows[key_of(k[1])] = {"key": k[1].strip(), "piece": _plain(k[2]), "home": home, "line": i}
+        parties = list(dict.fromkeys(m for n, m in names if re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])",
+                                                                      home_text, re.I)))
+        rows[key_of(k[1])] = {"key": k[1].strip(), "piece": _plain(k[2]), "home": home, "line": i,
+                              "parties": [] if home else parties,           # a shared row: the members it names
+                              "open": not home and bool(re.match(r"open\b", home_text, re.I))}
     _ROWS.clear()
     _ROWS[(str(path), stamp, members)] = rows
     return rows
@@ -387,19 +393,26 @@ def check_pieces(root):
     for iid, it in its.items():
         if not it.get("pieces") or now[iid] != "doing" or before.get(iid) == "doing" or iid in told:
             continue
-        theirs, unknown = {}, []
+        theirs, seams, unknown = {}, {}, []
         for k in it["pieces"]:
             row = rows.get(key_of(k))
-            if not row:
+            if not row or row["open"]:
                 unknown.append(k)
             elif row["home"] and row["home"] not in mine:
                 theirs.setdefault(row["home"], []).append(row)
+            elif not row["home"]:
+                for m in row["parties"]:
+                    if m not in mine:
+                        seams.setdefault(m, []).append(row)
         named = lambda rs: ", ".join(f"{r['piece'] or r['key']} (`{r['key']}`)" for r in rs)
         lines = [f"{Path(h).name} owns {named(rs)} by the nest's "
                  f"register ({path}): read the row{'s' if len(rs) > 1 else ''} and agree the seam with {Path(h).name} "
                  f"before you build (colony send {Path(h).name} \"...\")." for h, rs in theirs.items()]
+        lines += [f"{named(rs)} {'is' if len(rs) == 1 else 'are'} split with {Path(m).name} by the register: read "
+                  f"the row{'s' if len(rs) > 1 else ''} for which side is yours, and tell {Path(m).name} what you will "
+                  "build there before you build it." for m, rs in seams.items()]
         if unknown:
-            lines.append(f"The register has no row for {', '.join(f'`{k}`' for k in unknown)}: "
+            lines.append(f"The register has no row, or no decided home, for {', '.join(f'`{k}`' for k in unknown)}: "
                          + ("add one, with its home, before you build." if is_flagship(root) else
                             f"send {keeper} one line on the piece, so it gets a row with its home before you build."))
         if lines:
@@ -411,6 +424,12 @@ def check_pieces(root):
                                + f", which the {name} nest's register gives to you ({path}). It is told to agree the "
                                "seam with you before it builds: answer what it asks, and tell it what of your plan for "
                                "that piece it needs.", author="colony", quiet=True)
+        for m, rs in seams.items():
+            if Path(m).is_dir():
+                board.add_note(Path(m), None, f"{root.name} started {iid} \"{it['text'][:160]}\", on {named(rs)}"
+                               + f", which the {name} nest's register splits with you ({path}). It is told to say what "
+                               "it will build there before it builds: answer where it touches your side.",
+                               author="colony", quiet=True)
         told[iid] = board.now()
     board.save_json(seen, {"states": now, "told": told})
 
