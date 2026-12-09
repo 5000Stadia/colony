@@ -342,16 +342,17 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 
 ## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
 
-Purpose: projects reach finished versions instead of growing milestones, each steered by a vision on one screen.
-Shown by: a business project's first-use version reached under this shape, or re-cut by the person's informed word at a
-reckoning (How we'll know: projects reach real use, none absorbed in the wrong thing).
+Purpose: projects reach finished versions, however long a milestone runs, each steered by a vision on one screen.
+Shown by: a business project's first-use version reached under this shape (How we'll know: projects reach real use,
+none absorbed in the wrong thing).
 
 - [x] R240 Colony's vision set by the eight questions
 - [x] R241 Two checks from records before the text changes
 - [x] R242 The guidance, shorter than now
-- [~] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses; on hold: each project's next milestone close, and the person's word on Backbone's chart (after R242)
-- [~] R244 The reckoning counted — each open milestone's open items now and one, two and four weeks back, counted nightly from the plan's history and drawn under it; past the guide's line one quiet note asks the lead to reckon with the person; an agent sees its plan, never its trend (Bookflow's first-use milestone 2 to 15 to 37 open in two weeks, flowSmith's 9 to 16 to 52); the architect's reading, Dec 9; on hold: its reading, Dec 14 (related: R241, R243)
+- [~] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses (Backbone's: now, with Accord, their word Dec 9); on hold: each project's next milestone close (after R242)
+- [x] R244 A milestone's open items counted — now and one, two and four weeks back, nightly from the plan's history, drawn under it and read with the plan; the note that asked a lead to reckon on two weeks' growth retired the same day on the person's word (some milestones are long by design): the reckoning comes at a close; the architect's reading, Dec 9 (related: R241, R243)
 - [x] R245 A milestone's own lines read with the plan
+- [ ] R246 A nest's flagship — the person's idea, Dec 9: a new project can be made a nest's lead, with the lead's posture in its instructions (it holds the nest's shared vision and chart with the person, builds no part of it, weighs each idea against the whole, and brings the nest's decisions as one card), and its nestmates told who leads; Accord already does this by its own vision; proposed, waits for the person (related: R243)
 
 ## M6 — Later
 
