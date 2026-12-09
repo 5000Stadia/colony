@@ -936,6 +936,7 @@ class ServingTest(BoardBase):
         # a project's report, Nov 28: seven tiles cut after the same first words read alike, and three outlived their tries
         from colony import cli
         board.track(self.root)
+        board.item_times(self.root)                           # its items are made before its apps are served
 
         def serve(*a):
             out = io.StringIO()
@@ -952,6 +953,10 @@ class ServingTest(BoardBase):
             said = serve("8767", "--name", "Empty board")
             self.assertNotIn("same word", said)
             self.assertNotIn("it reads", said, "a name its tile shows whole")
+            serve("8768", "--name", "Demo boards")
+        served = self.serving.records()
+        served[str(self.root.resolve())][-1]["at"] = 1        # served before R2 was made: a standing demo many tries share
+        self.serving._save(served)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         approve = lambda iid: urllib.request.urlopen(urllib.request.Request(
@@ -961,7 +966,8 @@ class ServingTest(BoardBase):
             apps = [n for n in board.notes(self.root) if n.get("kind") == "apps"]
             self.assertEqual(len(apps), 1)
             self.assertTrue(apps[0]["quiet"])
-            self.assertIn("'Harbor Tides (your own board)' (:8766), 'Empty board' (:8767)", apps[0]["text"])
+            self.assertIn("'Harbor Tides (your own board)' (:8766), 'Empty board' (:8767).", apps[0]["text"])
+            self.assertNotIn("Demo boards", apps[0]["text"], "Dec 9: a standing app isn't the try's to take off")
             self.assertIn("colony serve PORT --off", apps[0]["text"])
             self.serving.remove(self.root)
             approve("R1")
@@ -1188,9 +1194,11 @@ class ServingTest(BoardBase):
         self.assertIn("several sites", s.tapped(self.root, retired)[1])
         custom = "https://colony.tail1.ts.net:8500/preview?mode=phone#sample"
         s.add(other, 5000)                                 # served again: the command is kept; "" forgets it
-        self.assertEqual(s.records()[str(other.resolve())], [{"port": 5000, "https": 8444, "start": "run-it"}])
+        self.assertEqual([{k: v for k, v in r.items() if k != "at"} for r in s.records()[str(other.resolve())]],
+                         [{"port": 5000, "https": 8444, "start": "run-it"}])
         s.add(other, 5000, start="")
-        self.assertEqual(s.records()[str(other.resolve())], [{"port": 5000, "https": 8444}])
+        self.assertEqual([{k: v for k, v in r.items() if k != "at"} for r in s.records()[str(other.resolve())]],
+                         [{"port": 5000, "https": 8444}])
         # over HTTP: sent on; then a page that asks again while it starts; then why it cannot open
         s.add(other, 5000, start="run-it")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)

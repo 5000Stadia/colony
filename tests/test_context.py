@@ -1157,13 +1157,14 @@ class ContextTest(unittest.TestCase):
 class WaitingTest(unittest.TestCase):
     """R137: a check before each shell command turns back waiting on a clock, for both programs; a loop inside one
     command waits on its condition in a single step and goes through."""
-    TURNED_BACK = ["sleep 30", "sleep 5s", "sleep 1m", "sleep 7.5", "sleep 1 2 3", "sleep infinity", "sleep 120",
+    TURNED_BACK = ["sleep 30", "sleep 15s", "sleep 1m", "sleep 17.5", "sleep 5 5 5", "sleep infinity", "sleep 120",
                    "sleep 60 && tail -5 out.log", "sleep 45; grep -c ERROR out.log", "sleep 45 && grep -q ok log",
-                   "(sleep 10; ls)", "x=$(sleep 6; date)", "cd x &&\nsleep 20\ncat log",
+                   "(sleep 20; ls)", "x=$(sleep 16; date)", "cd x &&\nsleep 20\ncat log",
                    "for f in *.log; do echo $f; done; sleep 30; ls",
                    "while true; do for i in 1 2; do ls; done; done; sleep 60"]
     LET_THROUGH = ["sleep 3; curl -s http://127.0.0.1:8790/healthz", "sleep 2; pgrep -af colony", "sleep 2; curl -s x",
                    "cd x && sleep 4.9", "for f in *.log; do echo $f; done; sleep 2", "echo sleep 30",
+                   "sleep 5; curl -s x", "(sleep 10; ls)", "x=$(sleep 6; date)", "cd x && sleep 14.9",   # settling, Dec 9
                    "grep -n 'sleep 30' f", "sleep 30 &", "sleep $N", "python3 -c 'import time; time.sleep(30)'",
                    "cat > f <<EOF\nsleep 30\nEOF\nls", "git status", "",
                    "while ! test -f x; do sleep 10; done",

@@ -160,7 +160,8 @@ def add(root, port, start=None, name=None, path=None):
     called = was.get("name", "") if name is None else " ".join(name.split())[:40]
     kept = {"start": cmd, "name": called, "theirs": was.get("theirs", ""),    # the person's own name for it stays
             "path": was.get("path", "") if opens is None else opens}
-    row, had = {"port": port, "https": https, **{k: v for k, v in kept.items() if v}}, rows.get(key, [])
+    row, had = {"port": port, "https": https, **{k: v for k, v in kept.items() if v},
+                "at": was.get("at") or int(time.time())}, rows.get(key, [])     # first served: an item's own app or not
     at = next((i for i, r in enumerate(had) if r["port"] == port), None)       # served again: where it was, so the
     rows[key] = had[:at] + [row] + had[at + 1:] if at is not None else had + [row]   # Apps sheet keeps its order
     _save(rows)
@@ -211,15 +212,17 @@ def tile_check(root, port):
     return out
 
 
-def tiles_line(root):
-    """For an approved try: the apps a project serves, named as the Apps sheet shows them; "" where it serves none."""
-    called = names(root)
-    shown = [f"'{theirs or own or board.name_of(Path(root))}' (:{p})" for p, (own, theirs) in called.items()]
+def tiles_line(root, since=0):
+    """For an approved try: the apps a project first served since its item was made (since: epoch seconds), named as
+    the Apps sheet shows them; "" where none. One served before (a standing demo several tries share) isn't the try's:
+    the cleaning reading, Dec 9, found 3 of 5 sampled notices sent a project to review its standing apps again."""
+    rows = [r for r in records().get(str(Path(root).resolve()), []) if r.get("at", 0) >= since and r.get("at")]
+    shown = [f"'{r.get('theirs') or r.get('name') or board.name_of(Path(root))}' (:{r['port']})" for r in rows]
     if not shown:
         return ""
-    return ("You serve " + (f"{len(shown)} apps" if len(shown) > 1 else "an app") + " on the person's Apps sheet: "
-            + ", ".join(shown) + ". One served for this try comes off now that the try is settled, unless the person "
-            "still uses it: colony serve PORT --off, then stop what started it, keeping its data.")
+    return ("Served since this item was made, on the person's Apps sheet: " + ", ".join(shown) + ". One served for "
+            "this try comes off now that the try is settled, unless the person still uses it: colony serve PORT --off, "
+            "then stop what started it, keeping its data.")
 
 
 def names(root):

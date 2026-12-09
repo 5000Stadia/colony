@@ -1,8 +1,9 @@
 """The check before each shell command, for every agent of both programs. It turns back two things.
 
 Waiting on a clock (R137). Each time an agent wakes to check, it re-sends its whole conversation. A fixed sleep of
-5 s or more (`sleep 60; tail log`) guesses a time and comes back to look, so it is turned back with that program's
-free way to wait. A loop inside one command (`until curl …; do sleep 3; done`) waits on the condition itself in a
+15 s or more (`sleep 60; tail log`) guesses a time and comes back to look, so it is turned back with that program's
+free way to wait. Under that it is a settling pause (a server's start, a file's flush): the cleaning reading, Dec 9,
+found 52 of 85 refusals were 5 to 10 s, each costing the turn it was meant to save. A loop inside one command (`until curl …; do sleep 3; done`) waits on the condition itself in a
 single step, and goes through, as do a short settling pause and anything already in the background.
 
 A commit chained to a test run read through a pipe (R157). `run tests 2>&1 | tail -5 && git commit` commits on the
@@ -26,7 +27,7 @@ import json
 import re
 import sys
 
-LONGEST_PAUSE = 5                      # seconds: a settling pause under this goes through
+LONGEST_PAUSE = 15                     # seconds: a settling pause under this goes through
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 # `sleep` where a command starts: the line's start, after ; & | ( ) { } or a backquote, $( or a shell keyword.
 _START = r"(?:^|[;&|(){}`\n]|\$\(|\b(?:do|then|else|exec|nohup|time)\b)\s*"

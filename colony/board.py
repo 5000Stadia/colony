@@ -14725,7 +14725,8 @@ class Handler(BaseHTTPRequestHandler):
                 add_note(root, {"item": iid}, f"The person approved {iid}{asked}" + (f": {text}" if text else ".") + " Mark it done.",
                          author='person' if text else 'colony', kind="approved", words=text or "", low=low)
                 from . import serving
-                apps = serving.tiles_line(root)       # a try's app outlived it, unasked (a project's report, Nov 28)
+                apps = serving.tiles_line(root, (item_times(root).get(iid) or {}).get("created") or 0)
+                #                                       a try's app outlived it, unasked (a project's report, Nov 28)
                 if apps:
                     add_note(root, {"item": iid}, apps, author="colony", quiet=True, kind="apps")
             if "verify:" + iid not in dismissed(root):
