@@ -342,9 +342,9 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 
 ## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
 
-- [~] R240 Colony's vision set by the eight questions, in the person's words — the shape tried on colony first; its tests replace the trial's draft sightings; the person's yes, Dec 8 (related: R241, R242)
+- [x] R240 Colony's vision set by the eight questions
 - [x] R241 Two checks from records before the text changes
-- [~] R242 The guidance, shorter than now — a short frame in place of most of the vision and path paragraphs, the steward in place of following any request however far, the vision and roadmap guides, one side of GUIDE.md's contradiction gone, the plan review at finished versions; proposed to the person with what R240 and R241 showed (after R240, R241)
+- [x] R242 The guidance, shorter than now
 - [ ] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses (after R242)
 
 ## M6 — Later
