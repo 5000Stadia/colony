@@ -353,6 +353,8 @@ none absorbed in the wrong thing).
 - [x] R244 A milestone's open items counted — now and one, two and four weeks back, nightly from the plan's history, drawn under it and read with the plan; the note that asked a lead to reckon on two weeks' growth retired the same day on the person's word (some milestones are long by design): the reckoning comes at a close; the architect's reading, Dec 9 (related: R241, R243)
 - [x] R245 A milestone's own lines read with the plan
 - [x] R246 A nest's flagship — the person's idea, Dec 9: a new project can be made a nest's lead, with the lead's posture in its instructions (it holds the nest's shared vision and chart with the person, builds no part of it, weighs each idea against the whole, and brings the nest's decisions as one card), and its nestmates told who leads; Accord already does this by its own vision, and is marked first; the person's yes, Dec 9 (related: R243)
+- [~] R247 The nest's register of who owns what — the register a flagship keeps becomes the nest's: each member told where it is; items tagged by the piece they touch, `(piece: key)`; colony tells both projects when one starts an item on a piece the register gives the other; the nest page shows each piece with every member's items, and draws the nest as a map; the person's yes, Dec 9 (related: R246, R228)
+- [~] R248 The roadmap tab, redesigned — a few design proposals drawn from real plans, for the person to choose from; the person's ask, Dec 9 (related: R178, R244)
 
 ## M6 — Later
 

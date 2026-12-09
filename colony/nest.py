@@ -231,7 +231,7 @@ def _about(root, kept=None):
               else " It has no shared vision yet.")
     lead = flagship(name)
     role = (" " + POSTURE if is_flagship(root) else " " + MATES.format(flagship=lead.name) if lead else "")
-    return f"Its nestmates: {mates} (colony projects; write to them with colony send).{role}{shared}"
+    return f"Its nestmates: {mates} (colony projects; write to them with colony send).{role}{_register_line(root)}{shared}"
 
 
 def session_text(root, kept=None):
@@ -239,6 +239,180 @@ def session_text(root, kept=None):
     kept, where the whole session start is kept when it is too long to hand over (cli._fit): the vision there."""
     name = nest_of(root)
     return f"This project is in the {name} nest. {_about(root, kept)}" if name else ""
+
+
+# ---------------------------------------------------------------- R247: the nest's register of who owns what
+# One home per piece, settled before anyone builds it, is what keeps projects that share ground from building the same
+# thing twice (research r32a65f16; Backbone's register caught the leads pipeline both products were building, Nov 18).
+# The register is a Markdown file one member keeps (the flagship, where there is one); colony reads two things from
+# its table rows: the piece's key, in backticks at the start of its Piece cell, and its home, the member its Home cell
+# starts with. The rest is the keeper's prose. Items name the pieces they touch, `(piece: key)` (board.PIECE); when
+# one starts on a piece the register gives another member, both projects are told, once, before it is built.
+
+REGISTER = ("The nest's register of who owns what is {path}, kept by {keeper}. Before you start an item on a piece in "
+            "it, read its row. Tag each item with the pieces it touches, `(piece: key)` after its text, by the key in "
+            "backticks that starts each row. A piece with no row goes to {keeper} before anyone builds it.")
+KEEPS = ("You keep the nest's register of who owns what, {path}; your nestmates read it and tag their items by its "
+         "keys. Each row's Piece cell starts with its key in backticks, and its Home cell with the member that owns it "
+         "(or Each, Both, Split where no one does alone). You alone edit it.")
+SEEN_PIECES = "piece-seen.json"     # in the starter's .board: {"states": {item: state}, "told": {item: when}}
+
+
+def register_path(name):
+    """The nest's register, as a path, or None."""
+    f = nests().get(name, {}).get("register") if name else None
+    return Path(f) if f else None
+
+
+def _keeper(name):
+    lead = flagship(name)
+    return lead.name if lead else "the nest's members together"
+
+
+def set_register(name, path):
+    """Record where the nest's register is; its keeper and members hear it. False where it already was."""
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f"No file at {path}.")
+    with _locked():
+        data = nests()
+        if name not in data:
+            raise ValueError(f"No nest named {name}.")
+        if data[name].get("register") == str(path):
+            return False
+        data[name]["register"] = str(path)
+        _save(data)
+    keeper = flagship(name)
+    for m in data[name].get("members", []):
+        if Path(m).is_dir():
+            text = (KEEPS.format(path=path) if keeper and str(keeper) == m
+                    else REGISTER.format(path=path, keeper=_keeper(name)))
+            board.add_note(Path(m), None, f"In the {name} nest: {text}", author="colony", quiet=True)
+    return True
+
+
+def _register_line(root):
+    name = nest_of(root)
+    path = register_path(name)
+    if not path:
+        return ""
+    return " " + (KEEPS.format(path=path) if is_flagship(root) else REGISTER.format(path=path, keeper=_keeper(name)))
+
+
+def key_of(text):
+    """A piece's key as compared: case and spacing aside."""
+    return re.sub(r"[\s_]+", "-", text.strip().lower())
+
+
+_ROWS = {}                                  # (path, mtime, members) -> rows: the register read once while it stands
+
+
+def _plain(text):
+    return re.sub(r"\s+", " ", re.sub(r"[*_`]", "", text)).strip()
+
+
+def register(name):
+    """The register's rows, {key: {"key", "piece", "home" (a member's path, or None where shared), "line"}}, in its
+    order; {} where the nest has none or it can't be read."""
+    path = register_path(name)
+    if not path:
+        return {}
+    try:
+        stamp = path.stat().st_mtime
+        members = tuple(nests().get(name, {}).get("members", []))
+        got = _ROWS.get((str(path), stamp, members))
+        if got is not None:
+            return got
+        lines = path.read_text().splitlines()
+    except OSError:
+        return {}
+    from .project_names import name_of
+    names = sorted(((n, m) for m in members for n in {Path(m).name, name_of(Path(m))} if n),
+                   key=lambda x: -len(x[0]))                                   # the longest name first
+    rows = {}
+    for i, line in enumerate(lines, 1):
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = re.split(r"(?<!\\)\|", line.strip())[1:]
+        if len(cells) < 2:
+            continue
+        k = re.match(r"\s*`([^`]+)`\s*(.*)", cells[0])
+        if not k or key_of(k[1]) in rows:
+            continue
+        home_text = re.sub(r"^[\s*]+", "", cells[1])
+        home = next((m for n, m in names if re.match(re.escape(n) + r"(?![\w-])", home_text, re.I)), None)
+        rows[key_of(k[1])] = {"key": k[1].strip(), "piece": _plain(k[2]), "home": home, "line": i}
+    _ROWS.clear()
+    _ROWS[(str(path), stamp, members)] = rows
+    return rows
+
+
+def pieces(name):
+    """Every member's tagged items, by piece: {key: [(member path, item), ...]}, the register's order first, then
+    tags it has no row for."""
+    rows, found = register(name), {}
+    for m in nests().get(name, {}).get("members", []):
+        if not Path(m).is_dir():
+            continue
+        try:
+            road = board.roadmap(Path(m))
+        except Exception:
+            continue
+        for it in board.items(road).values():
+            for k in it.get("pieces") or ():
+                found.setdefault(key_of(k), []).append((Path(m), it))
+    return {**{k: found.get(k, []) for k in rows}, **{k: v for k, v in found.items() if k not in rows}}
+
+
+def check_pieces(root):
+    """Called by the watcher for each project: an item newly in progress, tagged with a piece the nest's register
+    gives another member, is told to both projects once; a tag the register has no row for, to the starter."""
+    root = Path(root)
+    name = nest_of(root)
+    path = register_path(name)
+    if not path:
+        return
+    its = board.items(board.roadmap(root))
+    now = {i: it["state"] for i, it in its.items()}
+    seen = root / ".board" / SEEN_PIECES
+    try:
+        was = json.loads(seen.read_text())
+    except (OSError, ValueError):
+        board.save_json(seen, {"states": now, "told": {}})      # first look: what was before isn't news
+        return
+    before, told = was.get("states", {}), was.get("told", {})
+    if before == now:
+        return
+    rows, mine, keeper = register(name), set(_selves(root)), _keeper(name)
+    for iid, it in its.items():
+        if not it.get("pieces") or now[iid] != "doing" or before.get(iid) == "doing" or iid in told:
+            continue
+        theirs, unknown = {}, []
+        for k in it["pieces"]:
+            row = rows.get(key_of(k))
+            if not row:
+                unknown.append(k)
+            elif row["home"] and row["home"] not in mine:
+                theirs.setdefault(row["home"], []).append(row)
+        named = lambda rs: ", ".join(f"{r['piece'] or r['key']} (`{r['key']}`)" for r in rs)
+        lines = [f"{Path(h).name} owns {named(rs)} by the nest's "
+                 f"register ({path}): read the row{'s' if len(rs) > 1 else ''} and agree the seam with {Path(h).name} "
+                 f"before you build (colony send {Path(h).name} \"...\")." for h, rs in theirs.items()]
+        if unknown:
+            lines.append(f"The register has no row for {', '.join(f'`{k}`' for k in unknown)}: "
+                         + ("add one, with its home, before you build." if is_flagship(root) else
+                            f"send {keeper} one line on the piece, so it gets a row with its home before you build."))
+        if lines:
+            board.add_note(root, {"item": iid}, f"{iid} ({it['text'][:120]}) is in progress, tagged with pieces of "
+                           f"the {name} nest's: " + " ".join(lines), author="colony")
+        for h, rs in theirs.items():
+            if Path(h).is_dir():
+                board.add_note(Path(h), None, f"{root.name} started {iid} \"{it['text'][:160]}\", on {named(rs)}"
+                               + f", which the {name} nest's register gives to you ({path}). It is told to agree the "
+                               "seam with you before it builds: answer what it asks, and tell it what of your plan for "
+                               "that piece it needs.", author="colony", quiet=True)
+        told[iid] = board.now()
+    board.save_json(seen, {"states": now, "told": told})
 
 
 # ---------------------------------------------------------------- R185: the person's answers on nestmates' boards

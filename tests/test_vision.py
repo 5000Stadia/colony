@@ -467,6 +467,62 @@ class NestTest(BoardBase):
         self.assertNotEqual(made.returncode, 0)
         self.assertIn("--nest", made.stderr)
 
+    def test_the_nest_register_tells_both_projects_when_an_item_starts_on_a_piece_another_owns(self):
+        """R247: the flagship keeps the register; members hear where it is; an item tagged with a piece another member
+        owns, once in progress, is told to both; a tag with no row, to the starter; the nest page draws it."""
+        from colony import nest
+        board.track(self.root)
+        books, flow, outside = self.project("books"), self.project("flow"), self.project("dnd")
+        self.cli("nest", "suite", "plants", "books", "flow")
+        self.cli("nest", "suite", "--flagship")                       # plants, this project, keeps it
+        reg = self.root / "register.md"
+        reg.write_text("# Who owns what\n\n| Piece | Home | The other's part |\n|---|---|---|\n"
+                       "| `leads` Leads and the sales pipeline | flow, for every owner | books hands over paid |\n"
+                       "| `invoices` Amounts, prices, **invoices** | Books (built) | none |\n"
+                       "| `todo` To-dos | Each keeps its own | |\n"
+                       "| A row with no key | flow | |\n")
+        r = self.cli("nest", "suite", "--register", str(reg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("3 piece(s)", r.stdout)
+        rows = nest.register("suite")
+        self.assertEqual(list(rows), ["leads", "invoices", "todo"])
+        self.assertEqual((rows["leads"]["home"], rows["invoices"]["home"], rows["todo"]["home"]),
+                         (str(flow.resolve()), str(books.resolve()), None), "a home by the member its cell starts with")
+        self.assertIn(f"register of who owns what is {reg}", nest.session_text(books))
+        self.assertIn("You keep the nest's register", nest.session_text(self.root))
+        self.assertNotIn("register", nest.session_text(outside))
+        self.assertTrue([n for n in board.notes(books) if "kept by plants" in n["text"]], "members told where it is")
+
+        nest.check_pieces(books)                                      # first look: what was before isn't news
+        nest.check_pieces(flow)
+        plan = (books / "ROADMAP.md").read_text()
+        (books / "ROADMAP.md").write_text(plan + "\n- [~] R90 Chase leads from the books (piece: leads, invoices) (related: R1)"
+                                          "\n- [~] R91 Price list (piece: invoices)\n- [~] R92 Loyalty points (piece: loyalty)\n")
+        nest.check_pieces(books)
+        told = [n["text"] for n in board.notes(books) if "R90" in n["text"] and "tagged with pieces" in n["text"]]
+        self.assertEqual(len(told), 1, "the starter is told once")
+        self.assertIn("flow owns Leads and the sales pipeline (`leads`)", told[0])
+        self.assertNotIn("books owns", told[0], "its own piece is no news")
+        heard = [n["text"] for n in board.notes(flow) if "books started R90" in n["text"]]
+        self.assertEqual(len(heard), 1, "and the home project")
+        self.assertFalse([n for n in board.notes(books) if "R91" in n["text"] and "tagged" in n["text"]], "on its own piece")
+        self.assertTrue([n for n in board.notes(books) if "R92" in n["text"] and "no row for `loyalty`" in n["text"]
+                         and "send plants one line" in n["text"]])
+        nest.check_pieces(books)
+        self.assertEqual(len([n for n in board.notes(flow) if "books started R90" in n["text"]]), 1, "said once")
+
+        work = nest.pieces("suite")
+        self.assertEqual([it["id"] for _, it in work["leads"]], ["R90"])
+        self.assertEqual(board.items(board.roadmap(books))["R90"]["text"], "Chase leads from the books")
+        page = board.nest_page(board.registry(), "suite")
+        self.assertIn("Who owns what", page)
+        self.assertIn("<span class='nmchip nmwarn' title='Leads and the sales pipeline'>", page,
+                      "another member building on flow's piece shows amber")
+        self.assertIn("<span class='nmchip' title='Amounts, prices, invoices'>", page, "its home's own work doesn't")
+        self.assertIn("Tagged, with no row", page)
+        self.assertIn("The work on each piece", page)
+        self.assertEqual(board.nest_register_html("holodeck", []), "", "no register, no map")
+
     def test_nestmates_know_each_other_and_the_shared_vision_while_a_project_outside_sees_none(self):
         from colony import nest
         board.track(self.root)

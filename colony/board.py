@@ -42,6 +42,8 @@ RELATED = re.compile(r"\s*\(related:\s*(R\d+(?:\s*,\s*R\d+)*)\s*\)")
 RESEARCH = re.compile(r"\s*\(research\)", re.I)
 # Work where a mistake travels, tagged as it is planned (R192's trial): `(risk: money)`, its class in a word or two.
 RISK = re.compile(r"\s*\(risk(?::\s*([^)]*?))?\s*\)", re.I)
+# The pieces of a nest's register it touches (R247, nest.py): `(piece: leads)`, `(piece: leads, estimates)`.
+PIECE = re.compile(r"\s*\(piece:\s*([^)]*?)\s*\)", re.I)
 LABEL = {"todo": "todo", "doing": "doing", "verify": "to verify", "done": "done", "held": "on hold"}
 # An item its words say is parked or on hold (`on hold: its reading, Dec 2`) is no one's work now: carry-on starts
 # nothing on it, turbo counts it as no queued work, and the board draws it as waiting, never as what a project is
@@ -1229,8 +1231,10 @@ def _roadmap(text, shared):
             seq = current.get("kind", "sequence") == "sequence"
             after = links or ([prev] if prev and seq else [])
             lane, related, risk = LANE.search(m.group(3)), RELATED.search(m.group(3)), RISK.search(m.group(3))
+            pieces = [k.strip() for g in PIECE.findall(m.group(3)) for k in g.split(",") if k.strip()]
             last = {"id": m.group(2), "state": STATE[m.group(1)],
-                    "text": RISK.sub("", RESEARCH.sub("", RELATED.sub("", LANE.sub("", m.group(3))))).strip(),
+                    "text": PIECE.sub("", RISK.sub("", RESEARCH.sub("", RELATED.sub("", LANE.sub("", m.group(3)))))).strip(),
+                    "pieces": pieces,
                     "risk": ((risk.group(1) or "").strip() or "risky") if risk else None,
                     "after": after, "links": links, "desc": "", "milestone": current["id"], "lane": lane.group(1) if lane else None,
                     "related": re.findall(r"R\d+", related.group(1)) if related else [],
@@ -10696,6 +10700,83 @@ def showcase_html(pid, root):
                + "".join(card(x) for x in earlier) + "</details>" if earlier else "") + more)
 
 
+def nest_register_html(name, members):
+    """R247: the nest drawn as a map of who owns what, from its register and the pieces members' items are tagged
+    with: the flagship over its members, each member's pieces under it, a dot for each open item on a piece in the
+    colour of the project it is in, outlined amber where another member has one in progress; then the list. members:
+    [(pid, path)]. "" where the nest has no register."""
+    from . import nest, opener
+    path = nest.register_path(name)
+    if not path:
+        return ""
+    rows, work = nest.register(name), nest.pieces(name)
+    lead = nest.flagship(name)
+    keys = {str(p.resolve()): (i, p) for i, p in members}
+    tone = lambda p: PALETTE.get(colour(p)) or PALETTE["green"]
+    holder = next(((i, p) for i, p in members if str(path).startswith(str(p.resolve()) + "/")), None)
+    got = opener.link(holder[0], holder[1], path) if holder else None
+    file = (f"<a href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}>{e(path.name)}</a>" if got else e(str(path)))
+    STATE = {"doing": "being built", "todo": "planned", "verify": "waiting for your try"}
+
+    def dots(k):
+        open_ = [(m, it) for m, it in work.get(k, []) if it["state"] in STATE]
+        done = sum(1 for _, it in work.get(k, []) if it["state"] == "done")
+        return ("".join(f"<i class='nmdot {it['state']}' style='--pc:{tone(m)[0]};--pcd:{tone(m)[1]}' title='"
+                        f"{e(name_of(m))} {e(it['id'])}, {STATE[it['state']]}: {e(it['text'][:100])}'></i>" for m, it in open_)
+                + (f"<span class='nmdone' title='{done} done'>✓{done}</span>" if done else ""))
+
+    def clash(k, home):
+        return any(it["state"] == "doing" and str(m.resolve()) != home for m, it in work.get(k, []))
+
+    def chip(k, row):
+        home = row["home"] if row else None
+        warn = (clash(k, home) if home else False) or not row
+        tip = (row["piece"] if row else "No row in the register for this tag")
+        return (f"<span class='nmchip{' nmwarn' if warn else ''}{' idle' if not work.get(k) else ''}' title='{e(tip)}'>"
+                f"{e(row['key'] if row else k)}{dots(k)}</span>")
+
+    cols = []
+    for i, p in members:
+        mine = [(k, r) for k, r in rows.items() if r["home"] == str(p.resolve())]
+        if not mine:
+            continue
+        light, dark = tone(p)
+        cols.append(f"<div class='nmcol' style='--pc:{light};--pcd:{dark}'><a class='nmhead' href='{e(project_url(p))}'>"
+                    f"{e(name_of(p))} <span>{len(mine)}</span></a><div class='nmchips'>"
+                    + "".join(chip(k, r) for k, r in mine) + "</div></div>")
+    shared = [(k, r) for k, r in rows.items() if not r["home"]]
+    if shared:
+        cols.append("<div class='nmcol shared'><div class='nmhead'>Shared or split <span>" + str(len(shared))
+                    + "</span></div><div class='nmchips'>" + "".join(chip(k, r) for k, r in shared) + "</div></div>")
+    loose = [k for k in work if k not in rows]
+    if loose:
+        cols.append("<div class='nmcol loose'><div class='nmhead'>Tagged, with no row <span>" + str(len(loose))
+                    + "</span></div><div class='nmchips'>" + "".join(chip(k, None) for k in loose) + "</div></div>")
+    top = (f"<div class='nmtop'><b>{e(name_of(lead))}</b> · flagship, keeps the register ({file})</div>" if lead
+           else f"<div class='nmtop'>The register ({file}), kept by the nest's members together</div>")
+    tagged = sum(len(v) for v in work.values())
+    out = [f"<h2>Who owns what</h2><div class='card nestmap'>{top}<div class='nmcols'>{''.join(cols)}</div>"
+           "<p class='muted small nmkey'><i class='nmdot doing'></i> being built · <i class='nmdot todo'></i> planned · "
+           "<i class='nmdot verify'></i> waiting for your try, each in its project's colour · "
+           "<span class='nmchip nmwarn'>amber</span> another project is building on a piece it doesn't own, or a tag "
+           "has no row</p>" + ("" if tagged else "<p class='muted small'>No item is tagged with a piece yet: members "
+                               "tag theirs <code>(piece: key)</code> as they lay them out or start them.</p>") + "</div>"]
+    if tagged:
+        lines = []
+        for k, found in work.items():
+            if not found:
+                continue
+            row = rows.get(k)
+            home = f" · {e(name_of(Path(row['home'])))}'s" if row and row["home"] else (" · shared" if row else " · no row")
+            lines.append(f"<div class='nmrow'><b>{e(row['key'] if row else k)}</b><span class='muted'>{home}"
+                         f"{' — ' + e(row['piece'][:140]) if row and row['piece'] else ''}</span><ul>" + "".join(
+                             f"<li class='{it['state']}'>{e(name_of(m))} · {e(it['id'])} · {e(LABEL.get(it['state'], it['state']))}"
+                             f" — {e(it['text'][:140])}</li>" for m, it in found) + "</ul></div>")
+        out.append(f"<details class='card fold'><summary><h3>The work on each piece</h3><span class='muted'>{tagged} "
+                   f"tagged item{'s' if tagged != 1 else ''}</span></summary>{''.join(lines)}</details>")
+    return "".join(out)
+
+
 def nest_page(reg, name):
     """A nest's own page: the shared vision its projects build toward, its projects, and every member's links and
     demos gathered in one place, each marked with the project it came from (open and comment there)."""
@@ -10744,6 +10825,7 @@ def nest_page(reg, name):
                    f"<p class='muted'>Off the board and colony's watch at once (an agent at work finishes that turn "
                    "first), nothing waking it. Projects → Archived brings it back, each in the same conversation.</p></details>")
     out.append("</div>")
+    out.append(nest_register_html(name, members))
     from . import opener
     links = [(i, p, x) for i, p in members if p.exists() for x in pins.pins(p)]
     icons = {"url": "🔗", "upload": "📎"}
@@ -14724,6 +14806,25 @@ details.item { border-top:1px solid var(--line); padding:6px 0 } details.item su
 .node.verify { border-color:var(--try) }
 .note { margin:8px 0 0 18px; padding:6px 10px; background:var(--sunk); border-radius:7px }
 /* one project in a list, the whole row a link: state, name, what it is at, what waits; under it, what it is for */
+.nestmap .nmtop { font-size:14px; padding:2px 0 10px; text-align:center }
+.nmcols { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; border-top:2px solid var(--line);
+  padding-top:12px; position:relative }
+.nmcol { --c:var(--pc, var(--muted)); border:1px solid var(--line); border-top:3px solid var(--c); border-radius:8px;
+  padding:8px; background:var(--card); position:relative; min-width:0 }
+.nmcol::before { content:''; position:absolute; top:-15px; left:50%; height:12px; border-left:2px solid var(--line) }
+@media (prefers-color-scheme: dark) { .nmcol, .nmdot { --c:var(--pcd, var(--muted)) } }
+.nmcol.shared { --c:var(--muted); border-style:dashed } .nmcol.loose { --c:var(--flag) }
+.nmhead { display:flex; justify-content:space-between; gap:6px; font-weight:600; font-size:14px; color:var(--c);
+  text-decoration:none; margin-bottom:6px } .nmhead span { color:var(--muted); font-weight:400 }
+.nmchips { display:flex; flex-wrap:wrap; gap:5px }
+.nmchip { display:inline-flex; align-items:center; gap:3px; font-size:12px; padding:2px 7px; border-radius:20px;
+  background:var(--sunk); border:1px solid transparent; overflow-wrap:anywhere }
+.nmchip.idle { color:var(--muted) } .nmchip.nmwarn { border-color:var(--flag); background:var(--flag-bg); color:var(--flag) }
+.nmdot { --c:var(--pc, var(--accent)); display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--c);
+  border:1.5px solid var(--c) } .nmdot.todo { background:transparent } .nmdot.verify { border-color:var(--try); background:var(--try-bg) }
+.nmdone { font-size:11px; color:var(--muted); margin-left:2px } .nmkey { margin:10px 0 0 } .nmkey .nmchip { font-size:11px }
+.nmrow { padding:8px 0; border-top:1px solid var(--line) } .nmrow ul { margin:4px 0 0; padding-left:18px; font-size:13px }
+.nmrow li.doing { font-weight:600 } .nmrow li.done { color:var(--muted) }
 .card.plist { padding:8px } a.prow, a.prow:visited { display:block; margin:4px 0 0; padding:9px 10px; background:var(--sunk);
   border-radius:7px; color:var(--ink); text-decoration:none } .plist > .prow:first-child { margin-top:0 }
 .prowline { display:flex; align-items:center; gap:8px; min-width:0 } .prowline b { flex:none; max-width:62%; color:var(--accent);

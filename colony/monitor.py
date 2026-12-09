@@ -80,6 +80,11 @@ class Watcher:
                 weakened.check(p)               # a commit that weakens its tests without saying why, put to its agent
                 from . import research
                 research.check(p)               # R159: a flagged item started: its agent is told to look and research
+                try:
+                    from . import nest
+                    nest.check_pieces(p)        # R247: an item started on a piece the nest's register gives another
+                except Exception:
+                    pass                        # never costs the checks after it their pass
                 from . import worknotes
                 worknotes.check(p)              # R206: an item done: its notes looked over for what lasts, once
                 from . import architect

@@ -2321,6 +2321,21 @@ def cmd_nest(a):
             return 1
         print(f"The {a.name} nest's standards are saved")
         return 0
+    if a.register:
+        if not a.name:
+            raise SystemExit("colony nest NAME --register PATH (the file its flagship keeps of who owns what)")
+        try:
+            done = nest.set_register(a.name, a.register)
+        except ValueError as e:
+            print(e)
+            return 1
+        rows = nest.register(a.name)
+        print(f"The {a.name} nest's register is {Path(a.register).expanduser().resolve()}"
+              + ("; its members are told" if done else " already")
+              + f". {len(rows)} piece(s) with a key in backticks"
+              + (f", {sum(1 for r in rows.values() if r['home'])} of them with one member's name at the start of their Home"
+                 if rows else ": colony reads a row's key from `key` at the start of its Piece cell") + ".")
+        return 0
     if a.flagship is not None:
         if not a.name:
             raise SystemExit("colony nest NAME --flagship PROJECT (default: this project)")
@@ -2823,6 +2838,8 @@ def main(argv=None):
     p.add_argument("--since", metavar="DAY", help="with --answers: look back from a day (2026-11-18); marks nothing read")
     p.add_argument("--flagship", nargs="?", const="", metavar="PROJECT", help="make a member (default: this project) the "
                    "nest's flagship, which holds its whole with the person; one per nest")
+    p.add_argument("--register", metavar="PATH", help="the nest's register of who owns what, a Markdown file its flagship "
+                   "keeps: each row's Piece cell starts with its key in backticks, its Home cell with the member that owns it")
     p.set_defaults(fn=cmd_nest)
     p = sub.add_parser("delete", help="delete a project: its folder moves to colony's trash"); p.add_argument("name"); p.set_defaults(fn=cmd_delete)
 
