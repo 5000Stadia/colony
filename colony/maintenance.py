@@ -556,7 +556,7 @@ def start_texts(now=None):
 
 
 def reckon(now=None):
-    """Each open milestone's count, and a lead told when its open items grew two weeks running (reckoning.py, R244)."""
+    """Each open milestone's count of open items, kept for the page and the plan reading (reckoning.py, R244)."""
     from . import reckoning
     try:
         reckoning.check(now)

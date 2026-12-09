@@ -2320,6 +2320,11 @@ def cmd_nest(a):
             print(f"{r.name} left the {left} nest" if left else f"{r.name} is in no nest")
         return 0
     if a.name:
+        was = nest.nest_of(roots[0]) if not a.projects else None
+        if was and was != a.name:
+            # The bare form reads like a look at that nest; it would move this project out of its own.
+            print(f"{roots[0].name} is in the {was} nest. To move it to {a.name}: colony nest {a.name} {roots[0].name}")
+            return 1
         for r in roots:
             print(f"{r.name} is in the {a.name} nest" + ("" if nest.join(r, a.name) else " already"))
         return 0

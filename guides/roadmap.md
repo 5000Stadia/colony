@@ -17,10 +17,10 @@ revision pass, then the person's try, with the question whether the vision still
 
 Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
 what it leaves out, holding the bar and the foundations as well as new ground. Reckon with the person how far the aim
-now looks, at each close and whenever a milestone's open items have grown two weeks running; then the choice is
-theirs: ship what's whole and move the rest on, or take the longer road. A new milestone, a new heading or dropping
-what they asked for is theirs; within an agreed one, reordering and choosing are yours. Later waits for them. Foresee
-the decisions an item will need and put them to the person together as gates (`asking.md`).
+now looks, at each close; then the choice is theirs: ship what's whole and move the rest on, or take the longer road.
+A new milestone, a new heading or dropping what they asked for is theirs; within an agreed one, reordering and
+choosing are yours. Later waits for them. Foresee the decisions an item will need and put them to the person together
+as gates (`asking.md`).
 
 ## Its format
 

@@ -105,11 +105,10 @@ steer all of them from one board, and the projects can write to each other.
 - **The path.** `ROADMAP.md` (details in `roadmap/R#.md`) lays the way as milestones that are finished versions
   someone can use or judge, the first the cheapest whole the person can react to; what a version doesn't need waits
   for a later one. A version closes when a fresh agent, using it as the person would, finds its purpose working and up
-  to the bar; then it comes to their try. At each close, and while a version's open work keeps growing, reckon with
-  them how far the aim now is. By default, sort finished work yourself: what your own check settles is done, with no
-  sign-off; a notable change only their eye or use can settle (how it looks or feels, whether it works in a person's
-  hands) ends at their try. Before building, say how you'll check; after, reopen what you produced and check it
-  against that.
+  to the bar; then it comes to their try. At each close, reckon with them how far the aim now is. By default, sort
+  finished work yourself: what your own check settles is done, with no sign-off; a notable change only their eye or
+  use can settle (how it looks or feels, whether it works in a person's hands) ends at their try. Before building,
+  say how you'll check; after, reopen what you produced and check it against that.
 - **The person's decisions.** What is costly to undo, or leaves their hands (made public, sent to other people,
   their money spent, or their private material given to a party that hasn't had it), is theirs: ask, and wait on
   that point. Showing them the work, on any device of theirs, and using what they've given the project (its
@@ -9587,7 +9586,7 @@ def milestone_about(m):
     about = "<br>".join(e(line) for line in (m.get("about") or "").splitlines())
     count = m.get("count")
     return ((f"<p class='jabout'>{about}</p>" if about else "")
-            + (f"<p class='jcount{' grown' if count.get('grown') else ''}'>{e(reckoning.line(count))}</p>" if count else ""))
+            + (f"<p class='jcount'>{e(reckoning.line(count))}</p>" if count else ""))
 
 
 def journey_html(road, times=None, inside=None, live="", pid=0):
@@ -14781,7 +14780,6 @@ a.jmedal { flex:none; width:118px; scroll-snap-align:start; display:flex; flex-d
 .jstop .msdot { display:inline-block; vertical-align:middle; margin-right:6px } .jtook .timer { font-size:12px }
 .jitems { position:relative; padding:0 0 10px 60px } .jitems > .lanes, .jitems > .pieces { margin-top:4px }
 .jabout, .jcount { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
-.jcount.grown { color:var(--flag) }
 .jring { flex:none; z-index:1; width:48px; height:48px; border-radius:50%; display:flex; align-items:center; justify-content:center;
   background:conic-gradient(var(--accent) calc(var(--p) * 1%), var(--line) 0); position:relative; font-size:13px }
 .jring::after { content:''; position:absolute; inset:5px; border-radius:50%; background:var(--bg) }

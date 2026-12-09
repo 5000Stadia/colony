@@ -674,9 +674,9 @@ class FactsTest(Base):
 
 
 class ReckoningTest(Base):
-    """The reckoning's count (R244): each open milestone's open items now and weeks back, from the plan's history in
-    git, once a night with no model; one quiet note to the lead when they grew two weeks running, again only after two
-    more weeks; Later, and a milestone nobody works on, aside."""
+    """A milestone's count (R244): each open milestone's open items now and weeks back, from the plan's history in git,
+    once a night with no model, kept for the page and the plan reading; growth alone sends no one anything (some
+    milestones are long by design); Later, and a milestone nobody works on, aside."""
 
     def setUp(self):
         super().setUp()
@@ -697,7 +697,7 @@ class ReckoningTest(Base):
     def notes(self):
         return [n for n in board.notes(self.root) if n.get("kind") == "maintenance"]
 
-    def test_a_milestone_grown_two_weeks_running_is_one_note_asking_for_the_reckoning(self):
+    def test_a_milestone_is_counted_from_its_history_and_growth_alone_tells_no_one(self):
         for weeks, open_, done in ((4.5, 3, 1), (2.5, 6, 2), (1.5, 9, 3)):
             self.plan(weeks, open_, done, later=weeks > 2)
         self.plan(0, 14, 4, later=5)
@@ -705,32 +705,17 @@ class ReckoningTest(Base):
         self.assertEqual(list(got), ["M1"], "Later aside")
         self.assertEqual(got["M1"]["open"], [14, 9, 6, 3])
         self.assertEqual((got["M1"]["added"], got["M1"]["finished"]), (10, 2))
-        self.assertTrue(got["M1"]["grown"])
+        self.assertEqual(self.r.line(got["M1"]), "Open items: 4 weeks ago 3 · 2 weeks ago 6 · a week ago 9 · now 14; "
+                                                 "over two weeks 10 added, 2 finished")
         self.r.check(self.now)
-        self.assertEqual(len(self.notes()), 1)
-        text = self.notes()[0]["text"]
-        self.assertIn("M1 — First use has grown two weeks running", text)
-        self.assertIn("4 weeks ago 3 · 2 weeks ago 6 · a week ago 9 · now 14", text)
-        self.assertIn("reckoning with the person", text)
-        self.assertIn("closes nothing", text)
-        self.r.check(self.now + DAY)
-        self.assertEqual(len(self.notes()), 1, "said once")
-        self.r.check(self.now + 15 * DAY)
-        self.assertEqual(len(self.notes()), 1, "two weeks on with no more growth: not again")
-        kept = self.r.kept()
-        kept[str(self.root)]["told"]["M1"] = self.now - 15 * DAY
-        self.r._path().write_text(json.dumps(kept))
-        self.r.check(self.now)
-        self.assertEqual(len(self.notes()), 2, "again once two weeks have passed while it still grows")
+        self.assertEqual(self.notes(), [], "grown two weeks running, and still nothing sent")
         self.assertEqual(self.r.figures(self.root)["M1"]["open"][0], 14, "kept for the page and the brief")
 
-    def test_one_that_shrank_last_week_or_nobody_works_on_is_not_told(self):
+    def test_one_nobody_works_on_is_not_counted(self):
         for weeks, open_, done in ((2.5, 6, 2), (1.5, 9, 3)):
             self.plan(weeks, open_, done)
         self.plan(0, 7, 6)
-        self.r.check(self.now)
-        self.assertFalse(self.r.figures(self.root)["M1"]["grown"])
-        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.r.count(self.root, self.now)["M1"]["open"][:3], [7, 9, 6])
         (self.root / "ROADMAP.md").write_text("# Garden\n\n## M1 — First use\n\n"
                                               + "".join(f"- [ ] R{k} Open {k}\n" for k in range(1, 30)))
         self.assertEqual(self.r.count(self.root, self.now), {}, "nothing under way or finished in two weeks: parked")
@@ -741,7 +726,7 @@ class ReckoningTest(Base):
         self.plan(0, 14, 4)
         with patch.object(board, "paused", return_value={"at": 1}):
             self.r.check(self.now)
-        self.assertEqual(self.notes(), [])
+        self.assertEqual(self.r.figures(self.root), {})
 
 
 class ArchitectTest(unittest.TestCase):
@@ -902,7 +887,7 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual(road["milestones"][0]["about"], "Purpose: a first basket someone takes home.\nShown by: a neighbour's basket.")
         self.assertEqual(road["milestones"][1]["about"], "")
         from colony import reckoning
-        count = {"title": "First harvest", "open": [2, 1, 1, None], "added": 2, "finished": 1, "grown": False}
+        count = {"title": "First harvest", "open": [2, 1, 1, None], "added": 2, "finished": 1}
         (Path(os.environ["COLONY_BOARD_HOME"])).mkdir(parents=True, exist_ok=True)
         reckoning._path().write_text(json.dumps({str(self.root): {"milestones": {"M1": count}}}))
         road["milestones"][0]["count"] = count

@@ -423,6 +423,10 @@ class NestTest(BoardBase):
         self.assertEqual(nest.nest_of(photonic), "holodeck")
         self.assertEqual([p.name for p in nest.nestmates(self.root)], ["photonic"])
         self.assertIsNone(nest.nest_of(outside))
+        held = self.cli("nest", "garden")                    # the bare form never moves a project out of its nest
+        self.assertEqual(held.returncode, 1)
+        self.assertIn("colony nest garden plants", held.stdout)
+        self.assertEqual(nest.nest_of(self.root), "holodeck")
         shared = Path(self.tmp.name) / "shared.md"
         shared.write_text("Walk into any story and live it.")
         r = self.cli("nest", "holodeck", "--vision", "--file", str(shared), "--words", "Yes, that's it.", "--context", "Agreed.")

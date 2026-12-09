@@ -1,12 +1,9 @@
-"""The reckoning's count (R244): whether a milestone's open items have grown two weeks running, the moment the roadmap
-guide asks a lead to reckon with the person how far its aim now looks. An agent sees its plan as it stands, never its
-trend, so colony counts it: once a night, in the daily check (maintenance.py), with no model, from the plan's own
-history in git. For each open milestone being worked: its open items now and one, two and four weeks back, and what
-was added and finished over the last two.
-
-Past that line, one quiet note asks the lead for the reckoning, as a card for the person. It closes nothing, and comes
-again for that milestone only after two more weeks. The figures are kept for the roadmap page and the plan reading's
-brief (architect.py)."""
+"""A milestone's count (R244): its open items now and one, two and four weeks back, and what was added and finished
+over the last two, for each open milestone being worked. An agent sees its plan as it stands, never its trend, so
+colony counts it: once a night, in the daily check (maintenance.py), with no model, from the plan's own history in git.
+The figures are kept for the roadmap page and the plan reading's brief (architect.py), as information for the
+reckoning at a milestone's close. Growth alone asks nothing of anyone: some milestones are long by design (the
+person's word, Dec 9, which retired the note that once went to a lead past two weeks of growth)."""
 import json
 import re
 import time
@@ -15,7 +12,6 @@ from . import board
 
 WEEK = 7 * 86400
 BACK = (0, 1, 2, 4)                       # weeks back the count looks
-AGAIN = 2 * WEEK                          # a milestone told once is told again only after this long
 LATER = re.compile(r"later\b", re.I)
 
 
@@ -31,7 +27,7 @@ def _path():
 
 
 def kept():
-    """{root: {at, milestones: {id: figures}, told: {id: when}}}: the last night's count."""
+    """{root: {at, milestones: {id: figures}}}: the last night's count."""
     try:
         got = json.loads(_path().read_text())
     except (OSError, ValueError):
@@ -40,7 +36,7 @@ def kept():
 
 
 def figures(root):
-    """The last count of this project's open milestones: {id: {title, open, added, finished, grown}}."""
+    """The last count of this project's open milestones: {id: {title, open, added, finished}}."""
     return ((kept().get(str(root)) or {}).get("milestones")) or {}
 
 
@@ -71,7 +67,7 @@ def _same(m, past):
 def count(root, now=None, road=None):
     """Each open milestone being worked (an item under way, or one finished in the last two weeks; Later and what comes
     after the version aside): {id: {title, open: [now, 1, 2 and 4 weeks back, None where it wasn't there], added,
-    finished (over the last two weeks), grown: its open items grew in each of the last two weeks}}."""
+    finished (over the last two weeks)}}."""
     now = time.time() if now is None else now
     road = road or board.roadmap(root)
     pasts = {w: _plan_at(root, now - w * WEEK) for w in BACK if w}
@@ -90,9 +86,7 @@ def count(root, now=None, road=None):
         worked = finished or any(i["state"] == "doing" and not i.get("held") for i in m["items"])
         if not worked:
             continue
-        o = opens
-        grown = None not in o[:3] and o[2] > 0 and o[0] > o[1] > o[2]
-        out[m["id"]] = {"title": m["title"], "open": o, "added": added, "finished": finished, "grown": grown}
+        out[m["id"]] = {"title": m["title"], "open": opens, "added": added, "finished": finished}
     return out
 
 
@@ -104,33 +98,11 @@ def line(c):
     out = "Open items: " + " · ".join(parts)
     if c.get("added") is not None:
         out += f"; over two weeks {c['added']} added, {c['finished']} finished"
-    return out + ("; grown two weeks running" if c.get("grown") else "")
-
-
-def _name(mid, c):
-    return f"{mid} — {c['title']}" if c.get("title") and mid.startswith("M") else (c.get("title") or mid)
-
-
-def _tell(root, mid, c):
-    """One quiet note to the project's lead; whether it went."""
-    from . import mail
-    text = (f"Colony's nightly count (no model): {_name(mid, c)} has grown two weeks running. {line(c)}. Your roadmap "
-            "guide asks for a reckoning with the person at this point: how far its aim now looks, put to them as a card "
-            "(ship what's whole and move the rest on, or take the longer road). Their word decides; this note closes "
-            "nothing, and comes again for this milestone only after two more weeks.")
-    try:
-        mail.send(mail.address(root), text, quiet=True, by="colony")
-    except Exception:
-        try:
-            board.add_note(root, None, text, author="colony", quiet=True, kind="maintenance")
-        except Exception:
-            return False
-    return True
+    return out
 
 
 def check(now=None):
-    """The daily check's element: each project's count kept, and a lead whose milestone grew two weeks running told,
-    once in AGAIN. A project the person paused is left as it is."""
+    """The daily check's element: each project's count kept. A project the person paused is left as it is."""
     now = time.time() if now is None else now
     was, out = kept(), {}
     for r in board.projects():
@@ -142,11 +114,7 @@ def check(now=None):
             got = count(r, now)
         except Exception:
             continue
-        told = dict((was.get(str(r)) or {}).get("told") or {})
-        for mid, c in got.items():
-            if c["grown"] and now - told.get(mid, 0) >= AGAIN and _tell(r, mid, c):
-                told[mid] = now
-        out[str(r)] = {"at": now, "milestones": got, "told": told}
+        out[str(r)] = {"at": now, "milestones": got}
     from .codex_transfer import atomic_json
     board.home().mkdir(parents=True, exist_ok=True)
     atomic_json(_path(), out)
