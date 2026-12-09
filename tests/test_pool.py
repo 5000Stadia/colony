@@ -599,6 +599,50 @@ class PoolTest(unittest.TestCase):
         self.assertIn("waiting for the test ports", note)
 
 
+    def test_a_long_run_is_checked_in_on_at_four_hours_and_carries_on(self):
+        # the person, Dec 9: a long run of work worth doing is checked on, not cut; the 6 runs stopped at four hours
+        # had all built and committed their work, and three lost their last wide test run to the cut
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it.", "description": "Build"}, str(self.root),
+                         popen=MagicMock())
+        waits = []
+
+        class Run:
+            def __init__(self, cmd, stdin, stdout, stderr, text, cwd, env):
+                self.cmd, self.pid, self.stdin, self.returncode = cmd, 4242, self, None
+                self.out = Path(cmd[cmd.index("-o") + 1])
+                stdout.write("session id: 01a20a68-bfa3-7491-aa05-2c117cd0d906\nrunning the change-tier suite\n")
+                stdout.flush()
+
+            def write(self, text):
+                pass
+
+            def close(self):
+                pass
+
+            def wait(self, timeout=None):
+                waits.append(1)
+                if len(waits) < 12:
+                    __import__("time").sleep(0.01)
+                    raise __import__("subprocess").TimeoutExpired("codex", timeout)
+                self.out.write_text("Built it, committed, and its suite passed.")
+                self.returncode = 0
+                return 0
+
+        with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})), \
+                patch.object(hand, "STEP", 0.01), patch.object(hand, "CHECK_IN", 0.03), \
+                patch.object(hand.os, "kill", lambda pid, sig: self.fail("a run checked in on is not interrupted")):
+            done = hand.run(self.root, job["id"], popen=Run)
+        said = [n["text"] for n in board.notes(self.root)]
+        told = [t for t in said if "has run" in t and "It carries on" in t]
+        self.assertEqual(len(told), 1, "told once")
+        self.assertIn("running the change-tier suite", told[0], "with its last lines")
+        self.assertIn(f"colony hand --stop {job['id']}", told[0], "and how to stop it")
+        self.assertIn("up to 8", told[0])
+        self.assertEqual(done["state"], "done")
+        self.assertIn("its suite passed", said[-1])
+
+
 class CodexLedTest(unittest.TestCase):
     """R202: a Codex-led project's helpers go to Claude Code where the pool sends them. Codex's spawn tool hands its
     hook the brief encrypted, so the start is refused with the command that runs it there, the brief on stdin."""

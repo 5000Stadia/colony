@@ -10835,9 +10835,11 @@ def nest_register_html(name, members):
     return "".join(out)
 
 
-def nest_page(reg, name):
+def nest_page(reg, name, view=""):
     """A nest's own page: the shared vision its projects build toward, its projects, and every member's links and
-    demos gathered in one place, each marked with the project it came from (open and comment there)."""
+    demos gathered in one place, each marked with the project it came from (open and comment there). Tabs, as a
+    project's, where it has more than its overview: the map of who owns what, the links, the demos (on Backbone, one
+    after another, they made a long scroll on a phone, the person's note at R247's try)."""
     from . import nest
     plist = projects(reg)
     n = nest.nests().get(name)
@@ -10883,28 +10885,37 @@ def nest_page(reg, name):
                    f"<p class='muted'>Off the board and colony's watch at once (an agent at work finishes that turn "
                    "first), nothing waking it. Projects → Archived brings it back, each in the same conversation.</p></details>")
     out.append("</div>")
-    out.append(nest_register_html(name, members))
     from . import opener
     links = [(i, p, x) for i, p in members if p.exists() for x in pins.pins(p)]
     icons = {"url": "🔗", "upload": "📎"}
     tap = lambda got, words, cls: (f"<a class='{cls}' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}>{words}</a>" if got
                                    else f"<span class='{cls} gone'>{words}</span>")
     named = lambda x: icons.get(x["kind"], "📄") + " " + e(x["title"])
+    views = {"": ("Overview", "".join(out)), "map": ("Map", nest_register_html(name, members))}
+    out = []
     out.append(f"<h2>Links ({len(links)})</h2><div class='card'>" + ("".join(
         f"<div class='pin'>{tap(opener.pin_link(i, p, x), named(x), 'pintitle')} <span class='who'>{e(name_of(p))}</span></div>"
         for i, p, x in links) or "<p class='muted'>Nothing pinned in these projects yet.</p>") + "</div>")
+    views["links"] = ("Links", "".join(out) if links else "")
     demos = sorted(((i, p, x) for i, p in members if p.exists() for x in showcase.entries(p)),
                    key=lambda r: r[2]["at"], reverse=True)
-    out.append(f"<h2>Demos ({len(demos)})</h2>")
+    out = [f"<h2>Demos ({len(demos)})</h2>"]
     for i, p, x in demos:
         open_it = tap(opener.entry_link(i, p, x), e(opener.open_label(x)), "open") if x.get("link") else ""
         out.append(f"<div class='card show'><div class='showhead'><b>{e(x['title'])}</b><span class='who'>{e(name_of(p))} · "
                    f"{e(local_day(x['at']))}</span></div><div>{e(x['what'])}</div>"
                    + (f"<div class='try'><b>Try:</b> {e(x['try'])}</div>" if x.get("try") else "") + open_it
                    + f" <a class='muted' href='{project_url(p)}&view=showcase'>comment in {e(name_of(p))}</a></div>")
-    if not demos:
-        out.append("<p class='muted'>Nothing shown yet in these projects.</p>")
-    return shell(reg, -2, "".join(out))
+    views["demos"] = ("Demos", "".join(out) if demos else "")
+    shown = {k: v for k, v in views.items() if v[1] or not k}    # an empty tab is one more place that says nothing
+    view = view if view in shown else ""
+    here = f"/nest?n={e(urllib.parse.quote(name))}"
+    bar = ("<div class='tabs'>" + "".join(f"<a class='{'on' if k == view else ''}' href='{here}{'&amp;view=' + k if k else ''}'>"
+                                          f"{label}</a>" for k, (label, _) in shown.items()) + "</div>") if len(shown) > 1 else ""
+    if view:                                     # each tab under the nest's name, so the page still says whose it is
+        return shell(reg, -2, f"<h1>{e(name)} nest</h1>{bar}{shown[view][1]}")
+    first = shown[""][1]
+    return shell(reg, -2, first.replace("</h1>", "</h1>" + bar, 1))
 
 
 def pin_row(pid, root, p):
@@ -13640,7 +13651,7 @@ class Handler(BaseHTTPRequestHandler):
             except IndexError:
                 return self._send(404, b"no such project")
         if url.path == "/nest":
-            return self._send(200, nest_page(reg, (q.get("n") or [""])[0]).encode())
+            return self._send(200, nest_page(reg, (q.get("n") or [""])[0], (q.get("view") or [""])[0]).encode())
         if url.path == "/static/board.css":
             data = CSS.encode()
             self.send_response(200)

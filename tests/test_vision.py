@@ -527,7 +527,10 @@ class NestTest(BoardBase):
         work = nest.pieces("suite")
         self.assertEqual([it["id"] for _, it in work["leads"]], ["R90"])
         self.assertEqual(board.items(board.roadmap(books))["R90"]["text"], "Chase leads from the books")
-        page = board.nest_page(board.registry(), "suite")
+        self.assertNotIn("Who owns what", board.nest_page(board.registry(), "suite"), "the map is a tab of its own")
+        self.assertIn("href='/nest?n=suite&amp;view=map'>Map</a>", board.nest_page(board.registry(), "suite"))
+        page = board.nest_page(board.registry(), "suite", "map")
+        self.assertIn("<a class='on' href='/nest?n=suite&amp;view=map'>Map</a>", page)
         self.assertIn("Who owns what", page)
         self.assertIn("<span class='nmchip nmwarn' title='Leads and the sales pipeline'>", page,
                       "another member building on flow's piece shows amber")
@@ -568,10 +571,16 @@ class NestTest(BoardBase):
         showcase.add(photonic, "A ballroom of people", "Forty generated guests.", link="https://example.com/ballroom")
         pins.add(self.root, "https://example.com/emitter", title="Emitter demo")
         showcase.add(outside, "Session zero map", "The campaign map.")
-        page = board.nest_page(board.registry(), "holodeck")          # the nest's own page gathers its members' work
-        for shown in ("Walk into any story", "A ballroom of people", "Emitter demo", ">photonic<", ">plants<"):
-            self.assertIn(shown, page)
-        self.assertNotIn("Session zero map", page)
+        # the nest's own page gathers its members' work, in tabs: on Backbone's, one after another under the map,
+        # its 93 demos and 50 links made a long scroll on a phone (the person, at R247's try)
+        tabbed = {v: board.nest_page(board.registry(), "holodeck", v) for v in ("", "links", "demos")}
+        for v, shown in (("", "Walk into any story"), ("", ">photonic<"), ("", ">plants<"), ("demos", "A ballroom of people"),
+                         ("links", "Emitter demo")):
+            self.assertIn(shown, tabbed[v])
+        self.assertNotIn("A ballroom of people", tabbed[""], "each on its own tab")
+        self.assertIn("<div class='tabs'><a class='on' href='/nest?n=holodeck'>Overview</a><a class='' "
+                      "href='/nest?n=holodeck&amp;view=links'>Links</a>", tabbed[""], "no Map tab without a register")
+        self.assertNotIn("Session zero map", tabbed["demos"])
         self.assertIn("No nest named", board.nest_page(board.registry(), "nowhere"))
         side = board.sidebar(board.registry(), 0)        # the band shows each project alone; its list names their nests
         band, listing = side[:side.index("class='bandpop'")], side[side.index("class='bandpop'"):]

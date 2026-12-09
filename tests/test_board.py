@@ -6835,7 +6835,7 @@ class ReaderTest(BoardBase):
         nest.join(self.root, "garden")
         reg = board.registry()
         pages = {v: board.render(reg, 0, v) for v in ("overview", "library", "showcase")}
-        pages["nest"] = board.nest_page(reg, "garden")
+        pages["nest"] = board.nest_page(reg, "garden", "links") + board.nest_page(reg, "garden", "demos")   # its tabs
         pages["chat"] = board.chat_prose(f"See [the brief]({self.root}/brief.md) and ![a shot]({self.root}/shot.png)", 0, self.root)
         pages["since"] = board.since_html(0, self.root, {"at": "2000-01-01T00:00:00Z", "head": ""})
         for name, page in pages.items():

@@ -19,7 +19,12 @@ from pathlib import Path
 
 from . import board, providers
 
-LONGEST = 4 * 3600                  # a run that has not ended by then is stopped, and asked for its report
+LONGEST = 8 * 3600                  # a run that has not ended by then is stopped, and asked for its report
+# At four hours a run is checked in on, not stopped: its agent hears how it is going, and can stop it. Four was the
+# stop until Dec 9, when the person asked whether it held good work back: of 322 handed runs, the 6 stopped there had
+# all built and committed their work, and at least 3 lost their last wide test run to the cut (on a machine at 90-100%
+# use, Bookflow's suites queue for one slot); a run that only waits is caught sooner by the clock refusal (waiting.py)
+CHECK_IN = 4 * 3600
 WRAP = 15 * 60                      # how long a run stopped at LONGEST has to give it, before it is ended
 STEP = 5                            # how often a run looks for the agent's word to stop
 SETTLE = 30                         # seconds a paused run has to stop its turn itself before it is ended
@@ -477,7 +482,7 @@ def run(root, ident, popen=None, resume=False):
     else:
         cmd = p.hand_command(job["model"], job.get("effort"), job["cwd"], answer, perms)
         brief = PREAMBLE.format(doc=home.instructions or "instructions file") + job["prompt"]
-    error, stopped, paused, late = None, None, None, False
+    error, stopped, paused, late, told = None, None, None, False, False
     word, progress = folder(root) / f"{ident}.stop", folder(root) / f"{ident}.progress.log"
     hold_word = pause_path(root, ident)
     start_at = progress.stat().st_size if progress.exists() else 0
@@ -516,6 +521,14 @@ def run(root, ident, popen=None, resume=False):
                         continue
                     stopped = (f"it ran past {LONGEST // 3600} hours and was stopped"
                                + (f", and gave no report in the {WRAP // 60} minutes it was given" if late else ""))
+                elif not late and not told and time.monotonic() - began > CHECK_IN:
+                    told = True
+                    what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
+                    board.add_note(root, None, f"{what}, which colony runs on {p.label} as job {ident}, has run "
+                                   f"{CHECK_IN // 3600} hours. It carries on, up to {LONGEST // 3600}, and then is asked "
+                                   f"for its report. Its last lines, from {progress}:\n\n{tail(progress, 12)}\n\nIf it "
+                                   f"is going in circles, stop it now: colony hand --stop {ident}", author="colony",
+                                   kind="helper", quiet=True)
                 if stopped:
                     n = end(proc) - 1
                     error = stopped + ("; its run was ended" if not n else
