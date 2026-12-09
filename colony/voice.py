@@ -21,9 +21,9 @@ FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
 VOICES = (("af_heart", "Heart"), ("af_bella", "Bella"), ("af_nicole", "Nicole"), ("af_aoede", "Aoede"), ("af_kore", "Kore"),
           ("af_sarah", "Sarah"), ("af_nova", "Nova"), ("af_sky", "Sky"), ("af_alloy", "Alloy"), ("af_jessica", "Jessica"),
           ("af_river", "River"), ("am_michael", "Michael"), ("am_fenrir", "Fenrir"), ("am_puck", "Puck"), ("am_echo", "Echo"),
-          ("am_eric", "Eric"), ("am_liam", "Liam"), ("am_onyx", "Onyx"), ("am_adam", "Adam"), ("bf_emma", "Emma"),
-          ("bf_isabella", "Isabella"), ("bf_alice", "Alice"), ("bf_lily", "Lily"), ("bm_fable", "Arthur"), ("bm_george", "George"),
-          ("bm_lewis", "Lewis"), ("bm_daniel", "Daniel"))
+          ("am_eric", "Eric"), ("am_liam", "Liam"), ("am_onyx", "Onyx"), ("am_adam", "Adam"), ("am_santa", "Santa"),
+          ("bf_emma", "Emma"), ("bf_isabella", "Isabella"), ("bf_alice", "Alice"), ("bf_lily", "Lily"), ("bm_fable", "Arthur"),
+          ("bm_george", "George"), ("bm_lewis", "Lewis"), ("bm_daniel", "Daniel"))
 GROUPS = (("af_", "American, women"), ("am_", "American, men"), ("bf_", "British, women"), ("bm_", "British, men"))
 DEFAULT = "am_echo"          # the voice out of the box; the person's own choice stands after it
 # What a voice says when it is chosen, after its name: a sentence that ranges across the sounds of speech (a question,
