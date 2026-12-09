@@ -345,7 +345,7 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R240 Colony's vision set by the eight questions
 - [x] R241 Two checks from records before the text changes
 - [x] R242 The guidance, shorter than now
-- [ ] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses (after R242)
+- [~] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses; on hold: each project's next milestone close, and the person's word on Backbone's chart (after R242)
 
 ## M6 — Later
 
