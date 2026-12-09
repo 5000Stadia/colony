@@ -9,12 +9,17 @@ One board to follow and steer a person's long projects, each driven by its own a
 long, productive course. Its projects make software for real use: software businesses deploy, or that the person
 can otherwise earn from. At its height colony is productive enough to stand out as a way of building: the most
 impressive work that frontier models' intelligence can reach. It has no finish line: it keeps evolving as each newer
-model finds the upgrades that raise what colony's projects can reach.
+model finds the upgrades that raise what colony's projects can reach. It is built for the person first, and kept
+open to becoming a tool for others: where the two pull apart, the person's benefit wins. *Agent's reading, to
+confirm:* nothing closes that door, such as work tied to this one machine or to the person's own projects.
 
 **The bar.** The guidance colony gives its agents yields exemplary outcomes for its projects; this is not traded,
 even to finish twice as fast. *Agent's reading, to confirm:* exceptional where outcomes are decided (the agents'
 judgement of what to build next, and of when it is finished and good), sound enough elsewhere (the board's look, its
-machinery). The real example it is held to is still open.
+machinery). Held to two real examples: what a strong small software studio would ship for the same brief (worth
+paying for, maintained, it doesn't break), and the frontier of long-running agent work (the best published builds by
+agents working for weeks with little oversight), a bar that rises as that frontier moves. *Agent's reading, to
+confirm:* the first judges what each project ships, the second how far colony carries it with little of the person.
 
 **What must stay true** (ranked: where two clash, the higher wins).
 1. The bar.
@@ -23,10 +28,7 @@ machinery). The real example it is held to is still open.
    because they did not answer.
 4. Nothing is lost at a pause or a limit: work stops so that it carries on where it stopped.
 5. One board for every project, usable on phone or PC.
-
-*Agent's reading, to confirm:* 2 to 5 come from the person's standing rules, and the ranking is the agent's. The
-pool of subscriptions, working on any agent program and light machinery left this list; the rules and instructions
-still hold them.
+*Agent's reading, to confirm:* 2 to 5 and their ranking, from the person's standing rules.
 
 **How we'll know.**
 1. Some months in, the projects drive themselves and do more than prove they work: each moves forward what a project
@@ -40,7 +42,7 @@ still hold them.
 forward, across the colony each day. Why: the projects are taking far longer than expected on a machine this size.
 Among options that keep everything above, take the one that finishes more, sooner: smaller items, shorter waits on
 the person, no large build without its test, the machine shared for the most finished in a day. It does not lower
-the bar. A heading is expected to change; a new one is dated here, and the old one stays in the vision's history.
+the bar.
 
 ## Working agreement
 
