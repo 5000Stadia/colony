@@ -141,21 +141,40 @@ def hook(stdin=None, stdout=None, console=None):
     return 0
 
 
-def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None):
+def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked=""):
     """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
-    for a program whose start hands colony no readable brief. (what to tell the agent, whether it started)."""
+    for a program whose start hands colony no readable brief. (what to tell the agent, whether it started).
+    program: the one the person named for this helper (asked: their ask, for its record), in place of the pool's pick
+    (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one)."""
     from . import pool
     root, home = Path(root), providers.of(root)
     named = tiers(home)
     tier = named.get(tier, tier)                       # its helper's name does too
     if tier not in named.values():
         return f"No helper tier {tier!r} here: one of {', '.join(named.values())}.", False
+    if program and program not in providers.PROVIDERS:
+        return f"No program {program!r}: one of {', '.join(providers.PROVIDERS)}.", False
+    if program and not asked.strip():
+        return "--program is for a program the person named: say their ask with --why.", False
+    if program == providers.key(home):                 # their own program: the next start by name stays here
+        board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})
+        return (f"Colony keeps the next {tier} helper on {home.label}, as the person asked: start it by its name "
+                f"({home.helper_name(tier)}).", True)
     if not brief.strip():
         return "No brief: give the helper's brief on stdin, word for word.", False
-    choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
+    if program:
+        from . import selection
+        try:
+            theirs = selection.auto(program, tier)
+        except selection.Unavailable:
+            return f"{providers.get(program).label} has no pick for the {tier} tier here.", False
+        choice = dict(program=program, model=theirs["model"], effort=theirs.get("effort"),
+                      why=f"the person asked for {providers.get(program).label}: {asked.strip()}")
+    else:
+        choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
     away = choice["program"] != providers.key(home)
     shut = away and not caught(home, root)
-    if not away or shut or excused(root, tier, now, use=False):   # the start by name it asks for uses the refusal up
+    if not away or shut or (not program and excused(root, tier, now, use=False)):   # the start by name uses it up
         why = (choice["why"] if not away else
                "at this project's permissions a run on another program can't be started from here" if shut else
                f"{providers.get(choice['program']).label} refused its last brief")
@@ -183,6 +202,15 @@ def noted(root, payload, tier, given, home, notes=None):
 
 
 REFUSED_FOR = 6 * 3600              # how long a refusal holds the tier's next start at home
+KEPT = "kept-home.json"             # {tier: {at, why}}: the person named this program for the tier's next start
+KEPT_FOR = 3600                     # how long that holds, unused
+
+
+def _kept(root):
+    try:
+        return json.loads((folder(root) / KEPT).read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def excused(root, tier, now=None, use=True):
@@ -190,6 +218,11 @@ def excused(root, tier, now=None, use=True):
     report, Nov 25: Codex refused a code review's brief as a cybersecurity risk, and the same start by the tier's name
     would have been handed there again). The refusal is used up by the start it excuses; with use False, only read."""
     now = time.time() if now is None else now
+    kept = _kept(root)
+    if tier in kept and now - board.epoch(kept[tier]["at"]) < KEPT_FOR:     # the person named this program for it
+        if use:
+            board.save_json(folder(root) / KEPT, {k: v for k, v in kept.items() if k != tier})
+        return True
     for path in sorted(folder(root).glob("h*.json"), reverse=True) if folder(root).is_dir() else []:
         try:
             job = json.loads(path.read_text())

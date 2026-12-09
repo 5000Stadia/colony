@@ -731,7 +731,10 @@ def cmd_hand(a):
         if not (root / ".board").is_dir():
             print("not in a project on the board", file=sys.stderr)
             return 2
-        said, started = hand.begin(root, a.start, sys.stdin.read(), os.getcwd(), a.worktree, a.description)
+        from . import providers
+        mine = a.program and a.program == providers.key(providers.of(root))
+        said, started = hand.begin(root, a.start, "" if mine else sys.stdin.read(), os.getcwd(), a.worktree,
+                                   a.description, program=a.program, asked=a.why or "")
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
     try:
@@ -2573,8 +2576,10 @@ def main(argv=None):
                      "nothing and says so")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
+    p.add_argument("--program", help="with --start: the program the person named for this "
+                   "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
-    p.add_argument("--why", default="", help="with --stop: why, for the job's record")
+    p.add_argument("--why", default="", help="with --stop: why, for the job's record; with --program: the person's ask")
     p.set_defaults(fn=cmd_hand)
     p = sub.add_parser("job", help="how a helper job turned out, once you've weighed its work: accepted, corrected or redone")
     p.add_argument("id", help="the job's id (from its start or its report), or the start of it; a helper spawned on "

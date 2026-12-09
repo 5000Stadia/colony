@@ -755,6 +755,38 @@ class CodexLedTest(unittest.TestCase):
         self.assertIn("Claude Code refused its last brief", said)
         self.assertTrue(hand.excused(self.root, "routine"), "still there for the start by name")
 
+    def test_a_helper_goes_to_the_program_the_person_named(self):
+        """Dec 9, a project's report: the person asked for one Codex and one Claude helper on a design, and no start
+        could name a program. --program names it, with their ask; their own program keeps the next start by name."""
+        from colony import cli, selection
+
+        def start(*flags, brief="Study the design.\n"):
+            out = io.StringIO()
+            with patch("sys.stdin", io.StringIO(brief)), patch("sys.stdout", out), patch("sys.stderr", out), \
+                    patch("subprocess.Popen", MagicMock()) as started, \
+                    patch.object(selection, "auto", lambda key, tier: {"model": "claude-fable-5-2", "effort": "max"}):
+                code = cli.main(["hand", "--start", "step-up", *flags])
+            return code, out.getvalue(), started
+        code, said, started = start("--program", "claude")
+        self.assertEqual(code, 1)
+        self.assertIn("say their ask with --why", said)
+        started.assert_not_called()
+        code, said, started = start("--program", "claude", "--why", "the person asked for one helper on each program")
+        self.assertEqual(code, 0, said)
+        [path] = hand.folder(self.root).glob("h*.json")
+        job = json.loads(path.read_text())
+        self.assertEqual((job["program"], job["model"]), ("claude", "claude-fable-5-2"), "where the pool kept it home")
+        self.assertIn("the person asked for Claude Code", said)
+        self.assertEqual(start("--program", "elsewhere", "--why", "x")[0], 1, "no such program")
+        self.goes = dict(self.AWAY)                                   # the pool would send it away
+        code, said, _ = start("--program", "codex", "--why", "the person asked for one on Codex", brief="")
+        self.assertEqual(code, 0, said)
+        self.assertIn("start it by its name", said)
+        out, started = self.hook(self.payload(agent_type="colony-stepup", task_name="stepup_design"))
+        self.assertEqual(out.strip(), "{}", "the next start by name runs here")
+        started.assert_not_called()
+        self.assertNotIn("step-up", hand._kept(self.root), "used once")
+
     def test_a_run_handed_to_claude_carries_the_pair_and_the_projects_permissions_and_reports(self):
         claude = providers.get("claude")
         for perms, mode in (("all", "bypassPermissions"), ("ask", "acceptEdits"), ("edits", "acceptEdits"),
