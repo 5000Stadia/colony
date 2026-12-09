@@ -653,13 +653,24 @@ def brief(root, what):
              f"for one read-only reading of {about}. "
              "The project's own agent does the work on a capable but weaker model. It wrote this plan and cannot see its "
              "own blind spots: you are here for what it cannot see.",
-             "## In the person's own words", road["vision"].strip(),
+             "## In the person's own words", road["vision"].strip() + _vision_notes(root),
              "## The roadmap", _roadmap_text(road, marks, _counts(root)),
              "## What to read",
              read + f"\nRead under {folder}, read-only: the marked items' details files first, then whatever your "
              "judgement turns on (code, documents, results). Don't survey the project for its own sake.",
              "## Your task", "\n".join(task)]
     return "\n\n".join(parts)
+
+
+def _vision_notes(root):
+    """What left the vision for its notes file beside the plan, in the person's words: read with the vision, or it is
+    read nowhere (R243, the architect's reading of Dec 9)."""
+    f = Path(root) / "roadmap" / "vision-notes.md"
+    try:
+        text = f.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+    return f"\n\n### Kept beside the vision (roadmap/vision-notes.md)\n{text}" if text else ""
 
 
 def _item(root, road, iid):
@@ -697,7 +708,7 @@ def look(root, what):
              f"for one read-only look at one item before it is built. Your reading of the plan named {iid} as one to see "
              "before it is built, and the project's own agent, which does the work on a capable but weaker model, has "
              "just started it. You are here for what it cannot see.",
-             "## In the person's own words", road["vision"].strip(),
+             "## In the person's own words", road["vision"].strip() + _vision_notes(root),
              "## The item", line,
              "## What to read",
              read + (f" What you said of the plan then: {shown(said)}." if said and said.is_file() else "")
@@ -751,7 +762,7 @@ def diagnosis(root, what):
     parts = [f"You are `architect · {root.name} · one reading`: the strongest model available to this colony, brought in "
              f"for one read-only diagnosis of {about}. The project's own agent does the work on a capable but weaker "
              f"model. {cause} You are here for what it cannot see.",
-             "## In the person's own words", road["vision"].strip(),
+             "## In the person's own words", road["vision"].strip() + _vision_notes(root),
              "## The item", line,
              "## What to read",
              read + f" The whole plan: {shown(plan)}.\n"

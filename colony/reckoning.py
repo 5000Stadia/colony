@@ -3,7 +3,8 @@ over the last two, for each open milestone being worked. An agent sees its plan 
 colony counts it: once a night, in the daily check (maintenance.py), with no model, from the plan's own history in git.
 The figures are kept for the roadmap page and the plan reading's brief (architect.py), as information for the
 reckoning at a milestone's close. Growth alone asks nothing of anyone: some milestones are long by design (the
-person's word, Dec 9, which retired the note that once went to a lead past two weeks of growth)."""
+person's word, Dec 9, which retired the note that once went to a lead past two weeks of growth). What the count does
+tell is a close: a milestone counted one night and closed the next, where the vision has yet to move to one screen."""
 import json
 import re
 import time
@@ -101,6 +102,35 @@ def line(c):
     return out
 
 
+def _closes(root, road, was, got):
+    """A milestone counted last night that has closed since (every item finished, the person's try among them), in a
+    project whose vision is still past one screen: its lead is handed the move to the five parts once, then, by name.
+    The when once lived only in mail, which leaves a lead's context; in a nest with a flagship the move is the nest's,
+    its chart's next leg first (R243, the architect's reading of Dec 9)."""
+    from . import nest, vision
+    if not vision.past_screen(road["vision"]):
+        return
+    shut = [m for m in road["milestones"] if m["id"] in was and m["id"] not in got and m["items"]
+            and all(i["state"] == "done" for i in m["items"])]
+    if not shut:
+        return
+    names = ", ".join(f"{m['id']} ({m['title']})" if m["title"] else m["id"] for m in shut)
+    text = (f"{names} closed since colony's last count: every item is finished. Your vision is not yet on one screen in "
+            "the five parts (vision.md), so this close is when it moves, with the person, after their try, its result "
+            "written under the milestone; then lay the next milestones as finished versions from that result. What leaves "
+            "the vision keeps their words, and `colony vision --file` lists any of their quoted words it then finds nowhere.")
+    name = nest.nest_of(root)
+    lead = nest.flagship(name) if name else None
+    if lead and nest.is_flagship(root):
+        text += (f" As the {name} nest's flagship, go through the chart's next leg with the person first, with the "
+                 "reckoning for every member on one card; each member's own move follows from it.")
+    elif lead:
+        text += (f" In the {name} nest, {lead.name}, its flagship, first goes through the chart's next leg with the "
+                 "person, with the reckoning for every member on one card; your five parts and next version then come as "
+                 "your own proposal, drawn from the shared vision and that leg, marked as yours until they confirm.")
+    board.add_note(root, None, text, author="colony", quiet=True, kind="maintenance")
+
+
 def check(now=None):
     """The daily check's element: each project's count kept. A project the person paused is left as it is."""
     now = time.time() if now is None else now
@@ -111,9 +141,14 @@ def check(now=None):
                 out[str(r)] = was[str(r)]
             continue
         try:
-            got = count(r, now)
+            road = board.roadmap(r)
+            got = count(r, now, road)
         except Exception:
             continue
+        try:
+            _closes(r, road, (was.get(str(r)) or {}).get("milestones") or {}, got)
+        except Exception:
+            pass
         out[str(r)] = {"at": now, "milestones": got}
     from .codex_transfer import atomic_json
     board.home().mkdir(parents=True, exist_ok=True)

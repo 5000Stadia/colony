@@ -39,8 +39,9 @@ POSTURE = ("As its flagship, this project holds the nest's whole with the person
            "member's part. It weighs each new idea against the whole before the idea joins a member's plan. Where a "
            "decision touches more than one member, it brings the person one card for all of them. It gathers and relays; "
            "what is the person's to decide stays theirs.")
-MATES = ("{flagship} is its flagship: it holds the nest's shared vision and chart with the person. Send it what crosses "
-         "projects, and don't put to the person a question it has already put to them.")
+MATES = ("{flagship} is its flagship: it holds the nest's shared vision and chart with the person. Where there is a "
+         "chart, this project's next finished version is what the nest's next landfall needs of it. Send the flagship "
+         "what crosses projects, and don't put to the person a question it has already put to them.")
 
 
 def nests():

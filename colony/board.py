@@ -8441,7 +8441,7 @@ def vision_box(root, pid):
             f"<details><summary>Edit vision</summary><form class='options' method='post' action='/vision'>"
             f"<input type='hidden' name='p' value='{pid}'>"
             f"<textarea name='before' hidden>{e(road['vision'])}</textarea>"
-            f"<label>The finished work on the horizon<textarea name='text' rows='6'>{e(road['vision'] or road['goal'])}</textarea></label>"
+            f"<label>Where this is going, on one screen: the aim, the bar, what must stay true, how you'll know<textarea name='text' rows='6'>{e(road['vision'] or road['goal'])}</textarea></label>"
             "<label>What changed or became clearer? (optional)<input name='words'></label>"
             "<button>Save vision</button><p class='muted'>Saving updates the vision and tells your project agent "
             "to consider its effect on the work at hand.</p></form></details>"

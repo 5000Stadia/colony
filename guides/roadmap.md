@@ -12,8 +12,9 @@ one.
 
 It closes when that showing has run on the whole and its result is written under the milestone, shortfalls
 included. A fresh agent judges it, never its builder: a helper that uses the version as the person would (what
-they'd open, at their screen size, by the try's steps) and reads it against the bar and what must stay true. One
-revision pass, then the person's try, with the question whether the vision still holds.
+they'd open, at their screen size, by the try's steps) and reads it against the bar and what must stay true, with
+`roadmap/vision-notes.md` where there is one. One revision pass, then the person's try, with the question whether the
+vision still holds.
 
 Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
 what it leaves out, holding the bar and the foundations as well as new ground. Reckon with the person how far the aim

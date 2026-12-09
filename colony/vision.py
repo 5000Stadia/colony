@@ -13,13 +13,39 @@ SCREEN = 700        # words: one screen, the length the vision guide sets (colon
 
 def past_screen(text):
     """What `colony vision` says when a saved vision runs past one screen, or '' (R243: nothing else stops it
-    regrowing as each of the person's words is written in)."""
+    regrowing as each of the person's words is written in). It says when, too: a long vision moves at a milestone's
+    close, so this line must never read as a call to shrink it partway (the architect's reading, Dec 9)."""
     n = len((text or '').split())
     if n <= SCREEN:
         return ''
-    return (f"It runs to {n} words, past the one screen the vision guide sets (about {SCREEN}). Detail that matters to "
-            "a few items belongs in those items; the rest goes, in the person's words, to roadmap/vision-notes.md "
-            "beside your plan, which items can cite (vision.md).")
+    return (f"It runs to {n} words, past the one screen the vision guide sets (about {SCREEN}). It moves to the five "
+            "parts at your current milestone's close, with the person, after their try; until then leave its shape and "
+            "write their new words in where they fit. At the move, detail that matters to a few items goes to those "
+            "items, and the rest, in the person's words, to roadmap/vision-notes.md beside your plan (vision.md).")
+
+
+QUOTE = re.compile(r'["\u201c](\S[^"\u201c\u201d]{10,}?\S)["\u201d]')     # a quote starts and ends on a word
+
+
+def _flat(text):
+    return ' '.join((text or '').replace('\u201c', '"').replace('\u201d', '"').split()).lower()
+
+
+def unplaced(root, before):
+    """The person's quoted words in a vision before a save that are now nowhere: not in the plan (its vision, milestones
+    and items), the item files and notes beside it, or the project's rules. A check from records, with no model, so a
+    move to one screen loses none of their words without the lead seeing which (R243)."""
+    from . import lead, nest, rules
+    root = lead.plan_root(root)
+    quotes = list(dict.fromkeys(' '.join(q.split()) for q in QUOTE.findall(before or '') if len(q.split()) >= 3))
+    if not quotes:
+        return []
+    kept = [(root / 'ROADMAP.md').read_text(errors='replace') if (root / 'ROADMAP.md').exists() else '']
+    kept += [f.read_text(errors='replace') for f in sorted((root / 'roadmap').glob('*.md'))] if (root / 'roadmap').is_dir() else []
+    kept += [r.get('text', '') + ' ' + r.get('words', '') for r in rules.rules(root)]
+    kept.append(nest.nests().get(nest.nest_of(root) or '', {}).get('vision', ''))
+    hay = _flat('\n'.join(kept))
+    return [q for q in quotes if _flat(q) not in hay]
 
 
 def section(text, title='Vision'):
@@ -265,18 +291,17 @@ def save(root, text, *, how, words='', context='', before=None):
         return event
 
 
-SCOPE = ("The vision holds what shapes the whole finished thing: its narrative, feel, best description, "
-         "and optionally a few bullets of fundamental elements every milestone keeps in mind. "
-         "Would a decision change what the finished product fundamentally is or how it feels? It belongs in Vision. "
-         "Does it matter only to a handful of items? Put it in those items' descriptions or specifications. "
-         "This applies to conversation and board edits alike: move item-level detail from Vision to the items "
-         "it concerns and tell the person where it went, recording the move in the dated vision history.")
+SCOPE = ("The vision fits one screen, in the five parts of the vision guide (vision.md): the aim, the bar, what must "
+         "stay true, how we'll know, and a heading for now only if there is one. Would a decision change what the "
+         "finished thing fundamentally is, or the bar it is held to? It belongs in Vision. Does it matter only to a "
+         "handful of items? Put it in those items, keeping the person's words, and tell them where it went. A vision "
+         "still in an older, longer shape moves to the five parts at a milestone's close, with the person, never partway.")
 
-MIGRATION = """Our project now steers toward a shared vision: the image of the finished work on the far horizon.
-Draft that vision from the existing goal and what you know of the person's intentions, and bring it into
-your next normal conversation for them to confirm or reshape. Keep the draft in that discussion until
-it is clearly agreed; brainstorming and what-ifs do not change the live Vision. Do not interrupt the
-person with a questionnaire. Leave distant details open until upcoming work depends on them.
+MIGRATION = """Our project now steers toward a vision: where the person is going, on one screen. Answer the vision
+guide's questions (vision.md) from your normal conversations with them, starting from the existing goal and what you
+know of their intentions: their words first, and where they can't answer, two or three contrasting options, never a
+single draft. Don't interrupt them with a questionnaire; brainstorming and what-ifs do not change the live Vision, and
+distant details stay open until upcoming work depends on them.
 When you agree the vision, use `colony vision --file PATH --words "the person's words agreeing it" --context "your reading"` to
 write ## Vision in this project's ROADMAP.md and record the conversation. Board edits are the person's
 direction; consider their effect on the work at hand and act, discussing anything unclear.""" + '\n\n' + SCOPE

@@ -720,6 +720,36 @@ class ReckoningTest(Base):
                                               + "".join(f"- [ ] R{k} Open {k}\n" for k in range(1, 30)))
         self.assertEqual(self.r.count(self.root, self.now), {}, "nothing under way or finished in two weeks: parked")
 
+    def test_a_close_hands_a_vision_past_one_screen_its_move_once_and_a_short_one_nothing(self):
+        from colony import nest
+
+        def write(vision, m1, m2, days=0):
+            text = f"# Garden\n\n## Vision\n\n{vision}\n\n## M1 — First use\n\n{m1}\n\n## M2 — Second use\n\n{m2}\n"
+            (self.root / "ROADMAP.md").write_text(text)
+            at = f"@{int(self.now + days * DAY)} +0000"
+            subprocess.run(["git", "-C", str(self.root), "commit", "-qam", "plan"], check=True, capture_output=True,
+                           env=dict(os.environ, GIT_AUTHOR_DATE=at, GIT_COMMITTER_DATE=at))
+
+        short, long = "A garden people use.", " ".join(["far"] * 800)
+        write(short, "- [x] R1 One\n- [~] R2 Two", "- [ ] R3 Three")
+        self.r.check(self.now)
+        write(short, "- [x] R1 One\n- [x] R2 Two", "- [~] R3 Three\n- [ ] R4 Four", days=1)
+        self.r.check(self.now + DAY)
+        self.assertEqual(self.notes(), [], "a vision on one screen: a close tells no one")
+        write(long, "- [x] R1 One\n- [x] R2 Two", "- [x] R3 Three\n- [~] R4 Four", days=2)
+        self.r.check(self.now + 2 * DAY)
+        self.assertEqual(self.notes(), [], "not closed while an item is open")
+        write(long, "- [x] R1 One\n- [x] R2 Two", "- [x] R3 Three\n- [x] R4 Four", days=3)
+        with patch.object(nest, "nest_of", return_value="fleet"), \
+                patch.object(nest, "flagship", return_value=Path("/elsewhere/Keel")):
+            self.r.check(self.now + 3 * DAY)
+            self.r.check(self.now + 4 * DAY)
+        told = self.notes()
+        self.assertEqual(len(told), 1, "once, at the close")
+        self.assertIn("M2 (Second use) closed", told[0]["text"])
+        self.assertIn("this close is when it moves, with the person, after their try", told[0]["text"])
+        self.assertIn("Keel, its flagship, first goes through the chart's next leg", told[0]["text"])
+
     def test_a_paused_project_is_left_as_it_is(self):
         for weeks, open_, done in ((2.5, 6, 2), (1.5, 9, 3)):
             self.plan(weeks, open_, done)
@@ -1304,6 +1334,11 @@ class ArchitectTest(unittest.TestCase):
         self.assertIn(".board/gates.jsonl", said)
         self.assertNotIn("notes.jsonl", said)
         self.assertIn("What you still lack, and the project's agent has, is its conversations with the person", said)
+        self.assertNotIn("Kept beside the vision", said)
+        (self.root / "roadmap" / "vision-notes.md").write_text("- “Custom work goes around a module” (Nov 27)\n")
+        said = self.a.brief(self.root, what)
+        self.assertIn("### Kept beside the vision (roadmap/vision-notes.md)\n- “Custom work goes around a module”", said,
+                      "what left the vision is read with it")
 
     def test_a_program_at_the_point_its_builds_pause_gets_no_reading_and_no_consultant(self):
         from colony import consult, providers

@@ -96,6 +96,24 @@ class VisionTest(BoardBase):
         vision.observe(self.root)
         self.assertEqual(board.notes(self.root), [])
 
+    def test_a_long_vision_hears_when_it_moves_and_a_save_lists_the_persons_quoted_words_it_leaves_nowhere(self):
+        def save(text):
+            draft = Path(self.tmp.name) / 'draft.txt'
+            draft.write_text(text)
+            result = self.cli('vision', '--file', str(draft), '--words', 'Yes.', '--context', 'Agreed in conversation.')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stderr
+        said = save('They said "a garden that waters itself" and "never a weed in the beds". ' + ' '.join(['far'] * 800))
+        self.assertIn("at your current milestone's close, with the person, after their try; until then leave its shape",
+                      said, 'when, not only how long: never a call to shrink it partway')
+        self.assertNotIn('quoted words', said)
+        (self.root / 'roadmap').mkdir(exist_ok=True)
+        (self.root / 'roadmap' / 'vision-notes.md').write_text('- “never a weed in\n  the beds” (Dec 9)\n')
+        said = save('A garden that tends itself.')
+        self.assertNotIn('past the one screen', said)
+        self.assertIn('- "a garden that waters itself"', said)
+        self.assertNotIn('never a weed', said, 'kept beside the plan, its line wrap and curly quotes aside')
+
     def test_file_changes_are_neutral_and_wait_for_engagement(self):
         vision.save(self.root, 'First.', how='conversation', words='First is agreed.', context='Agreed in conversation.')
         self.path.write_text(vision.replace(self.path.read_text(), 'An external revision.'))
@@ -359,7 +377,8 @@ class VisionTest(BoardBase):
         self.assertIn("or the work shows the vision differently, propose a revision", " ".join(guide.split()))
         # the guide's "brainstorming never changes it" went in R141 (blind-tested: floating ideas handled alike without it)
         self.assertIn('brainstorming', vision.MIGRATION)
-        self.assertIn('specifications', vision.MIGRATION)
+        self.assertIn("Put it in those items, keeping the person's words", vision.MIGRATION)
+        self.assertIn("moves to the five parts at a milestone's close, with the person, never partway", vision.SCOPE)
         self.assertIn('detail that matters to a few items lives in those items', ' '.join(guide.split()))
         flat = ' '.join(guide.split())
         # R242 (the person's yes, Dec 9): the arc's mountain words went for plain parts, and the questions are the

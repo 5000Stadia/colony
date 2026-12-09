@@ -2088,10 +2088,11 @@ def cmd_progress(a):
 
 
 def cmd_vision(a):
-    from . import board, vision
+    from . import board, lead, vision
     root = board.root_of()
     if a.file:
         text = sys.stdin.read() if a.file == '-' else Path(a.file).expanduser().read_text()
+        before = board.roadmap(lead.plan_root(root))['vision']
         try:
             event = vision.save(root, text, how='conversation', words=a.words or '', context=a.context or '')
         except ValueError as err:
@@ -2099,6 +2100,10 @@ def cmd_vision(a):
         print('Vision updated from the agreed conversation.' if event else 'Vision is unchanged.')
         if long := vision.past_screen(text):
             print(long, file=sys.stderr)
+        if event and (lost := vision.unplaced(root, before)):
+            print("Of the person's quoted words in the vision before this save, these are now nowhere in your plan, its "
+                  "files beside it, the nest's vision or your rules. Place each where it binds, or confirm with them it is "
+                  "no longer in force:\n" + "\n".join(f'- "{q}"' for q in lost), file=sys.stderr)
     else:
         vision.observe(root)
         if a.history:
