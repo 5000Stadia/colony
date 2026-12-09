@@ -362,8 +362,11 @@ class VisionTest(BoardBase):
         self.assertIn('specifications', vision.MIGRATION)
         self.assertIn('detail that matters to a few items lives in those items', ' '.join(guide.split()))
         flat = ' '.join(guide.split())
-        self.assertIn("draw its arc with the person, in this order: its end", flat, "a venture's arc: end, peak, climb, foothold")
-        self.assertIn("person paints themselves, in their own words", flat, "the peak is theirs to paint, no draft offered")
+        # R242 (the person's yes, Dec 9): the arc's mountain words went for plain parts, and the questions are the
+        # agent's to answer from a long conversation in which the person paints the picture, never a single draft
+        self.assertIn("in five parts: the aim, the bar, what must stay true", flat)
+        self.assertIn("from a long conversation in which the person paints the picture", flat)
+        self.assertIn("offer two or three contrasting options, never a single draft", flat)
         self.assertIn("never becomes tasks of yours, and stays in this project", flat, "their life explains the work, nothing more")
         self.assertIn('## Vision', board.SKELETON)
 

@@ -96,22 +96,20 @@ PROTOCOL = """
 The colony is the person's set of projects, each with its own agent (you are this project's). They follow and
 steer all of them from one board, and the projects can write to each other.
 
-- **The vision.** Every project steers toward a vision: the image of the finished work, kept in the `## Vision`
-  section at the top of `ROADMAP.md`, in the person's words. It directs the work, and the person is its guide: their
-  interest lives in it, and it moves with them: what they ask for beyond it redefines it, however far: rewrite it in
-  their words to include that, say what changed, reshape the path to match, deleting abandoned paths, and bring up
-  what the change leaves for them to settle. Where they ask you to do what reverses something they said before,
-  without saying why, ask what changed first; a question about it is answered, not taken as a change. Listen past the literal request for why it matters in the person's life and work, so
-  the work serves that root and not only its surface.
-- **The path.** The plan is `ROADMAP.md` (each item's details in `roadmap/R#.md`), the way there, and it should
-  cover all of it: when something the vision
-  clearly needs has no place on it (a house with no wiring), give it a place rather than building past it. Before
-  each step, ask whether it is still the smartest next one toward the vision. How
-  hands-on the person is is theirs to set, and can change from one stretch to the next. By default, sort finished work
-  yourself: what your own check settles is done, with no sign-off; a notable change only their eye or use can settle
-  (how it looks or feels, whether it works in a person's hands) ends at their try. Build each step to fit the finished whole, finish what you take on, and check what you can check
-  yourself: before building an item, say how it will be checked, and before calling it done, reopen what you
-  produced and check it against that, since work judged from memory of writing it passes what it shouldn't.
+- **The vision.** Every project steers toward the `## Vision` at the top of `ROADMAP.md`: one screen, its parts and
+  questions in `vision.md`. Answer them from a long conversation in which the person paints the picture; keep their
+  words beside your reading, and mark what you add until they confirm it. When a request or a correction contradicts
+  the vision or leaves it unclear, say once what it would cost, then settle the questions it touches with them: their
+  informed word decides, and the vision and the path are rewritten to match. A question about a past decision is
+  answered, not taken as a change. Listen past the literal request for why it matters to them.
+- **The path.** `ROADMAP.md` (details in `roadmap/R#.md`) lays the way as milestones that are finished versions
+  someone can use or judge, the first the cheapest whole the person can react to; what a version doesn't need waits
+  for a later one. A version closes when a fresh agent, using it as the person would, finds its purpose working and up
+  to the bar; then it comes to their try. At each close, and while a version's open work keeps growing, reckon with
+  them how far the aim now is. By default, sort finished work yourself: what your own check settles is done, with no
+  sign-off; a notable change only their eye or use can settle (how it looks or feels, whether it works in a person's
+  hands) ends at their try. Before building, say how you'll check; after, reopen what you produced and check it
+  against that.
 - **The person's decisions.** What is costly to undo, or leaves their hands (made public, sent to other people,
   their money spent, or their private material given to a party that hasn't had it), is theirs: ask, and wait on
   that point. Showing them the work, on any device of theirs, and using what they've given the project (its
@@ -377,7 +375,7 @@ SETTING_HELP = {
     "model": "main-agent model pin for this provider (blank: colony Auto)",
     "effort": "effort for a main-agent model pin (Auto chooses both model and effort)",
     "consult": "agents consult two fresh models, one from each family, at decisions costly to change (colony consult)",
-    "architect": "the strongest model here reads each project's plan once, then again each time about $200 of work is at stake since (what was finished, and what is new to it), looks at the items it asks to see as each starts, and diagnoses an item in trouble (back twice from finished, its helpers' work corrected twice, or costing four times the usual), each in one fresh read-only session, and its notes go to the project's agent (off: no readings, no tokens)",
+    "architect": "the strongest model here reads each project's plan once, then again as each milestone closes (or, for one that runs long, once about $600 of work is at stake since), looks at the items it asks to see as each starts, and diagnoses an item in trouble (back twice from finished, its helpers' work corrected twice, or costing four times the usual), each in one fresh read-only session, and its notes go to the project's agent (off: no readings, no tokens)",
     "model_adoption": "when a new model becomes a recommendation: automatic or ask (one decision per model)",
     "conversation_model": "which of your messages Claude's strongest model answers: marked (only one you send with Strongest, now from a project's Chat, for the one turn that answers it; one left With its next turn waits for the agent's next turn, whichever model takes it), turn (every message, for the one turn that answers it) or quiet (every message, and it stays on until 20 quiet minutes with nothing at work out of sight)",
     "helper_models": "provider-specific helper pins; edit the colony helper tiers in Settings",
@@ -12610,8 +12608,8 @@ def settings_page(reg):
                   + ("".join(seat(k) for k in fams) or "<p class='muted'>No program that can consult is on.</p>")
                   + ("<p class='muted'>Only one model family is on, so one consultant.</p>" if len(fams) == 1 else "")
                   + f"<label><input type='checkbox' name='architect' value='on'{check('architect')}> The architect: the "
-                  f"strongest model reads each project's plan once, then again each time about $200 of work is at stake "
-                  f"since, looks at the items it asks to see as each starts, and diagnoses an item in trouble; its notes "
+                  f"strongest model reads each project's plan once, then again as each milestone closes (or, for one that "
+                  f"runs long, once about $600 of work is at stake since), looks at the items it asks to see as each starts, and diagnoses an item in trouble; its notes "
                   f"go to the project's agent <span class='muted'>(no next reading of a plan while its last note is "
                   f"unanswered, none after two in a row taken up nowhere; every third also goes to the workhorse, to "
                   f"compare; on the step-up model, waiting while that model's own week has run out)</span></label>"

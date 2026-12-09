@@ -773,15 +773,15 @@ class ArchitectTest(unittest.TestCase):
         for k in ("id", "at", "kind", "items", "model", "effort", "cost", "usage", "error", "notes", "stake", "named"):
             self.assertIn(k, line)
         self.assertEqual((line["cost"], line["error"]), (2.5, None))
-        # what the items finished since used: $199 none, $201 one
+        # its milestone still open, what the items finished since used is the backstop: $599 none, $601 one
         self.mark("R1", "x")
         self.mark("R2", "x")
-        self.use(R1=99, R2=100)
+        self.use(R1=299, R2=300)
         self.assertIsNone(self.a.due(self.root, later + 1))
-        self.use(R2=102)
+        self.use(R2=302)
         what = self.a.due(self.root, later + 2)
-        self.assertEqual((what["kind"], what["done"], what["first"], what["stake"]["dollars"]),
-                         ("plan", ["R1", "R2"], False, 201.0))
+        self.assertEqual((what["kind"], what["done"], what["first"], what["stake"]["dollars"], what["closed"]),
+                         ("plan", ["R1", "R2"], False, 601.0, []))
         rec, ask = self.visit(later + 2)
         brief = ask.call_args[0][1]
         for part in ("what was finished since your last reading, and what is still to build",
@@ -790,20 +790,37 @@ class ArchitectTest(unittest.TestCase):
             self.assertIn(part, brief)
         self.assertIn("the 2 items finished since its last reading", self.notes()[-1]["text"])
 
-    def test_ten_new_unread_items_at_a_25_dollar_median_give_one(self):
+    def test_twenty_five_new_unread_items_at_a_25_dollar_median_give_one(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 5))
         self.use(R1=20, R2=25, R3=30)
         self.seen_all()
-        self.plan(self.items(1, 3, "x") + self.items(4, 12))       # seven new: $175
+        self.plan(self.items(1, 3, "x") + self.items(4, 28))       # twenty-three new: $575
         self.a.due(self.root, self.t0)
         self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE + 1))
-        self.plan(self.items(1, 3, "x") + self.items(4, 15))       # ten new: $250, settled first
+        self.plan(self.items(1, 3, "x") + self.items(4, 30))       # twenty-five new: $625, settled first
         self.assertIsNone(self.a.due(self.root, self.t0 + self.a.SETTLE + 2))
         what = self.a.due(self.root, self.t0 + 2 * self.a.SETTLE + 3)
         self.assertEqual((what["kind"], what["items"], what["stake"]),
-                         ("plan", [f"R{k}" for k in range(6, 16)], {"dollars": 250.0, "spent": 0.0, "unseen": 10, "median": 25.0}))
+                         ("plan", [f"R{k}" for k in range(6, 31)], {"dollars": 625.0, "spent": 0.0, "unseen": 25, "median": 25.0}))
         rec, ask = self.visit(self.t0 + 2 * self.a.SETTLE + 3)
         self.assertIn("R6 [todo] Step R6   ← new to you", ask.call_args[0][1])
+
+    def test_a_milestone_closing_brings_a_reading_as_the_next_is_chosen(self):
+        self.plan(self.items(1, 2), self.items(3, 4))
+        self.use(R1=5, R2=5)
+        self.seen_all()
+        self.mark("R1", "x")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 1), "M1 still open, $5 far below the backstop")
+        self.mark("R2", "x")
+        what = self.a.due(self.root, self.t0 + 2)
+        self.assertEqual((what["kind"], what["done"], what["closed"], what["stake"]["dollars"]),
+                         ("plan", ["R1", "R2"], ["M1"], 10.0), "M1 closed: read now, whatever is at stake")
+        rec, ask = self.visit(self.t0 + 2)
+        self.assertIn("- M1 closed since your last reading, so the next milestone is being chosen: what should it "
+                      "serve, and what should it leave out?", ask.call_args[0][1])
+        [note] = self.notes()
+        self.reply(note["id"], "taken up 1 of 1")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 3), "read: a milestone closed before counts once")
 
     def test_with_fewer_than_three_finished_the_colonys_median_stands_in(self):
         other = self.base / "grove"
@@ -1061,7 +1078,7 @@ class ArchitectTest(unittest.TestCase):
 
     def test_trouble_comes_before_a_look_and_a_look_before_the_plan(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 20))
-        self.use(R1=25, R2=25, R3=25)
+        self.use(R1=50, R2=50, R3=50)                              # fifteen unseen at $50: past the backstop
         self.seen_all()
         st = self.a.state(self.root)
         st.update(named={"R4": "a0"}, seen=["R1", "R2", "R3", "R4", "R5"])
@@ -1079,12 +1096,12 @@ class ArchitectTest(unittest.TestCase):
 
     def test_brakes_an_unanswered_note_holds_two_with_nothing_taken_up_stop_and_trouble_lifts(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 5))
-        self.use(R1=25, R2=25, R3=25)
+        self.use(R1=75, R2=75, R3=75)
         self.seen_all()
         clock = [self.t0]
 
         def more(a, b):
-            """Nine new items, $225 at stake: due once settled."""
+            """Nine new items, $675 at stake: due once settled."""
             text = (self.root / "ROADMAP.md").read_text().rstrip("\n")
             (self.root / "ROADMAP.md").write_text(text + "\n" + "\n".join(f"- [ ] R{k} Step R{k}" for k in range(a, b + 1)) + "\n")
             clock[0] += 1
@@ -1115,7 +1132,7 @@ class ArchitectTest(unittest.TestCase):
     def test_a_rewritten_vision_lifts_the_stop_and_makes_the_open_plan_new_again(self):
         hold = " — built; on hold: its reading, Dec 2"
         self.plan([(f"R{k}", "~", hold) for k in range(1, 3)] + self.items(3, 5, "x") + self.items(6, 14))
-        self.use(R3=25, R4=25, R5=25)
+        self.use(R3=75, R4=75, R5=75)                              # nine unseen at $75: past the backstop
         self.seen_all()
         st = self.a.state(self.root)
         st["plans"] = [{"id": "a1", "note": None, "nothing": True}, {"id": "a2", "note": None, "nothing": True}]

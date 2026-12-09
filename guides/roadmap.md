@@ -4,10 +4,23 @@ The roadmap is your plan (the file your instructions name).
 
 ## Shaping the path
 
-Reordering is yours; dropping a milestone is the person's call, and Later waits for them. The
-person is the compass: they shape the vision and the path, and can say where quality or direction seems off and
-steer it. Foresee the decisions an item will need and put them to the person together as gates (`asking.md`). Each item's check and the roadmap as a whole trace to the acceptance criteria, and a criterion no item
-serves is a gap in the path.
+Milestones are finished versions: each a whole someone can use or judge, never a layer. Lay a few backward from the
+aim for the person to correct; the first is the cheapest whole they can react to, and for a product real use comes
+as early as the bar allows. Later ones stay a line each. As a milestone starts, write under it its purpose and how
+its arrival will be shown, tied to How we'll know. Finished items are needed but never enough: a count never closes
+one.
+
+It closes when that showing has run on the whole and its result is written under the milestone, shortfalls
+included. A fresh agent judges it, never its builder: a helper that uses the version as the person would (what
+they'd open, at their screen size, by the try's steps) and reads it against the bar and what must stay true. One
+revision pass, then the person's try, with the question whether the vision still holds.
+
+Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
+what it leaves out, holding the bar and the foundations as well as new ground. Reckon with the person how far the aim
+now looks, at each close and whenever a milestone's open items have grown two weeks running; then the choice is
+theirs: ship what's whole and move the rest on, or take the longer road. A new milestone, a new heading or dropping
+what they asked for is theirs; within an agreed one, reordering and choosing are yours. Later waits for them. Foresee
+the decisions an item will need and put them to the person together as gates (`asking.md`).
 
 ## Its format
 

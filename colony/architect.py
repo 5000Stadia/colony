@@ -10,9 +10,11 @@ read as one, and comes back where it asked to, or where an item is in trouble.
 
 Its moments, decided by colony's own records, no model call (due()); when several are due, trouble first, then a
 look, then the plan:
-- the plan reading, by money at stake: once for every project when it next moves (a fresh plan once it has stood
-  SETTLE unchanged, or one of its items started; a project read before counts as read); after that, when what is at
-  stake since its last reading passes LEVEL dollars: what the items finished since then used (R196's item use: the
+- the plan reading, at finished versions: once for every project when it next moves (a fresh plan once it has stood
+  SETTLE unchanged, or one of its items started; a project read before counts as read); after that, when a milestone
+  closes (every item finished, one of them since the last reading), as the next one is chosen (R242, the person's yes,
+  Dec 9); and, as the backstop for a milestone that runs long, when what is at stake since its last reading passes
+  LEVEL dollars: what the items finished since then used (R196's item use: the
   agent's own share and its helpers', every program), plus the open items it has not seen (not on hold) at the
   project's median per finished item (the colony's where the project has fewer than FEW). It looks back at what was
   finished since and forward at the open plan, against the vision; with nothing open, it reads the plan as built. A
@@ -56,13 +58,14 @@ from pathlib import Path
 
 from . import board
 
-LEVEL = 200.0               # dollars at stake since the last plan reading that make the next one due
+LEVEL = 600.0               # dollars at stake since the last plan reading that make the next one due with no milestone
+#                             closed: the backstop for one that runs long (R242: $200 before, when money alone set it)
 FEW = 3                     # finished items with their use on record below which the colony's median stands in
 NAMED = 2                   # open items a plan reading may name to see before they are built
 RETURNS = 2                 # an item back from finished this many times gets a diagnosis of its own
 CORRECTED = 2               # ...its helper jobs said corrected or redone this many times
 COSTLY = 4                  # ...in progress, its use so far past this many times the median finished item
-FLOOR = LEVEL / 4           # ...and past this many dollars: a project of small items (colony's median is $3.50)
+FLOOR = 50.0                # ...and past this many dollars: a project of small items (colony's median is $3.50)
                             # would otherwise have most real items read as costly, each reading worth more than it
 COMPARE = 3                 # every third answered plan reading across the colony also goes to the workhorse
 SETTLE = 20 * 60            # seconds a plan's unseen set stands unchanged before it is read (unless one starts)
@@ -299,6 +302,13 @@ def _read_before(root):
         return False
 
 
+def closed(road, done):
+    """The milestones that closed since the last plan reading: every item finished, one of them since (R242)."""
+    since = set(done)
+    return [m["id"] for m in road["milestones"] if m["items"] and all(i["state"] in FINISHED for i in m["items"])
+            and any(i["id"] in since for i in m["items"])]
+
+
 def _first(road, now):
     states = {i["id"]: i["state"] for m in road["milestones"] for i in m["items"]}
     done = sorted(i for i, s in states.items() if s in FINISHED)
@@ -499,8 +509,8 @@ def _decide(root, road, ids, st, now):
 
 
 def _plan(root, road, st, now, unseen, open_ids, states, wakes):
-    """The plan reading, where it is due: the first once the project moves (a fresh plan once settled), then by money
-    at stake past LEVEL, new unseen items settled first; the brakes hold it."""
+    """The plan reading, where it is due: the first once the project moves (a fresh plan once settled), then when a
+    milestone closes, or by money at stake past LEVEL, new unseen items settled first; the brakes hold it."""
     settled_at = st["unseen_since"] + SETTLE
     settled = now >= settled_at or any(states.get(i) == "doing" for i in unseen)
     at = stake(root, road, st, unseen)
@@ -513,7 +523,7 @@ def _plan(root, road, st, now, unseen, open_ids, states, wakes):
     else:
         if at["missing"]:
             wakes.append(now + HELD)                   # finished, its use not kept yet (jobs.keep_use, every ten minutes)
-        if at["dollars"] <= LEVEL:
+        if not closed(road, at["done"]) and at["dollars"] <= LEVEL:
             return None
         if unseen and not settled:
             wakes.append(settled_at)
@@ -524,7 +534,8 @@ def _plan(root, road, st, now, unseen, open_ids, states, wakes):
             wakes.append(now + HELD)                   # a `colony noted` moves nothing on the roadmap: look again
         return None
     return {"kind": "plan", "items": unseen + at["done"], "done": at["done"], "open": open_ids,
-            "stake": {k: at[k] for k in ("dollars", "spent", "unseen", "median")}, "first": not st["read"]}
+            "stake": {k: at[k] for k in ("dollars", "spent", "unseen", "median")}, "first": not st["read"],
+            "closed": closed(road, at["done"]) if st["read"] else []}
 
 
 # ---------------------------------------------------------------- the brief and the note
@@ -605,6 +616,9 @@ def brief(root, what):
                 "- What does the vision clearly need that has no place here, and what is here that the vision doesn't need?"]
         if done:
             task.append("- What does the finished work show that the plan ahead hasn't taken in?")
+        if what.get("closed"):
+            task.append(f"- {', '.join(what['closed'])} closed since your last reading, so the next milestone is being "
+                        "chosen: what should it serve, and what should it leave out?")
     task += ["Answer with at most five points, the most consequential first. Each: what to change, why (the evidence, "
              "naming the file where it rests on one), and what taking it up would cost. Say plainly where you are unsure, "
              "and what fact would settle it. If nothing is worth changing, answer with the single line `Nothing to "
@@ -803,7 +817,8 @@ def asked(root, kind="plan"):
     unseen = [i["id"] for i in every if i["state"] in OPEN and not i.get("held") and i["id"] not in set(st["seen"])]
     at = stake(root, road, st, unseen)
     return {"kind": "plan", "items": unseen + at["done"], "done": at["done"], "open": open_ids,
-            "stake": {k: at[k] for k in ("dollars", "spent", "unseen", "median")}, "first": not st["read"]}
+            "stake": {k: at[k] for k in ("dollars", "spent", "unseen", "median")}, "first": not st["read"],
+            "closed": closed(road, at["done"]) if st["read"] else []}
 
 
 def _counted():
