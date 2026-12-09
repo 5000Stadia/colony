@@ -56,6 +56,23 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(why(exp), "on pace")
         self.assertEqual(why(exp - 3), "less than 5 points behind pace")
 
+    def test_a_week_cut_back_partway_is_judged_from_the_cut(self):
+        """Dec 9: Claude's week, reset Monday evening with Friday's reset unchanged, read 11 points behind at 57% when,
+        from the reset, it was 16 ahead and on course to run out a day early."""
+        resets = self.now + 53 * HOUR
+        cut = (resets - 90 * HOUR, 0)                                          # 37 hours ago, from 0%
+        now57 = {"at": self.now, "windows": {"weekly": {"used": 57, "resets_at": resets}}}
+        whole = turbo.pace(now57, self.now)
+        self.assertTrue(whole["on"] and round(whole["expected"]) == 68, "judged from a week back, it reads behind")
+        p = turbo.pace(now57, self.now, began=cut)
+        self.assertEqual(round(p["expected"]), 41)
+        self.assertFalse(p["on"])
+        self.assertEqual(p["why"], "16 points ahead of pace")
+        self.assertIsNone(turbo.expected(resets, resets - 80 * HOUR, began=cut), "it waits in proportion: 10h in, none yet")
+        self.assertIsNotNone(turbo.expected(resets, resets - 60 * HOUR, began=cut), "30h into a 90h week, it judges")
+        self.assertEqual(turbo.expected(resets, self.now, began=(resets - 9 * DAY, 0)), turbo.expected(resets, self.now),
+                         "a start before this week's is this week's")
+
     def test_the_target_is_99_percent_by_the_hour_before_the_reset(self):
         resets = self.now + 2 * DAY
         self.assertAlmostEqual(turbo.expected(resets, resets - HOUR), 99)

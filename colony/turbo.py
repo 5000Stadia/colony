@@ -47,12 +47,16 @@ NUDGE = "[colony] You have an update from Colony."              # the watcher's 
 
 # ---------------------------------------------------------------- pace and cadence
 
-def expected(resets_at, now, length=WEEK):
-    """How much of a window should be used by now to reach 99% the hour before it resets; None before day 2."""
-    elapsed = now - (resets_at - length)
-    if elapsed < FROM or now >= resets_at:
+def expected(resets_at, now, length=WEEK, began=None):
+    """How much of a window should be used by now to reach 99% the hour before it resets; None before day 2. began:
+    (when, its use then) where the week was cut back partway (pool.began): judged from there, not from a week before
+    its reset (Dec 9: Claude's week, reset on Monday evening, read 11 points behind at 57% when it was on course to
+    run out a day early)."""
+    start, base = began if began and began[0] > resets_at - length else (resets_at - length, 0)
+    elapsed, length = now - start, resets_at - start
+    if elapsed < FROM * length / WEEK or now >= resets_at or length <= HOUR:     # a cut-back week waits less
         return None
-    return min(TARGET, TARGET * elapsed / (length - HOUR))
+    return min(TARGET, base + (TARGET - base) * elapsed / (length - HOUR))
 
 
 def margin(left):
@@ -75,7 +79,7 @@ def rate(key, now):
         return None
 
 
-def pace(reading, now, on=False, per_hour=None):
+def pace(reading, now, on=False, per_hour=None, began=None):
     """A program's pace from its latest reading ({at, windows}): its weekly use against what it would have used by
     now, and whether turbo is on. More than 5 points behind turns it on; on, it stays on until use catches up.
 
@@ -89,7 +93,7 @@ def pace(reading, now, on=False, per_hour=None):
         return dict(out, why="no weekly usage reading")
     if now - reading["at"] > STALE:
         return dict(out, why=f"no usage reading in the last {STALE // HOUR} hours")
-    exp = expected(resets, now)
+    exp = expected(resets, now, began=began)
     if exp is None:
         return dict(out, why=TURNED_WHY if now >= resets else "before day 2 of its week")
     left = resets - now
@@ -516,7 +520,11 @@ def judged(key, now, on=False):
     marked, every build placed there, its own projects not turned up)."""
     from . import pool
     reading = usage.reading(key)
-    p = pace(reading, now, on, rate(key, now))
+    try:
+        began = pool.began(key, now)
+    except Exception:
+        began = None
+    p = pace(reading, now, on, rate(key, now), began)
     fresh = bool(reading and reading.get("at") and now - reading["at"] <= STALE)
     if fresh and p.get("used") is not None and p["used"] < 100 and pool.early(key, now):
         return dict(p, on=True, stretch=True, hold=False, early=True, why=EARLY_WHY)
