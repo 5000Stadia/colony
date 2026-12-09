@@ -420,6 +420,8 @@ class NestTest(BoardBase):
         photonic, emitter, outside = self.project("photonic"), self.project("emitter"), self.project("dnd")
         self.cli("nest", "holodeck", "plants", "photonic", "emitter")
         self.assertEqual(self.cli("nest", "holodeck", "--flagship", "dnd").returncode, 1, "only a member leads")
+        (photonic / ".board").mkdir(exist_ok=True)              # an agent may name itself after the nest: its mates
+        (photonic / ".board" / "name.json").write_text('{"name": "holodeck"}')    # hear its folder, as listed beside it
         r = self.cli("nest", "holodeck", "--flagship", "photonic")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("photonic is the holodeck nest's flagship", r.stdout)

@@ -97,14 +97,13 @@ def is_flagship(root):
 def set_flagship(name, root):
     """Mark a member its nest's flagship: one per nest, so marking another moves it. It hears its posture, and its
     nestmates hear who leads. False where it already was."""
-    from .project_names import name_of
     key = str(Path(root).resolve())
     with _locked():
         data = nests()
         if name not in data:
             raise ValueError(f"No nest named {name}.")
         if key not in data[name].get("members", []):
-            raise ValueError(f"{name_of(root)} is not in the {name} nest: colony nest {name} {name_of(root)} first.")
+            raise ValueError(f"{Path(root).name} is not in the {name} nest: colony nest {name} {Path(root).name} first.")
         if data[name].get("flagship") == key:
             return False
         data[name]["flagship"] = key
@@ -112,7 +111,7 @@ def set_flagship(name, root):
     board.add_note(root, None, f"This project is now the {name} nest's flagship. {POSTURE}", author="colony", quiet=True)
     for m in nestmates(root):
         if m.is_dir():
-            board.add_note(m, None, f"In the {name} nest, " + MATES.format(flagship=name_of(root)), author="colony",
+            board.add_note(m, None, f"In the {name} nest, " + MATES.format(flagship=Path(root).name), author="colony",
                            quiet=True)
     return True
 
@@ -223,7 +222,6 @@ def standard(name, words, source="", replaces=None):
 
 
 def _about(root, kept=None):
-    from .project_names import name_of
     name = nest_of(root)
     mates = ", ".join(p.name for p in nestmates(root)) or "no other projects yet"
     vision = nests().get(name, {}).get("vision", "")
@@ -231,7 +229,7 @@ def _about(root, kept=None):
               not kept else f" Its shared vision, the why your own vision serves, is in {kept}: read it there." if vision
               else " It has no shared vision yet.")
     lead = flagship(name)
-    role = (" " + POSTURE if is_flagship(root) else " " + MATES.format(flagship=name_of(lead)) if lead else "")
+    role = (" " + POSTURE if is_flagship(root) else " " + MATES.format(flagship=lead.name) if lead else "")
     return f"Its nestmates: {mates} (colony projects; write to them with colony send).{role}{shared}"
 
 
