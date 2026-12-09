@@ -922,7 +922,17 @@ class ArchitectTest(unittest.TestCase):
         reckoning._path().write_text(json.dumps({str(self.root): {"milestones": {"M1": count}}}))
         road["milestones"][0]["count"] = count
         page = board.journey_html(road)
-        self.assertIn("Purpose: a first basket someone takes home.<br>Shown by: a neighbour&#x27;s basket.", page)
+        self.assertIn("<p class='mpurpose'>a first basket someone takes home.</p>", page)
+        self.assertIn("<p class='mproof'><b>Shown by</b> · a neighbour&#x27;s basket.</p>", page)
+        self.assertIn("<b>1 more open than two weeks ago</b>", page)
+        wrapped = board._roadmap("## Vision\n\n**The aim.** An orchard that feeds the street. More.\n\n## M1 — First harvest\n\n"
+                                 "Purpose: a first basket\nsomeone takes home.\nShown by: a neighbour's\nbasket.\nNote: kept.\n\n"
+                                 "- [~] R2 Water\n", None)
+        drawn = board.journey_html(wrapped)
+        self.assertIn("<p class='mpurpose'>a first basket someone takes home.</p>", drawn, "a wrapped line joins its field")
+        self.assertIn("· a neighbour&#x27;s basket.</p>", drawn)
+        self.assertIn("Note: kept.", drawn.split("Plan notes")[1], "another line goes to the plan notes")
+        self.assertIn("<p>An orchard that feeds the street.</p>", drawn, "the vision's lead, past a part's label")
         self.assertIn("Open items: 2 weeks ago 1 · a week ago 1 · now 2; over two weeks 2 added, 1 finished", page)
         text = self.a.brief(self.root, {"kind": "plan", "items": ["R1", "R2", "R3"], "done": [], "open": ["R2", "R3"],
                                         "first": True})

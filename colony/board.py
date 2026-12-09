@@ -1207,7 +1207,7 @@ def _roadmap(text, shared):
         text = text[:part['start']] + text[part['end']:]
     milestones, current, last, prev = [], None, None, None
     from . import lead
-    heading = None
+    heading, pending = None, ""                 # a plain heading's own lines, kept until its first item makes its group
     for line in text.splitlines():
         if m := MILESTONE.match(line):
             title, kind = (k.group(1), k.group(2).lower()) if (k := KIND.match(m.group(2))) else (m.group(2), "sequence")
@@ -1218,12 +1218,12 @@ def _roadmap(text, shared):
                 prev = None                     # a menu or lanes leaves no last step for the next part to follow
         elif line.startswith("## "):
             # Any other heading (## Later) is its own section, never part of the milestone above it.
-            current, last, heading = None, None, line[3:].strip()
+            current, last, heading, pending = None, None, line[3:].strip(), ""
         elif m := ITEM.match(line):
             if current is None:
                 if heading is None:
                     continue
-                current = {"id": heading, "title": "", "kind": "sequence", "items": [], "about": ""}
+                current = {"id": heading, "title": "", "kind": "sequence", "items": [], "about": pending}
                 milestones.append(current)
             # In a sequence an item builds on the one before it unless it says otherwise: `(after R2, R3)` branches.
             # In a menu, lanes, findings or sections nothing waits on anything it doesn't name, so they may run at once.
@@ -1249,9 +1249,12 @@ def _roadmap(text, shared):
             continue
         else:
             last = None
-            if current is not None and not line.lstrip().startswith(("#", "<!--")):
+            if not line.lstrip().startswith(("#", "<!--")):
                 # a milestone's own lines (its purpose, how its arrival will be shown, its result: R245)
-                current["about"] = (current["about"] + "\n" + line.strip()).strip()
+                if current is not None:
+                    current["about"] = (current["about"] + "\n" + line.strip()).strip()
+                elif heading is not None:
+                    pending = (pending + "\n" + line.strip()).strip()
     for m in milestones:
         for it in m["items"]:
             it["held"] = it["state"] in ("todo", "doing") and bool(still_held(it["text"] + "\n" + it["desc"]))
@@ -8760,7 +8763,8 @@ def render(reg, pid, view="overview", show_all=""):
     elif view == "library":                 # what the project knows and has made, found where it is
         out.append(library_html(pid, root, show_all))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
-        out.append(working_now_html(root, road))
+        if paused(root):
+            out.append("<p class='muted'>Project paused.</p>")
         out.append(progress_panel(root, pid))       # a shared plan's versions, while one runs or waits to start
         # the person's own notes the agent has not acted on yet, wherever they were left; what colony, another agent or
         # a page left for it follows, folded and named as theirs (colony's brief for a new project, in its command
@@ -8801,9 +8805,8 @@ def render(reg, pid, view="overview", show_all=""):
             if branched:                   # the map only where the plan itself says what waits on what
                 out.append(f"<details class='mapbox'><summary>Map of the roadmap"
                        f"{' (it branches)' if branched else ''}</summary>{roadmap_map(road, pid, all_notes, gs, root)}</details>")
-            # One list in the plan's order (journey_html), every milestone loading folded. Opened, a milestone's items
-            # as its card drew them: what is in progress (newest first), what's to come, what's done (newest first),
-            # each with its steering, notes, decisions waiting and time.
+            # The milestone cards (journey_html, R249), each with its items folded inside: what is in progress (newest
+            # first), what's to come, what's done (newest first), each with its steering, notes, decisions waiting and time.
             times = item_times(root)
             from . import jobs as jobs_mod
             used = jobs_mod.item_uses(root)                 # what each finished item used (R196)
@@ -8843,7 +8846,7 @@ def render(reg, pid, view="overview", show_all=""):
             counted = reckoning.figures(root)
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
-            out.append(journey_html(road, times, inside, live, pid))
+            out.append(journey_html(road, times, inside, live, pid, root, card_counts(root)))
             out.append(f"<script>{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
@@ -9422,51 +9425,6 @@ def roadmap_summary(root, it, initial):
     return summary if len(summary) <= 320 else summary[:319].rsplit(" ", 1)[0] + "…"
 
 
-def working_now_html(root, road):
-    """A roadmap's active items in plan order, grouped by their prerequisites."""
-    head = ("<section class='card working-now' aria-labelledby='working-now'>"
-            "<h2 id='working-now'>Working on right now</h2>")
-    if paused(root):
-        return head + "<p class='muted'>Project paused.</p></section>"
-    active = {iid: it for iid, it in items(road).items() if shown(it) == "doing"}
-    if not active:
-        return head + "<p class='muted'>No roadmap items in progress.</p></section>"
-
-    from . import lead
-    try:
-        initial = json.loads((home() / "roadmap-summaries.json").read_text()).get(str(lead.plan_root(root)), {})
-    except (OSError, ValueError, AttributeError):
-        initial = {}                                  # older boards have no summaries from the rollout
-    dependencies = {iid: [before for before in dict.fromkeys(it["after"]) if before in active and before != iid]
-                    for iid, it in active.items()}
-    parents = {}
-    for iid, before in dependencies.items():
-        for candidate in before:
-            ancestor = candidate
-            while ancestor in parents:
-                ancestor = parents[ancestor]
-            if ancestor != iid:                         # a circular dependency must still leave a visible root
-                parents[iid] = candidate
-                break
-    children = {}
-    for iid in active:
-        children.setdefault(parents.get(iid), []).append(iid)
-
-    def branch(parent):
-        rows = []
-        for iid in children.get(parent, ()):
-            it = active[iid]
-            title = item_words(it)
-            summary = roadmap_summary(root, it, initial.get(iid, {}))
-            text = name_items(f"<p>{_inline(summary)}</p>", root) if summary and summary.rstrip(".") != title else ""
-            others = [item_link(root, before, item_words(active[before])) for before in dependencies[iid] if before != parent] if parent else []
-            also = f"<p class='muted small'>Also follows {', '.join(others)}</p>" if others else ""
-            rows.append(f"<li>{item_link(root, iid, title)}{text}{also}{branch(iid)}</li>")
-        return f"<ul>{''.join(rows)}</ul>" if rows else ""
-
-    return head + branch(None) + "</section>"
-
-
 def lead_clause(text, n=70):
     """An item's opening clause, its title: items run long, with the person's words and decisions after it."""
     head = re.split(r"(?<=[a-z0-9)])[.:;](?:\s|$)| — | \(", text, maxsplit=1)[0].strip()
@@ -9618,63 +9576,44 @@ def milestone_about(m):
             + (f"<p class='jcount'>{e(reckoning.line(count))}</p>" if count else ""))
 
 
-def journey_html(road, times=None, inside=None, live="", pid=0):
-    """The roadmap as one list down the page, in the plan's order: the path to the vision (P3; it replaces R32's cards,
-    latest started first, which listed every open milestone a second time). What's finished shows as medals; each
-    open milestone, one with no items yet included, is a stop (a ring of its progress, its kind, a dot per item: filled
-    when done, glowing while in progress, hollow to come; lanes as rows of their own; what is being worked on now, its
-    agent's dot and its time) that opens in place to its items, inside(m). At the end the vision it all heads for,
-    then the finished milestones folded together into Completed, which a medal opens."""
+def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiting=None):
+    """The roadmap as milestone cards (R249, the person's choice of three proposals, Dec 9): the vision and what waits
+    on the person at the top; the milestone where the work is now as a large card; every other open milestone a card
+    of its own, in the plan's order; the finished ones folded together at the foot. A card: its purpose and how its
+    arrival will be shown, its items done of all, a bar split by state, the nightly open-count trend (R244), what is
+    being built as rows that open to their summary, and every item folded inside, as inside(m) draws them. waiting:
+    (decisions, tries) waiting on the person, or None to leave that out."""
     ms = road["milestones"]
     times, inside = times or {}, inside or (lambda m: "")
     done = lambda m: m["items"] and all(i["state"] == "done" for i in m["items"])
     finished, open_ = [m for m in ms if done(m)], [m for m in ms if not done(m)]
-    dot = lambda i: f"<i class='jd {shown(i)}' title='{e(lead_clause(i['text'], 80))}'></i>"
+    later = lambda m: "later" in (m["id"] + " " + m["title"]).lower()
+    building = lambda m: [i for i in m["items"] if i["state"] == "doing" and not i.get("held")]
+    to_come = lambda m: [i for i in m["items"] if i["state"] in ("todo", "verify") and not i.get("held")]
+    lead = (max((m for m in open_ if not later(m)), key=lambda m: len(building(m)), default=None)
+            if any(building(m) for m in open_ if not later(m)) else
+            next((m for m in open_ if not later(m) and to_come(m)), None) or next(iter(open_), None))
+    summaries = _summaries(root) if root else {}
     out = []
-    if finished:
-        # what's been done, as medals: each milestone finished, its items, and when it was won; a tap opens it
-        when = lambda m: max((times.get(i["id"], {}).get("since") or "" for i in m["items"]), default="")
-        medals = sorted(finished, key=when)
-        n = sum(len(m["items"]) for m in finished)
-        out.append(f"<div class='jmedals-head'><span>Done</span><span class='muted'>{len(finished)} milestone"
-                   f"{'s' * (len(finished) != 1)} · {n} items</span></div><div class='jmedals'>" + "".join(
-                       f"<a class='jmedal' href='#ms-{e(m['id'])}' onclick=\"var d=document.getElementById('ms-{e(m['id'])}');"
-                       f" if (d) {{ d.open=true; var g=d.closest('details.done-group'); if (g) g.open=true }}\">"
-                       f"<span class='jseal'>✓</span><b>{e(m['id'])}</b><span class='jmname'>{e(short(m['title'], 48))}</span>"
-                       f"<span class='muted'>{len(m['items'])} items{' · ' + e(on_day(when(m)) or when(m)[:10]) if when(m) else ''}</span></a>"
-                       for m in medals) + "</div>")
-    out.append("<div class='journey'>")
-    for m in open_:
-        its = m["items"]
-        d = sum(i["state"] == "done" for i in its)
-        doing = [i for i in its if i["state"] == "doing" and not i.get("held")]
-        kind = m.get("kind", "sequence")
-        if kind == "lanes":
-            lanes = {}
-            for i in its:
-                lanes.setdefault(i.get("lane") or "other", []).append(i)
-            dots = "".join(f"<span class='jlane'><span class='jlname'>{e(k)}</span>{''.join(dot(i) for i in v)}</span>" for k, v in lanes.items())
-        else:
-            dots = f"<span class='jdots'>{''.join(dot(i) for i in its)}</span>"
-        later = "later" in (m["id"] + " " + m["title"]).lower()
-        now = (f"<span class='jnow'>Now: {e(lead_clause(doing[0]['text']))}" + (f" <span class='muted'>+{len(doing) - 1}</span>" if len(doing) > 1 else "")
-               + "</span>") if doing else ""
-        # while one of its items is under way: whether its agent is at work right now, kept current by the page
-        agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'></span>"
-                 if doing else "")
-        took_ = elapsed([times.get(i["id"], {}) for i in its], False)
-        out.append(f"<details id='ms-{e(m['id'])}' class='jms{' live' if doing else ''}{' later' if later else ''}'>"
-                   f"<summary class='jstop'><span class='jring' style='--p:{round(100 * d / len(its)) if its else 0}'><b>{d}</b>"
-                   f"<small>/{len(its)}</small></span><span class='jbody'><span class='jtitle'>{agent}<b>{e(m['id'])}</b> "
-                   f"{e(short(m['title'], 70))}<span class='jkind' title='{e(kind)}'>{KIND_MARK.get(kind, '')}</span></span>"
-                   f"{dots if its else ''}{now}" + (f"<span class='jtook muted'>{took_}</span>" if took_ else "")
-                   + f"</span></summary><div class='jitems'>{milestone_about(m)}"
-                   + (inside(m) if its else "<p class='muted'>No items yet.</p>") + "</div></details>")
-    vision = first_sentence_of(road.get("vision") or road.get("goal") or "")
-    if vision:
-        out.append(f"<div class='jdest'><span class='jflag'>⚑</span><span>{e(vision)}</span></div>")
-    out.append("</div>")
-    if finished:                       # the finished, folded together: their medals above open them here
+    vision = (road.get("vision") or road.get("goal") or "").strip()
+    first = first_sentence_of(re.sub(r"^\*\*[^*\n]{1,40}\*\*\s*", "", vision))     # past a part's label ("**The aim.**")
+    top = ((f"<div class='mvision'><div class='meyebrow'>Vision</div><p>{e(first)}</p>"
+            + (f"<details><summary>Read the whole vision</summary>{prose(vision)}</details>" if vision.strip() != first.strip() else "")
+            + "</div>") if first else "")
+    if waiting is not None:
+        d, t_ = waiting
+        go = f"{project_url(root)}#waitingbox" if root else "#"
+        top += (f"<a class='mwait' href='{e(go)}'><b>Waiting on you</b><span class='badge mneeds'>{d} decision{'s' * (d != 1)}"
+                f"</span><span class='badge mtry'>{t_} to try</span></a>")
+    if top:
+        out.append(f"<div class='mtop'>{top}</div>")
+    if lead is not None:
+        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries))
+    rest = [m for m in open_ if m is not lead]
+    if rest:
+        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries) for m in rest)
+                   + "</div>")
+    if finished:                       # the finished, folded together
         out.append(f"<details class='card ms done-group'><summary><h3>Completed</h3><span class='muted'>"
                    f"{len(finished)} milestone{'s' * (len(finished) > 1)} · {sum(len(m['items']) for m in finished)} items "
                    f"{elapsed([times.get(i['id'], {}) for m in finished for i in m['items']], True)}</span></summary>"
@@ -9682,6 +9621,103 @@ def journey_html(road, times=None, inside=None, live="", pid=0):
                              f"<span class='muted'>{len(m['items'])}/{len(m['items'])} {elapsed([times.get(i['id'], {}) for i in m['items']], True)}"
                              f"</span></summary>{inside(m)}</details>" for m in finished) + "</details>")
     return "".join(out)
+
+
+def _summaries(root):
+    """The summaries the roadmap's rollout wrote for items with no `## Summary` of their own yet."""
+    from . import lead
+    try:
+        return json.loads((home() / "roadmap-summaries.json").read_text()).get(str(lead.plan_root(root)), {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _spark(open_):
+    """The open-count trend as a small line: four weeks, two, one, now, those there are."""
+    pts = [(x, v) for x, v in zip((0, 2, 3, 4), (open_[3], open_[2], open_[1], open_[0])) if v is not None]
+    if len(pts) < 2:
+        return ""
+    hi, lo = max(v for _, v in pts), min(v for _, v in pts)
+    y = lambda v: 4 + (20 - 16 * (v - lo) / (hi - lo) if hi != lo else 12)
+    line = " ".join(f"{6 + x * 22},{y(v):.1f}" for x, v in pts)
+    dots = "".join(f"<circle cx='{6 + x * 22}' cy='{y(v):.1f}' r='2.2'/>" for x, v in pts)
+    return (f"<svg class='mspark' viewBox='0 0 100 28' aria-hidden='true'><polyline points='{line}'/>{dots}</svg>")
+
+
+def _trend(count):
+    """A milestone's open count in a headline and a line: more or fewer open than two weeks back (or one)."""
+    from . import reckoning
+    o = count["open"]
+    back, words = (o[2], "two weeks") if o[2] is not None else (o[1], "a week") if o[1] is not None else (None, "")
+    head = ""
+    if back is not None:
+        n = o[0] - back
+        head = (f"{n} more open than {words} ago" if n > 0 else f"{-n} fewer open than {words} ago" if n < 0
+                else f"As many open as {words} ago")
+    return (f"<div class='mtrend'>{_spark(o)}<div>" + (f"<b>{e(head)}</b>" if head else "")
+            + f"<span class='jcount'>{e(reckoning.line(count))}</span></div></div>")
+
+
+def _mcard(m, big, times, inside, live, pid, root, summaries):
+    """One milestone's card (journey_html)."""
+    its = m["items"]
+    n = len(its)
+    parts = (("done", "done", [i for i in its if i["state"] == "done"]),
+             ("verify", "to try", [i for i in its if i["state"] == "verify" and not i.get("held")]),
+             ("doing", "building", [i for i in its if i["state"] == "doing" and not i.get("held")]),
+             ("held", "on hold", [i for i in its if i.get("held")]),
+             ("todo", "to come", [i for i in its if i["state"] == "todo" and not i.get("held")]))
+    d = len(parts[0][2])
+    when = lambda i: times.get(i["id"], {}).get("since", "")
+    doing = sorted(parts[2][2], key=when, reverse=True)
+    kind = m.get("kind", "sequence")
+    later = "later" in (m["id"] + " " + m["title"]).lower()
+    purpose, shown_by, notes, into = "", "", [], None       # a field's wrapped lines join it until the next label
+    for line in (m.get("about") or "").splitlines():
+        label = re.match(r"(purpose|shown by)\s*:\s*(.*)", line, re.I)
+        if label and not (purpose if label[1].lower() == "purpose" else shown_by):
+            into = label[1].lower()
+            purpose, shown_by = (label[2], shown_by) if into == "purpose" else (purpose, label[2])
+        elif into and line.strip() and not re.match(r"[A-Z][\w ']{0,30}:\s", line):
+            purpose, shown_by = ((purpose + " " + line.strip(), shown_by) if into == "purpose"
+                                 else (purpose, shown_by + " " + line.strip()))
+        elif line.strip():
+            into = None
+            notes.append(line)
+    title = m["title"] or m["id"]
+    named = m["id"] if m["title"] and not m["id"].startswith(m["title"][:12]) else ""
+    eyebrow = ("Next delivery" + (f" · {named}" if named else "")) if big else (
+        named + (f" · {KIND_MARK[kind]}" if kind in KIND_MARK else "") if named or kind in KIND_MARK else "Later" if later else "")
+    agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'></span>"
+             if doing else "")
+    bar = ("<div class='mbar' aria-hidden='true'>" + "".join(f"<i class='{k}' style='flex:{len(v)}'></i>" for k, _, v in parts if v)
+           + "</div><div class='mlegend'>" + "".join(f"<span><i class='{k}'></i>{len(v)} {w}</span>" for k, w, v in parts if v)
+           + "</div>") if n else ""
+    took_ = elapsed([times.get(i["id"], {}) for i in its], False)
+
+    def row(it):
+        words = item_words(it)
+        said = roadmap_summary(root, it, summaries.get(it["id"], {})) if root else ""
+        body = name_items(f"<p>{_inline(said)}</p>", root) if said and said.rstrip(".") != words else ""
+        return (f"<details class='mrow'><summary><i class='jd doing'></i><span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
+                + (f" {timer(times[it['id']])}" if it["id"] in times else "") + f"</summary>{body}"
+                + (f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p>" if root else "") + "</details>")
+
+    head = (f"<div class='meyebrow'>{agent}{e(eyebrow)}</div>" if eyebrow or agent else "")
+    left = (head + f"<h3 class='mtitle'>{e(short(title, 90))}</h3>"
+            + (f"<p class='mpurpose'>{e(purpose)}</p>" if purpose else "")
+            + (f"<p class='mproof'><b>Shown by</b> · {e(shown_by)}</p>" if shown_by else "")
+            + (f"<div class='mdone'><b>{d}/{n} done</b>" + (f"<span class='jtook muted'>{took_}</span>" if took_ else "") + "</div>" if n else "")
+            + bar + (_trend(m["count"]) if m.get("count") else "")
+            + (f"<details class='mnotes'><summary>Plan notes</summary><p class='jabout'>{'<br>'.join(e(l) for l in notes)}</p></details>"
+               if notes else ""))
+    shown_rows = doing[:3 if big else 2]
+    right = ((f"<div class='mbuilding'><div class='mhead'>Building now · {len(doing)}</div>" + "".join(row(i) for i in shown_rows)
+              + "</div>" if doing else "")
+             + (f"<details class='mall'><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{inside(m)}</details>"
+                if n else "<p class='muted'>No items yet.</p>"))
+    cls = "mcard" + (" big" if big else "") + (" live" if doing else "") + (" later" if later else "")
+    return f"<section id='ms-{e(m['id'])}' class='{cls}'><div class='mleft'>{left}</div><div class='mright'>{right}</div></section>"
 
 
 def part_body(m, drawn):
@@ -14882,55 +14918,47 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .libgroup { border-bottom:1px solid var(--line); padding:4px 0 } .libgroup > summary { cursor:pointer; padding:8px 0; font-weight:600 }
 .libgroup.d2 { margin-left:12px } .libgroup.d3 { margin-left:24px } .libitem { padding:6px 0 6px 4px }
 .libitem code { font-size:12px; word-break:break-all }
-/* what's been done, as medals: a row that scrolls sideways on a phone */
-.jmedals-head { display:flex; gap:10px; align-items:baseline; margin:4px 0 6px; font-size:13px; font-weight:600;
-  text-transform:uppercase; letter-spacing:.05em; color:var(--muted) }
-.jmedals { display:flex; gap:10px; overflow-x:auto; padding:4px 2px 12px; scroll-snap-type:x proximity }
-a.jmedal { flex:none; width:118px; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; gap:3px;
-  padding:12px 8px 10px; border-radius:14px; text-decoration:none; color:var(--ink); text-align:center; font-size:12px;
-  background:linear-gradient(160deg, color-mix(in srgb, var(--accent) 16%, var(--card)), var(--card));
-  border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)) }
-.jseal { width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:18px;
-  font-weight:700; color:var(--card); background:radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
-  box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); margin-bottom:3px }
-.jmname { line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; min-height:2.5em }
-.working-now { max-width:46rem }
-.working-now h2 { margin:0 0 10px }
-.working-now ul { list-style:none; margin:0; padding:0 }
-.working-now li + li { margin-top:10px }
-.working-now li > ul { border-inline-start:1px solid var(--line); margin-top:8px; padding-inline-start:10px }
-.working-now li > a { font-weight:600; overflow-wrap:anywhere }
-.working-now p { margin:3px 0 0; overflow-wrap:anywhere }
-/* the roadmap as a journey: stops down a line, each a ring of its progress and a dot per item */
-.journey { position:relative; margin:6px 0 18px; padding-left:4px }
-.journey::before { content:''; position:absolute; left:27px; top:18px; bottom:18px; width:2px; background:var(--line) }
-.jdone, .jdest { position:relative; display:flex; gap:12px; align-items:center; padding:8px 0; font-size:14px }
-.jtick, .jflag { flex:none; width:48px; height:32px; display:flex; align-items:center; justify-content:center; z-index:1 }
-.jtick { color:var(--accent); font-weight:700 } .jflag { font-size:20px; color:var(--accent) }
-.jtick::before, .jflag::before { content:''; position:absolute; left:14px; width:28px; height:28px; border-radius:50%; background:var(--bg); z-index:-1 }
-.jdest span:last-child { font-weight:600 }
-/* one list in the plan's order: a stop is a fold's line, opening in place to its items (P3) */
-.jstop { position:relative; display:flex; gap:12px; align-items:flex-start; padding:10px 8px 10px 0; color:var(--ink); text-decoration:none;
-  border-radius:12px; list-style:none; cursor:pointer } .jstop::-webkit-details-marker { display:none }
-.jstop:hover { background:var(--sunk) } .jms.later > .jstop { opacity:.65 }
-.jms > .jstop .jtitle::after { content:' ▸'; color:var(--muted) } .jms[open] > .jstop .jtitle::after { content:' ▾' }
-.jstop .msdot { display:inline-block; vertical-align:middle; margin-right:6px } .jtook .timer { font-size:12px }
-.jitems { position:relative; padding:0 0 10px 60px } .jitems > .lanes, .jitems > .pieces { margin-top:4px }
+/* the roadmap as milestone cards (R249): the milestone where the work is large, the others in a grid */
+.mtop { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px; margin:6px 0 12px; align-items:start }
+.mvision { border-left:3px solid var(--accent); padding:2px 0 2px 12px } .mvision p { margin:0 0 4px; font-weight:600; line-height:1.4 }
+.mvision details summary { cursor:pointer; color:var(--muted); font-size:13px }
+a.mwait { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding:10px 12px; border:1px solid var(--line);
+  border-radius:10px; background:var(--card); color:var(--ink); text-decoration:none } a.mwait b { margin-right:auto }
+.badge.mneeds { background:var(--needs-bg); color:var(--needs) } .badge.mtry { background:var(--try-bg); color:var(--try) }
+.meyebrow { color:var(--accent); font-size:12px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; margin-bottom:4px }
+.meyebrow .msdot { display:inline-block; vertical-align:middle; margin-right:6px }
+.mcard { display:grid; gap:10px 18px; align-content:start; min-width:0; padding:14px 16px; margin-bottom:12px;
+  border:1px solid var(--line); border-radius:12px; background:var(--card) }
+.mcard.big { background:color-mix(in srgb, var(--accent) 5%, var(--card)); border-color:color-mix(in srgb, var(--accent) 34%, var(--line)) }
+@media (min-width:900px) { .mcard.big { grid-template-columns:1.1fr 1fr } }
+.mcard.later { opacity:.8 } .mleft, .mright { min-width:0 }
+.mtitle { margin:0 0 4px; font-size:18px; line-height:1.25; overflow-wrap:anywhere }
+.mcard.big .mtitle { font-size:clamp(26px, 4vw, 40px); line-height:1.05; margin-bottom:8px }
+.mpurpose { margin:0 0 6px; font-weight:600; line-height:1.4 } .mproof { margin:0 0 8px; font-size:13px; color:var(--muted) }
+.mproof b { color:var(--ink) } .mdone { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; margin:4px 0 6px }
+.mdone b { font-size:18px; font-variant-numeric:tabular-nums } .jtook .timer { font-size:12px }
+.mbar { display:flex; height:8px; background:var(--line); border-radius:20px; overflow:hidden } .mbar i { display:block }
+.mbar .done, .mlegend .done { background:var(--accent) } .mbar .verify, .mlegend .verify { background:var(--try) }
+.mbar .doing, .mlegend .doing { background:color-mix(in srgb, var(--accent) 45%, var(--card)) }
+.mbar .held, .mlegend .held { background:repeating-linear-gradient(135deg, var(--sunk) 0 3px, var(--muted) 3px 4px, var(--sunk) 4px 6px) }
+.mbar .todo, .mlegend .todo { background:var(--line) }
+.mlegend { display:flex; flex-wrap:wrap; gap:3px 11px; color:var(--muted); font-size:12px; margin:5px 0 4px }
+.mlegend span { white-space:nowrap } .mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
+.mtrend { display:flex; gap:10px; align-items:center; margin:8px 0 4px; font-size:13px } .mtrend b { display:block }
+.mtrend .jcount { margin:0; display:block } .mspark { flex:none; width:90px; height:26px; color:var(--accent) }
+.mspark polyline { fill:none; stroke:currentColor; stroke-width:2 } .mspark circle { fill:currentColor }
+.mnotes summary, .mall > summary { cursor:pointer; color:var(--muted); font-size:13px; padding:4px 0 }
+.mhead { font-weight:600; font-size:14px; padding-bottom:4px; border-bottom:1px solid var(--line) }
+.mrow { border-bottom:1px solid var(--line); padding:6px 0 } .mrow > summary { cursor:pointer; list-style:none; font-size:14px }
+.mrow > summary::-webkit-details-marker { display:none } .mrow > summary .jd { vertical-align:middle; margin-right:6px }
+.mrow p { margin:6px 0 0 16px; font-size:13px; overflow-wrap:anywhere } .mall { margin-top:6px }
+.mcards { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; align-items:start }
+.mcards .mcard { margin-bottom:0 } .mcards + details { margin-top:12px }
 .jabout, .jcount { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
-.jring { flex:none; z-index:1; width:48px; height:48px; border-radius:50%; display:flex; align-items:center; justify-content:center;
-  background:conic-gradient(var(--accent) calc(var(--p) * 1%), var(--line) 0); position:relative; font-size:13px }
-.jring::after { content:''; position:absolute; inset:5px; border-radius:50%; background:var(--bg) }
-.jring b, .jring small { position:relative; z-index:1 } .jring small { color:var(--muted); font-size:10px }
-.jms.live > .jstop .jring { box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent) }
-.jbody { display:flex; flex-direction:column; gap:5px; min-width:0; padding-top:2px }
-.jtitle { font-size:15px; line-height:1.3 } .jkind { margin-left:6px; color:var(--muted); font-size:12px }
-.jdots, .jlane { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
-.jlname { font-size:11px; color:var(--muted); min-width:56px; margin-right:4px }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
 .jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--try); background:var(--try-bg) }
 .jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent); --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
 .jd.held { border-color:color-mix(in srgb, var(--accent) 60%, var(--muted)); border-style:dotted }
-.jnow { font-size:13px; color:var(--muted) }
 .hproj { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:6px 12px; margin:10px 0 }
 .hproj.quiet { padding:2px 12px; margin:6px 0 } .hproj .measures { border:0; margin:0; padding:0 0 4px }
 /* (R200) the front page: what each project is on, under its name, in full words; its cut-short line in the row goes */

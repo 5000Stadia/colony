@@ -88,8 +88,8 @@ research then, before you design (`fresh-eyes.md`).
 First decide the item's brief: its details file and its related items' — read those, nothing more.
 
 As you mark the item in progress, put a `## Summary` near the top of its details file. In one or two sentences,
-say what the whole item delivers and why it matters. This paragraph heads the project's Roadmap under
-**Working on right now** while the item is active. It follows the plan's dependencies, including `(after R2, R3)`
+say what the whole item delivers and why it matters. This paragraph shows on the project's Roadmap, under
+**Building now** on its milestone's card, while the item is active. It follows the plan's dependencies, including `(after R2, R3)`
 at the end of an item's line.
 
 Tell the person as it starts, in Chat, in five short lines at most: what it is; why now; what it rests on or changes

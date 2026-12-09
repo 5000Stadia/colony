@@ -544,7 +544,7 @@ class BoardTest(BoardBase):
             self.assertIn(part, html_)
         self.assertNotIn("id='history'", html_, "the plan and its record are on the Roadmap tab")
         plan = board.render(board.registry(), 0, "roadmap")
-        for part in ("R3", "id='history'", "<h3>History</h3>", "<div class='journey'>"):
+        for part in ("R3", "id='history'", "<h3>History</h3>", "class='mcard"):
             self.assertIn(part, plan)
         self.assertNotIn("Since you were last here", plan)
 
@@ -565,42 +565,51 @@ class BoardTest(BoardBase):
         board.add_gate(self.root, "Daily or weekly reminders?", "R3")
         board.add_note(self.root, {"item": "R3"}, "weekly is plenty", author="person")
         page = board.render(board.registry(), 0, "roadmap")
-        stops = re.findall(r"<details id='ms-(M\d)' class='jms[^']*'><summary class='jstop'><span class='jring'[^>]*><b>(\d+)</b>"
-                           r"<small>/(\d+)</small>", page)
-        self.assertEqual(stops, [("M1", "2", "3"), ("M2", "0", "2"), ("M3", "0", "0")],
-                         "one list in the plan's order, the path to the vision; a milestone with no items yet listed too")
+        # R249, the person's choice of three proposals (Dec 9): milestone cards, the one where the work is large
+        cards = re.findall(r"<section id='ms-(M\d)' class='(mcard[^']*)'>", page)
+        self.assertEqual([m for m, _ in cards], ["M1", "M2", "M3"],
+                         "the open milestones in the plan's order, the work's own first; one with no items yet too")
+        self.assertIn("big", cards[0][1], "M1 and M2 each build one: the first in the plan's order is large")
+        self.assertEqual([m for m, c in cards if "big" in c], ["M1"])
+        self.assertIn("<b>2/3 done</b>", page)
+        self.assertIn("<span><i class='done'></i>2 done</span><span><i class='doing'></i>1 building</span>", page)
         for m in ("M0", "M1", "M2", "M3"):
-            self.assertEqual(page.count(f"id='ms-{m}'"), 1, "each milestone once: the second list, of cards, is gone")
-        self.assertNotIn("class='card ms'", page)
-        self.assertIn("<span class='jseal'>✓</span><b>M0</b><span class='jmname'>setup</span>", page, "what's done, as a medal")
-        self.assertIn("<span>Done</span><span class='muted'>1 milestone · 1 items</span>", page)
-        self.assertIn("d.closest('details.done-group')", page, "a medal opens it in Completed")
-        dest, done = page.index("class='jdest'"), page.index("<h3>Completed</h3>")
-        self.assertIn("A tool for my plants.", page[dest:done], "heading for the vision, at the end of the path")
+            self.assertEqual(page.count(f"id='ms-{m}'"), 1, "each milestone once")
+        self.assertNotIn("jmedal", page, "the medals are gone")
+        top, done = page.index("class='mtop'"), page.index("<h3>Completed</h3>")
+        self.assertIn("A tool for my plants.", page[top:page.index("id='ms-M1'")], "the vision at the top")
+        self.assertIn("Waiting on you", page[top:page.index("id='ms-M1'")])
+        self.assertIn("1 decision</span>", page[top:page.index("id='ms-M1'")], "a decision waiting, in its colour")
         self.assertLess(done, page.index("id='ms-M0'"), "the finished, folded together into Completed")
-        self.assertNotRegex(page, r"<details id='ms-[^']*' class='[^']*' open", "every milestone loads folded")
+        self.assertNotRegex(page, r"<details id='ms-[^']*' class='[^']*' open", "the finished load folded")
+        self.assertNotRegex(page, r"<details class='mall' open", "every card's items load folded")
         m1 = page[page.index("id='ms-M1'"):page.index("id='ms-M2'")]
         m2 = page[page.index("id='ms-M2'"):page.index("id='ms-M3'")]
         self.assertIn("<span class='sdot msdot", m1, "in progress: a dot that says whether its agent is at work")
         self.assertIn("<span class='sdot msdot", m2)
-        self.assertNotIn("msdot", page[page.index("id='ms-M3'"):dest])
-        self.assertIn("<span class='jnow'>Now: reminders", m1)
+        self.assertNotIn("msdot", page[page.index("id='ms-M3'"):done])
+        self.assertIn("<div class='mhead'>Building now · 1</div>", m1)
+        self.assertIn("<span class='ititle'>reminders</span>", m1.split("class='mall'")[0], "what is being built, on the card")
+        m1 = m1.split("class='mall'")[1]
         self.assertEqual(re.findall(r"<span class='ititle'>(.*?)</span>", m1), ["reminders", "water log", "add plants"],
                          "in progress, to come, then the latest done first")
         self.assertLess(m1.index("Doing · 1"), m1.index("Done · 2"), "grouped, each by its title")
-        self.assertEqual(re.findall(r"<span class='ititle'>(.*?)</span>", m2), ["export", "sharing"], "what started last goes to the top")
+        self.assertEqual(re.findall(r"<span class='ititle'>(.*?)</span>", m2.split("class='mall'")[1]), ["export", "sharing"],
+                         "what started last goes to the top")
         self.assertIn("<span class='badge gate'>1 waiting</span>", m1, "a decision waiting on its item, as the card showed it")
         self.assertIn("weekly is plenty", m1, "the item's notes, and a box for another")
         self.assertIn("action='/note'", m1)
         self.assertIn("href='/item?n=plants&id=R3'>Open work, decisions and notes →</a>", m1)
-        self.assertIn("<span class='jtook muted'><span class='timer running'", m1, "the time since it began, counting on")
+        self.assertIn("<span class='jtook muted'><span class='timer running'", page[page.index("id='ms-M1'"):],
+                      "the time since it began, counting on")
         self.assertIn("<span class='ititle'>water log</span> <span class='timer' data-base='", m1, "done: its time holds")
         self.assertNotIn("<span class='ititle'>add plants</span> <span class='timer", m1, "done before the board looked: no time to show")
-        self.assertIn("No items yet.", page[page.index("id='ms-M3'"):dest])
+        self.assertIn("No items yet.", page[page.index("id='ms-M3'"):done])
         self.assertIn("<script>", page[page.index("Completed"):], "timers count on in the page")
         self.assertEqual([board.took(x) for x in (30, 60 * 12, 60 * 130, 86400 + 3 * 3600)], ["<1m", "12m", "2h 10m", "1d 3h"])
 
-    def test_working_now_summarizes_active_items_and_nests_dependencies(self):
+    def test_what_is_being_built_shows_on_its_milestones_card_with_its_summary(self):
+        """R249: the in-progress list moved into each milestone's card, a row per item that opens to its summary."""
         board.track(self.root)
         plan = self.root / "ROADMAP.md"
         plan.write_text(
@@ -623,22 +632,22 @@ class BoardTest(BoardBase):
             "R3": {"title": "A different item", "summary": "An old summary for a different project item."},
         }})
         page = board.render(board.registry(), 0, "roadmap")
-        active = page.split("<section class='card working-now'", 1)[1].split("</section>", 1)[0]
-        self.assertLess(page.index("Working on right now"), page.index("<h2 id='roadmap'>"))
+        active = page.split("<div class='mbuilding'>", 1)[1].split("<details class='mall'>", 1)[0]
+        self.assertIn("<div class='mhead'>Building now · 3</div>", active, "held by its details file: not being built")
+        self.assertNotIn("Working on right now", page)
         self.assertIn(summary, active)
         self.assertIn("Warn gardeners before their beds dry out.", active)
         self.assertNotIn("An earlier meter summary.", active)
         self.assertNotIn("An old summary", active)
         self.assertIn("Save readings to a file. This lets gardeners compare seasons.", active)
-        self.assertRegex(active, r"id=R1'.*?<ul><li><a [^>]*id=R2'.*?</li></ul></li><li><a [^>]*id=R3'")
-        self.assertIn("id=R1'>Water meter</a>", active)
-        self.assertIn("id=R2'>Alerts</a>", active)
+        self.assertIn("<span class='ititle'>Water meter</span>", active)
+        self.assertIn("<span class='ititle'>Alerts</span>", active)
         for excluded in ("Check the cable", "Check: open the file", "Chart", "Forecast", "Planting", "Weather", "Sensor tests"):
             self.assertNotIn(excluded, active)
-        self.assertEqual(re.findall(r"id=(R\d+)'", active), ["R1", "R2", "R3"])
+        self.assertEqual(sorted(re.findall(r"id=(R\d+)'", active)), ["R1", "R2", "R3"], "the large card shows three")
         plan.write_text(plan.read_text().replace("- [~]", "- [x]"))
         page = board.render(board.registry(), 0, "roadmap")
-        self.assertIn("No roadmap items in progress.", page)
+        self.assertNotIn("Building now", page)
 
     def test_an_item_on_hold_shows_as_waiting_never_as_what_the_project_is_working_on(self):
         """Nov 26: items built and waiting on a dated reading stayed at [~], so a project's line and the Roadmap's "Now"
@@ -652,16 +661,18 @@ class BoardTest(BoardBase):
         self.assertEqual(board.at_work(self.root), "R3 reminders", "the one under way, with no +1 for the one on hold")
         page = board.render(board.registry(), 0, "roadmap")
         m1 = page[page.index("id='ms-M1'"):]
-        self.assertIn("<span class='jnow'>Now: reminders</span>", m1)
-        self.assertIn("<i class='jd held' title='water log'></i>", m1, "a still dot, not a pulse")
+        self.assertIn("<div class='mhead'>Building now · 1</div>", m1)
+        self.assertIn("<span class='ititle'>reminders</span>", m1.split("class='mall'")[0])
+        self.assertNotIn("water log", m1.split("class='mall'")[0], "on hold, never among what is being built")
+        self.assertIn("<span><i class='held'></i>1 on hold</span>", m1)
         self.assertIn("<details class='item held'><summary><i class='jd held' title='on hold'></i>", m1)
         self.assertLess(m1.index("Doing · 1"), m1.index("On hold · 1"))
         self.assertLess(m1.index("On hold · 1"), m1.index("To come · 1"))
         (self.root / "ROADMAP.md").write_text(road.replace("- [~] R3 reminders", "- [~] R3 reminders, parked"))
         self.assertEqual(board.at_work(self.root), "next R4 sharing", "nothing under way: the next to come")
         page = board.render(board.registry(), 0, "roadmap")
-        self.assertNotIn("class='jnow'", page)
-        self.assertNotIn("class='jms live", page, "no milestone glows as live for items on hold")
+        self.assertNotIn("Building now", page)
+        self.assertNotRegex(page, r"class='mcard[^']*live", "no milestone glows as live for items on hold")
         (self.root / "ROADMAP.md").write_text(road.replace("- [~] R3 reminders", "- [~] R3 reminders, parked")
                                               .replace("- [ ] R4 sharing", "- [ ] R4 sharing, on hold: the person's word"))
         self.assertEqual(board.at_work(self.root), "nothing under way · 3 on hold")
