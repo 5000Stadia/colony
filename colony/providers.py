@@ -680,6 +680,11 @@ class Provider:
         """What a handed helper's run needs in its environment beyond the runner's own (its sign-in): {name: value}."""
         return {}
 
+    def hand_changed(self, said):
+        """Whether a stretch of what a handed helper's run printed shows it changing a file or committing (hand.py's
+        quiet check); None where its log can't say, and then the run is never checked for going quiet."""
+        return None
+
     def helper_start(self, payload):
         """An agent's start of one of its helpers, from the payload its PreToolUse hook is handed (hand.py):
         {"name": the helper's name, "prompt": its brief (None where it can't be read), "isolation": "worktree" where
@@ -1274,6 +1279,10 @@ class ClaudeCode(Provider):
         """PROVIDER: stream-json's first event (system init) names the session; so does each later one."""
         m = re.search(r'"session_id"\s*:\s*"([0-9a-f-]{36})"', log or "")
         return m.group(1) if m else None
+
+    def hand_changed(self, said):
+        """PROVIDER: stream-json names each tool it uses: an edit or a write, or a commit in a command."""
+        return bool(re.search(r'"name"\s*:\s*"(?:Edit|Write|MultiEdit|NotebookEdit)"|\bgit (?:-C \S+ )?commit\b', said or ""))
 
     def hand_report(self, log, out):
         """PROVIDER: its final message is the last result event's result; one marked is_error is no report."""
@@ -2538,6 +2547,10 @@ class Codex(Provider):
         """PROVIDER: Codex prints "session id: UUID" in the header of each exec run."""
         m = re.search(r"^session id: ([0-9a-f-]{36})\s*$", log or "", re.M)
         return m.group(1) if m else None
+
+    def hand_changed(self, said):
+        """PROVIDER: exec prints "patch: completed" after each edit it makes, and each command it runs."""
+        return bool(re.search(r"^patch: completed|(?:^|&&|;|\|\|)\s*git (?:-C \S+ )?commit\b", said or "", re.M))
 
     def consult(self, brief, model, effort, project, price=None, popen=None):
         """One fresh, stateless consultation in its read-only sandbox, in an empty folder: none of the person's config

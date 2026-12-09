@@ -642,6 +642,59 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(done["state"], "done")
         self.assertIn("its suite passed", said[-1])
 
+    def _quiet_run(self, tier="routine", says="thinking it over\n", busy=False):
+        """A handed run on Codex that prints `says` at each wait, with its processes inside a command or not; the
+        notes it left."""
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, tier, choice, {"prompt": "Build it.", "description": "Build"}, str(self.root),
+                         popen=MagicMock())
+        waits = []
+
+        class Run:
+            def __init__(self, cmd, stdin, stdout, stderr, text, cwd, env):
+                self.cmd, self.pid, self.stdin, self.returncode = cmd, 4242, self, None
+                self.out, self.log = Path(cmd[cmd.index("-o") + 1]), Path(stdout.name)
+                stdout.write("session id: 01a20a68-bfa3-7491-aa05-2c117cd0d906\n")
+                stdout.flush()
+
+            def write(self, text):
+                pass
+
+            def close(self):
+                pass
+
+            def wait(self, timeout=None):
+                waits.append(1)
+                if len(waits) < 25:
+                    with open(self.log, "a") as fh:
+                        fh.write(says)
+                    __import__("time").sleep(0.01)
+                    raise __import__("subprocess").TimeoutExpired("codex", timeout)
+                self.out.write_text("Built it.")
+                self.returncode = 0
+                return 0
+
+        with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})), \
+                patch.object(hand, "STEP", 0.01), patch.object(hand, "QUIET_LOOK", 0.01), \
+                patch.object(hand, "QUIET", 0.08), patch.object(hand, "in_command", lambda pid: busy), \
+                patch.object(hand.os, "kill", lambda pid, sig: self.fail("a quiet run is not interrupted")):
+            done = hand.run(self.root, job["id"], popen=Run)
+        self.assertEqual(done["state"], "done")
+        return job, [n["text"] for n in board.notes(self.root) if "changed no file" in n["text"]]
+
+    def test_a_run_that_changes_nothing_for_a_while_is_checked_in_on_once(self):
+        # the person, Dec 9: 20 to 30 minutes of touching nothing is long enough to look
+        job, told = self._quiet_run()
+        self.assertEqual(len(told), 1, "told once")
+        self.assertIn("thinking it over", told[0], "with its last lines")
+        self.assertIn(f"colony hand --stop {job['id']}", told[0])
+        self.assertIn("It carries on", told[0])
+
+    def test_a_run_that_keeps_editing_or_sits_in_a_command_is_not_told(self):
+        self.assertEqual(self._quiet_run(says="apply patch\npatch: completed\n/tmp/x.py\n")[1], [], "it is editing")
+        self.assertEqual(self._quiet_run(busy=True)[1], [], "time in a command (a test, a wait for a slot) isn't counted")
+        self.assertEqual(self._quiet_run(tier="step-up")[1], [], "a step-up writes nothing until its report")
+
 
 class CodexLedTest(unittest.TestCase):
     """R202: a Codex-led project's helpers go to Claude Code where the pool sends them. Codex's spawn tool hands its
