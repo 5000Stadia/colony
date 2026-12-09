@@ -345,6 +345,13 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R238 The program facts colony rests on, checked at each update
 - [~] R239 One processor pool for the whole machine — a test run takes as many cores as it has workers and waits until they are free, short merge-blocking checks first, in place of each project's slot counts and load gates; the load ran 30 to 38 on 16 cores on Dec 8, stretching every run, failing timing tests and killing runs at their limits; a business project's idea (dev report m7aaf62d9), colony's call by rule u005d1eba (related: R234, R209)
 
+## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
+
+- [~] R240 Colony's vision set by the eight questions, in the person's words — the shape tried on colony first; its tests replace the trial's draft sightings; the person's yes, Dec 8 (related: R241, R242)
+- [~] R241 Two checks from records before the text changes — does a fresh judge pass and send back what the person did at their tries, and how often has work added to an open milestone pushed its close back, in Bookflow and flowSmith (related: R240, R242)
+- [ ] R242 The guidance, shorter than now — a short frame in place of most of the vision and path paragraphs, the steward in place of following any request however far, the vision and roadmap guides, one side of GUIDE.md's contradiction gone, the plan review at finished versions; proposed to the person with what R240 and R241 showed (after R240, R241)
+- [ ] R243 Projects take the shape at their next milestone close, not partway through one; a nest that sails together gets its chart when the person chooses (after R242)
+
 ## M6 — Later
 
 - [x] R177 A hairline usage meter per provider, always in view, as an option
