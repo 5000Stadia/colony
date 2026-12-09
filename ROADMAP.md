@@ -355,7 +355,7 @@ none absorbed in the wrong thing).
 - [x] R246 A nest's flagship — the person's idea, Dec 9: a new project can be made a nest's lead, with the lead's posture in its instructions (it holds the nest's shared vision and chart with the person, builds no part of it, weighs each idea against the whole, and brings the nest's decisions as one card), and its nestmates told who leads; Accord already does this by its own vision, and is marked first; the person's yes, Dec 9 (related: R243)
 - [?] R247 The nest's register of who owns what — the register a flagship keeps becomes the nest's: each member told where it is; items tagged by the piece they touch, `(piece: key)`; colony tells both projects when one starts an item on a piece the register gives the other; the nest page shows each piece with every member's items, and draws the nest as a map; the person's yes, Dec 9 (related: R246, R228)
 - [x] R248 The roadmap tab, redesigned: three proposals; the person chose the milestone cards
-- [~] R249 The Roadmap tab as milestone cards — the person's choice, Dec 9 (gate g827a7fde): the vision and what waits on them at the top, the milestone where the work is as a large card, every other open one a card with a progress bar by state and its open-count trend, items folded inside; replaces the rings, dots, medals and the separate in-progress list (related: R248, R244)
+- [?] R249 The Roadmap tab as milestone cards — the person's choice, Dec 9 (gate g827a7fde): the vision and what waits on them at the top, the milestone where the work is as a large card, every other open one a card with a progress bar by state and its open-count trend, items folded inside; replaces the rings, dots, medals and the separate in-progress list (related: R248, R244)
 
 ## M6 — Later
 
