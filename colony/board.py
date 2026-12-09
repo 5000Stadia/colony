@@ -3003,6 +3003,26 @@ def arranged(plist, theirs=True):
                             str(ip[1].resolve()) in busy, rec.get(str(ip[1].resolve()), ""), -ip[0]))]
 
 
+def place_in_nest(root, name, lead=False):
+    """Put a project just made in a nest, as its flagship if asked (R246): the words that say so, or ''."""
+    from . import nest
+    name = (name or "").strip()
+    if not name:
+        return ""
+    nest.join(root, name)
+    if lead:
+        nest.set_flagship(name, root)
+    return f" in the {name} nest" + (" as its flagship" if lead else "")
+
+
+def nest_choice():
+    """On the forms that make a project: a nest there is or a new name (blank: none), and whether it leads it."""
+    return ("<label>Nest <span class='muted'>(optional: with projects that share a purpose; a new name starts one)</span>"
+            "<input name='nest' list='nestnames' placeholder='none'></label>"
+            "<label><input type='checkbox' name='flagship' value='on'> Its flagship: it holds the nest's whole with you "
+            "(the shared vision and the chart) and builds no member's part</label>")
+
+
 def nest_form(pid, root):
     """Put the project in a nest, or take it out: the nests there are, listed to tap, and a box for a new one."""
     from . import nest
@@ -3012,8 +3032,13 @@ def nest_form(pid, root):
             + "".join(f"<button class='quiet' name='name' value='{e(n)}'>{e(n)} <span class='muted'>"
                       f"{len(every[n].get('members', []))}</span></button>" for n in others) + "</form>") if others else ""
     if here:
+        lead = nest.flagship(here)
+        flag = ("<p class='muted'>It is the nest's flagship: it holds the nest's whole with you.</p>" if nest.is_flagship(root)
+                else f"<form method='post' action='/nest/flagship'>{hidden}<span class='muted'>"
+                     f"{'Its flagship is ' + e(name_of(lead)) + '. ' if lead else 'No flagship yet. '}</span>"
+                     "<button class='quiet'>Make it the flagship</button></form>")
         return (f"<form method='post' action='/nest/leave'>{hidden}In the <a href='/nest?n={urllib.parse.quote(here)}'>"
-                f"{e(here)} nest</a> <button class='quiet'>Take it out</button></form>"
+                f"{e(here)} nest</a> <button class='quiet'>Take it out</button></form>" + flag
                 + (f"<p class='muted'>Move it to another nest:</p>{pick}" if pick else ""))
     return ((f"<p class='muted'>Join a nest, with projects that share its purpose:</p>{pick}" if pick else "")
             + f"<form method='post' action='/nest/join'>{hidden}<input name='name' "
@@ -10334,7 +10359,8 @@ def add_project_page(reg, tab="new", error=""):
           "warning about that for you. All but the dangerous: Claude Code's auto mode or Codex's automatic review "
           "decides what's risky and asks you only for that)</span></label>")
     choices = ("<label>What is it? <span class='muted'>(optional: a line or two its agent starts from)</span>"
-               "<textarea name='what' rows='2' placeholder='what you want it to become'></textarea></label>" + safety +
+               "<textarea name='what' rows='2' placeholder='what you want it to become'></textarea></label>" + safety
+               + nest_choice() +
                f"<details class='more'><summary>More options <span class='muted'>({'program, ' if two else ''}model, "
                f"colour, voice, connections; blank keeps colony's)</span></summary>{choices}</details>")
     where = reg["new_root"]
@@ -10355,7 +10381,9 @@ def add_project_page(reg, tab="new", error=""):
     }
     tab = tab if tab in panels else "new"
     seg = "".join(f"<button type='button' class='seg{' on' if k == tab else ''}' data-tab='{k}'>{label}</button>" for k, (label, _) in panels.items())
+    from . import nest
     body = "".join(f"<div class='panel-tab' data-tab='{k}'{'' if k == tab else ' hidden'}>{html_}</div>" for k, (_, html_) in panels.items())
+    body += "<datalist id='nestnames'>" + "".join(f"<option value='{e(n)}'>" for n in nest.nests()) + "</datalist>"
     return shell(reg, -2, f"""<header class='project'><div class='titlerow'><h1>Add a project</h1>
 <a class='exitlink' href='/'>✕ Cancel</a></div></header>{f"<div class='card gate'>{e(error)}</div>" if error else ""}
 <p>Your project's agent will first talk with you about the finished work. Once you agree the vision,
@@ -10687,7 +10715,10 @@ def nest_page(reg, name):
                f" · {e(local_day(r['at']))}</span></div>" for r in n["standards"]) + "</div>"] if n.get("standards") else []),
            "<h2>Projects</h2><div class='card plist'>"]
     for i, p in members:
-        out.append(project_row(i, p, first_sentence_of(roadmap(p)["vision"] or roadmap(p)["goal"]) if p.exists() else ""))
+        sub = first_sentence_of(roadmap(p)["vision"] or roadmap(p)["goal"]) if p.exists() else ""
+        if str(p.resolve()) == n.get("flagship"):
+            sub = "Flagship: holds the nest's whole. " + sub
+        out.append(project_row(i, p, sub))
     back = f"<input type='hidden' name='back' value='/nest?n={e(urllib.parse.quote(name))}'>"
     others = [(i, p) for i, p in enumerate(plist) if str(p.resolve()) not in n.get("members", [])]
     out.append("<details class='more'><summary>Add or take out projects</summary><ul class='folders'>"
@@ -13985,6 +14016,7 @@ class Handler(BaseHTTPRequestHandler):
                 if form.get("voice"):
                     choose_voice("0", dest, form["voice"])
                 track(dest, described=form.get("what", ""))     # a clone has work of its own: its agent brings the plan over
+                place_in_nest(dest, form.get("nest"), form.get("flagship") == "on")
                 target = project_url(dest.resolve())
             self.send_response(303)
             self.send_header("Location", target)
@@ -14021,6 +14053,7 @@ class Handler(BaseHTTPRequestHandler):
                         track(folder, private=form.get("private") == "on", described=form.get("what", ""))
                     except ValueError as err:
                         return self._send(409, str(err).encode())
+                    place_in_nest(folder, form.get("nest"), form.get("flagship") == "on")
                     target = project_url(folder)
             elif path == "/new" and folder_name(form.get("name", "")):
                 new = Path(form.get("within") or reg["new_root"]).expanduser() / folder_name(form["name"])
@@ -14031,6 +14064,7 @@ class Handler(BaseHTTPRequestHandler):
                 if form.get("voice"):
                     choose_voice("0", new, form["voice"])
                 track(new, described=form.get("what", ""))
+                place_in_nest(new, form.get("nest"), form.get("flagship") == "on")
                 console.ensure(new)
                 target = project_url(new)
             elif path == "/roots":
@@ -14450,7 +14484,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        elif path in ("/project/archive", "/project/close", "/nest/join", "/nest/leave"):
+        elif path in ("/project/archive", "/project/close", "/nest/join", "/nest/leave", "/nest/flagship"):
             from . import nest
             if path == "/project/close":
                 try:
@@ -14463,6 +14497,8 @@ class Handler(BaseHTTPRequestHandler):
                 nest.join(root, form["name"])
             elif path == "/nest/leave":
                 nest.leave(root)
+            elif path == "/nest/flagship" and nest.nest_of(root):
+                nest.set_flagship(nest.nest_of(root), root)
             back = form.get("back", "")
             if back.startswith("/nest?n=") and urllib.parse.unquote(back[8:]) not in nest.nests():
                 back = "/"                                   # its last project taken out, and nothing else kept it

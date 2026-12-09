@@ -414,6 +414,38 @@ class NestTest(BoardBase):
         board.track(root)
         return root
 
+    def test_a_flagship_hears_its_posture_its_nestmates_hear_who_leads_and_it_ends_when_it_leaves(self):
+        from colony import nest
+        board.track(self.root)
+        photonic, emitter, outside = self.project("photonic"), self.project("emitter"), self.project("dnd")
+        self.cli("nest", "holodeck", "plants", "photonic", "emitter")
+        self.assertEqual(self.cli("nest", "holodeck", "--flagship", "dnd").returncode, 1, "only a member leads")
+        r = self.cli("nest", "holodeck", "--flagship", "photonic")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("photonic is the holodeck nest's flagship", r.stdout)
+        self.assertIn(nest.POSTURE, nest.session_text(photonic))
+        self.assertNotIn("is its flagship", nest.session_text(photonic))
+        for mate in (self.root, emitter):
+            self.assertIn("photonic is its flagship", nest.session_text(mate))
+            self.assertNotIn(nest.POSTURE, nest.session_text(mate))
+            self.assertTrue([n for n in board.notes(mate) if "photonic is its flagship" in n["text"]], "told who leads")
+        self.assertTrue([n for n in board.notes(photonic) if "now the holodeck nest's flagship" in n["text"]])
+        self.assertEqual(nest.session_text(outside), "")
+        self.assertIn("photonic (flagship)", self.cli("nest").stdout)
+        self.assertIn("already", self.cli("nest", "holodeck", "--flagship", "photonic").stdout)
+        self.cli("nest", "holodeck", "--flagship")                                   # this project, by default
+        self.assertTrue(nest.is_flagship(self.root) and not nest.is_flagship(photonic), "one per nest")
+        self.assertIn("plants is its flagship", nest.session_text(photonic))
+        self.cli("nest", "--leave")
+        self.assertIsNone(nest.flagship("holodeck"), "leaving ends it")
+        self.assertNotIn("flagship", nest.session_text(photonic))
+        self.cli("nest", "holodeck", "--flagship", "emitter")
+        self.cli("nest", "garden", "emitter")
+        self.assertIsNone(nest.flagship("holodeck"), "moving to another nest ends it")
+        made = self.cli("new", "keel", "--flagship")
+        self.assertNotEqual(made.returncode, 0)
+        self.assertIn("--nest", made.stderr)
+
     def test_nestmates_know_each_other_and_the_shared_vision_while_a_project_outside_sees_none(self):
         from colony import nest
         board.track(self.root)

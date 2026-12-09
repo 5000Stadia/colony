@@ -4884,6 +4884,39 @@ class FoldersTest(BoardBase):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{url}", data=urllib.parse.urlencode(form).encode())
         return urllib.request.urlopen(req)
 
+    def test_a_project_made_on_the_board_can_be_a_nests_flagship(self):
+        from colony import nest
+        shelf = Path(self.tmp.name) / "shelf"
+        shelf.mkdir()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        console.COMMAND = "cat"
+        try:
+            form = board.add_project_page(board.registry())
+            self.assertIn("name='nest' list='nestnames'", form)
+            self.assertIn("name='flagship'", form)
+            self.post(port, "/new", within=str(shelf), name="keel", nest="fleet", flagship="on")
+            self.post(port, "/new", within=str(shelf), name="sail", nest="fleet")
+            keel, sail = shelf / "keel", shelf / "sail"
+            self.assertEqual((nest.nest_of(keel), nest.nest_of(sail)), ("fleet", "fleet"))
+            self.assertTrue(nest.is_flagship(keel))
+            self.assertFalse(nest.is_flagship(sail))
+            self.assertIn("<option value='fleet'>", board.add_project_page(board.registry()), "the nests there are, offered")
+            pids = [x.name for x in board.projects()]
+            panel = board.nest_form(pids.index("sail"), sail)
+            self.assertIn("Its flagship is keel.", panel)
+            self.assertIn("action='/nest/flagship'", panel)
+            self.post(port, "/nest/flagship", p=str(pids.index("sail")))
+            self.assertTrue(nest.is_flagship(sail) and not nest.is_flagship(keel), "one per nest: marking another moves it")
+            self.assertIn("It is the nest's flagship", board.nest_form(pids.index("sail"), sail))
+            self.assertIn("Flagship: holds the nest&#x27;s whole.", board.nest_page(board.registry(), "fleet"))
+        finally:
+            for r in (shelf / "keel", shelf / "sail"):
+                console.stop(r)
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_every_subfolder_of_a_project_folder_is_a_project(self):
         shelf = Path(self.tmp.name) / "shelf"
         (shelf / "novel").mkdir(parents=True)

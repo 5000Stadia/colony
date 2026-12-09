@@ -5,6 +5,10 @@ words: the why its projects build toward together, which each member's own visio
 nestmates and that shared vision; a project outside the nest sees none of it. Much lighter than a shared project:
 no shared roadmap and no coordinated agents. Kept in nests.json in colony's home, keyed by project path, so a
 project closed and reopened (colony track) is still in its nest.
+
+A nest can have one flagship (R246): the member that holds its whole with the person. Its posture is in what it hears
+at each session start (POSTURE); its nestmates hear who it is (MATES). It gathers and relays; it decides nothing that
+is the person's.
 """
 import json
 import re
@@ -30,8 +34,17 @@ def _locked():
         yield
 
 
+POSTURE = ("As its flagship, this project holds the nest's whole with the person: the shared vision, and the nest's "
+           "chart (each member's next finished version tied to what the nest's next real-world step needs). It builds no "
+           "member's part. It weighs each new idea against the whole before the idea joins a member's plan. Where a "
+           "decision touches more than one member, it brings the person one card for all of them. It gathers and relays; "
+           "what is the person's to decide stays theirs.")
+MATES = ("{flagship} is its flagship: it holds the nest's shared vision and chart with the person. Send it what crosses "
+         "projects, and don't put to the person a question it has already put to them.")
+
+
 def nests():
-    """{name: {"members": [path, ...], "vision": text, "history": [...]}}"""
+    """{name: {"members": [path, ...], "vision": text, "history": [...], "flagship": path}}"""
     try:
         return json.loads(_path().read_text())
     except (OSError, ValueError):
@@ -69,6 +82,46 @@ def nest_of(root):
     return None
 
 
+def flagship(name):
+    """The nest's flagship, as a path, or None."""
+    f = nests().get(name, {}).get("flagship")
+    return Path(f) if f else None
+
+
+def is_flagship(root):
+    name = nest_of(root)
+    f = nests().get(name, {}).get("flagship") if name else None
+    return bool(f) and f in _selves(root)
+
+
+def set_flagship(name, root):
+    """Mark a member its nest's flagship: one per nest, so marking another moves it. It hears its posture, and its
+    nestmates hear who leads. False where it already was."""
+    from .project_names import name_of
+    key = str(Path(root).resolve())
+    with _locked():
+        data = nests()
+        if name not in data:
+            raise ValueError(f"No nest named {name}.")
+        if key not in data[name].get("members", []):
+            raise ValueError(f"{name_of(root)} is not in the {name} nest: colony nest {name} {name_of(root)} first.")
+        if data[name].get("flagship") == key:
+            return False
+        data[name]["flagship"] = key
+        _save(data)
+    board.add_note(root, None, f"This project is now the {name} nest's flagship. {POSTURE}", author="colony", quiet=True)
+    for m in nestmates(root):
+        if m.is_dir():
+            board.add_note(m, None, f"In the {name} nest, " + MATES.format(flagship=name_of(root)), author="colony",
+                           quiet=True)
+    return True
+
+
+def _unflag(n, key):
+    if n.get("flagship") == key:
+        n.pop("flagship")
+
+
 def nestmates(root):
     """The other projects in this project's nest, as paths."""
     name, keys = nest_of(root), _selves(root)
@@ -87,6 +140,7 @@ def join(root, name):
         for n in data.values():
             if key in n.get("members", []):
                 n["members"].remove(key)
+                _unflag(n, key)
         data = {k: v for k, v in data.items() if _keeps(v)}
         data.setdefault(name, {"members": [], "vision": "", "history": []})["members"].append(key)
         _save(data)
@@ -101,6 +155,7 @@ def leave(root):
         if not name:
             return None
         data[name]["members"].remove(key)
+        _unflag(data[name], key)
         if not _keeps(data[name]):
             del data[name]
         _save(data)
@@ -168,13 +223,16 @@ def standard(name, words, source="", replaces=None):
 
 
 def _about(root, kept=None):
+    from .project_names import name_of
     name = nest_of(root)
     mates = ", ".join(p.name for p in nestmates(root)) or "no other projects yet"
     vision = nests().get(name, {}).get("vision", "")
     shared = (f" Its shared vision, in the person's words, is the why your own vision serves:\n{vision}" if vision and
               not kept else f" Its shared vision, the why your own vision serves, is in {kept}: read it there." if vision
               else " It has no shared vision yet.")
-    return f"Its nestmates: {mates} (colony projects; write to them with colony send).{shared}"
+    lead = flagship(name)
+    role = (" " + POSTURE if is_flagship(root) else " " + MATES.format(flagship=name_of(lead)) if lead else "")
+    return f"Its nestmates: {mates} (colony projects; write to them with colony send).{role}{shared}"
 
 
 def session_text(root, kept=None):

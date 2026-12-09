@@ -1823,6 +1823,8 @@ def cmd_new(a):
     root = Path(a.within or board.registry()["new_root"]).expanduser() / a.name
     if root.exists() and any(root.iterdir()):
         raise SystemExit(f"{root} already exists and is not empty")
+    if a.flagship and not (a.nest or "").strip():
+        raise SystemExit("--flagship leads a nest: name it with --nest NEST")
     chosen = {k: getattr(a, k) for k in board.PROJECT_KEYS if getattr(a, k, None)}
     _runnable(chosen)
     root.mkdir(parents=True, exist_ok=True)
@@ -1831,8 +1833,9 @@ def cmd_new(a):
     except KeyError as err:
         raise SystemExit(f"no such choice for {err}: colony settings shows the options")
     board.track(root)
+    placed = board.place_in_nest(root, a.nest, a.flagship)          # before its console: its first session start hears it
     console.ensure(root)
-    print(f"{a.name} created at {root}, on the board, with its console running. Your agent starts by shaping the vision with you.")
+    print(f"{a.name} created at {root}, on the board{placed}, with its console running. Your agent starts by shaping the vision with you.")
     return 0
 
 
@@ -2313,6 +2316,17 @@ def cmd_nest(a):
             return 1
         print(f"The {a.name} nest's standards are saved")
         return 0
+    if a.flagship is not None:
+        if not a.name:
+            raise SystemExit("colony nest NAME --flagship PROJECT (default: this project)")
+        root = _project(a.flagship) if a.flagship else board.root_of()
+        try:
+            done = nest.set_flagship(a.name, root)
+        except ValueError as e:
+            print(e)
+            return 1
+        print(f"{root.name} is the {a.name} nest's flagship" + ("; it and its nestmates are told" if done else " already"))
+        return 0
     roots = [_project(n) for n in a.projects] or ([board.root_of()] if a.name or a.leave else [])
     if a.leave:
         for r in roots:
@@ -2333,7 +2347,7 @@ def cmd_nest(a):
         print("No nests yet. colony nest NAME PROJECT... puts projects that share a purpose in one.")
     for name, n in data.items():
         first = (n.get("vision") or "").strip().splitlines()
-        print(f"{name}: {', '.join(Path(p).name for p in n.get('members', [])) or '(no projects)'}"
+        print(f"{name}: {', '.join(Path(p).name + (' (flagship)' if p == n.get('flagship') else '') for p in n.get('members', [])) or '(no projects)'}"
               + (f"\n  shared vision: {first[0][:100]}" if first else ""))
         for k, row in enumerate(n.get("standards", []), 1):
             print(f"  standard {k}: \"{row['words']}\"" + (f" (said in {row['from']})" if row.get("from") else ""))
@@ -2738,6 +2752,8 @@ def main(argv=None):
     p = sub.add_parser("new"); p.add_argument("name"); p.add_argument("--in", dest="within")
     for k in ("provider", "model", "effort", "permissions"):
         p.add_argument(f"--{k}", help="for this project (default: the global setting)")
+    p.add_argument("--nest", help="put it in this nest (a new name starts one)")
+    p.add_argument("--flagship", action="store_true", help="with --nest: it leads the nest, holding its whole with the person")
     p.set_defaults(fn=cmd_new)
     p = sub.add_parser("settings"); p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?")
     p.add_argument("--project", help="a project's own settings instead of the global ones")
@@ -2800,6 +2816,8 @@ def main(argv=None):
     p.add_argument("--answers", action="store_true", help="what the person answered on your nestmates' boards since you "
                    "last read them: their answers to questions and verdicts on items (marks them read)")
     p.add_argument("--since", metavar="DAY", help="with --answers: look back from a day (2026-11-18); marks nothing read")
+    p.add_argument("--flagship", nargs="?", const="", metavar="PROJECT", help="make a member (default: this project) the "
+                   "nest's flagship, which holds its whole with the person; one per nest")
     p.set_defaults(fn=cmd_nest)
     p = sub.add_parser("delete", help="delete a project: its folder moves to colony's trash"); p.add_argument("name"); p.set_defaults(fn=cmd_delete)
 
