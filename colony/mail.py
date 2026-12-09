@@ -397,8 +397,10 @@ def _feedback(root, message, history, original, projects, sources):
                  ('the previously reported block is no longer observed; the message was already handed to its session'
                   if history[-2]['status'] == 'reply-delayed' else 'handed to the recipient session'))
         text = phase + ('.' if message['answer'] else '. This confirms no read or answer.')
+    # low: read on the sender's next turn, waking no one and taking no turn of its own (the Dec 9 cleaning reading: 75
+    # in four weeks, every one sampled neutral; the person's yes, gate g0510370f)
     note = {'type': 'note', 'id': note_id, 'at': event['at'], 'author': 'colony',
-            'anchor': None, 'kind': 'mail-delivery',
+            'anchor': None, 'kind': 'mail-delivery', 'quiet': True, 'low': True,
             'text': f"Mail {message['id']} to {message['to']}: {text}"}
     board.append(source, 'notes.jsonl', note)
     notes[note_id] = dict(note, reply=None, addressed_at=None, delivered_at=None)

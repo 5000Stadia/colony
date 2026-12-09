@@ -337,17 +337,22 @@ class LeadTest(unittest.TestCase):
         commit = self.commit(self.root, 'Built water log')
         artifact = self.base / 'deliverable.txt'
         artifact.write_text('A completed water log')
-        with self.assertRaises(ValueError) as refused:
+        (self.root / 'later.txt').write_text('a later change')
+        head = self.commit(self.root, 'A later change')
+        with self.assertRaises(ValueError) as refused:              # not what its checkout holds: turned back
             progress.ready(self.root, str(artifact), commit, 'fixture passed', actor=self.root)
         said = str(refused.exception)
         self.assertIn(f'colony lead --tested {commit}', said)
         self.assertNotIn('--handback', said, 'no helper holds an item in it')
-        lead.tested(self.root, commit, 'fixture passed', actor=self.root)    # as it says
+        lead.git(self.root, '-c', 'core.hooksPath=/dev/null', 'reset', '-q', '--hard', commit)
+        self.assertNotEqual(head, commit)
         with patch.object(lead, 'git', return_value=commit + '\n' + commit[:7] + 'f' * 33):
             with self.assertRaisesRegex(ValueError, 'ambiguous'):
                 progress.ready(self.root, str(artifact), commit[:7], 'fixture passed', actor=self.root)
         ready = progress.ready(self.root, str(artifact), commit[:7], 'fixture passed', actor=self.root)
-        self.assertEqual((ready['state'], ready['candidate']['commit']), ('accepted', commit))
+        self.assertEqual((ready['state'], ready['candidate']['commit']), ('accepted', commit),
+                         "the lead's own work, as its checkout holds it: recorded as it is presented (Dec 9 cleaning reading)")
+        self.assertEqual(lead.info(self.root)['integrated'], commit)
         # a helper's item keeps the helper's steps
         lead.assign(self.root, 'R3', self.helper, actor=self.root)
         d = progress.define(self.root, 'M1', 'Reminders work', 'R3 works', items=['R3'])
@@ -368,15 +373,16 @@ class LeadTest(unittest.TestCase):
         commit = self.commit(self.root, 'Built water log')
         lead.tested(self.root, commit, 'fixture passed', actor=self.root)
         url = 'https://example.invalid/app'
-        with self.assertRaisesRegex(ValueError, 'colony lead --deployed$'):
-            progress.ready(self.root, url, commit, 'fixture passed', deployed=True, actor=self.root)
-        self.assertEqual(lead.deployed(self.root, actor=self.root), commit)       # as it says, alone
+        self.assertEqual(lead.deployed(self.root, actor=self.root), commit)       # alone, it records the receipt
+        lead.update(self.root, lambda g: g.pop('deployed_commit'))
         with self.assertRaisesRegex(ValueError, 'Add --deployed'):
             progress.ready(self.root, url, commit, 'fixture passed', actor=self.root)
         ok = MagicMock(status=200); ok.__enter__.return_value = ok
         with patch.object(progress.urllib.request, 'urlopen', return_value=ok):
             ready = progress.ready(self.root, url, commit, 'fixture passed', deployed=True, actor=self.root)
         self.assertEqual(ready['candidate']['commit'], commit)
+        self.assertEqual(lead.info(self.root)['deployed_commit'], commit,
+                         "the lead's --deployed records what colony lead --deployed would (Dec 9 cleaning reading)")
         with self.assertRaisesRegex(ValueError, 'Only .*the lead'):
             lead.deployed(self.root, actor=self.helper)
 

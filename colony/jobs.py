@@ -669,23 +669,7 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
     board.append(root, "job-outcomes.jsonl", word)
     return (f"Kept: job {job['id']} ({job.get('description') or job.get('name')}) {outcome or 'outcome unsaid'}"
             + (f", found by {by}" if by else "") + (f", for {word['item']}" if word["item"] else "")
-            + (f"; the note on {job.get('model') or 'its model'} comes back beside your tiers at each session start"
-               if note else "") + ".")
-
-
-def model_notes(root, now=None, days=45, each=2, most=8):
-    """The project's notes on what jobs showed of their models (R194), newest first: two a model, eight in all, from
-    the last 45 days; each an outcome word with its note, model, effort, program, tier and noted_at."""
-    now = time.time() if now is None else now
-    kept = sorted((w for w in outcomes(root).values() if w.get("note") and (w.get("noted_at") or 0) >= now - days * 86400),
-                  key=lambda w: -w["noted_at"])
-    out, per = [], collections.Counter()
-    for w in kept:
-        key = (w.get("program"), w.get("model"))
-        if per[key] < each and len(out) < most:
-            per[key] += 1
-            out.append(w)
-    return out
+            + (f"; the note on {job.get('model') or 'its model'} is kept with it" if note else "") + ".")
 
 
 # ---------------------------------------------------------------- the project's own agent's share of an item

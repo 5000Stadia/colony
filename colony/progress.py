@@ -287,11 +287,19 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
     # one set aside is shown again with its own commit: the version built since has integrated on top of it
     own = {c['candidate']['commit']} | {r['commit'] for r in g.get('integrations', []) if r['item'] in c['items']} \
         if g.get('active_checkpoint') != c['id'] and c.get('candidate') else set()
+    by_lead = actor is None or str(Path(actor).resolve()) == g['lead']
+    helpers = [i for i in c['items'] if str(lead.owner(root, i)) != g['lead']]
+    if (commit and commit != g.get('integrated') and commit not in own and by_lead and not helpers
+            and commit == lead.git(source, 'rev-parse', 'HEAD', check=False)):
+        # The lead's own committed work, presented as it stands: its tested integration is recorded here, as colony
+        # lead --tested would record it (the commit checked out, the tree clean), rather than turned back to be recorded
+        # first (the Dec 9 cleaning reading: 27 of 117 presentations were, 25 shown again on the same commit within a
+        # minute; the person's yes, gate g0510370f). A helper's item still comes in through --integrate.
+        lead.tested(root, commit, checks, actor=actor)
+        g = lead.info(root)
     if commit and commit != g.get('integrated') and commit not in own:
         # The lead's own committed work is recorded as it stands; only a helper's item goes through its worktree's
         # steps (Nov 27: told only those, a lead reopened its finished item to --start it)
-        by_lead = actor is None or str(Path(actor).resolve()) == g['lead']
-        helpers = [i for i in c['items'] if str(lead.owner(root, i)) != g['lead']]
         item = helpers[0] if len(helpers) == 1 else c['items'][0] if len(c['items']) == 1 and not by_lead else 'R#'
         ways = ([f"the lead's own work, committed in its checkout: colony lead --tested {commit} --checks \"what passed\""]
                 if by_lead else []) + ([f"a helper's item: colony item {item} --start, then --handback, then --integrate "
@@ -302,14 +310,17 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
     if lead.git(source, 'rev-parse', '--is-inside-work-tree', check=False) == 'true' and not commit:
         raise ValueError('Name the exact tested commit for this version.')
     if artifact.startswith(('http://', 'https://')):
+        if not deployed:
+            raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
         receipt = g.get('deployed_commit') == commit or any(a.get('deployed_commit') == commit for a in g['assignments'].values())
+        if not receipt and by_lead and commit == g.get('integrated'):
+            lead.deployed(root, actor=actor)          # --deployed says what colony lead --deployed records (as above)
+            receipt = True
         if not receipt:
             how = ('colony lead --deployed' if commit == g.get('integrated') else
                    f'colony lead --tested {commit} --checks "what passed" --deployed')
             raise ValueError(f'Record that this exact tested commit is what the URL runs, before offering it for '
                              f'review: {how}')
-        if not deployed:
-            raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
         with urllib.request.urlopen(artifact, timeout=3) as response:
             if response.status >= 400:
                 raise ValueError('The deployed deliverable is unavailable.')

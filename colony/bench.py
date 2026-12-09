@@ -20,7 +20,6 @@ A record, one JSON object per line for `colony bench import FILE`:
 import json
 import os
 import re
-import time
 from pathlib import Path
 
 from . import board
@@ -506,16 +505,11 @@ def plan_text(root, kept=None):
             + " Once you have weighed a helper's work, say how it turned out, by the id its start or report gave: "
             "`colony job ID accepted|corrected|redone` (corrected: `--by builder|review|live|person`, who found the "
             "fault; a fault you fixed yourself is corrected, `--by review`; `--item R#` where its brief named none). Unsaid, it counts as unknown; `colony jobs R#` shows "
-            "what an item's helpers cost and how they turned out. Where a helper's work plainly shows its model "
-            "strong or weak at a kind of task, add a line on it, `--note \"...\"` (alone, or with the outcome): colony "
-            "keys it to the model and hands your notes back here."
+            "what an item's helpers cost and how they turned out."
+            # R194's notes on how models did are no longer handed back here, nor asked for: in two weeks 519 were
+            # written and none was seen used (the Dec 9 reading; the person's yes, gate g0510370f); --note is still taken
             + (" " + trial if (trial := jobs.trial_guidance(root)) else "")
-            + "\n" + "\n".join(lines)
-            + ("\nYour notes on how models did (newest first; each one observation, yours to weigh):\n" + "\n".join(
-                f"- {name(w['model']) if w.get('model') else 'a model'}"
-                + (f" at {w['effort']}" if w.get("effort") else "") + (f", {w['tier']}" if w.get("tier") else "")
-                + f", {time.strftime('%b %d', time.localtime(w['noted_at']))}: {w['note']}" for w in notes)
-               if (notes := jobs.model_notes(root)) else ""))
+            + "\n" + "\n".join(lines))
 
 
 # ---------------------------------------------------------------- Artificial Analysis, the one source

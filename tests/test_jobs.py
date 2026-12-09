@@ -297,8 +297,9 @@ class JobsTest(unittest.TestCase):
         self.assertEqual((job["outcome"]["outcome"], job["outcome"]["why"], job["item"], job["item_sure"]),
                          ("corrected", "missed a case", "R1", True))
 
-    def test_a_note_on_what_a_job_showed_of_its_model_is_kept_with_the_model_and_handed_back(self):
-        # R194: the agent notes what plainly showed; colony keys it to the model and hands it back beside the tiers
+    def test_a_note_on_what_a_job_showed_of_its_model_is_kept_with_the_model(self):
+        # R194: the agent notes what plainly showed, and colony keys it to the model; since Dec 9 it is no longer handed
+        # back at session start, nor asked for there (519 written in two weeks, none seen used; gate g0510370f)
         from colony import bench
         self.claude_helper("b1f8e7d6c5b4a3f2e", [claude_line(T0, "user", "Build it"), reply(T0 + 30, "m1", [])],
                            {"agentType": "colony-routine", "description": "R1 build the tax table"})
@@ -307,27 +308,16 @@ class JobsTest(unittest.TestCase):
             jobs.say(self.root, "b1f8", None, note="   ", now=now)           # an empty note says nothing
         said = jobs.say(self.root, "b1f8", None, note="Missed every\n rounding case in the tax table", now=now)
         self.assertIn("outcome unsaid", said)
-        self.assertIn("the note on claude-opus-5-5 comes back", said)
+        self.assertIn("the note on claude-opus-5-5 is kept with it", said)
         jobs.say(self.root, "b1f8", "corrected", by="review", now=now)       # a later word keeps the note
-        [w] = jobs.model_notes(self.root, now=time.time())
+        [w] = [w for w in jobs.outcomes(self.root).values() if w.get("note")]
         self.assertEqual((w["note"], w["model"], w["tier"], w["outcome"], w["by"]),
                          ("Missed every rounding case in the tax table", "claude-opus-5-5", "routine", "corrected", "review"))
-        self.assertEqual(jobs.model_notes(self.root, now=time.time() + 46 * 86400), [], "45 days, then gone")
         with patch.object(bench, "effective", lambda root: {"routine": {"model": "claude-opus-5-5", "effort": "high",
                                                                         "own": False}}):
             text = bench.plan_text(self.root)
-        self.assertIn("--note", text)
-        self.assertIn("Your notes on how models did", text)
-        self.assertRegex(text, r"\n- [^\n]*, routine, \w{3} \d\d: Missed every rounding case in the tax table$")
-
-    def test_notes_handed_back_are_the_newest_two_a_model_eight_in_all(self):
-        words = [{"job": f"j{i}", "note": f"n{i}", "noted_at": T0 + i, "model": f"m{i % 6}", "program": "claude"}
-                 for i in range(20)]
-        with patch.object(jobs, "outcomes", lambda root: {w["job"]: w for w in words}):
-            got = jobs.model_notes(self.root, now=T0 + 100)
-        self.assertEqual([w["note"] for w in got], ["n19", "n18", "n17", "n16", "n15", "n14", "n13", "n12"])
-        with patch.object(jobs, "outcomes", lambda root: {w["job"]: w for w in words if w["model"] == "m1"}):
-            self.assertEqual([w["note"] for w in jobs.model_notes(self.root, now=T0 + 100)], ["n19", "n13"])
+        self.assertNotIn("--note", text)
+        self.assertNotIn("Missed every rounding case", text, "not handed back at session start")
 
     # ------------------------------------------------------------ the agent's own share of an item
 
