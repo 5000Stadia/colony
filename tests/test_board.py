@@ -3466,6 +3466,13 @@ class GlanceTest(BoardBase):
                    "  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel\n")
         self.assertEqual(claude.classify(warning), "needs you", "its unnumbered start-up question is a question")
         self.assertEqual(providers.starting(claude, warning), ["Down", "Enter"], "and the watcher's answer is its yes")
+        grown = ("  WARNING: Claude Code running in Bypass Permissions mode\n\n  In Bypass Permissions mode, Claude Code will not "
+                 "ask for your approval before running potentially dangerous\n  commands.\n  This mode should only be used in a "
+                 "sandboxed container/VM that has restricted internet access and can easily be\n  restored if damaged.\n\n"
+                 "  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.\n\n"
+                 "  https://code.claude.com/docs/en/security\n\n  ❯ No, exit\n    Yes, I accept\n\n  Enter to confirm · Esc to cancel\n")
+        self.assertEqual(providers.starting(claude, grown), ["Down", "Enter"],
+                         "Dec 9: the warning grew a paragraph, its heading out of the lines read; still answered")
         self.assertEqual(claude.classify("✻ Calculating… (thinking with high effort)\n❯\n⏵⏵ bypass permissions on · esc…"),
                          "working", "a phone-width window cuts the status line; the spinner still says working")
         self.assertEqual(claude.classify("✻ Worked for 3s · done 10:58 PM\n❯ "), "idle")

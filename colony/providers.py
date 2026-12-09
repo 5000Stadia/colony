@@ -3619,6 +3619,9 @@ class Codex(Provider):
 TRUST_QUESTION = re.compile(r"(?:Quick safety check: )?(?:Is this a project you created or one you trust|"
                             r"Do you trust the contents of this directory|Trust this folder)\?", re.I)
 STARTUP_QUESTION = re.compile(r"(?:WARNING: Claude Code running in Bypass Permissions mode|"
+                              # Dec 9: its warning grew a paragraph and a link, so the heading sits above the lines read
+                              r"By proceeding, you accept all responsibility for actions taken while running in Bypass "
+                              r"Permissions mode\.|"
                               r"Enable (?:Remote Control|full access|hooks)\?|Confirm (?:your )?approval mode\?)", re.I)
 
 
