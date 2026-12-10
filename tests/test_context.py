@@ -1457,6 +1457,15 @@ class HelperCompactionTest(unittest.TestCase):
         out = self.ask([(400_000, "Bash", {"command": "git commit -m x"}, "[b 1a2b] x", False)])[1]
         self.assertIn(str(self.dir / "s1" / "subagents" / "agent-a1.jsonl"), out)
 
+    def test_a_helper_message_starting_the_next_step_ends_the_clean_moment_after_a_commit(self):
+        path = self.helper([(400_000, "Bash", {"command": "git commit -m x"}, "[b 1a2b] x", False)])
+        entries = self.c._entries(path)
+        self.assertEqual(self.c.decide(entries)[:2], (True, "just committed"))
+        entries.append({"type": "assistant", "message": {
+            "content": [{"type": "text", "text": "I'll start the migration by mapping the old schema."}],
+        }})
+        self.assertEqual(self.c.decide(entries)[:2], (False, "mid-step"))
+
     def test_a_large_finished_helper_is_not_resumed_and_a_running_or_small_one_is(self):
         def send(to="a1"):
             return self.c.resume_guard({"tool_name": "SendMessage", "transcript_path": str(self.parent),

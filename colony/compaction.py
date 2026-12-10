@@ -76,8 +76,7 @@ def size(entries):
 
 
 def _last(entries):
-    """(the last finished tool call as {name, input, result, error}, whether a message from the lead came after the
-    helper's last step)."""
+    """(the latest tool call if finished and still current, whether the lead spoke after the helper's last step)."""
     results, call, lead = {}, None, False
     for d in entries:
         content = (d.get("message") or {}).get("content")
@@ -92,6 +91,9 @@ def _last(entries):
                 lead = True
         elif d.get("type") == "assistant":
             lead = False
+            # Dec 10: a commit still counted as "just committed" after the helper began framing a migration.
+            if _text(content).strip():
+                call = None
             for x in content or []:
                 if isinstance(x, dict) and x.get("type") == "tool_use":
                     call = x
