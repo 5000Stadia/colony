@@ -136,7 +136,11 @@ def hook(stdin=None, stdout=None, console=None):
             notes = worknotes.for_start(root, tier, given.get("description"), given.get("prompt"))
             if notes and readable:
                 given = dict(given, prompt=worknotes.brief_with(given["prompt"], notes))
-            if choice["program"] == providers.key(home) or not caught(home, root) or excused(root, tier):
+            redirect = choice["program"] != providers.key(home) and caught(home, root)
+            # Dec 10: when the pool already picked home, short-circuiting left the override for the next helper.
+            if not redirect:
+                _explicit_home(root, tier)
+            if not redirect or excused(root, tier):
                 noted(root, payload, tier, given, home, notes=notes and notes[0])
                 if notes and readable:
                     # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
@@ -169,7 +173,8 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     if program and not asked.strip():
         return "--program is for a program the person named: say their ask with --why.", False
     if program == providers.key(home):                 # their own program: the next start by name stays here
-        board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})
+        with board.board_lock("hand-kept"):
+            board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})
         return (f"Colony keeps the next {tier} helper on {home.label}, as the person asked: start it by its name "
                 f"({home.helper_name(tier)}).", True)
     if not brief.strip():
@@ -225,15 +230,25 @@ def _kept(root):
         return {}
 
 
-def excused(root, tier, now=None, use=True):
-    """Whether this start of the tier runs at home because the other program refused its last brief (a project's
-    report, Nov 25: Codex refused a code review's brief as a cybersecurity risk, and the same start by the tier's name
-    would have been handed there again). The refusal is used up by the start it excuses; with use False, only read."""
+def _explicit_home(root, tier, now=None, use=True):
+    """Whether the person asked for the next start of this tier at home, consuming the request on start."""
     now = time.time() if now is None else now
-    kept = _kept(root)
-    if tier in kept and now - board.epoch(kept[tier]["at"]) < KEPT_FOR:     # the person named this program for it
+    if tier not in _kept(root):
+        return False
+    with board.board_lock("hand-kept"):
+        kept = _kept(root)
+        if tier not in kept or now - board.epoch(kept[tier]["at"]) >= KEPT_FOR:
+            return False
         if use:
             board.save_json(folder(root) / KEPT, {k: v for k, v in kept.items() if k != tier})
+        return True
+
+
+def excused(root, tier, now=None, use=True):
+    """Whether a start would stay at home by request or because the other program refused its last brief (Nov 25:
+    Codex refused a review and the same start by name would have been handed there again). With use False, only read."""
+    now = time.time() if now is None else now
+    if _explicit_home(root, tier, now, use):
         return True
     for path in sorted(folder(root).glob("h*.json"), reverse=True) if folder(root).is_dir() else []:
         try:

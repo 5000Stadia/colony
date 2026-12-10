@@ -924,6 +924,15 @@ class CodexLedTest(unittest.TestCase):
         started.assert_not_called()
         self.assertNotIn("step-up", hand._kept(self.root), "used once")
 
+    def test_an_explicit_home_override_is_used_even_when_the_pool_already_picks_home(self):
+        _, ok = hand.begin(self.root, "routine", "", str(self.root), program="codex", asked="Keep one on Codex.")
+        self.assertTrue(ok)
+        out, _ = self.hook(self.payload())
+        self.assertEqual(out.strip(), "{}")
+        self.goes = dict(self.AWAY)
+        out, _ = self.hook(self.payload())
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_a_run_handed_to_claude_carries_the_pair_and_the_projects_permissions_and_reports(self):
         claude = providers.get("claude")
         for perms, mode in (("all", "bypassPermissions"), ("ask", "acceptEdits"), ("edits", "acceptEdits"),
