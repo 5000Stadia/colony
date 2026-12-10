@@ -231,8 +231,9 @@ def holds(key, now=None):
     now = now or time.time()
     used, resets = week(key)
     saved = _load()
-    since, base = began(key, now)
-    if used and used - base >= FLOOR and resets and resets > now:
+    # Dec 10: a 44% reading without a reset time had no week baseline to subtract.
+    since, base = began(key, now, resets)
+    if used and since is not None and resets and resets > now and used - base >= FLOOR:
         spent = tokens.dollars(key, since, now)
         if spent > 0:
             saved[key] = {"dollars": round(spent * 100 / (used - base), 2), "at": now, "used": used}

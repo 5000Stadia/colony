@@ -968,6 +968,14 @@ class CodexLedTest(unittest.TestCase):
 
 
 class LedgerTest(unittest.TestCase):
+    def test_a_week_without_a_reset_time_keeps_its_last_capacity_estimate(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
+                patch.object(pool, "week", return_value=(44, None)), patch.object(tokens, "dollars") as spent:
+            self.assertIsNone(pool.holds("codex"))
+            board.save_json(pool._path(), {"codex": {"dollars": 680.0}})
+            self.assertEqual(pool.holds("codex"), 680.0)
+            spent.assert_not_called()
+
     def test_a_programs_spend_is_priced_by_model(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
                 patch.object(selection.bench, "token_price", lambda m: {"claude-opus-5-5": (4, 20), "gpt-6.2-sol": (1, 8)}.get(m)):
