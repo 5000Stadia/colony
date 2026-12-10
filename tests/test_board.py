@@ -11320,6 +11320,52 @@ const {chromium} = require('/opt/colony-test-playwright');
             result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', t, k], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_move_the_reading_began_waits_while_the_person_writes_in_the_box(self):
+        # the person (Dec 10): typing in the box over the page, the board finished switching to another project's page
+        # under them and the box shut, to be tapped again, sometimes twice. The move had begun before their tap; its page
+        # took 8 to 20 seconds to come on the loaded board.
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true});
+  const base = process.argv[1];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await context.addInitScript(() => { localStorage.setItem('follow', 'true'); localStorage.setItem('aloud', '1'); });
+  await context.route('**/inbox', async (route) => { await new Promise((r) => setTimeout(r, 2000)); route.continue(); });
+  const page = await context.newPage();
+  await page.goto(base + '/?p=0&view=chat');
+  const box = page.locator('#gc textarea');
+  await box.waitFor({state: 'visible', timeout: 5000});
+  assert(await page.evaluate(() => window.colonyPlayer.following()), 'follow is on');
+  const start = await page.evaluate(() => location.pathname + location.search);
+  // the reading moves the page; the person taps the box and writes while the next page is on its way
+  const moving = page.evaluate((u) => window.colonyNav.go(u, {automatic: true}), base + '/inbox');
+  await page.waitForTimeout(300);
+  await box.tap();
+  await page.keyboard.type('Frost');
+  await moving;
+  await page.waitForTimeout(500);
+  const there = await page.evaluate(() => ({path: location.pathname + location.search, going: document.documentElement.classList.contains('going'),
+    focus: document.activeElement === document.querySelector('#gc textarea'), text: document.querySelector('#gc textarea').value}));
+  assert(there.path === start && !there.going, 'the page stayed under the writing: ' + JSON.stringify([start, there]));
+  assert(there.focus && there.text === 'Frost', 'and the box kept its focus and words: ' + JSON.stringify(there));
+  // the box let go, the next move goes, and the box comes with it
+  await page.evaluate(() => { const t = document.querySelector('#gc textarea'); t.value = ''; t.dispatchEvent(new Event('input')); t.blur(); });
+  await page.waitForTimeout(2500);                             // the writing's grace
+  await page.evaluate((u) => window.colonyNav.go(u, {automatic: true}), base + '/inbox');
+  await page.waitForFunction(() => location.pathname === '/inbox', null, {timeout: 10000});
+  assert(await page.locator('#gc textarea').isVisible(), 'the box is over the new page');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class ReadAloudTest(HoursBase):
     """R173: a play button on every project page, reading it in the project's voice: the board's own page files carry

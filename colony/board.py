@@ -4388,7 +4388,11 @@ PLAYER = """
     const p = n && n.matches('p.notsent') ? n : document.createElement('p');
     p.className = 'muted notsent'; p.textContent = why || 'Not sent: try again.'; if (!p.isConnected) f.after(p); };
   const go = async (url, how = {}) => {
-    const blocked = () => document.documentElement.classList.contains('media-open') || (how.automatic && !(window.colonyPlayer && window.colonyPlayer.following()));
+    // A move the reading began waits for the person writing: begun before they tapped a box, a fetch the slow board took
+    // 8 to 20 seconds over landed under their typing, and the page put in its place took the box's focus, dropping the
+    // keyboard (the person, Dec 10: tapped again, sometimes twice). Follow takes it up at the next part read.
+    const blocked = () => document.documentElement.classList.contains('media-open')
+      || (how.automatic && !(window.colonyPlayer && window.colonyPlayer.following() && !window.colonyPlayer.writing()));
     if (blocked()) return;
     const whole = (u) => { if (!how.automatic) handLoad(); location.href = u; };
     const mine = ++going, method = (how.method || 'GET').toUpperCase(), root = document.documentElement;
@@ -5915,6 +5919,7 @@ PLAYER = """
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
+    writing: () => writing() || unsent(),
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
       fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
     setVoice(name, v, key) {
