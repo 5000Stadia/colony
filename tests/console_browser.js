@@ -7,7 +7,7 @@ const fs = require('fs');
   const [base, out, secureBase] = process.argv.slice(2), errors = [], metrics = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => {
-    localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'text');
+    localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'both');
     const W = window.WebSocket;
     window.fixtureSockets = [];
     window.WebSocket = class extends W {
@@ -15,6 +15,10 @@ const fs = require('fs');
     };
   });
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const view = async name => {
+    await page.locator('#thumb .thumbbtn').tap();
+    await page.getByRole('button', {name, exact: true}).tap();
+  };
   const ready = async name => {
     try {
       await page.waitForFunction(() => window.fixtureTerminal && fixtureTerminal.element.isConnected && [...Array(fixtureTerminal.buffer.active.length)].some((_, i) =>
@@ -30,10 +34,10 @@ const fs = require('fs');
     await page.waitForTimeout(100); // the phone switches to its fullscreen layout on the next fit
     const state = await page.evaluate(() => {
       const rect = s => { const r = document.querySelector(s).getBoundingClientRect(); return {top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
-      return {focus: document.body.classList.contains('focus'), term: rect('#term'), keys: rect('.keys'), tabs: rect('.tabs'),
+      return {focus: document.body.classList.contains('focus'), term: rect('#term'), keys: rect('.keys'), thumb: rect('#thumb .thumbbtn'),
         screen: rect('.xterm-screen'), cols: fixtureTerminal.cols, rows: fixtureTerminal.rows,
         css: getComputedStyle(document.querySelector('.xterm-viewport')).position,
-        fixedTabs: getComputedStyle(document.querySelector('.tabs')).position === 'fixed', height: innerHeight,
+        height: innerHeight,
         overlayTop: Math.min(...[...document.querySelectorAll('#gc, #cplayer')].filter(el => !el.hidden && el.offsetHeight)
           .map(el => el.getBoundingClientRect().top)),
         connected: fixtureSockets.filter(s => s.readyState === 1).length};
@@ -42,8 +46,8 @@ const fs = require('fs');
     fs.writeFileSync(out + '/console-metrics.json', JSON.stringify(metrics, null, 2));
     await page.screenshot({path: out + '/console-' + name + '.png'});
     assert(state.focus && state.cols > 20 && state.rows > 3 && state.css === 'absolute', name + ' must initialize and load terminal CSS');
-    assert(state.term.bottom <= state.keys.top + 2 && state.keys.bottom <= (state.fixedTabs ? state.tabs.top : state.height) + 2,
-      name + ' keys and terminal must fit above tabs: ' + JSON.stringify(state));
+    assert(state.term.bottom <= state.keys.top + 2 && state.keys.bottom <= (state.thumb.height ? state.thumb.top : state.height) + 2,
+      name + ' keys and terminal must fit above ⋯ on a phone: ' + JSON.stringify(state));
     assert(state.keys.bottom <= state.overlayTop + 2, name + ' Auto controls must leave terminal keys usable');
     assert(state.connected === 1, name + ' needs exactly one attached browser terminal');
   };
@@ -52,7 +56,7 @@ const fs = require('fs');
   await page.goto(base + '/fixture/chat');
   await page.locator('nav').click(); // allow the real Auto player to keep its silent connection alive
   await page.waitForFunction(() => colonyPlayer.busy());
-  await page.locator('a', {hasText: 'Console'}).click();
+  await view('Console');
   await ready('player-navigation');
   await page.setViewportSize({width: 844, height: 390});
   await page.waitForTimeout(150);
@@ -74,16 +78,16 @@ const fs = require('fs');
   // Typing can pause Auto; keep its navigation boundary active to exercise detaching in the same document.
   await page.evaluate(() => { colonyPlayer.busy = () => true; });
   const socketsBeforeLeaving = await page.evaluate(() => fixtureSockets.length);
-  await page.locator('a', {hasText: 'Chat'}).click();
+  await view('Chat');
   await page.waitForURL('**/fixture/chat');
   await page.waitForTimeout(1000);
   assert(await page.evaluate(n => fixtureSockets.length === n && fixtureSockets.every(s => s.readyState > 1), socketsBeforeLeaving),
     'leaving Console must detach its WebSocket without replacing the player document');
-  await page.locator('a', {hasText: 'Console'}).click();
+  await view('Console');
   await ready('return-to-console');
   await page.evaluate(() => { document.querySelector('#gc textarea').style.height = '110px'; colonyPlayer.placed(); });
   await ready('expanded-auto-composer');
-  await page.locator('a', {hasText: 'Chat'}).click();
+  await view('Chat');
   await page.waitForURL('**/fixture/chat');
   let release, started;
   const pending = new Promise(r => { release = r; }), loading = new Promise(r => { started = r; });

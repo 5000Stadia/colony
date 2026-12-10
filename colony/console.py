@@ -1482,15 +1482,15 @@ fit.fit();
 // reconnect by itself, and reload the page if that keeps failing. The session runs on regardless.
 let ws, tries = 0, retry = null, left = false;
 const send = (m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
-// Full screen on a phone: the terminal takes what the chips above and the keys and tabs below leave.
+// Full screen on a phone: the terminal takes what the chips above and the keys and floating controls below leave.
 const refit = () => {{
   if (document.body.classList.contains('focus')) {{
     const keys = document.querySelector('.keys'), top = termEl.getBoundingClientRect().top;
     let foot = window.visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight;
     // Auto's message box and player stay usable, with the terminal's keys just above them.
-    document.querySelectorAll('.tabs, #gc, #cplayer').forEach((el) => {{
+    document.querySelectorAll('#gc, #cplayer, #thumb .thumbbtn').forEach((el) => {{
       const r = el.getBoundingClientRect();
-      if (!el.hidden && r.height && getComputedStyle(el).position === 'fixed') foot = Math.min(foot, r.top);
+      if (!el.hidden && r.height) foot = Math.min(foot, r.top);
     }});
     keys.style.bottom = Math.max(0, innerHeight - foot) + 'px';
     const h = foot - top - keys.offsetHeight;
@@ -1647,6 +1647,7 @@ allBtn.addEventListener('click', () => {{
   setTimeout(() => {{ allBtn.textContent = 'Select all'; }}, 2500);
 }});
 window.addEventListener('resize', refit);
+document.addEventListener('colony-thumb-seat', refit);
 if (window.visualViewport) visualViewport.addEventListener('resize', refit);
 const leave = (ev) => {{
   if (ev.persisted) return;

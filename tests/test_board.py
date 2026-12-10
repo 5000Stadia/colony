@@ -1404,7 +1404,7 @@ class ConsoleTest(BoardBase):
         self.assertIn("touchmove", page, "a finger swipe scrolls the live console")
         self.assertNotIn("data-k='ctrlc'", page, "on a phone Ctrl-C quits Claude Code; it doesn't copy")
         self.assertIn("data-k='enter'>Send<", page)
-        self.assertNotIn("id='exit'", page, "the tabs and chips stay on screen: no Exit")
+        self.assertNotIn("id='exit'", page, "project navigation stays available: no Exit")
 
 
     def test_a_cli_drawing_inline_scrolls_by_swipe_in_tmux_and_any_key_or_the_arrow_returns_to_the_live_screen(self):
@@ -1683,10 +1683,7 @@ class ChatTest(BoardBase):
         self.assertTrue(board.chat_file(0, self.root, str(self.root / "report.pdf")))
         self.assertIn("LASTPAGE", board.shell.__code__.co_names, "reopened, the board comes back to the last page")
         page = board.shell(board.registry(), 0, "")
-        self.assertIn("translateY(", page, "the phone's tab bar is moved to the bottom where an iPhone leaves it floating")
-        self.assertIn("gap > 60 && gap < innerHeight", page, "a keyboard's worth, never more than a screen")
         # the phone went on reporting the keyboard's room after it went down: with no box to type in, all sits at the foot
-        self.assertIn("gap > 60 && gap < innerHeight && keyed()", page)
         self.assertIn("const plain = !v || !keyed ||", page)
         # the message box sized only while shown (a fresh load shut it on its "Message"), its files let go with a small ×
         self.assertIn("const grow = () => { if (gc.hidden) return;", page)
@@ -2655,7 +2652,7 @@ class ChatTest(BoardBase):
             self.assertIn("<div class='msg you'>hello<span class='stamp'", page, "each message with its time, small")
             self.assertIn("<a href='https://x.io' target='_blank' rel='noopener'>the lab</a>", page)
             self.assertIn("id='composer'", page)
-            self.assertIn("view=console'>Console<", page, "the console is a tab away")
+            self.assertIn("data-view='console' href='/?n=plants&view=console'", page)
         from http.server import ThreadingHTTPServer
         server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2878,7 +2875,7 @@ class LibraryTest(BoardBase):
         (self.root / "main.py").write_text("print(1)\n")
         subprocess.run(["git", "-C", str(self.root), "init", "-q"]); subprocess.run(["git", "-C", str(self.root), "add", "-A"])
         page = board.render(board.registry(), 0, "library")
-        self.assertIn("view=library'>Library</a>", page)
+        self.assertIn("data-view='library' href='/?n=plants&view=library' aria-current='page'", page)
         self.assertIn("Empty, and ready", page, "nothing is found by itself: the shelf starts empty")
         self.assertNotIn("The places of the valley", page)
         found = board.render(board.registry(), 0, "library", "valley")
@@ -7600,7 +7597,8 @@ class TabTest(BoardBase):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0&view=roadmap").read()
             page = urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0").read().decode()
-            self.assertIn("class='on' href='/?n=plants&view=overview'", page, "a project's chip opens its Overview")
+            self.assertIn("data-view='overview' href='/?n=plants&view=overview' aria-current='page'", page,
+                          "a project's chip opens its Overview")
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -12167,13 +12165,11 @@ class PhonePageTest(HoursBase):
         self.assertIn('''.replace(/ data-on="play"| data-p="false"/g, '')''', board.CHAT)
         self.assertIn("const same = have.get(as(n.outerHTML))", board.CHAT)
         # a bounce past the end parts the two by just the overshoot (the phone's log: 52px off, 52px past the end): the
-        # tabs and what floats stay put (the person: "the bottom menu disappearing for a frame and the floating menus ...
+        # the floating controls stay put (the person: "the bottom menu disappearing for a frame and the floating menus ...
         # adjusting to the bottom for that moment")
         over = "const over = Math.max(0, scrollY + innerHeight - document.body.scrollHeight) + Math.min(0, scrollY);"
         self.assertIn(over, board.PLAYER)
         self.assertIn("Math.abs(v.offsetTop - over) < 2", board.PLAYER)
-        self.assertIn(over, board.BAR)
-        self.assertIn("vv.offsetTop - over + vv.height - base", board.BAR)
 
     def test_text_only_holds_for_whatever_auto_reads_and_at_once(self):
         # the person: "when I select text, only it actually continues to do audio and text": a reading begun aloud, or
@@ -12303,7 +12299,7 @@ class PhonePageTest(HoursBase):
             page = board.render(board.registry(), 0)
         self.assertLess(page.index("Waiting on you"), page.index("<h2>Library</h2>"), "what waits comes before pins")
         self.assertIn("view=library'>All 7 →</a>", page, "past the newest five, the rest are a tap away in the Library")
-        self.assertIn(">Showcase</a>", page)
+        self.assertIn("data-view='showcase' href='/?n=plants&view=showcase'", page)
 
     def test_nothing_that_closes_a_decision_unanswered_sits_first_under_a_thumb(self):
         with self.clock(14):
@@ -14383,8 +14379,9 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
-    def test_on_a_phone_the_pill_at_rest_the_more_button_and_the_way_down_share_the_tabs_row_apart(self):
+    def test_on_a_phone_the_pill_at_rest_the_more_button_and_the_way_down_share_the_composer_row_apart(self):
         # the person, Dec 10: ⋯ and ↓ on the message box's top edge at its right; the pill at rest sits in that row too
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("[~] R2", "[?] R2"))
         self.talk(self.root, *[x for i in range(14) for x in (("you", self.at(10, 2 * i), f"q{i}"),
                                                               ("say", self.at(10, 2 * i + 1), f"Answer {i}. " + "More words. " * 30))])
         script = r"""
@@ -14401,10 +14398,17 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForTimeout(400);
   const box = async (s) => { const b = await page.locator(s).boundingBox(); return b && {x: b.x, y: b.y, r: b.x + b.width, b: b.y + b.height}; };
   const me = await box('#thumb .thumbbtn'), pill = await box('.cppill'), down = await box('#toend'), head = await box('#gc .gchead');
+  const composer = await box('#gc'), row = await box('#gc .gcrow');
+  const ready = await box('.chat details.needs.try');
+  assert(ready, 'the chat shows Ready to try');
+  assert(Math.abs(composer.b - 844) <= 1, 'the composer reaches the bottom edge: ' + JSON.stringify(composer));
+  assert(Math.abs(me.b - (row.y - 3)) <= 2 && Math.abs(me.b - down.b) <= 1, '30px controls stay seated: ' + JSON.stringify([me, down, row]));
+  assert(Math.abs(me.b - me.y - 30) <= 1 && Math.abs(down.b - down.y - 30) <= 1, 'both seated controls are 30px tall');
+  assert(pill && pill.b <= row.y, 'the pill is clear of the input row');
   if (shots) await page.screenshot({path: shots + '/seat-pill.png'});
   const apart = (a, b) => !a || !b || a.r <= b.x || b.r <= a.x || a.b <= b.y || b.b <= a.y;
   assert(me.r <= 390 && me.r > 370, '⋯ at the right edge: ' + JSON.stringify(me));
-  for (const [n, a, b] of [['pill and ⋯', pill, me], ['↓ and ⋯', down, me], ['↓ and the pill', down, pill], ['the tab and ↓', head, down], ['the tab and ⋯', head, me]])
+  for (const [n, a, b] of [['pill and ⋯', pill, me], ['↓ and ⋯', down, me], ['↓ and the pill', down, pill], ['the tab and ↓', head, down], ['the tab and ⋯', head, me], ['Ready to try and ⋯', ready, me], ['Ready to try and the composer', ready, row], ['Ready to try and ↓', ready, down], ['Ready to try and the pill', ready, pill]])
     assert(apart(a, b), n + ' apart: ' + JSON.stringify([a, b]));
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
@@ -16561,12 +16565,15 @@ class ConsoleBrowserTest(BoardBase):
                           ('https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css', 'xterm.css')]:
             body = body.replace(old, '/fixture/' + name)
         def fixture(console_page):
+            tabs = board.tabs(0, 'console' if console_page else 'chat', self.root)
+            for view in ('chat', 'console'):
+                tabs = tabs.replace(f"{board.project_url(self.root)}&view={view}", f"/fixture/{view}")
             return ("<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                     "<link rel='stylesheet' href='/static/board.css'></head><body>"
                     '<script>' + board.player_js() + '</script><nav style="height:80px">Fixture projects</nav><main>'
-                    "<header><h1>Shell fixture</h1><div class='tabs'><a href='/fixture/chat'>Chat</a>"
-                    "<a href='/fixture/console'>Console</a></div></header>"
-                    + (body if console_page else '<p>Chat fixture</p>') + '</main></body></html>').encode()
+                    "<header><h1>Shell fixture</h1>" + tabs + '</header>'
+                    + (body if console_page else '<p>Chat fixture</p>') + '</main><script>'
+                    + board.thumb_js(board.registry()) + '</script></body></html>').encode()
         class Handler(board.Handler):
             def _get(self):
                 if self.path.startswith('/chat/line'):
@@ -18450,6 +18457,65 @@ class ThumbTest(HoursBase):
         self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_phone_project_views_in_the_thumb_fan_keep_marks_and_the_reading_player(self):
+        from colony import showcase
+        showcase.add(self.root, "The planting plan", "The next planting dates.")
+        tabs = board.tabs
+
+        def marked_tabs(*args):
+            return tabs(*args).replace(
+                "<span class='tablabel'>Roadmap</span>",
+                "<span class='tablabel'>Roadmap</span><span class='badge try' aria-label='2 ready to try'>2</span>")
+
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const base = process.argv[1], assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const more = page.locator('#thumb .thumbbtn'), fan = page.getByRole('group', {name: 'Project views, Apps', exact: true});
+  await page.goto(base + '/?p=0&view=chat');
+  assert(await page.locator('.tabs').isHidden(), 'the bottom tabs are hidden on a phone');
+  assert(await page.locator('.phone-view').count() === 0, 'Chat needs no suffix');
+  assert(await more.evaluate(b => getComputedStyle(b, '::after').content !== 'none'), 'the closed button shows a dot');
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
+  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase|Chat|Console|Apps', 'the project views and marks: ' + names);
+  assert(await fan.locator('button[aria-current=page]').innerText() === 'Chat', 'Chat is marked as the current view');
+  await page.keyboard.press('Tab');
+  assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
+  await page.keyboard.press('Escape');
+  assert(await fan.isHidden() && await more.evaluate(b => b === document.activeElement), 'Escape closes the fan and restores focus');
+  const player = await page.locator('#cplayer').elementHandle();
+  await page.evaluate(() => { colonyPlayer.busy = () => true; });
+  await more.tap();
+  const road = fan.getByRole('button', {name: 'Roadmap, 2 ready to try'});
+  assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
+  await road.tap();
+  await page.locator('.phone-view', {hasText: 'Roadmap'}).waitFor({timeout: 5000});
+  assert(new URL(page.url()).searchParams.get('view') === 'roadmap', 'the fan follows the tab URL');
+  assert(await player.evaluate(el => document.getElementById('cplayer') === el), 'busy navigation keeps the same player');
+  assert(await fan.isHidden() && !(await more.evaluate(b => b.classList.contains('marked'))), 'the current view does not light the dot');
+  await more.tap();
+  assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Roadmap', 'the new view is marked');
+  await fan.getByRole('button', {name: 'Library'}).tap();
+  await page.locator('.phone-view', {hasText: 'Library'}).waitFor({timeout: 5000});
+  for (const path of ['/', '/inbox']) {
+    await page.goto(base + path);
+    await more.tap();
+    assert(await page.locator('.thumbsheet').isVisible(), 'Apps alone on ' + path);
+    assert(await page.locator('#thumbfan [aria-current], #thumbfan .tablabel').count() === 0, 'no project views on ' + path);
+  }
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        with patch.object(board, "tabs", side_effect=marked_tabs):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_the_button_keeps_clear_fans_out_opens_the_apps_tucks_and_points_at_the_board(self):
         from colony import serving
         self.ferns()
@@ -18489,8 +18555,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForTimeout(300);
   await thumb.tap();
   const go = page.locator('#thumb .thumbgo');
-  assert(await go.count() === 2 && await go.nth(0).isVisible(), 'it fans out');
-  assert((await go.allTextContents()).join('|') === 'Point at a thing|Apps', 'labelled: ' + (await go.allTextContents()));
+  assert(await go.count() === 7 && await go.nth(0).isVisible(), 'it fans out');
+  assert((await go.allTextContents()).join('|') === 'Overview|Roadmap|Library|Chat|Console|Point at a thing|Apps', 'labelled: ' + (await go.allTextContents()));
   await page.screenshot({path: shots + '/fan.png'});
   await go.filter({hasText: 'Apps'}).tap();
   const sheet = page.locator('.thumbsheet');
@@ -18532,8 +18598,9 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.locator('.box.open').waitFor({state: 'detached', timeout: 5000}).catch(() => { throw new Error('sent: the box closes'); });
   // a desktop has no thumb button
   const wide = await (await browser.newContext({viewport: {width: 1200, height: 900}})).newPage();
-  await wide.goto(base + '/inbox');
+  await wide.goto(base + '/?p=0&view=roadmap');
   assert(!(await wide.locator('#thumb').isVisible()), 'phone width only');
+  assert(await wide.locator('.tabs a.on').innerText() === 'Roadmap', 'desktop tabs show the current view');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
