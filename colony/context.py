@@ -1015,19 +1015,31 @@ def unasked_carry(root, s, saved, why):
 def unanswered_tail(snapshot, budget, source):
     """The latest exchanges, as at a refresh, though the last turn never completed: its program stopped answering.
     The exchange left without its end is kept too (the person's message waiting, it may be), marked as such."""
-    last = snapshot['exchanges'][-1] if snapshot['exchanges'] else None
-    unanswered = bool(last) and not any(m['role'] == 'assistant' for m in last)
-    if not last or not (unanswered or snapshot.get('turn') or snapshot.get('pending')):
+    exchanges = snapshot['exchanges']
+    if not exchanges:
         return tail(snapshot, budget, source=source)
-    mark = dict(role='trimmed', text='[colony: the exchange above had not completed when its program stopped answering; '
-                                     'what it asked for may not have been done, or done only in part]')
+    # Dec 10: a spent week dropped "Do not send the invoice" when another unanswered message followed it.
+    # Give the whole unanswered run first claim on the budget before adding earlier history.
+    split = len(exchanges)
+    while split and not any(m['role'] == 'assistant' for m in exchanges[split - 1]):
+        split -= 1
+    if split == len(exchanges) and not (snapshot.get('turn') or snapshot.get('pending')):
+        return tail(snapshot, budget, source=source)
+    if len(exchanges) - split > 1:
+        mark = dict(role='trimmed', text=f'[colony: {len(exchanges) - split} consecutive user messages went unanswered '
+                                         'when the program stopped answering; their requests may be unfinished]')
+    else:
+        mark = dict(role='trimmed', text='[colony: the exchange above had not completed when its program stopped answering; '
+                                         'what it asked for may not have been done, or done only in part]')
     room = budget - len(mark['text'].encode()) - 64
-    kept = []
-    if unanswered:
-        cost = sum(len(m['text'].encode()) + 64 for m in last)
-        kept = last if cost <= room // 2 else trim(last, room // 2, source)
-        room -= sum(len(m['text'].encode()) + 64 for m in kept)
-    earlier = tail(snapshot, room, skip_pending=True, source=source)
+    kept = [m for exchange in exchanges[split:] for m in exchange]
+    cost = sum(len(m['text'].encode()) + 64 for m in kept)
+    if cost > room:
+        return trim(kept, room, source) + [mark]
+    try:
+        earlier = tail(dict(snapshot, exchanges=exchanges[:split]), room - cost, skip_pending=True, source=source)
+    except ValueError:
+        earlier = []  # Too little room to trim the optional earlier history.
     return earlier + kept + [mark]
 
 

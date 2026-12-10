@@ -802,6 +802,19 @@ class ContextTest(unittest.TestCase):
             self.assertIn(words, text)
         self.assertLess(text.index('Build the invoice page.'), text.index('Now its print view'), 'in their order')
 
+    def test_a_move_off_a_spent_week_carries_each_consecutive_unanswered_message_in_order(self):
+        self.message('user', 'Do not send the invoice.')
+        self.message('user', 'Use this address.')
+        self.task('task_complete')
+        self.usage(30_000)
+        passes, _ = self.out_of_room({'used': 100})
+        self.assertTrue(passes(3))
+        text = self.new_session()
+        self.assertIn('Do not send the invoice.', text)
+        self.assertIn('Use this address.', text)
+        self.assertLess(text.index('Do not send the invoice.'), text.index('Use this address.'))
+        self.assertIn('2 consecutive user messages went unanswered', text)
+
     def test_a_move_at_the_credit_stop_keeps_waiting_notes_without_asking_the_spent_provider(self):
         self.message('user', 'Build the invoice page.')
         self.message('assistant', 'Built; its tests pass.')
