@@ -853,9 +853,15 @@ def tick(root):
         # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it),
         # and so does a refresh still due (R230), for a while
         through = phase == 'due' and reason and now - job.get('at', now) < TURN_WAIT
-        if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not through and not (
-                phase == 'ready' and (carry_finishing(job, snap) or job.get('closed'))):
-            if phase == 'due' and reason:
+        closed = phase == 'ready' and job.get('closed')
+        closed_expired = False
+        if unfinished and closed and window and tokens is not None and tokens >= window * SOFT:
+            # Dec 10: a closed topic took the place of a size refresh and kept holding continuation after a
+            # missing turn end. Start the same waiting limit when the watcher first sees it at that size.
+            closed_expired = now - job.setdefault('at', now) >= TURN_WAIT
+        if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not through and (
+                closed_expired or not (closed or (phase == 'ready' and carry_finishing(job, snap)))):
+            if (phase == 'due' and reason) or closed_expired:
                 unfinished = f'{unfinished} It stayed so for {TURN_WAIT // 60} minutes; the refresh waits a while.'
                 st['retry_after'] = now + COOLDOWN
             job.update(phase='deferred', reason=unfinished)

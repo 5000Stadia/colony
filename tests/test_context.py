@@ -394,6 +394,20 @@ class ContextTest(unittest.TestCase):
             context.tick(self.root)
         self.assertEqual(typed.call_args.args[1], '/compact', 'its line is the carry-over: it compacts at the pause')
 
+    def test_a_closed_topic_above_the_refresh_size_stops_holding_if_its_turn_never_ends(self):
+        self.running_turn(130_000)
+        context.close_topic(self.root, 'The export settled.')
+        now = time.time()
+        with patch('time.time', return_value=now):
+            self.assert_refresh_waits(holds=True)
+        with patch('time.time', return_value=now + context.TURN_WAIT + 1):
+            self.assert_refresh_waits(holds=False)
+            self.assert_refresh_waits(holds=False)
+            st = context.read(context.file(self.root))
+            self.assertEqual(st['job']['phase'], 'deferred')
+            self.assertGreater(st['retry_after'], time.time())
+            self.assertIn('The export settled.', context.carries(st)[self.s['id']]['text'])
+
     def test_a_refresh_due_mid_turn_stays_recorded_until_the_turn_ends(self):
         """R230: deferred while the turn ran, and recorded only after it, the refresh's hold came after Codex's goal
         had begun the next turn; now it is in place as the turn ends, and then sent."""
