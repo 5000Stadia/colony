@@ -658,9 +658,12 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
     before = job.get("outcome") or {}
     if outcome is None:
         outcome, by, why = before.get("outcome"), before.get("by"), why or before.get("why") or ""
-    known = set(board.items(board.roadmap(root)))
-    if item and item not in known:
-        raise ValueError(f"{item} is not on the roadmap")
+    known, later = set(board.items(board.roadmap(root))), ""
+    if item and item not in known:      # an item whose line is still on a branch not merged yet: kept, with a word
+        if not re.fullmatch(r"R\d+", item):
+            raise ValueError(f"{item} is not an item's id (R#)")
+        later = (f" {item} isn't on the roadmap here yet (its line still on a branch?): kept for it; if it's a slip, "
+                 "say the job again with the right item.")
     word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or job.get("item"),
             "item_sure": bool(item or job["item_sure"]), "why": why.strip(), "at": board.now()}
     if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
@@ -669,7 +672,7 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
     board.append(root, "job-outcomes.jsonl", word)
     return (f"Kept: job {job['id']} ({job.get('description') or job.get('name')}) {outcome or 'outcome unsaid'}"
             + (f", found by {by}" if by else "") + (f", for {word['item']}" if word["item"] else "")
-            + (f"; the note on {job.get('model') or 'its model'} is kept with it" if note else "") + ".")
+            + (f"; the note on {job.get('model') or 'its model'} is kept with it" if note else "") + "." + later)
 
 
 # ---------------------------------------------------------------- the project's own agent's share of an item

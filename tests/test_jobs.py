@@ -296,6 +296,12 @@ class JobsTest(unittest.TestCase):
         [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
         self.assertEqual((job["outcome"]["outcome"], job["outcome"]["why"], job["item"], job["item_sure"]),
                          ("corrected", "missed a case", "R1", True))
+        said = jobs.say(self.root, "a9f8", "accepted", item="R301", now=now)   # its line still on a branch not merged
+        self.assertIn("isn't on the roadmap here yet", said)
+        [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
+        self.assertEqual((job["item"], job["item_sure"]), ("R301", True))
+        with self.assertRaises(ValueError):
+            jobs.say(self.root, "a9f8", "accepted", item="the tax table", now=now)   # not an item's id at all
 
     def test_a_note_on_what_a_job_showed_of_its_model_is_kept_with_the_model(self):
         # R194: the agent notes what plainly showed, and colony keys it to the model; since Dec 9 it is no longer handed
