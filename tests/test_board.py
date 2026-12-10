@@ -2264,7 +2264,7 @@ class ChatTest(BoardBase):
             self.assertEqual(len(made), len(voice.VOICES) + 3, "made already: not again")
         self.assertIn("jazz quartet", board.player_js(), "the player asks for the very words made ahead")
 
-    def test_every_voice_has_its_blend_after_it_forty_forty_twenty(self):
+    def test_every_voice_has_its_blend_after_it_in_the_persons_shares(self):
         from colony import voice
         import re as _re
         kokoro = set("""af_alloy af_aoede af_bella af_heart af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky am_adam
@@ -2282,7 +2282,7 @@ class ChatTest(BoardBase):
         self.assertEqual(langs, set("jzefhip"), "each other language")
         for v in own:
             parts = voice.mixed(v + voice.BLEND)
-            self.assertEqual([s for _, s in parts], [0.4, 0.4, 0.2])
+            self.assertEqual([s for _, s in parts], [0.30, 0.45, 0.25])
             self.assertEqual(parts[0][0], v)
             self.assertEqual(parts[1][0][1], v[1], "the second of its gender")
             self.assertEqual(len({n for n, _ in parts}), 3)
@@ -2297,6 +2297,13 @@ class ChatTest(BoardBase):
         self.assertEqual(voice.mixed("af_mica"), [["af_mica", 1.0]])
         self.assertEqual(voice._line_for("Hi.", "bm_fable_blend", "x")["lang"], "en-gb")
         self.assertEqual(voice._line_for("Hi.", "jf_alpha", "x")["lang"], "en-us")
+        import hashlib
+        before = voice._where("Hi there.", "af_heart_blend")[2]
+        with patch.object(voice, "SHARES", (0.4, 0.4, 0.2)):
+            self.assertNotEqual(voice._where("Hi there.", "af_heart_blend")[2], before, "new shares, new clips")
+        self.assertEqual(voice._where("Hi there.", "af_heart")[2].name,
+                         hashlib.sha1("af_heart\nHi there.\nlead\n".encode()).hexdigest() + ".mp3",
+                         "Kokoro's own voices keep the clips they have")
 
     def test_an_added_voice_is_kept_only_with_its_pinned_hash(self):
         from colony import voice

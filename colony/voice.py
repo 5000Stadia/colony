@@ -35,9 +35,10 @@ GROUPS = (("American, women", (("af_heart", "Heart"), ("af_bella", "Bella"), ("a
           ("Other languages, men", (("jm_kumo", "Kumo (Japanese)"), ("zm_yunxi", "Yunxi (Mandarin)"), ("em_alex", "Alex (Spanish)"),
                                     ("hm_omega", "Omega (Hindi)"), ("im_nicola", "Nicola (Italian)"),
                                     ("pm_alex", "Alex (Portuguese)"))))
-# Each voice has a blend after it (the person, Dec 9): 40% the voice, 40% another voice of its gender, 20% any voice,
-# the two drawn at random from all there are (Kokoro's 54, other languages too, and the six added), and kept here so a
-# blend never changes. Where a blend the person heard first already fit (Bella's, Aoede's, ...), it was kept.
+# Each voice has a blend after it (the person, Dec 9): the voice, another voice of its gender, and any voice, the two
+# drawn at random from all there are (Kokoro's 54, other languages too, and the six added), and kept here so a blend
+# never changes. Where a blend the person heard first already fit (Bella's, Aoede's, ...), it was kept. SHARES, theirs
+# too: first 40/40/20; heard, too close to the voice it starts from, so 30/45/25 with the same voices drawn.
 BLENDS = {"af_heart": ("zf_xiaoni", "af_sarah"), "af_bella": ("zf_xiaoyi", "hf_beta"), "af_nicole": ("bf_isabella", "zm_yunjian"),
           "af_aoede": ("af_river", "am_onyx"), "af_kore": ("af_quartz", "jf_alpha"), "af_sarah": ("af_heart", "af_river"),
           "af_nova": ("bf_lily", "am_puck"), "af_sky": ("af_quartz", "bm_lewis"), "af_alloy": ("af_nova", "bm_george"),
@@ -55,6 +56,7 @@ BLENDS = {"af_heart": ("zf_xiaoni", "af_sarah"), "af_bella": ("zf_xiaoyi", "hf_b
           "pf_dora": ("af_nova", "bf_lily"), "jm_kumo": ("bm_fable", "bm_lewis"), "zm_yunxi": ("am_onyx", "af_nicole"),
           "em_alex": ("im_nicola", "zm_yunjian"), "hm_omega": ("jm_kumo", "zm_yunjian"), "im_nicola": ("am_michael", "zm_yunxi"),
           "pm_alex": ("bm_fable", "zm_yunxia")}
+SHARES = (0.30, 0.45, 0.25)
 BLEND = "_blend"
 
 
@@ -189,7 +191,7 @@ def mixed(voice):
     if voice.endswith(BLEND):
         own = voice[:-len(BLEND)]
         same, any_ = BLENDS[own]
-        return [[own, 0.4], [same, 0.4], [any_, 0.2]]
+        return [list(x) for x in zip((own, same, any_), SHARES)]
     return [[voice, 1.0]] if voice in ADDED_SHA else None
 
 
@@ -391,7 +393,9 @@ def _where(text, voice):
         return voice, text, None
     kept = folder() / "samples" if text == spoken(" ".join(sample(voice).split()))[:1200] else folder() / "cache"
     kept.mkdir(parents=True, exist_ok=True)
-    return voice, text, kept / (hashlib.sha1(f"{voice}\n{text}\nlead\n".encode()).hexdigest() + ".mp3")
+    # what a blend or an added voice is made of is part of its clip's name: its shares changed, its clips are made anew
+    made = f"{voice}\n{text}\nlead\n" + (json.dumps(mixed(voice)) if mixed(voice) else "")
+    return voice, text, kept / (hashlib.sha1(made.encode()).hexdigest() + ".mp3")
 
 
 def speak(text, voice=None, ahead=False, gone=None):
