@@ -5402,7 +5402,8 @@ PLAYER = """
     + "<div class='cpshade' hidden></div><div class='cpsheet' role='dialog' aria-label='The unheard line' hidden><button type='button' class='cpgrab' aria-label='Close'></button>"
     + "<div class='cpdocument' hidden><b class='cpdoctitle'></b><p class='cpdocstatus' role='status'></p><ol class='cprows cpdocrows'></ol><button type='button' class='cpdocstop'>Finish document</button></div>"
     + "<div class='cpmain'><div class='cpchips'></div><ol class='cprows'></ol><p class='cpempty' hidden></p>"
-    + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpclear'>Clear</button></div>"
+    + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpsum' hidden>Summarize</button>"
+    + "<button type='button' class='cpclear'>Clear</button></div><p class='cpsumsay' role='status' hidden></p>"
     + "<div class='cpundo' hidden><span></span><button type='button' class='cpundobtn'>Undo</button></div>"
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span>Reads new replies as they land, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
@@ -5428,6 +5429,8 @@ PLAYER = """
     return (Date.now() - d < 6 * 86400e3 ? d.toLocaleDateString([], {weekday: 'short'}) : d.toLocaleDateString([], {month: 'short', day: 'numeric'})) + ' ' + clock; };
   // the chips filter what the line shows and what Play plays, never what Auto reads: Auto is every project's
   let chipName = get('linechip') || '';
+  const SUMMED = 3;                 // Summarize shows where this many wait in what the sheet shows (R255)
+  let summing = null;               // a summary being written: {n}, or {n, failed} for a while after one failed
   const chipOf = (xs) => { const p = Object.keys(L.projects).find((k) => L.projects[k].name === chipName); return p && xs.some((x) => x.p === p) ? p : ''; };
   const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs; };
   // the line starts empty when it goes live: said plainly, in its first days
@@ -5496,10 +5499,19 @@ PLAYER = """
       paintChoices();
       $('.cpempty').hidden = !!xs.length; rows.hidden = $('.cpacts').hidden = $('.cpchips').hidden = !xs.length;
       $('.cpempty').textContent = xs.length ? '' : 'Nothing waiting.' + begun();
-      const label = document.createElement('span'); label.textContent = p ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + shown.length : 'Play all ' + shown.length;
+      // beside Summarize, Play has half its room: the chip above says whose they are (the person, Dec 10: the two halves)
+      const half = shown.length >= SUMMED || !!summing, label = document.createElement('span');
+      label.textContent = p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + shown.length : (p ? 'Play ' : 'Play all ') + shown.length;
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
     }
     $('.cpauto').checked = aloud();
+    // Summarize (R255): where three or more wait in what the sheet shows; while one is written, how it goes
+    const sum = $('.cpsum'), many = shownLine().length >= SUMMED;
+    sum.hidden = !many && !summing; sum.disabled = !!summing && !summing.failed;
+    sum.textContent = summing && !summing.failed ? 'Summarizing…' : chipOf(visible()) ? 'Summarize' : 'Summarize all';
+    $('.cpsumsay').hidden = !summing;
+    $('.cpsumsay').textContent = !summing ? '' : summing.failed ? "Couldn't summarize: " + summing.failed + '.'
+      : 'Writing a summary of ' + summing.n + (summing.n === 1 ? ' reply' : ' replies') + '. It plays when it is ready, in a minute or two.';
     const u = get('lineundo'), live = !!(u && Date.now() - u.at < 600e3);
     $('.cpundo').hidden = !live; if (live) $('.cpundo span').textContent = 'Cleared ' + u.n + (u.n === 1 ? ' reply' : ' replies');
   }
@@ -5568,6 +5580,7 @@ PLAYER = """
   on(sheet, 'click', (ev) => { if (choosing && !ev.target.closest('.cpmain .cprows')) { choosing = ''; paintChoices(); } });
   on($('.cpplay'), 'click', () => playFrom(shownLine(), 0));
   on($('.cpclear'), 'click', () => clearRows(shownLine()));
+  on($('.cpsum'), 'click', () => summarize(shownLine()));
   on($('.cpundobtn'), 'click', () => undoClear());
   on($('.cpauto'), 'change', () => setAloud($('.cpauto').checked));
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
@@ -5601,6 +5614,33 @@ PLAYER = """
     if (got && got.clear) put('lineundo', {clear: got.clear, n: xs.length, keys: all, at: Date.now()});
     else all.forEach((k) => marked.delete(k));                 // not taken: back in the line
     drawnSheet = ''; changed();
+  }
+  // Summarize (R255, the person, Dec 10: too many waiting to hear them all): what the sheet shows, written up as one by
+  // a fresh model and read like a status report, a section at a time; once written, the replies it covered leave the
+  // line as one clearing, with Clear's Undo. One at a time: a tap while one is written takes that one up.
+  async function summarize(xs) {
+    if (summing && !summing.failed) return;
+    const byP = {}; xs.forEach((x) => { (byP[x.p] = byP[x.p] || []).push(...x.b.map(([k]) => k)); });
+    if (!xs.length) return;
+    summing = {n: xs.length}; drawnSheet = ''; changed();
+    let rec = null;
+    try { const r = await fetch('/line/summary', {method: 'POST', body: new URLSearchParams({keys: JSON.stringify(byP)})});
+      rec = await r.json(); } catch (e) {}
+    if (rec && rec.n) summing.n = rec.n;
+    for (let i = 0; rec && rec.id && rec.state === 'writing' && i < 240; i++) {
+      await new Promise((ok) => setTimeout(ok, 2500));
+      try { const r = await fetch('/line/summary?id=' + encodeURIComponent(rec.id), {cache: 'no-store'}); if (r.ok) rec = await r.json(); } catch (e) {}
+    }
+    if (!rec || rec.state !== 'done') {
+      summing = {n: xs.length, failed: (rec && rec.error) || 'the board could not be reached'}; drawnSheet = ''; changed();
+      setTimeout(() => { if (summing && summing.failed) { summing = null; drawnSheet = ''; changed(); } }, 12e3);
+      return;
+    }
+    summing = null;
+    const covered = rec.keys || byP, gone = visible().filter((x) => (covered[x.p] || []).some((k) => x.b.some(([b]) => b === k)));
+    await clearRows(gone);
+    shutSheet();
+    readDocument('/line/summary/audio?id=' + encodeURIComponent(rec.id));
   }
   async function undoClear() {
     const u = get('lineundo'); put('lineundo', null);
@@ -5662,11 +5702,11 @@ PLAYER = """
   async function readDocument(url) {
     const u = new URL(url, location.href);
     // a document in a project, or a status report (read in colony's voice, its parts as sections)
-    const report = u.pathname === '/reports/audio';
+    const report = {'/reports/audio': 'Status report', '/line/summary/audio': 'Summary'}[u.pathname];
     if (u.origin !== new URL(location.href).origin || !(report || (u.pathname === '/open' && u.searchParams.get('audio') === '1'))) return false;
     rerun = null; prime(); stepIn(true); hush(true);
     const mine = opening, controller = new AbortController(); documentRequest = controller;
-    N = {id: 'document:' + mine, p: u.searchParams.get('p') || '', name: report ? 'Status report' : 'Document', document: true, pending: true,
+    N = {id: 'document:' + mine, p: u.searchParams.get('p') || '', name: report || 'Document', document: true, pending: true,
       tapped: true, sections: [], blocks: [], j: 0, piece: 0};
     playing = true; paused = false; why = null; loading = true; now = null; via = ''; humSync('a document'); changed();
     let got = null;
@@ -7335,20 +7375,21 @@ def heard_list(plist, most=20, before="", past=""):
     return {"heard": shown, "more": len(got) > most, "projects": {p: v for p, v in info.items() if any(x["p"] == p for x in shown)}}
 
 
-def line_text(root, keys=(), turn=""):
-    """The parts asked for, with the current roadmap titles supplied at playback."""
+def line_text(root, keys=(), turn="", spoken=True):
+    """The parts asked for, with the current roadmap titles supplied at playback (as written, item ids and all, where
+    not `spoken`)."""
     with _RECLOCK:
         rec, folded = line_rows(root), heard_state(root)["folded"]
         ks = ([k for k in rec["turns"].get(turn, []) if k not in folded] or list(rec["turns"].get(turn, []))) if turn \
             else [k for k in keys if k in rec["rows"]]
         where = [(k, rec["rows"][k]["pos"], rec["rows"][k]["at"]) for k in ks]
-    out, titles = [], item_names(root) if where else {}
+    out, titles = [], item_names(root) if where and spoken else {}
     try:
         with open(Path(root) / ".board" / "line.jsonl", "rb") as fh:
             for k, pos, at in where:
                 fh.seek(pos)
                 words = json.loads(fh.readline()).get("text", "")
-                out.append({"k": k, "at": at, "text": speak_items(words, root, titles)})
+                out.append({"k": k, "at": at, "text": speak_items(words, root, titles) if spoken else words})
     except (OSError, ValueError):
         pass
     return out
@@ -7377,6 +7418,35 @@ def context_used(held, window=None):
     return f"<span class='ctx' title='In context as this turn ended: {n:,} tokens{of}'>{short(n)} context</span>"
 
 
+_EARLIER = {}            # (project, turn time) -> the earlier transcript holding it, or (when looked, None)
+EARLIER_LOOK = 3         # earlier transcripts read for one turn, the first written after it first
+EARLIER_AGAIN = 300      # seconds before a turn found in none is looked for again
+
+
+def earlier_turns(root, s, at):
+    """The turns of an earlier conversation of this project from turn `at` to its end, where the part read is from
+    before its current one: the line keeps replies across a context refresh and a move to another program, and the
+    chat showed only the conversation now, so following a part said before went nowhere (the person, Dec 10). [] where
+    no earlier transcript holds it."""
+    from . import chat, history
+    hit, when = _EARLIER.get((str(root), at)), iso_epoch(at)
+    if not when or (hit and hit[1] is None and time.time() - hit[0] < EARLIER_AGAIN):
+        return []
+    if not hit or hit[1] is None:
+        try:
+            found = sorted(((p.stat().st_mtime, k, p) for k, _, p in history._sources(root)
+                            if str(p) != str(s.get("path")) and p.stat().st_mtime >= when - 60), key=lambda x: x[0])
+        except OSError:
+            found = []
+        hit = (time.time(), None)
+        for _, k, p in found[:EARLIER_LOOK]:
+            if chat.from_turn(k, str(p), at):
+                hit = (time.time(), (k, str(p)))
+                break
+        _EARLIER[(str(root), at)] = hit
+    return chat.from_turn(*hit[1], at) if hit[1] else []
+
+
 def chat_feed(key, root, shown=SHOWN, to=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -7387,6 +7457,13 @@ def chat_feed(key, root, shown=SHOWN, to=""):
     turns = chat.turns(chat.events(s["provider"], s["path"])) if s else []
     if to.startswith("s"):                       # a part's key: s<its turn's time>-<its place in the turn>
         at = to[1:].rsplit("-", 1)[0]
+        if s and not any(t["at"] == at for t in turns):
+            # further back in this conversation than the chat reads (its partial first turn whole in what is read back),
+            # else in an earlier conversation: from it on, then this one
+            first = next((t["at"] for t in turns if t["from"]), None)
+            back = chat.from_turn(s["provider"], s["path"], at, first) if first and at < first else []
+            turns = (back + (turns[1:] if turns and turns[0]["from"] is None else turns) if back
+                     else earlier_turns(root, s, at) + turns)
         shown = min(MOST, max(shown, next((len(turns) - i for i, t in enumerate(turns) if t["at"] == at), 0)))
     out = []
     if len(turns) > shown:
@@ -7745,6 +7822,13 @@ def voice_choices(own=""):
     d = default_voice()
     return (f"<option value=''{'' if own else ' selected'}>Default ({e(dict(voice.VOICES).get(d, d))})</option>"
             + voice.options(own or None))
+
+
+def new_voice():
+    """A new project's first voice, at random: one no project reads in yet, the colony's own voice among them."""
+    from . import voice
+    v = _voices()
+    return voice.pick({v["voice"], *v["pins"].values()})
 
 
 def queue_keys(key, root):
@@ -10446,7 +10530,8 @@ def add_project_page(reg, tab="new", error=""):
     from . import voice
     choices = (project_settings_form(0, {}, action="", permissions=False)
                .split("<input type='hidden' name='p' value='0'>", 1)[1].rsplit("<button>Save</button></form>", 1)[0]
-               + (f"<label>Voice, reading its replies aloud <select name='voice'>{voice_choices()}</select></label>" if voice.ready() else "")
+               + (f"<label>Voice, reading its replies aloud <select name='voice'>{voice_choices(new_voice())}</select></label>"
+                  if voice.ready() else "")
                + connection_ticks())
     two = sum(1 for k, pv in providers.PROVIDERS.items() if providers.usable(pv) and providers.enabled(pv)) > 1
     # R125: what it is goes to its agent's first brief; the rest has working defaults, folded until wanted
@@ -13738,6 +13823,21 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in ("/reports", "/reports/feed"):            # status reports (R150)
             from . import reports
             return self._send(200, (reports.page(reg) if url.path == "/reports" else reports.feed_html(reg)).encode())
+        if url.path in ("/line/summary", "/line/summary/audio"):   # a summary of the line: how it goes, then to hear
+            from . import line_summary, voice
+            rec = line_summary.get((urllib.parse.parse_qs(url.query).get("id") or [""])[0])
+            if not rec:
+                return self._send(404, b"no such summary")
+            if url.path == "/line/summary":
+                return self._send(200, json.dumps({k: rec.get(k) for k in ("id", "state", "n", "error", "keys")}).encode())
+            if rec.get("state") != "done":
+                return self._send(409, b"not written")
+            home = colony_project(plist)
+            key = str(plist.index(home)) if home else ""
+            data = line_summary.audio(rec)
+            data.update(key=key, project="colony", voice=voice_of(key, home)[0] if home else _voices()["voice"],
+                        kokoro=voice.ready())
+            return self._send(200, json.dumps(data).encode())
         if url.path == "/reports/audio":                         # one report for the document player, in colony's voice
             from . import reports, voice
             rid = (urllib.parse.parse_qs(url.query).get("r") or [""])[0]
@@ -13810,7 +13910,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             upload = None
             # a Clear names every part it takes: a long day's line runs past what a form holds
-            most = (1 << 20) if urllib.parse.urlparse(self.path).path == "/chat/heard" else 64 * 1024
+            most = (1 << 20) if urllib.parse.urlparse(self.path).path in ("/chat/heard", "/line/summary") else 64 * 1024
             length = min(int(self.headers.get("Content-Length") or 0), most)
             body_text = self.rfile.read(length).decode("utf-8", "replace")
             values = urllib.parse.parse_qs(body_text, keep_blank_values=True)
@@ -14355,6 +14455,18 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send(400, b"heard, skipped, seen or cleared, and the parts as {project: [keys]}")
             return self._send(200, json.dumps(got).encode())
+        if path == "/line/summary":                      # Summarize (R255): the line's replies shown, written up as one
+            from . import line_summary
+            try:
+                keys = json.loads(values.get("keys", ["{}"])[0])
+            except ValueError:
+                keys = None
+            if not isinstance(keys, dict):
+                return self._send(400, b"the parts as {project: [keys]}")
+            rec = line_summary.start(projects(registry()), keys)
+            if not rec:
+                return self._send(410, json.dumps({"error": "none of those wait in the line now"}).encode())
+            return self._send(200, json.dumps({k: rec.get(k) for k in ("id", "state", "n")}).encode())
         if path == "/chat/unclear":                      # Undo, on a Clear of the last ten minutes
             n = unclear(projects(registry()), values.get("clear", [""])[0], values.get("dev", [""])[0], values.get("view", [""])[0])
             return self._send(200 if n else 410, json.dumps({"back": n}).encode())
@@ -15321,6 +15433,10 @@ body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh
   background:var(--accent); color:var(--card); font-size:15px; font-weight:700; cursor:pointer } .cpacts .cpplay svg { width:18px; height:18px; fill:currentColor }
 .cpacts .cpclear { flex:none; width:auto; min-height:48px; padding:0 18px; border:1px solid var(--line); border-radius:14px; background:transparent;
   color:var(--ink); font-size:15px; cursor:pointer }
+.cpacts .cpplay, .cpacts .cpsum { flex:1 1 0; min-width:0; padding:0 10px; white-space:nowrap } .cpacts .cpplay { border:2px solid var(--accent) }
+.cpacts .cpsum { min-height:48px; border:2px solid var(--accent); border-radius:14px; background:transparent; color:var(--accent);
+  font-size:15px; font-weight:700; cursor:pointer } .cpacts .cpsum:disabled { border-color:var(--line); color:var(--muted); cursor:default }
+.cpsumsay { margin:8px 0 0; font-size:14px; color:var(--muted) }
 .cpundo { display:flex; align-items:center; gap:10px; margin-top:8px; font-size:14px; color:var(--muted) }
 .cpundo button { width:auto; height:32px; min-height:32px; padding:0 14px; border:0; border-radius:999px; background:var(--sunk); color:var(--accent); font-weight:600; cursor:pointer }
 .cpsw { position:relative; display:flex; align-items:center; gap:12px; margin:12px 0 0; padding:12px 0; border-top:1px solid var(--line);

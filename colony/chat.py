@@ -80,6 +80,92 @@ def _tail(path, keep, limit=TAIL):
         return list(c["entries"]) + ([e] if e is not None else [])
 
 
+BACK = 400_000_000          # bytes from a transcript's end read at most to reach a turn further back than the chat's
+_back, _BACK_KEPT = {}, 4    # what was read back, by (transcript, turn): a transcript only grows, so it stays true
+
+
+def from_turn(provider_key, path, at, before=None):
+    """A conversation's turns from turn `at` on, where the chat's own read (its last TAIL bytes and KEEP entries) stops
+    short of it: the line keeps a reply for as long as it waits to be heard, and a busy project's transcript passes
+    40 MB in hours (flowSmith's, 282 MB on Dec 10), so following a part said that morning went nowhere. Read back from
+    the end, twice as far each time, to BACK; with `before`, only the turns that start before that time (where the
+    chat's own read takes over). [] where `at` isn't found."""
+    readers = {"claude": (_claude_keep, claude_events), "codex": (_codex_keep, codex_events)}
+    if provider_key not in readers:
+        return []
+    keep, read = readers[provider_key]
+    key = (str(path), at, before)
+    if key in _back:
+        return _back[key]
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    began = _began(path)
+    if began and began > at:                              # it began after that turn: not in it, and nothing read
+        return []
+    span, found = TAIL * 2, []
+    while True:
+        start = max(0, size - span)
+        got = turns(read(path, _window(path, keep, start, size)))
+        i = next((i for i, t in enumerate(got) if t["at"] == at), None)
+        if i is not None:
+            found = [t for t in got[i:] if not before or (t["from"] and t["at"] < before)]
+            break
+        if not start or span >= BACK or (got and got[0]["at"] < at):
+            break                                         # read past its time, or the whole file: it isn't here
+        span *= 2
+    with _lock:
+        _back[key] = found
+        while len(_back) > _BACK_KEPT:
+            _back.pop(next(iter(_back)))
+    return found
+
+
+def _began(path):
+    """The time of a transcript's first entry that has one ("" for none in its first lines)."""
+    try:
+        with open(path, "rb") as fh:
+            for _ in range(20):
+                line, complete = read_line(fh, BIG)
+                if line == b"":
+                    break
+                try:
+                    at = json.loads(line).get("timestamp") if line and complete else None
+                except (ValueError, AttributeError):
+                    at = None
+                if isinstance(at, str) and at:
+                    return at
+    except OSError:
+        pass
+    return ""
+
+
+def _window(path, keep, start, end):
+    """A transcript's whole lines from byte `start` to `end`, each as `keep` leaves it; read once, nothing cached."""
+    out = []
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            skip = start > 0                              # the first is cut mid-line
+            while fh.tell() < end:
+                line, complete = read_line(fh, BIG)
+                if line == b"" or not complete and not skip and line is not None:
+                    break
+                if skip or line is None:
+                    skip = not complete
+                    continue
+                try:
+                    e = keep(json.loads(line))
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if e is not None:
+                    out.append(e)
+    except OSError:
+        return []
+    return out
+
+
 def forget(path):
     """A file no longer read (the line's copy of the lines a transcript gained, read once): what was kept of it goes."""
     with _lock:
@@ -245,10 +331,11 @@ def _step(name, arg):
     return f"{name}({arg})" if arg else name
 
 
-def claude_events(path):
-    """PROVIDER: Claude Code's transcript: the person's messages, the agent's prose, one step per tool it ran."""
+def claude_events(path, entries=None):
+    """PROVIDER: Claude Code's transcript: the person's messages, the agent's prose, one step per tool it ran (its end
+    as the chat reads it, or the entries given)."""
     out, queued = [], []
-    for e in _tail(path, _claude_keep):
+    for e in (_tail(path, _claude_keep) if entries is None else entries):
         if e.get("isMeta") or e.get("isSidechain"):
             continue
         at, content = e.get("timestamp", ""), (e.get("message") or {}).get("content")
@@ -302,10 +389,11 @@ def claude_events(path):
 NEEDS_YOU = re.compile(r"^\s*(?:\S*/)?colony\s+needs-you(?:\s.*)?$", re.S)
 
 
-def codex_events(path):
-    """PROVIDER: a Codex rollout: the person's messages, the agent's prose, one step per tool call, its helpers' reports."""
+def codex_events(path, entries=None):
+    """PROVIDER: a Codex rollout: the person's messages, the agent's prose, one step per tool call, its helpers' reports
+    (its end as the chat reads it, or the entries given)."""
     out = []
-    for e in _tail(path, _codex_keep):
+    for e in (_tail(path, _codex_keep) if entries is None else entries):
         p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
         at, kind = e.get("timestamp", ""), p.get("type")
         if e.get("type") == "compacted":

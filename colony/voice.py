@@ -335,6 +335,20 @@ def _let_go():
                 _worker["proc"] = None
 
 
+def speaks(v):
+    """A voice that can be heard here now: every one but an added voice not fetched yet, alone or in a blend."""
+    parts = [x for x, _ in (mixed(v) or [[v, 1.0]])]
+    return all(x not in ADDED_SHA or (folder() / "added" / f"{x}.pt").exists() for x in parts)
+
+
+def pick(taken=()):
+    """A voice at random for a new project (the person, Dec 10: its first voice random, theirs to change), one no
+    other project reads in while one is left, so each new project is told apart by ear."""
+    import random
+    every = [v for v, _ in VOICES if speaks(v)] or [DEFAULT]
+    return random.choice([v for v in every if v not in set(taken)] or every)
+
+
 def options(chosen=None):
     """The voices as a picker's options, grouped by accent and voice, each followed by its blends; the regional voices
     after the British, a group for each region."""

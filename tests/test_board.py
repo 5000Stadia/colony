@@ -1664,6 +1664,23 @@ class ChatTest(BoardBase):
         with self.assertRaises(ValueError):
             board.default_voice("nobody")
 
+    def test_a_new_project_starts_in_a_voice_picked_at_random_that_no_other_reads_in(self):
+        from colony import voice
+        picked = {board.new_voice() for _ in range(40)}
+        self.assertGreater(len(picked), 5, "at random")
+        self.assertNotIn("am_echo", picked, "never the colony's own voice while others are left")
+        board.choose_voice(0, self.root, "bf_emma")
+        self.assertNotIn("bf_emma", {board.new_voice() for _ in range(40)}, "nor one a project reads in")
+        with patch("colony.voice.ready", return_value=True), patch("colony.board.new_voice", return_value="bm_george"):
+            page = board.add_project_page(board.registry(), "new", "")
+        self.assertIn("<option value='bm_george' selected>", page, "chosen on the page, the person's to change")
+        self.assertNotIn("<option value='' selected>", page.split("name='voice'", 1)[1].split("</select>", 1)[0])
+        every = [v for v, _ in voice.VOICES]
+        self.assertEqual(voice.pick(taken=every[1:]), every[0], "the one left")
+        self.assertIn(voice.pick(taken=every), every, "all taken: any of them")
+        with patch.object(voice, "speaks", lambda v: v != every[0]):
+            self.assertNotEqual(voice.pick(taken=every[1:]), every[0], "never one that can't be heard here yet")
+
     def test_a_message_can_answer_one_of_the_agents_replies_by_its_first_words(self):
         # the person: "a reply to this button at the bottom of a message block that sends to the agent, a small and
         # simple reference to at least the first few words of that message block with a specification that it is a
@@ -2487,6 +2504,47 @@ class ChatTest(BoardBase):
             self.assertNotIn("data-work-start", board.chat_feed("0", self.root))
             snap["state"] = "idle"
             self.assertNotIn("chatlive", board.chat_feed("0", self.root))
+
+    def test_a_part_read_from_before_what_the_chat_reads_is_reached(self):
+        # Dec 10: a busy project's transcript passes the 40 MB the chat reads within hours, and a context refresh starts
+        # another; following a reply still waiting from that morning went nowhere
+        from colony import chat, history
+        board.track(self.root)
+        lines = lambda ns: "\n".join(json.dumps(l) for n in ns for l in (
+            {"type": "user", "message": {"content": f"question {n}"}, "timestamp": f"2026-10-19T10:{n:02d}:00Z"},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": f"answer {n}"}]},
+             "timestamp": f"2026-10-19T10:{n:02d}:30Z"})) + "\n"
+        path = Path(self.tmp.name) / "long.jsonl"
+        path.write_text(lines(range(30)))
+        session = {"provider": "claude", "id": "s", "path": str(path)}
+        with patch("colony.context.session", return_value=session):
+            k = re.search(r"data-k='(s[^']+)'[^>]*>(?:<[^>]+>)*answer 5<", board.chat_feed("0", self.root, 60)).group(1)
+        chat.forget(path)
+        cut = path.stat().st_size // 3
+        with patch.object(chat, "TAIL", cut), patch.object(chat._tail, "__defaults__", (cut,)), \
+                patch("colony.context.session", return_value=session):
+            self.assertNotIn(">answer 5<", board.chat_feed("0", self.root, 400), "past what the chat reads")
+            back = board.chat_feed("0", self.root, to=k)
+            self.assertIn(">answer 5<", back, "read back to the part being read")
+            self.assertNotIn(">question 4<", back, "and no further")
+            for n in (6, 15, 29):
+                self.assertEqual(back.count(f">answer {n}<"), 1, "each turn once, where the two reads meet too")
+            said = [int(x) for x in re.findall(r">answer (\d+)<", back)]
+            self.assertEqual(said, sorted(said))
+        chat.forget(path)
+        # said before a context refresh: in the conversation before this one
+        old, new = Path(self.tmp.name) / "old.jsonl", Path(self.tmp.name) / "new.jsonl"
+        old.write_text(lines(range(20)))
+        new.write_text(lines(range(20, 30)))
+        os.utime(new, (time.time() + 5, time.time() + 5))
+        with patch("colony.context.session", return_value={"provider": "claude", "id": "n", "path": str(new)}), \
+                patch.object(history, "_sources", return_value=[("claude", None, old), ("claude", None, new)]):
+            back = board.chat_feed("0", self.root, to=k)
+            self.assertIn(">answer 5<", back, "found in the conversation before")
+            self.assertNotIn(">question 4<", back)
+            self.assertIn(">answer 29<", back, "then this one")
+            self.assertEqual(board.chat_feed("0", self.root, to="s2020-01-01T00:00:00Z-0"),
+                             board.chat_feed("0", self.root), "one in neither: as it was")
 
     def test_chat_holds_the_latest_turns_and_an_unchanged_feed_is_not_sent_again(self):
         # a long day's forty turns, sent whole every few seconds, made a page the person's phone kept reloading
@@ -13970,6 +14028,128 @@ class LineTest(BoardBase):
         log = (board.home() / "line-errors.log").read_text().splitlines()
         self.assertEqual(len(log), 1, "never silent, and not again and again")
         self.assertIn("plants: OSError: disk gone", log[0])
+
+    def test_summarize_writes_up_the_replies_asked_for_and_serves_it_to_the_player(self):
+        # R255 (the person, Dec 10): too many waiting to hear them all, one tap writes up what they say
+        from colony import line_summary
+        shop = self.project("shop")
+        self.talk(self.root, ("you", self.at(10, 0), "a"), ("say", self.at(10, 1), "Fern is planted."),
+                  ("say", self.at(10, 2), "The bed needs your pick of soil."))
+        self.talk(shop, ("you", self.at(10, 0), "b"), ("say", self.at(10, 3), "Open till six."),
+                  ("you", self.at(10, 5), "c"), ("say", self.at(10, 6), "Sundays off. " + "Long words. " * 50))
+        got, plist = self.line(), board.projects(board.registry())
+        keys = {"0": self.keys(got, "0"), "1": self.keys(got, "1")}
+        with patch.object(line_summary, "REPLY_CUT", 60):
+            text, n, names = line_summary.gather(plist, keys)
+        self.assertEqual(n, 3, "replies, not parts")
+        self.assertEqual(names, [self.root.name, "shop"])
+        self.assertIn("Fern is planted.\n\nThe bed needs your pick of soil.", text, "a reply's parts together")
+        self.assertLess(text.index("Open till six."), text.index("Sundays off."), "each project's in the order said")
+        self.assertTrue(text.endswith(" …") and text.count("Long words.") < 10, "a long reply cut")
+        self.assertEqual(line_summary.gather(plist, {"0": ["s-nothing-0"], "9": ["x"]})[1], 0)
+        self.assertIsNone(line_summary.start(plist, {"0": ["s-nothing-0"]}), "nothing in the line: nothing written")
+        briefs = []
+        def writer(brief, here):
+            briefs.append(brief)
+            return {"text": f"## In short\nThe bed waits on you.\n\n## {self.root.name}\nFern is in.\n\n## shop\nOpen till six.",
+                    "model": "m", "family": "claude"}
+        rec = line_summary.start(plist, keys, writer=writer, wait=True)
+        self.assertTrue(briefs[0].startswith(line_summary.BRIEF) and "Open till six." in briefs[0], "the replies alone, after the brief")
+        kept = line_summary.get(rec["id"])
+        self.assertEqual((kept["state"], kept["n"], kept["keys"]), ("done", 3, keys))
+        heard = line_summary.audio(kept)
+        self.assertEqual([s["title"] for s in heard["sections"]][-3:], ["In short", self.root.name, "shop"])
+        port = self.serve()
+        status = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/line/summary?id={rec['id']}").read())
+        self.assertEqual((status["state"], status["keys"]), ("done", keys))
+        audio = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/line/summary/audio?id={rec['id']}").read())
+        self.assertTrue(audio["blocks"] and audio["voice"])
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/line/summary?id=../../etc")
+        failed = line_summary.start(plist, keys, writer=lambda b, h: {"text": "", "error": "limit reached"}, wait=True)
+        self.assertEqual((line_summary.get(failed["id"])["state"], line_summary.get(failed["id"])["error"]), ("failed", "limit reached"))
+        self.assertEqual(self.line()["total"], 3, "the board clears nothing itself: the player's Clear does, once written")
+
+    def serve(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd.server_address[1]
+
+    def test_the_summary_writer_is_told_what_each_roadmap_item_the_replies_name_is(self):
+        # the person, Dec 10: they know an item by what it represents, not its number or always its title
+        from colony import line_summary
+        shop = self.project("shop")
+        (shop / "ROADMAP.md").write_text("# Roadmap\n\nA shop.\n\n## M1 — v1\n\n- [x] R1 Opening hours\n"
+                                         "- [~] R2 The till after R1: takes cards\n- [ ] R3 Sundays\n- [ ] R4 Signs\n")
+        (shop / "roadmap").mkdir()
+        (shop / "roadmap" / "R2.md").write_text("# R2 The till\n\n## Summary\n\nA till that takes cards at the counter, so "
+                                               "nobody walks to the bank.\n\n## Plan\n\nLong plan words.\n")
+        (shop / "roadmap" / "R7.md").write_text("# R7 Old\n\n## Summary\n\nA price list on the door.\n")
+        self.talk(shop, ("you", self.at(10, 0), "b"), ("say", self.at(10, 3), "R2 is half built; R3 next. R2 again, and R7."))
+        got, plist = self.line(), board.projects(board.registry())
+        text, n, _ = line_summary.gather(plist, {"1": self.keys(got, "1")})
+        self.assertIn("R2 is half built", text, "the replies as written, ids and all, for the glossary to match")
+        items = text.split("Roadmap items shop's replies name:\n", 1)[1].splitlines()
+        self.assertTrue(items[0].startswith("R2, being built: The till after R1") and "takes cards at the counter" in items[0]
+                        and "Long plan words" not in items[0], "the most named first, with what it is for: " + items[0])
+        self.assertEqual([i.split(",")[0] for i in items], ["R2", "R3", "R7", "R1"],
+                         "those named, then those their lines name; one gone from the plan by its details file")
+        self.assertIn("no longer on the roadmap", items[2])
+        self.assertNotIn("R4", text, "only what the replies name")
+        self.assertIn("Never say an id", line_summary.BRIEF)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_summarize_in_the_sheet_writes_plays_and_clears_with_undo(self):
+        from colony import line_summary, voice
+        shop = self.project("shop")
+        self.talk(self.root, ("you", self.at(10, 0), "a"), ("say", self.at(10, 1), "Fern is planted."))
+        self.talk(shop, ("you", self.at(10, 0), "b"), ("say", self.at(10, 2), "Open till six."),
+                  ("you", self.at(10, 3), "c"), ("say", self.at(10, 4), "Sundays off."))
+        def writer(brief, here):
+            time.sleep(1.5)
+            return {"text": "## In short\nTwo projects moved.\n\n## shop\nOpen till six, Sundays off.", "model": "m"}
+        for patcher in (patch.object(line_summary, "write", writer), patch.object(voice, "ready", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true})).newPage();
+  const base = process.argv[1], assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.goto(base + '/');
+  await page.locator('.cppill').waitFor({state: 'visible', timeout: 10000});
+  await page.waitForFunction(() => /3/.test(document.querySelector('.cppill').textContent), null, {timeout: 10000});
+  await page.locator('.cppill').tap();
+  const sum = page.locator('.cpsum');
+  await sum.waitFor({state: 'visible', timeout: 5000});
+  const fits = await page.evaluate(() => [...document.querySelectorAll('.cpacts button')].every((b) => b.getBoundingClientRect().right <= innerWidth));
+  assert(fits, 'Play, Summarize and Clear fit a phone');
+  const halves = await page.evaluate(() => [...document.querySelectorAll('.cpacts .cpplay, .cpacts .cpsum')].map((b) =>
+    ({w: b.getBoundingClientRect().width, whole: b.scrollWidth <= b.clientWidth, text: b.textContent})));
+  assert(halves.length === 2 && Math.abs(halves[0].w - halves[1].w) < 2 && halves.every((h) => h.whole)
+    && /Play all 3/.test(halves[0].text) && /Summarize all/.test(halves[1].text), 'Play and Summarize all share its room: ' + JSON.stringify(halves));
+  await sum.tap();
+  await page.waitForFunction(() => /Writing a summary of 3 replies/.test(document.querySelector('.cpsumsay').textContent), null, {timeout: 3000});
+  assert(await sum.isDisabled(), 'one at a time');
+  await page.waitForFunction(() => document.querySelector('.cpsheet').hidden, null, {timeout: 15000});
+  const now = await page.evaluate(() => ({name: document.querySelector('.cpname').textContent, count: document.querySelector('.cppill').textContent}));
+  assert(/Summary/.test(now.name), 'the summary plays: ' + JSON.stringify(now));
+  await page.evaluate(() => { document.querySelector('.cpwhat').click(); });
+  await page.waitForFunction(() => !document.querySelector('.cpundo').hidden && /Cleared 3 replies/.test(document.querySelector('.cpundo').textContent), null, {timeout: 5000});
+  const titles = await page.evaluate(() => [...document.querySelectorAll('.cpdocrows button')].map((b) => b.textContent));
+  assert(titles.some((t) => /In short/.test(t)) && titles.some((t) => /shop/.test(t)), 'its parts to step through: ' + titles);
+  await page.locator('.cpundobtn').tap();
+  await page.waitForFunction(() => document.querySelectorAll('.cpmain .cprows li').length === 3, null, {timeout: 10000});
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        port = self.serve()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_clear_undoes_only_its_own_rows_for_ten_minutes(self):
         shop = self.project("shop")

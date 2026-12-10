@@ -359,6 +359,8 @@ none absorbed in the wrong thing).
 
 ## M6 — Later
 
+- [ ] R256 A lead hands its work out when its program runs short: while a program's week is on course to run out before its reset and another has room, colony tells each lead on it to stay lead but hand its builds, fixes, reviews, tests and investigations to helpers, which the pool places on the program with room, until the reset; Claude's day to Dec 10 spent 70% in leads' own turns while their helpers went to Codex — the person's direction, Dec 10 (related: R189, R236)
+- [~] R255 Summarize the line: when too many replies wait to hear them all, one tap has a fresh model write what they say, a few lines on the whole and a part for each project, read aloud like a status report, and the replies it covered leave the line as one clearing, with Undo — the person's ask, Dec 10
 - [x] R254 A bigger reply box on the Inbox's cards: four lines to start, growing with the words — the person's ask, Dec 9
 - [x] R253 Chat's follow off until tapped, and let go on any move away by hand (a page or a scroll, playing, held or between replies) — the person's ask, Dec 9
 - [x] R252 Regional voices in Chat: two women and two men for each of eight regional Englishes (32), the person's yes Dec 9

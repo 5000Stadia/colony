@@ -246,7 +246,7 @@ class ReportTest(BoardBase):
         with self.assertRaises(urllib.error.HTTPError) as no:
             urllib.request.urlopen(f"{base}/reports/audio?r=nothing")
         self.assertEqual(no.exception.code, 404)
-        self.assertIn("u.pathname === '/reports/audio'", urllib.request.urlopen(base + "/reports").read().decode(),
+        self.assertIn("'/reports/audio': 'Status report'", urllib.request.urlopen(base + "/reports").read().decode(),
                       "the board's player takes a report as a document")
 
     def test_off_by_default_and_the_page_saves_a_schedule_and_starts_a_report(self):
