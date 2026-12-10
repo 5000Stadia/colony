@@ -3,10 +3,10 @@
 `colony run [--cpus N] [--short] -- CMD...` takes N cores, then becomes CMD. A separate process holds the lock
 files until CMD exits, however it exits. There is no persistent service.
 
-Long runs leave RESERVE cores to short ones (a check that holds up a merge), so those never wait behind long suites.
-Runs of one kind that wait take turns, so a run that needs four is not starved by runs that need one; it keeps the
-cores it has while it waits for the rest. A short run takes all its cores at once or none, so the two kinds never
-each hold part of what the other waits for. A run inside a run (COLONY_CPUS already set) has its parent's cores and
+Long runs leave RESERVE cores to short ones (a check that holds up a merge). Short runs that need more than
+the reserve take turns with long runs. Long runs keep the cores they gather while waiting for the rest. A short
+run takes all its cores at once or none, so the two kinds never each hold part of what the other waits for.
+A run inside a run (COLONY_CPUS already set) has its parent's cores and
 goes straight on. Where the pool can't be reached, the command runs anyway: the pool must never stop a test.
 """
 import argparse
@@ -54,13 +54,18 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
     held, or None if patience (seconds) runs out first. say(text) hears once that the run is waiting."""
     where = Path(where or folder())
     where.mkdir(parents=True, exist_ok=True)
+    cores = cores or total()
     order = pool(short, cores)
     n = max(1, min(n, len(order)))
-    turn = open(where / ("short.turn" if short else "long.turn"), "a+")
+    # Dec 10, 2026: a three-core check could miss every gap between 14-core suites.
+    # Give it a turn with the suites, leaving checks that fit the reserve their own turn.
+    reserve = min(RESERVE, cores - 1)
+    fits_reserve = short and n <= reserve
+    turn = open(where / ("short.turn" if fits_reserve else "long.turn"), "a+")
     start = time.monotonic()
     held = {}
     try:
-        fcntl.flock(turn, fcntl.LOCK_EX)                 # waiting runs of one kind go one at a time
+        fcntl.flock(turn, fcntl.LOCK_EX)
         told = False
         while True:
             for i in order:
@@ -72,6 +77,9 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
                         held[i] = f
             if len(held) >= n:
                 break
+            # Dec 10, 2026: a check wider than the shared cores can also wait on the reserve.
+            # Let suites gather cores while even a completely free shared pool couldn't start this check.
+            needs_reserve = short and n > cores - reserve + sum(i < reserve for i in held)
             if short:                                    # all at once or none
                 for f in held.values():
                     f.close()
@@ -84,7 +92,11 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
                 say(f"waiting for {n} {'core' if n == 1 else 'cores'} of the machine's pool: other runs hold "
                     f"{len(busy(where, order, held))} of the {len(order)} a {'short' if short else 'long'} run may use")
                 told = True
+            if needs_reserve:
+                fcntl.flock(turn, fcntl.LOCK_UN)
             time.sleep(POLL)
+            if needs_reserve:
+                fcntl.flock(turn, fcntl.LOCK_EX)
     finally:
         fcntl.flock(turn, fcntl.LOCK_UN)
         turn.close()

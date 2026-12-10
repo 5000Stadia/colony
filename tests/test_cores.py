@@ -1,4 +1,5 @@
 """The machine's shared pool of cores for test runs (R239, colony/cores.py)."""
+import fcntl
 import os
 import signal
 import subprocess
@@ -7,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from colony import cores
 
@@ -57,6 +59,34 @@ class Pool(unittest.TestCase):
         self.take(1, short=True)
         self.assertIsNone(self.take(2, short=True))        # one free: it holds nothing while it waits
         self.assertEqual(len(cores.held(self.where, cores=6)), 5)
+
+    def test_a_wide_short_check_gets_a_turn_between_suites_without_blocking_small_checks(self):
+        with self.take(4)[0] as first_core, open(self.where / "long.turn", "a+") as next_turn:
+            def between_polls(_):
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(next_turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                small = self.take(2, short=True, patience=0)
+                self.assertEqual(len(small), 2)
+                for f in small:
+                    f.close()
+                first_core.close()  # enough for the short check as soon as it polls
+
+            with patch.object(cores.time, "sleep", side_effect=between_polls):
+                check = self.take(3, short=True)
+            self.assertEqual(len(check), 3)
+            fcntl.flock(next_turn, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the next suite may now gather cores
+
+    def test_a_short_check_waiting_for_the_reserve_leaves_shared_cores_to_suites(self):
+        small = self.take(2, short=True)
+        with open(self.where / "long.turn", "a+") as next_turn:
+            def between_polls(_):
+                fcntl.flock(next_turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(next_turn, fcntl.LOCK_UN)
+                for f in small:
+                    f.close()
+
+            with patch.object(cores.time, "sleep", side_effect=between_polls):
+                self.assertEqual(len(self.take(5, short=True)), 5)
 
     def test_waiting_is_said_once(self):
         self.take(4)
