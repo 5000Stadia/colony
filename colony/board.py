@@ -15564,7 +15564,7 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
 nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
 .hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { margin:0 6px 0 8px }
-.hdlegend .hd::before, .hdlegend .sdot, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
+.hdlegend .hd::before, .hdlegend .sdot, .hdlegend .sdot.needs-you, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
 .hdlegend .hd:first-child { margin-left:2px } .hdlegend .sdot { margin:0 3px 0 8px } .hdlegend + .hdlegend { margin-top:2px }
 nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
