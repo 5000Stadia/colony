@@ -5340,7 +5340,8 @@ PLAYER = """
   function preview(v, label) {
     if (!v || writing()) return;
     if (playing && !paused) hold(true, 'a voice tried');   // Auto waiting keeps its silence under the sample
-    sample.src = '/voice?v=' + encodeURIComponent(v) + '&t=' + encodeURIComponent((label || '') + '. ' + SAMPLE);
+    // a blend's own name, said alone ("Juniper · Heart blend" says "Juniper"), as its sample made ahead says it
+    sample.src = '/voice?v=' + encodeURIComponent(v) + '&t=' + encodeURIComponent((label || '').split(' · ')[0] + '. ' + SAMPLE);
     sample.playbackRate = sample.defaultPlaybackRate = pace();
     sample.play().catch(() => {});
   }
