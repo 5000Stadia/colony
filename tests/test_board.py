@@ -13262,6 +13262,56 @@ class TellProjectsTest(BoardBase):
         self.assertIn("body.append('how', how)", board.PLAYER, "the message box sends the choice")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_more_button_and_the_way_down_sit_on_the_message_box_right_of_its_tab(self):
+        # the person, Dec 10, their picture: both above the message box on the right, staying there; ↓ only once
+        # scrolled up; the box's To/Cc tab kept short of them
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  const base = process.argv[1], k = JSON.parse(process.argv[2]);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.addInitScript(() => { try { localStorage.setItem('aloud', '1'); } catch (e) {} });
+  await page.goto(base + '/?p=' + k.Plants + '&view=chat');
+  await page.waitForFunction(() => { const g = document.getElementById('gc'); return g && !g.hidden && document.querySelector('#thumb.seated'); }, null, {timeout: 10000});
+  const cc = page.locator('#gc .gccc'), list = page.locator('#gc .gclist');
+  await cc.click();
+  await list.locator('li', {hasText: 'Ledger'}).click();
+  await list.locator('li', {hasText: 'Garden'}).click();
+  await cc.click();
+  await page.waitForTimeout(400);
+  const box = (s) => page.locator(s).boundingBox();
+  let me = await box('#thumb .thumbbtn'), row = await box('#gc .gcrow'), head = await box('#gc .gchead');
+  assert(Math.abs(me.y + me.height - (row.y - 3)) <= 2 && me.x > 320 && me.x + me.width <= 390,
+    'on the box\'s top edge, at its right: ' + JSON.stringify([me, row]));
+  assert(head.x + head.width <= 390 - 104, 'the tab, Cc and all, short of both: ' + JSON.stringify(head));
+  assert(await page.locator('#toend').isHidden(), 'no ↓ at the end');
+  const shots = process.argv[3];
+  if (shots) await page.screenshot({path: shots + '/seat-end.png'});
+  await page.evaluate(() => { document.getElementById('chat').style.minHeight = '3000px'; scrollTo(0, document.documentElement.scrollHeight); });
+  await page.waitForTimeout(300);
+  await page.mouse.move(200, 300); await page.mouse.wheel(0, -900);                   // the person scrolls up
+  await page.waitForTimeout(250);
+  assert(await page.locator('#thumb.tucked').count() === 0, 'it stays in its place while the page scrolls');
+  const down = page.locator('#toend');
+  await down.waitFor({state: 'visible', timeout: 3000});
+  const d = await box('#toend'); me = await box('#thumb .thumbbtn');
+  assert(Math.abs((d.y + d.height) - (me.y + me.height)) <= 2 && d.x + d.width <= me.x - 4 && d.x >= head.x + head.width,
+    '↓ beside it, on the same edge: ' + JSON.stringify([d, me, head]));
+  if (shots) await page.screenshot({path: shots + '/seat-up.png'});
+  await down.tap();
+  await page.waitForFunction(() => document.getElementById('toend').hidden, null, {timeout: 5000});
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.serve()
+        result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys()), os.environ.get("COLONY_SHOTS", "")],
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_the_message_box_picks_cc_beside_to_on_a_phone_and_sends_it(self):
         script = r'''
 const {chromium} = require('/opt/colony-test-playwright');

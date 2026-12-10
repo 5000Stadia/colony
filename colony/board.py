@@ -4260,14 +4260,23 @@ THUMB = """
   // reply's time and context, at the right of its row, are not left under it
   const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, .chat details.needs', ROOMY = FLOATS + ', #composer';
   let queued = 0, still = 0, up = null;
+  // Where the message box over every page shows (R112), it sits on the box's top edge at its right, in the row of
+  // the box's To/Cc tab, with Chat's ↓ beside it, and stays there while the page scrolls (the person, Dec 10, their
+  // picture: above the message box on the right; the tab kept short of them)
   const seat = () => { queued = 0; if (!t.isConnected) return;
-    const rs = [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
+    const box = document.querySelector('#gc:not([hidden]) .gcrow'), at = box && box.offsetHeight ? box.getBoundingClientRect() : null;
+    const seated = !!(at && at.top > innerHeight / 2);
+    let b = innerHeight, moved = !seated, over = seated, gap = 8;
+    if (seated) { b = at.top; gap = 3; }
+    const rs = seated ? [] : [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
       .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
       .map((el) => [el, el.getBoundingClientRect()]).filter(([, r]) => r.right > innerWidth - 76 && r.height);
-    let b = innerHeight, moved = true, over = false;
     while (moved) { moved = false;
       for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(ROOMY); } }
-    t.style.bottom = Math.round(innerHeight - b + 8) + 'px';
+    t.classList.toggle('seated', seated);
+    document.documentElement.classList.toggle('thumbseat', seated);
+    t.style.bottom = Math.round(innerHeight - b + gap) + 'px';
+    document.documentElement.style.setProperty('--thumbb', t.style.bottom);
     // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
     const want = over ? t.offsetHeight + 8 : 0;
     if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); } };
@@ -4282,7 +4291,7 @@ THUMB = """
   ['touchstart', 'touchmove', 'wheel', 'keydown'].forEach((type) => window.addEventListener(type, touched, {passive: true}));
   window.addEventListener('scroll', () => { soon();
     const y = scrollY, moved = Math.abs(y - lastY) >= 2; lastY = y;
-    if (moved && Date.now() - touchedAt < 2000 && fan.hidden && sheet.hidden) {
+    if (moved && Date.now() - touchedAt < 2000 && fan.hidden && sheet.hidden && !t.classList.contains('seated')) {
       t.classList.add('tucked'); clearTimeout(still); still = setTimeout(() => t.classList.remove('tucked'), 1000); }
   }, {passive: true});
   const watch = new MutationObserver(soon), sizes = window.ResizeObserver ? new ResizeObserver(soon) : null;
@@ -16051,6 +16060,12 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   main:not(:has(.composer))::after { height:calc(var(--room, 0px) + var(--thumbup, 0px) + 8px) }
   body .chat { padding-bottom:calc(12px + var(--room, 0px) + var(--thumbup, 0px)) } }
 @media (min-width: 701px) { .thumb, .thumbsheet, .thumbshade { display:none !important } }
+/* seated on the message box's top edge: ⋯ at the right, Chat's ↓ beside it (only once scrolled up), the box's tab short of both */
+@media (max-width: 700px) {
+  .thumb.seated .thumbbtn { width:40px; height:40px; min-height:40px }
+  html.thumbseat body:not(.typing) .toend { left:auto; right:60px; transform:none; bottom:var(--thumbb, 190px); width:40px; height:40px; z-index:45 }
+  html.thumbseat .gchead { max-width:calc(100% - 118px) }
+}
 """
 
 
