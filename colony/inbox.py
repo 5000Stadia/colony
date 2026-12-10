@@ -294,15 +294,27 @@ def glance(reg=None, *, waiting=None, overview=False):
                     if not item:
                         continue
                     state = item["state"]
-                    status = ("held" if state == "verify" and iid in held else
+                    version_hold = state == "verify" and iid in held
+                    status = ("held" if item.get("held") or version_hold else
                               "building" if state in ("todo", "doing") else "done" if state == "done" else None)
                     if status:
-                        buckets[ident].setdefault(status, []).append(
-                            {"id": iid, "title": board.lead_clause(board.plain(item["text"]), 40)})
+                        row = {"id": iid, "title": board.lead_clause(board.plain(item["text"]), 40)}
+                        if status == "held":
+                            row["version_hold"] = version_hold
+                        buckets[ident].setdefault(status, []).append(row)
         project["versions"] = [{"id": ident, "outcome": v["outcome"], "state": v["state"], "groups": buckets[ident]}
                                for ident, v in versions.items()
-                               if buckets[ident] or (overview and owns_plan and v is current)]
+                               if buckets[ident] or (overview and owns_plan and current and ident == current["id"])]
         if project["groups"] or project["versions"]:
+            if overview:
+                groups = [project["groups"], *(v["groups"] for v in project["versions"])]
+                project["counts"] = {
+                    "needs": sum(not board.trying(card) for card in cards),
+                    "try": sum(board.trying(card) for card in cards),
+                    **{s: len({row["id"] for group in groups for row in group.get(s, [])})
+                       for s in ("held", "building", "done")},
+                }
+                project["current"] = current if current and (owns_plan or buckets[current["id"]]) else None
             out.append(project)
     return out
 
@@ -429,7 +441,7 @@ def where(at, part="needs", only=""):
     return "/inbox" + ("?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote, safe="") if q else "")
 
 
-def glance_html(projects, links):
+def glance_html(projects, links, *, branches_only=False):
     e = board.e
     labels = {"needs": "Needs you", "try": "Ready to try", "held": "Held", "aside": "Set aside",
               "building": "Building", "done": "Done"}
@@ -460,7 +472,7 @@ def glance_html(projects, links):
                 out.append(f"<details class='glance-done' data-k='glance-done-{pid}-{ident}'>"
                            f"<summary>✓ {len(rows)} done</summary>{items}</details>")
             else:
-                if status == "held":
+                if status == "held" and all(row["version_hold"] for row in rows):
                     label = "Held for version review" if version and version["state"] == "review" else "Held until the version is presented"
                 out.append(f"<div class='glance-group glance-{status}'><b>{label}</b>{items}</div>")
         return "".join(out)
@@ -471,10 +483,16 @@ def glance_html(projects, links):
         body = []
         for v in p["versions"]:
             outcome = board.lead_clause(board.plain(v["outcome"]), 54)
-            body.append(f"<div class='glance-version'><b>{e(outcome)}</b>{groups_html(pid, v['groups'], v)}</div>")
+            heading = "" if branches_only and len(p["versions"]) == 1 and p["current"] else f"<b>{e(outcome)}</b>"
+            groups = groups_html(pid, v["groups"], v)
+            if heading or groups:
+                body.append(f"<div class='glance-version'>{heading}{groups}</div>")
         body.append(groups_html(pid, p["groups"]))
-        out.append(f"<details class='glance-project' open><summary><b>{name}</b></summary>"
-                   f"<div class='glance-branches'>{''.join(body)}</div></details>")
+        branches = f"<div class='glance-branches'>{''.join(body)}</div>" if any(body) else ""
+        if branches_only:
+            out.append(branches)
+        else:
+            out.append(f"<details class='glance-project' open><summary><b>{name}</b></summary>{branches}</details>")
     return "".join(out)
 
 
