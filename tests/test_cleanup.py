@@ -603,6 +603,14 @@ class FactsTest(Base):
         self.m.facts(3000)
         self.assertEqual(len(self.notes()), 1)
 
+    def test_a_hook_size_probe_is_inconclusive_when_either_hook_is_missing(self):
+        texts = {100: "colony-probe-0 " + "a" * 85, 101: "colony-probe-1 " + "b" * 86}
+        for present in texts:
+            with self.subTest(present=present):
+                requests = [("/v1/messages", json.dumps({"messages": [{"content": texts[present]}]}).encode())]
+                with self.assertRaises(LookupError):
+                    providers._hook_reading(requests, texts)
+
     def test_the_probes_read_a_changed_limit_a_changed_key_and_a_missing_file(self):
         """The probes' own reading, with only the program's side stood in for."""
         self.unstand()

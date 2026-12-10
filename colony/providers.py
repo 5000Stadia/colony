@@ -3881,8 +3881,10 @@ def _hook_reading(requests, texts):
                     best = max(best, len(os.path.commonprefix([s[at:at + size], text])))
                     at = s.find(head, at + 1)
         kept[size] = best
-    if not any(kept.values()):
-        raise LookupError(f"no hook text reached its {len(requests)} request(s)")
+    # Dec 10: the smaller hook arrived alone and the probe passed as though the larger hook had been cut.
+    missing = [f"{size:,}" for size, count in kept.items() if not count]
+    if missing:
+        raise LookupError(f"no text from hook size(s) {', '.join(missing)} reached its {len(requests)} request(s)")
     small, large = sorted(kept)
     return ({"whole": kept[small] == small, "cut": kept[large] < large},
             f"of {small:,} characters, the first {kept[small]:,} reached the agent unbroken; of {large:,}, the first "
