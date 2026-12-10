@@ -34,7 +34,7 @@ on its try). What the records cannot tell is said under the table.
 import json
 import math
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 
 from . import board
@@ -305,12 +305,15 @@ def output(projects=None, resets=None, split=None, now=None):
         return Output(["project"], [], ["No weekly reading of Claude's: its weeks can't be placed."])
     day = lambda t: time.strftime("%b %-d", time.localtime(t))
     starts, said_from, told_from, unitemed, unstarted, new, total = [], [], [], 0, 0, 0, 0
-    for root in projects or [p for p in board.projects() if p.exists()]:
-        root = Path(root)
+    roots = [Path(p) for p in projects or [p for p in board.projects() if p.exists()]]
+    # Dec 10, 2026: two folders called shared merged into one subtotal. Key by root and label collisions by path.
+    names = Counter(root.name for root in roots)
+    labels = {root: str(root) if names[root.name] > 1 else root.name for root in roots}
+    for root in roots:
         try:
             seq, began = moves(root)
         except Exception as err:
-            notes.append(f"{root.name}: its plan's history couldn't be read ({type(err).__name__}).")
+            notes.append(f"{labels[root]}: its plan's history couldn't be read ({type(err).__name__}).")
             continue
         if began is None:
             continue
@@ -335,17 +338,18 @@ def output(projects=None, resets=None, split=None, now=None):
             w = weeks[end]
             anyof = w["corrected"] | w["reopened"] | w["sent_back"]
             n = [len(w["items"]), len(w["corrected"]), len(w["reopened"]), len(w["sent_back"]), len(anyof)]
-            rows.append([root.name, day(end)] + n[:4] + [f"{n[4]} ({100 * n[4] // n[0]}%)" if n[0] else "0"])
+            rows.append([labels[root], day(end)] + n[:4] + [f"{n[4]} ({100 * n[4] // n[0]}%)" if n[0] else "0"])
             if split:
-                part = sums.setdefault((root.name, end > split), [0] * 5)
-                sums[(root.name, end > split)] = [a + b for a, b in zip(part, n)]
+                key = root, end > split
+                part = sums.setdefault(key, [0] * 5)
+                sums[key] = [a + b for a, b in zip(part, n)]
     if split:
         notes.append(f"Before and since {day(split)}: by the week's end.")
         for side in (False, True):
             tot = [0] * 5
-            for (name, s), n in sorted(sums.items()):
+            for (root, s), n in sorted(sums.items(), key=lambda entry: labels[entry[0][0]]):
                 if s == side:
-                    rows.append([name, ("since " if side else "before ") + day(split)] + n[:4]
+                    rows.append([labels[root], ("since " if side else "before ") + day(split)] + n[:4]
                                 + [f"{n[4]} ({100 * n[4] // n[0]}%)" if n[0] else "0"])
                     tot = [a + b for a, b in zip(tot, n)]
             if tot[0]:

@@ -1247,6 +1247,19 @@ class SupplyTest(TurboBase):
         self.assertEqual(supply.week_end(resets - 1, resets), resets)
         self.assertEqual(supply.week_end(resets, resets), resets + week)
 
+    def test_a_split_report_keeps_same_named_projects_in_separate_rows(self):
+        roots = [self.root / parent / "shared" for parent in ("one", "two")]
+        resets = 1_800_000_000
+        with patch.object(supply, "moves", return_value=([(resets - DAY, "R1", "doing", "done")], resets - 2 * DAY)), \
+                patch.object(supply, "corrections", return_value=([], 0, 0)), \
+                patch.object(supply, "not_yets", return_value=[]), patch.object(jobs, "outcomes", return_value={}):
+            got = supply.output(roots, resets=resets, split=resets - 2 * DAY)
+        weeks = [r for r in got.rows if not r[1].startswith("since ")]
+        subtotals = [r for r in got.rows if r[1].startswith("since ")]
+        self.assertEqual([(r[0], r[2]) for r in subtotals],
+                         [(str(roots[0]), 1), (str(roots[1]), 1), ("all", 2)])
+        self.assertEqual([(r[0], r[2]) for r in weeks], [(str(roots[0]), 1), (str(roots[1]), 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
