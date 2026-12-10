@@ -977,11 +977,24 @@ def is_private(root):
 def wire(root):
     """The provider's wiring in the project's folder; private, in files its repository is told to ignore. Returns what
     the person should know about it (a plan already tracked, no repository)."""
-    if not is_private(root):                         # as it always was: a program's wire() needn't know of privacy
-        providers_of(root).wire(workdir(root), protocol(root))
-        return []
-    providers_of(root).wire(workdir(root), protocol(root), private=True)
-    return exclude(root)
+    from . import providers
+    work, active = workdir(root), providers_of(root)
+    private, text = is_private(root), protocol(root)
+    if private:
+        active.wire(work, text, private=True)
+    else:                                          # a program's wire() needn't know of privacy
+        active.wire(work, text)
+
+    # Handed helpers are briefed from the active provider's file. A second project sharing this folder may
+    # still need its own instructions for its console.
+    in_use = {active.instructions}
+    here = work.resolve()
+    in_use.update(providers_of(p).instructions for p in projects(adopt=False)
+                  if p != root and workdir(p).resolve() == here)
+    for provider in providers.PROVIDERS.values():
+        if provider.instructions not in in_use:
+            provider.strip_instructions(work)
+    return exclude(root) if private else []
 
 
 IDENT = re.compile(r"[0-9a-f]{12}")

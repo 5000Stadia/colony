@@ -890,6 +890,37 @@ class PrivateTest(BoardBase):
         self.assertNotIn("This project is private", (self.repo / "CLAUDE.md").read_text())
         self.assertIn("CLAUDE.md", self.in_repo("status", "--porcelain"))
 
+    def test_claude_wiring_removes_stale_codex_guidance(self):
+        agents = self.repo / "AGENTS.md"
+        own = "# Our agents\n\nBe kind.\n\n"
+        after = "## Tools\n\nUse the local formatter.\n"
+        board.wire(self.repo)
+        self.assertFalse(agents.exists())
+        agents.write_text(own + "## This project is part of a colony\n\nAsk the steward.\n\n" + after)
+
+        board.wire(self.repo)
+
+        self.assertEqual(agents.read_text(), own + after)
+        self.assertFalse((self.repo / ".codex").exists())
+
+    def test_private_claude_wiring_removes_stale_codex_override(self):
+        codex = providers.get("codex")
+        agents = self.repo / "AGENTS.md"
+        override = self.repo / "AGENTS.override.md"
+        own = "# Our agents\n\nBe kind.\n"
+        agents.write_text(own)
+        override.write_text(codex.OVERRIDE_MARK + own + "## This project is part of a colony\n\nAsk the steward.\n")
+        settings = self.repo / ".board" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"provider": "claude", "private": True}))
+
+        board.wire(self.repo)
+
+        self.assertFalse(override.exists(), "Codex can load the project's regular instructions again")
+        self.assertEqual(agents.read_text(), own)
+        self.assertTrue((self.repo / "CLAUDE.local.md").exists())
+        self.assertFalse((self.repo / ".codex").exists())
+
     def test_codex_private_uses_its_override_file(self):
         codex = providers.get("codex")
         (self.repo / "AGENTS.md").write_text("# Our agents\n\nBe kind.\n")
@@ -3938,6 +3969,8 @@ class GlanceTest(BoardBase):
         agents = (self.root / "AGENTS.md").read_text()
         self.assertNotIn("only plants is the lead", agents, "who leads arrives fresh at each session start, never stale in a file")
         self.assertIn(str(self.root / "ROADMAP.md"), agents, "one canonical roadmap")
+        board.wire(self.root)
+        self.assertEqual((self.root / "AGENTS.md").read_text(), agents, "the Codex agent owns this file")
         self.assertFalse((twin / "ROADMAP.md").exists())
         self.assertNotIn("plants-codex", (self.root / "CLAUDE.md").read_text(), "the folder's own agent reads its own")
         self.assertNotEqual(console.session_name(twin), console.session_name(self.root))
