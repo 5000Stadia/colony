@@ -391,7 +391,7 @@ def play_button(x):
             f"data-say='{e(spoken(x))}' aria-label='Read this aloud'>{board.ICONS['play']}</button>")
 
 
-def card(x, back="/inbox"):
+def card(x, back="/inbox", *, settings=None):
     """One entry as the person meets it: whose it is, how long it has waited, its deadline, everything to judge it by,
     its answers, then the two ways to put it off."""
     e, now = board.e, clock()
@@ -403,8 +403,9 @@ def card(x, back="/inbox"):
         due = (f"<span class='due{' near' if now >= x['by'] - x['rise'] else ''}'>"
                f"{'Was due' if now > x['by'] else 'Due'} {e(day(x['by']))}</span>")
     head = (f"<div class='inhead'><a class='inproj' href='{board.project_url(p)}'>{e(board.name_of(p))}</a>"
-            f"<span class='muted'>{e(KIND.get(w['kind'], w['kind']))} · waiting {e(waited(x['since'], now))}</span>{due}"
-            f"{play_button(x)}</div>")
+            f"<div class='incontrols'>{board.moment_clock(group, settings)}{play_button(x)}</div>"
+            f"<div class='inmeta'><span class='muted'>{e(KIND.get(w['kind'], w['kind']))} · waiting "
+            f"{e(waited(x['since'], now))}</span>{due}</div></div>")
     item = w["gate"].get("item") if w["kind"] == "gate" else w["item"]["id"] if w["kind"] == "verify" else None
     extra = ""
     if item:
@@ -412,7 +413,7 @@ def card(x, back="/inbox"):
         shown = shown_for(pid, p, item)
         extra = ("<div class='inabout'>" + (f"<a href='/item?{board.project_query(p)}&id={e(item)}'>About: "
                  f"{e(board.short(board.plain(it['text']), 110))}</a>" if it else "") + shown + "</div>")
-    body = board.moment_html(pid, p, group, back, label=False, fold=False)
+    body = board.moment_html(pid, p, group, back, label=False, fold=False, heading=False)
     # two ways to put it off, each saying what it does. The day is filled in (tomorrow): an empty date field is a
     # blank grey oval on a phone, and one more thing to explain.
     tomorrow = time.strftime("%Y-%m-%d", time.localtime(now + 86400))
@@ -590,7 +591,7 @@ def html(reg, at=1, part="needs", only=""):
     if entries:
         at = min(place(at), len(entries))             # past the end (the last ones answered): the last
         out.append(steps(entries, at, part, only))
-        out.append(card(entries[at - 1], where(at, part, only)))
+        out.append(card(entries[at - 1], where(at, part, only), settings=reg["settings"]))
     elif only:
         out.append(f"<p class='muted'>Nothing from {e(named)} {'is ready to try' if part == 'try' else 'needs you'}.</p>")
     elif part == "try":
@@ -640,9 +641,78 @@ PICK = """
 """
 
 
+# Keep the card's space while the check is showing, including when Send was below the fold.
+ANSWER = r"""
+(() => {
+  const stack = document.getElementById('inbox');
+  window.colonyInboxAnswer = async (card, form, button, note, saved) => {
+    if (card.classList.contains('inanswered')) return;
+    card.classList.add('inanswered');
+    const check = document.createElement('div');
+    check.className = 'incheck'; check.setAttribute('role', 'status');
+    check.setAttribute('aria-label', 'Answer sent'); check.textContent = '✓';
+    const rect = card.getBoundingClientRect();
+    const nav = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navh')) || 0;
+    check.style.top = ((Math.max(nav, rect.top) + Math.min(innerHeight, rect.bottom)) / 2 - rect.top) + 'px';
+    card.append(check);
+    const dwell = new Promise((resolve) => setTimeout(resolve, 400));
+
+    const hidden = (name, value) => {
+      const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value;
+      form.append(input);
+    };
+    // The same form can still be sent normally if the fetch fails. Its receipt covers both requests.
+    hidden('card_delivery', Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(''));
+    if (button?.name) hidden(button.name, button.value);
+    if (note) {
+      const words = note.value.trim(), file = note.form.querySelector('input[type=file]');
+      if (words) hidden('comment', words);
+      if (file?.files.length) { form.append(file); form.enctype = 'multipart/form-data'; }
+    }
+    const data = new FormData(form);
+    const multipart = [...data.values()].some((x) => x instanceof File && x.name);
+    const body = multipart ? data : new URLSearchParams([...data].filter(([, value]) => typeof value === 'string'));
+
+    let next;
+    try {
+      await saved;
+      const r = await fetch(form.action, {method: 'POST', body, headers: {'X-Colony-Inbox': 'fragment'}});
+      if (r.ok && r.redirected && new URL(r.url).pathname === '/inbox') {
+        // Like keepCurrent, keep the container so its delegated controls still work.
+        next = new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('inbox');
+      }
+    } catch (e) {}
+    if (!stack.isConnected) return;
+    if (!next) {
+      HTMLFormElement.prototype.submit.call(form);
+      return;
+    }
+    await dwell;
+    if (!stack.isConnected) return;
+    stack.innerHTML = next.innerHTML;
+    const base = stack.querySelector('.intabs').dataset.base;
+    const at = Number(stack.querySelector('.incount')?.dataset.at || 1);
+    const to = at > 1 ? base + (base.includes('?') ? '&' : '?') + 'at=' + at : base;
+    history.replaceState(history.state, '', to);
+    const scroll = () => {
+      const incoming = stack.querySelector('.incard');
+      if (incoming) incoming.scrollIntoView({block: 'start', behavior: 'instant'});
+      else scrollTo(0, 0);
+    };
+    if (window.colonyReadingFollow) colonyReadingFollow.programmatic(scroll); else scroll();
+  };
+})();
+"""
+
+
+def container(html):
+    return f"<div id='inbox'>{html}</div>"
+
+
 def page(reg, at=1, part="needs", only=""):
     feed = "/inbox/feed" + where(1, part, only)[len("/inbox"):]
     return board.shell(reg, board.NEEDS_PAGE,
-                       f"<h1>Inbox</h1><div id='inbox'>{html(reg, at, part, only)}</div>"
-                       f"<script>{board.KEEP_CURRENT}if (!document.querySelector('.incard')) "
-                       f"keepCurrent(document.getElementById('inbox'), '{feed}');{PLAY}{PICK}</script>")
+                       "<h1>Inbox</h1>" + container(html(reg, at, part, only))
+                       + f"<script>{board.KEEP_CURRENT}const inboxBox = document.getElementById('inbox');"
+                       f"keepCurrent(inboxBox, {board.json.dumps(feed)}, null, null, () => !!inboxBox.querySelector('.incard'));"
+                       f"{PLAY}{PICK}{ANSWER}</script>")

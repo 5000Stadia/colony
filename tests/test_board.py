@@ -9819,9 +9819,18 @@ const {chromium} = require('/opt/colony-test-playwright');
   const base = process.argv[1];
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
   const sent = [];
-  await page.route('**/answer', (route) => { sent.push(new URLSearchParams(route.request().postData())); route.fulfill({status: 204, body: ''}); });
+  await page.route('**/answer', (route) => {
+    sent.push(new URLSearchParams(route.request().postData()));
+    return route.fulfill({status: 303, headers: {location: '/inbox'}});
+  });
   await page.goto(base + '/inbox');
   const form = page.locator('.incard form.consultant-gate'), save = form.locator('button', {hasText: 'Save decisions'});
+  const send = async () => {
+    const redirect = page.waitForResponse((r) => r.request().redirectedFrom()?.url() === base + '/answer' && r.ok());
+    await save.click();
+    await redirect;
+    await save.waitFor({state: 'visible'});
+  };
   const said = async () => (await form.locator('p.notsent').count()) ? await form.locator('p.notsent').textContent() : '';
   await save.click();
   assert(await said() === 'Not saved yet: choose Accept or Reject for P1, P2, or write a question below and send it by itself.', 'nothing chosen or written: ' + await said());
@@ -9835,11 +9844,11 @@ const {chromium} = require('/opt/colony-test-playwright');
   assert(await said() === 'Not saved yet: choose Accept or Reject for P2.', 'one left, words or not: ' + await said());
   assert(sent.length === 0, 'nothing has gone: ' + sent.length);
   await form.locator('select[name=point_P1]').selectOption('');
-  await save.click();
+  await send();
   assert(sent.length === 1 && sent[0].get('text') === 'And a comment.' && !sent[0].get('point_P1') && !sent[0].get('point_P2') && !(await said()), 'words alone go: ' + sent.map(String));
   await form.locator('select[name=point_P1]').selectOption('accept');
   await form.locator('select[name=point_P2]').selectOption('reject');
-  await save.click();
+  await send();
   assert(sent.length === 2 && sent[1].get('point_P1') === 'accept' && sent[1].get('point_P2') === 'reject', 'every point chosen goes: ' + sent.map(String));
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
@@ -10950,7 +10959,7 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.assertIn("<div class='card incard' style='--pc:#6b3f78;--pcd:#c79ad6'>", self.top())
             self.assertIn("<b>Email or SMS?</b>", page)
             self.assertNotIn("Open on Sundays?", page.partition("<div class='card incard'")[2], "one card at a time")
-            self.assertIn("plants</a><span class='muted'>a decision · waiting 3 hours</span>", page)
+            self.assertIn("<div class='inmeta'><span class='muted'>a decision · waiting 3 hours</span>", page)
             self.assertIn("<span class='tag'>Recommended</span>Email</button>", page, "its answers open, not folded away")
             self.assertNotIn("<details class='one'", page)
             self.assertIn(" starts with one</p>", page, "and why it is asked")
@@ -11387,49 +11396,116 @@ const {chromium} = require('/opt/colony-test-playwright');
                         "what was written went with the tap")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
-    def test_on_a_phone_a_try_starts_at_its_next_turn_and_a_decision_at_now(self):
-        # the person, Nov 30: With its next turn on Approve and Send back by default, off on Needs you; a clock, as in the
-        # message box, with what it is said beside it
+    def test_on_a_phone_cards_share_timing_and_a_sent_card_gives_way_in_place(self):
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
   const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
-  const page = await (await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true})).newPage();
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, reducedMotion: 'reduce'});
+  const base = process.argv[1], shots = process.argv[2];
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
-  await page.goto(process.argv[1] + '/inbox');
-  const plain = page.locator('.incard form.add .howclock').first();
-  assert(await plain.isVisible(), 'the decision has the clock beside its Send');
-  const said = (w) => w.locator('.whenis').textContent(), isOn = (w) => w.evaluate((x) => x.classList.contains('on'));
-  assert(!(await isOn(plain)) && (await said(plain)) === '', 'at Now: the clock alone');
-  assert(await plain.locator('select').inputValue() === 'now', 'a decision starts at Now');
-  if (process.argv[3]) await page.screenshot({path: process.argv[3], clip: await page.locator('.incard').first().boundingBox()});
-  await page.goto(process.argv[1] + '/inbox?tab=try');
-  const when = page.locator('.incard form.verdict .howclock').first(), pick = when.locator('select');
-  assert(await when.isVisible() && (await said(when)) === 'Next turn' && await isOn(when), 'a try says Next turn: ' + await said(when));
-  assert(await pick.inputValue() === 'next', 'and is set to it');
-  const row = page.locator('.incard form.verdict .both').first();
-  const fits = await row.evaluate((r) => [...r.children].every((c) => c.getBoundingClientRect().top === r.firstElementChild.getBoundingClientRect().top)
-    && r.scrollWidth <= r.clientWidth);
-  assert(fits, 'the clock, Approve and Send back on one row at 390 wide');
-  await page.screenshot({path: process.argv[2], clip: await page.locator('.incard').first().boundingBox()});
-  await pick.selectOption('now');
-  assert((await said(when)) === '' && !(await isOn(when)), 'Now: the label goes');
-  await pick.selectOption('next');
-  assert((await said(when)) === 'Next turn' && await isOn(when), 'and comes back');
-  await page.locator('.incard form.verdict input[name=text]').first().fill('lovely');
-  await page.locator('.incard form.verdict button:not(.quiet)').first().click();
-  await page.waitForLoadState('networkidle');
+  const clock = page.locator('.incard .inhead .howclock'), pick = clock.locator('select');
+  const shot = (name) => shots && page.screenshot({path: shots + '/' + name + '.png'});
+  const state = async (how) => {
+    await clock.waitFor({state: 'visible', timeout: 5000});
+    assert(await pick.inputValue() === how, 'heading clock at ' + how);
+    assert(await clock.locator('.whenis').textContent() === (how === 'next' ? 'Next turn' : ''), 'clock label at ' + how);
+    assert(await page.locator('.incard form .howclock').count() === 0, 'one clock, outside the forms');
+  };
+  const set = async (how) => {
+    const save = page.waitForResponse((r) => r.url().endsWith('/card/when') && r.status() === 204);
+    await pick.selectOption(how);
+    await save;
+    await state(how);
+  };
+  const send = async (selector, nextText, screenshot) => {
+    await page.evaluate(() => { window.cardDocument = document; window.cardSentAt = performance.now(); });
+    const check = page.locator('.incard .incheck');
+    const action = selector.includes('verdict') ? 'approve' : 'answer';
+    let release;
+    if (screenshot) await page.route('**/' + action, async (route) => {
+      await new Promise((resolve) => { release = resolve; });
+      await route.continue();
+    }, {times: 1});
+    await page.locator(selector).first().click();
+    await check.waitFor({state: 'visible', timeout: 750});
+    assert(await check.evaluate((el) => getComputedStyle(el).color === 'rgb(47, 93, 80)'), 'the board green');
+    if (screenshot) { await shot(screenshot); release(); }
+    await page.waitForFunction((text) => {
+      const card = document.querySelector('.incard');
+      return card && !card.classList.contains('inanswered') && card.textContent.includes(text);
+    }, nextText);
+    assert(await page.evaluate(() => document === window.cardDocument && performance.now() - window.cardSentAt >= 400),
+           'same document, with time to see the check');
+    assert(await page.locator('.incard').evaluate((el) => {
+      const top = el.getBoundingClientRect().top, nav = document.querySelector('nav').getBoundingClientRect();
+      return top >= Math.max(0, nav.bottom) - 1 && top < innerHeight / 2;
+    }), 'the next card starts in view');
+  };
+
+  await page.goto(base + '/inbox?tab=try');
+  await state('next');
+  await shot('ready-next-turn');
+  await page.goto(base + '/inbox');
+  await state('now');
+  await shot('decision-now');
+  await set('next');
+  await shot('decision-next-turn');
+  await page.locator('.incard textarea').fill('and rename it');
+  await send('.incard .gatechoices button.choice', 'Weekly?', 'answer-check');
+  await state('next');
+  await page.reload();
+  await state('next');
+  await page.goto(base + '/?n=plants&view=chat');
+  await page.locator('#chat details.needs > summary').click();
+  const chat = page.locator('#chat details.need > summary [data-card-when]').first();
+  assert(await chat.isVisible() && await chat.inputValue() === 'next', 'Chat Needs you starts at the saved timing');
+  await page.goto(base + '/');
+  assert(await page.locator('.hneeds [data-card-when]').first().inputValue() === 'next', 'Overview shares the setting');
+  await page.goto(base + '/inbox?tab=try');
+  await state('next');
+  await set('now');
+  await shot('ready-now');
+  await page.locator('.incard form.verdict input[name=text]').fill('lovely');
+  await send('.incard form.verdict button:not(.quiet)', 'The reminder queue is built.');
+  await state('now');
+
+  // Lose the response after the board records a comment that leaves the decision with its agent.
+  await page.goto(base + '/inbox');
+  await page.route('**/answer', async (route) => {
+    const answered = await route.fetch({maxRedirects: 0});
+    assert(answered.status() === 303, 'the board accepted the answer before the connection dropped');
+    await route.abort();
+  }, {times: 1});
+  await page.locator('.incard textarea').fill('How long would that take?');
+  await Promise.all([
+    page.waitForEvent('framenavigated', {predicate: (frame) => frame === page.mainFrame()}),
+    page.locator('.incard form.add button:not(.attach)').click()
+  ]);
+  await page.locator('#inbox').waitFor({state: 'visible'});
+  assert((await page.locator('#inbox').textContent()).includes('Nothing needs you.'), 'the native retry followed the receipt back to Inbox');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
         self.two_cards()
+        with self.clock(11):
+            board.add_gate(self.root, "Weekly?", options=["Yes", "No"])
+        with self.clock(12):
+            plan = self.root / "ROADMAP.md"
+            plan.write_text(plan.read_text().replace("- [ ] R3 reminders", "- [?] R3 reminders"))
+            board.mark_ready(self.root, "R3", "The reminder queue is built.")
         port = self.server()
-        shot = os.environ.get("COLONY_SHOT") or str(Path(self.tmp.name) / "try.png")
-        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shot, os.environ.get("COLONY_SHOT2", "")],
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_R261_SHOTS", "")],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        approved = [n for n in board.read(self.root, "notes.jsonl") if n.get("kind") == "approved"]
-        self.assertEqual([(n.get("low"), n.get("words")) for n in approved], [(True, "lovely")], "Approve went with its next turn")
+        notes = board.notes(self.root)
+        [decision] = [n for n in notes if "Their comment with it: and rename it" in n["text"]]
+        self.assertTrue(decision.get("low"), "the one-tap decision took the heading's Next turn")
+        [approval] = [n for n in notes if n.get("kind") == "approved"]
+        self.assertEqual(approval["words"], "lovely")
+        self.assertFalse(approval.get("low"), "Approve took the heading's Now")
+        [comment] = [n for n in notes if 'replied on "Weekly?"' in n["text"]]
+        self.assertIn("How long would that take?", comment["text"])
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_touch_screen_no_box_is_small_enough_for_the_phone_to_zoom_in_on(self):
@@ -19531,7 +19607,9 @@ class StrongestChoiceTest(BoardBase):
                                  "<option value='now'>Now</option><option value='next'>With its next turn</option></select></span>")
         self.assertNotIn(" selected", choice, "a decision's answer starts at Now, never chosen for them")
         self.assertIn(choice + "<button>Send</button></form>", body, "in the decision's own box, beside its Send")
-        self.assertIn("sent.set('how', when.value)", board.ANSWERS, "a tap on an option takes the box's choice with it")
+        card = board.waiting_html("0", self.root)
+        self.assertIn("data-card-when", card, "the card's heading sets timing for all its answers")
+        self.assertNotIn(choice + "<button>Send</button>", card, "the card has no clock beside Send")
         numbered = board.decisions(self.root)
         self.assertIn(choice + "<button>Send answers</button></form>", board.answer_box("0", self.root, numbered, "/"))
 
@@ -19561,7 +19639,7 @@ class StrongestChoiceTest(BoardBase):
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log"))
         board.mark_ready(self.root, "R2", "the water log")
         card = board.waiting_html(0, self.root)
-        self.assertIn("<span class='both'>" + board.when_choice(default="next") + "<button title='Approved", card)
+        self.assertIn("<span class='both'><input type='hidden' name='how' value='next'><button title='Approved", card)
         self.assertIn("<span class='howclock on'>" + board.CLOCK + "<span class='whenis'>Next turn</span>", card)
         self.assertIn("<option value='next' selected>With its next turn</option>", card)
         status, _ = self.post("/approve", {"p": "0", "back": "/", "item": "R2", "text": "lovely", "how": "next"})
@@ -19606,10 +19684,8 @@ class StrongestChoiceTest(BoardBase):
         moment = board.waiting_html(0, self.root)
         fid = f"reply-0-{ask['id']}"
         self.assertIn(f"<input type='hidden' name='ask' value='{ask['id']}'>", moment)
-        self.assertIn(f"<span class='sendwith'><span class='howclock'>{board.CLOCK}<span class='whenis'></span><select name='how' "
-                      f"class='how' form='{fid}' autocomplete='off' "
-                      "aria-label='When this reaches the agent'><option value='now'>Now</option><option value='next'>With its "
-                      f"next turn</option></select></span><button form='{fid}'>Send</button></span>", moment)
+        self.assertIn("data-card-when", moment.partition("<form class='add'")[0])
+        self.assertIn(f"<span class='sendwith'><button form='{fid}'>Send</button></span>", moment)
         with patch.object(board.console, "paste_into", return_value=True) as paste:
             status, _ = self.post("/reply", {"p": "0", "back": "/", "ask": ask["id"], "text": "Yes, today.", "how": "next"})
         self.assertIn(status, (200, 303))
@@ -19623,11 +19699,11 @@ class StrongestChoiceTest(BoardBase):
         self.assertIn('(Their reply to your question: "Repot now?")\nYes, today.', self.hook("[colony] Carry on."))
         self.assertEqual([a["id"] for a in board.asks(self.root)], [newer["id"]])
 
-    def test_no_choice_beside_a_consoles_own_options(self):
+    def test_a_consoles_choice_card_has_the_shared_clock_in_its_heading(self):
         with patch.object(board.console, "snapshot", return_value={"state": "needs you", "lines": []}), \
                 patch.object(board.console, "screen", return_value=""), \
                 patch.object(providers.PROVIDERS["claude"], "choice",
                              lambda screen: (["Allow this command?"], ["Yes", "No"], None)):
             feed = board.chat_feed("0", self.root)
         self.assertIn("Allow this command?", feed)
-        self.assertNotIn("select name='how'", feed, "the turn already waits on it: answering starts nothing new")
+        self.assertIn("data-card-when", feed.partition("Allow this command?")[0], "the choice card has the shared clock")

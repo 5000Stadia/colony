@@ -392,9 +392,9 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
     return next(v for v in g['checkpoints'] if v['id'] == c['id'])
 
 
-def decide(root, candidate, action, *, text='', next_checkpoint=None, source=None):
+def decide(root, candidate, action, *, text='', next_checkpoint=None, source=None, low=False):
     with lead.operation_lock(root, 'integration'):
-        return _decide(root, candidate, action, text=text, next_checkpoint=next_checkpoint, source=source)
+        return _decide(root, candidate, action, text=text, next_checkpoint=next_checkpoint, source=source, low=low)
 
 
 # What follows an approval that starts no version planned for it (the person, Nov 26: the work toward the vision goes on
@@ -417,7 +417,7 @@ def review_handoff(root):
     return message
 
 
-def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=None):
+def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=None, low=False):
     if action == 'changes':
         next_checkpoint = None      # the form's choice is "After approval": chosen, then corrections, it paused the project
     stop = next_checkpoint == PAUSE
@@ -485,7 +485,8 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
                        f"{c['outcome']} (candidate {candidate}" + (f"; asked: {asked}" if asked else '') + ")."
                        + (f" Their words: {text.strip()}" if text.strip() else '')
                        + (f" (Colony, not the person: {after})" if after else ''),
-                       author='person' if text.strip() else 'colony', quiet=action == 'approve' and (stop or bool(next_checkpoint)))
+                       author='person' if text.strip() else 'colony', quiet=action == 'approve' and (stop or bool(next_checkpoint)),
+                       low=low)
     if stop:
         # the person's own pause of the project, with Resume on its every tab: the idle carry-on wake honours it, where
         # a pause said only in a note was overridden ten minutes later (carryon.py)
