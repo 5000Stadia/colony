@@ -840,6 +840,9 @@ def report(now=None):
                           if pool.full(key, now) else ", and past its limit on their credits, as their setting says"
                           if not usage.stops_short(key, now) else f", to {pool.CEILING}% (past its limit it would run on their credits)")
                        + ".")
+        from . import short
+        if said := short.line(key):
+            out.append(said)
         rec = load().get(key) or {}
         if not rec.get("on"):
             continue

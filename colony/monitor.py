@@ -487,11 +487,12 @@ class Watcher:
     def usage(self):
         """Every minute, with no tokens: each program's usage limits; past the threshold its projects wind down
         (told on their next turn, not woken), and at the reset they're woken to carry on. Then turbo, which turns
-        projects up while a program's week runs behind pace."""
+        projects up while a program's week runs behind pace, and the word to the leads on one running short
+        (R256)."""
         if board.restore_held() or time.time() - self.usage_checked < 60:
             return
         self.usage_checked = time.time()
-        from . import turbo, usage
+        from . import short, turbo, usage
         try:
             changed = usage.check()
         except Exception:
@@ -521,6 +522,10 @@ class Watcher:
         except Exception as err:                # turbo is extra: its trouble stops nothing else; lasting, it stands down
             turbo.trouble(err)
             turbo.stand_down("turbo ran into trouble", stale=True)
+        try:
+            short.tick()                            # a week running short: its leads hand their work out (R256)
+        except Exception as err:
+            turbo.trouble(err)
 
     def current(self):
         """A console set to another program than the one it runs (a switch the person asked for) is

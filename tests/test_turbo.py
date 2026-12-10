@@ -719,6 +719,88 @@ class TurboTest(TurboBase):
             httpd.server_close()
 
 
+class ShortTest(TurboBase):
+    """R256: a week on course to run out before its reset, with room on another program: its leads stay, and hand
+    their work to helpers, which the pool places where there is room."""
+    def setUp(self):
+        super().setUp()
+        from colony import hand, pool, short
+        self.short, self.pool = short, pool
+        self.patch(providers, "of", lambda root: providers.get("claude"))
+        self.patch(hand, "caught", lambda prov, root=None: True)
+        self.goes, self.week, self.weight = {"program": "codex"}, {"claude": (82, self.now + 28 * HOUR)}, {"claude": 1.9}
+        self.patch(pool, "choose", lambda root, tier, now=None: dict(self.goes))
+        self.patch(pool, "week", lambda key: self.week.get(key, (None, None)))
+        self.patch(pool, "pressure", lambda key, now=None: self.weight.get(key))
+
+    def told(self):
+        return [n for n in board.notes(self.root) if n.get("kind") == "short"]
+
+    def test_a_lead_on_a_week_running_short_is_told_once_quietly_to_hand_its_work_out(self):
+        # Dec 10: Claude at 82% a day from its reset, 70% of its day in its leads' own turns, Codex at 57%
+        self.assertEqual(self.short.tick(self.now), [("claude", "short"), (self.root, "told")])
+        [n] = self.told()
+        self.assertTrue(n.get("quiet"), "heard on its next turn: it wakes no one")
+        self.assertEqual(self.keys, [])
+        for said in ("Claude Code's week is on course to run out before it resets", "(82% used), and Codex has room",
+                     "stay this project's lead on Claude Code", "builds, fixes, reviews, tests, investigations",
+                     "places routine and step-up helpers on Codex now"):
+            self.assertIn(said, n["text"])
+        self.assertEqual(self.short.tick(self.now + 60), [], "once a stretch")
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn(f"Running short of its reset: its leads stay, and hand their work to helpers placed where a week "
+                      f"has room (told: {self.root.name})", turbo.report(self.now + 60))
+
+    def test_nothing_is_said_where_its_helpers_stay_home_or_the_week_has_room(self):
+        self.goes["program"] = "claude"
+        self.assertEqual(self.short.tick(self.now), [("claude", "short")], "running short, but its helpers stay home")
+        self.assertEqual(self.told(), [])
+        self.assertIn("no lead here has helpers colony places elsewhere", turbo.report(self.now))
+        self.weight["claude"] = 0.7
+        self.assertEqual(self.short.tick(self.now + 60), [("claude", "over")])
+        self.goes["program"], self.weight["claude"] = "codex", 1.05
+        self.assertEqual(self.short.tick(self.now + 120), [], "short of running out by a tenth: not yet")
+        self.assertEqual(self.told(), [])
+        self.weight["claude"] = None
+        self.assertEqual(self.short.tick(self.now + 180), [], "no reading: nothing")
+
+    def test_a_lead_whose_console_is_stopped_or_asleep_hears_once_it_runs(self):
+        for state in ({"state": "off", "lines": []}, {"state": "idle", "asleep": True, "lines": []}):
+            self.state = state
+            self.short.tick(self.now)
+            self.assertEqual(self.told(), [], f"it spends nothing: {state}")
+        self.state = {"state": "working", "lines": []}
+        self.assertEqual(self.short.tick(self.now + 60), [(self.root, "told")])
+
+    def test_it_lasts_to_the_reset_unless_the_week_has_plainly_room_again(self):
+        self.short.tick(self.now)
+        [n] = self.told()
+        self.weight["claude"] = 0.9
+        self.assertEqual(self.short.tick(self.now + 60), [], "back under the line but close: it holds, no flapping")
+        self.weight["claude"] = 0.7
+        self.assertEqual(self.short.tick(self.now + 120), [("claude", "over")])
+        self.assertFalse(turbo.unheard(self.root, n["id"]), "never heard: let go")
+        self.assertNotIn(n["id"], [x["id"] for x in board.open_notes(self.root)])
+        self.assertEqual([x for x in board.notes(self.root) if x.get("kind") == "short-end"], [], "nothing to take back")
+
+        self.weight["claude"] = 1.9
+        self.short.tick(self.now + 180)
+        n = self.told()[-1]
+        board.delivered(self.root, [n])
+        self.week["claude"] = (3, self.now + 7 * DAY)                    # its week turns over
+        self.weight["claude"] = 0.2
+        self.assertEqual(self.short.tick(self.now + 240), [("claude", "over")])
+        [end] = [x for x in board.notes(self.root) if x.get("kind") == "short-end"]
+        self.assertTrue(end.get("quiet"))
+        self.assertIn("Claude Code's week has turned over: your own turns on it are no longer short", end["text"])
+
+    def test_a_week_turned_over_starts_afresh_however_close(self):
+        self.short.tick(self.now)
+        self.week["claude"] = (40, self.now + 5 * DAY)
+        self.weight["claude"] = 0.95
+        self.assertEqual(self.short.tick(self.now + 60), [("claude", "over")], "a new week is judged by ON again")
+
+
 class AdviceTest(TurboBase):
     """Research advice: once a turbo day, colony asks the program's consultant, apart from the project's agent, and
     leaves its answer in the project as a report with one quiet note. The agent decides what to do with it."""
