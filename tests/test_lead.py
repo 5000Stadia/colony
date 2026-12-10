@@ -3,7 +3,7 @@ import time
 import json
 import io
 import os
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import subprocess
 import sys
@@ -1280,6 +1280,21 @@ class LeadTest(unittest.TestCase):
         c = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask='Do they come on time now?')
         self.assertEqual(c['state'], 'review')
         self.assertEqual(len(progress.waiting(self.root)), 1)
+
+    def test_an_item_of_a_version_under_way_is_not_said_ready_alone(self):
+        # Dec 10: a project told the person two items were out for their try; their list held both as items of its
+        # version under way, so they never saw them
+        self.pair()
+        checkpoint = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, checkpoint['id'], source=self.root)
+        plan = (self.root / 'ROADMAP.md').read_text()
+        with patch.object(board, 'root_of', return_value=self.root), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(['ready', 'R2', 'The log is in.', '--ask', 'Does it log?']), 2)
+        self.assertIn('belongs to a version under way', err.getvalue())
+        self.assertIn('colony progress --ready', err.getvalue())
+        self.assertEqual((self.root / 'ROADMAP.md').read_text(), plan, 'its mark stays')
+        self.assertNotIn('R2', board.ready_notes(self.root), 'no card that would show nothing')
 
     def test_a_version_waiting_for_review_lets_the_next_start_and_its_card_stays_as_it_was(self):
         # the person, Nov 27: a version waiting on their review lets the next start meanwhile, its card as it is (a

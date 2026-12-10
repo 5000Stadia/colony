@@ -2143,6 +2143,17 @@ def cmd_ready(a):
         print(f"{a.item} isn't on your plan, so nothing would reach the person: their list holds what the plan marks [?]. "
               "Put it on the plan, then say it's ready.", file=sys.stderr)
         return 2
+    from . import progress
+    if lead.group(root) and a.item in progress.held_items(root):
+        # Dec 10: a project said two items were out for the person's try; their list held both, as items of its version
+        # under way, so they never saw them
+        c = progress.current(root) or {}
+        print(f"{a.item} belongs to a version under way or waiting on the person's review"
+              + (f" ({c['id']})" if c.get("id") else "") + ": their list holds a version's items until the version is "
+              "presented whole, so this card would show them nothing now. It was not kept, and the item's mark stays. "
+              "When the version's items are done, present it (colony progress --ready ARTIFACT_OR_URL, with --ask), "
+              "its card saying how to try this one. Until then, don't tell the person it's ready to try.", file=sys.stderr)
+        return 2
     was = board.mark_ready(root, a.item, a.what, a.check or "", link, ask=question)
     committed = was not in (None, "?") and _commit_mark(root, a.item, was)
     print(f"{a.item}: the person will see it ready for their OK"
