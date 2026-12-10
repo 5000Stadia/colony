@@ -80,10 +80,57 @@ def base(voice):
 
 # Voices offered only in their blends: Santa alone sounded bad to the person, its blends good (Dec 9).
 ONLY_BLENDED = {"am_santa"}
-# Each voice, then its blends, as the picker shows them: {id: what it is called}.
+# Regional Englishes (the person, Dec 9: a bunch of regional voices, men and women, as a side project). Kokoro speaks
+# only American and British English, so a regional voice is a voice reading the sounds of its region: espeak's own
+# regional English where it has one, and where it has none (Australian, Irish, Southern US), its British or American
+# with the sounds the accent is known for changed. Each region: (its name in the picker, espeak's code, the changes,
+# regular expressions on espeak's phonemes, made in order). Kokoro has no ʉ (Scottish "you"): it is read as u.
+_V = "aeiouæɐɑɒɔəɛɜɪʊʌɚɤøœɨ"
+_END = r"(?=[\s,.!?;:—…]|$)"
+_FLAP = (rf"(?<=[{_V}ː])t(?= ?[{_V}])", "ɾ")                 # t between vowels, as in "better", "get it"
+_IN = (rf"(?<![ˈˌ])ɪŋ{_END}", "ɪn")                          # "going" as "goin'"
+REGIONS = {
+    "scot": ("Scottish", "en-gb-scotland", (("ʉ", "u"),)),
+    "irish": ("Irish", "en-us", (("θ", "t"), ("ð", "d"), ("ɾ", "t"), ("eɪ", "eː"), ("oʊ", "oː"), ("aɪ", "ɐɪ"),
+                                 ("aʊ", "ɐʊ"), ("ʌ", "ɤ"), ("ɑːɹ", "aːɹ"), ("ɑː", "ɒ"), ("ɔː", "ɒː"), ("ɔ", "ɒ"), _IN)),
+    "aus": ("Australian", "en-gb", (("aɪ", "ɔɪ"), ("aʊ", "æɔ"), ("eɪ", "ɐɪ"), ("əʊ", "aʊ"), ("iː", "əi"), ("ɑː", "aː"),
+                                    ("ʌ", "ɐ"), ("ɔː", "oː"), ("ɒ", "ɔ"), ("eə", "eː"), (rf"(ˈ\S*?)ə{_END}", r"\1ɐ"),
+                                    _FLAP)),
+    "nyc": ("New York", "en-us-nyc", ()),
+    "south": ("Southern US", "en-us", (("aɪ", "aː"), (r"ɛ(?=[nm])", "ɪ"), ("eɪ", "ɛɪ"), ("oʊ", "əʊ"), ("aʊ", "æʊ"),
+                                       ("ˈæ", "ˈæə"), _IN)),
+    "carib": ("Caribbean", "en-029", ()),
+    "brum": ("Brummie", "en-gb-x-gbcwmd", ()),
+    "lancs": ("Lancashire", "en-gb-x-gbclan", ()),
+}
+# Two women and two men for each region, each by its id with (its own name, the voices it is read in, in equal shares,
+# its region): the names the agent's. An accent classifier (CommonAccent) heard the voice more than the sounds: a voice
+# kept its own accent whatever it read, and the Scottish sounds moved it toward Scotland most in British voices (Dec 9).
+# So the regions of Britain, Ireland and Australia are read in Kokoro's four British women and four British men, alone
+# or two together, each once; the American regions in American voices.
+REGIONAL = {
+    "scot_isla": ("Isla", ("bf_emma",), "scot"), "scot_kirsty": ("Kirsty", ("bf_emma", "bf_lily"), "scot"),
+    "scot_callum": ("Callum", ("bm_george",), "scot"), "scot_angus": ("Angus", ("bm_george", "bm_daniel"), "scot"),
+    "irish_maeve": ("Maeve", ("bf_isabella", "bf_lily"), "irish"), "irish_orla": ("Orla", ("bf_lily",), "irish"),
+    "irish_conor": ("Conor", ("bm_fable", "bm_daniel"), "irish"), "irish_fergal": ("Fergal", ("bm_fable",), "irish"),
+    "aus_matilda": ("Matilda", ("bf_emma", "bf_isabella"), "aus"), "aus_brooke": ("Brooke", ("bf_isabella", "bf_alice"), "aus"),
+    "aus_lachlan": ("Lachlan", ("bm_george", "bm_lewis"), "aus"), "aus_jarrah": ("Jarrah", ("bm_fable", "bm_lewis"), "aus"),
+    "nyc_gina": ("Gina", ("af_kore",), "nyc"), "nyc_roxie": ("Roxie", ("af_sarah",), "nyc"),
+    "nyc_frankie": ("Frankie", ("am_puck",), "nyc"), "nyc_benny": ("Benny", ("am_eric",), "nyc"),
+    "south_savannah": ("Savannah", ("af_bella",), "south"), "south_lacey": ("Lacey", ("af_aoede",), "south"),
+    "south_beau": ("Beau", ("am_fenrir",), "south"), "south_travis": ("Travis", ("am_michael",), "south"),
+    "carib_marcia": ("Marcia", ("af_heart",), "carib"), "carib_paulette": ("Paulette", ("af_nova",), "carib"),
+    "carib_winston": ("Winston", ("am_onyx",), "carib"), "carib_desmond": ("Desmond", ("am_echo",), "carib"),
+    "brum_tracey": ("Tracey", ("bf_isabella",), "brum"), "brum_julie": ("Julie", ("bf_emma", "bf_alice"), "brum"),
+    "brum_gary": ("Gary", ("bm_daniel",), "brum"), "brum_kev": ("Kev", ("bm_george", "bm_fable"), "brum"),
+    "lancs_elsie": ("Elsie", ("bf_alice",), "lancs"), "lancs_mavis": ("Mavis", ("bf_alice", "bf_lily"), "lancs"),
+    "lancs_alf": ("Alf", ("bm_lewis",), "lancs"), "lancs_stan": ("Stan", ("bm_lewis", "bm_daniel"), "lancs"),
+}
+# Each voice, then its blends, as the picker shows them, then the regional voices: {id: what it is called}.
 VOICES = tuple(x for _, vs in GROUPS for v, n in vs
                for x in (() if v in ONLY_BLENDED else ((v, n),))
-               + tuple((b, BLENDS[b][0]) for b in BLENDS if base(b) == v))
+               + tuple((b, BLENDS[b][0]) for b in BLENDS if base(b) == v)) + tuple(
+    (v, n) for v, (n, _, _) in REGIONAL.items())
 # The six added voices: fetched from their source at the commit pinned here, and kept only where each file's hash is
 # the one here, so what is fetched can never change under colony. The voice reads each as the numbers it holds.
 ADDED = "https://raw.githubusercontent.com/n33kos/kokoro-voices/bbf160ee12f887b872d4f7f18ec0c29ce186086c/voices/"
@@ -209,14 +256,28 @@ def mixed(voice):
     if voice in BLENDS:
         _, same, any_ = BLENDS[voice]
         return [list(x) for x in zip((base(voice), same, any_), SHARES)]
+    if voice in REGIONAL:
+        read_in = REGIONAL[voice][1]
+        return [[v, 1 / len(read_in)] for v in read_in] if len(read_in) > 1 else mixed(read_in[0]) or [[read_in[0], 1.0]]
     return [[voice, 1.0]] if voice in ADDED_SHA else None
+
+
+def region(voice):
+    """A regional voice's region as the worker reads it: (espeak's code, its changes); None for the rest."""
+    if voice in REGIONAL:
+        _, code, changes = REGIONS[REGIONAL[voice][2]]
+        return code, [list(c) for c in changes]
+    return None
 
 
 def _line_for(text, voice, out):
     """The worker's line for a clip: the voice, what it is made of, and the English it reads (British for a British
-    voice, and for its blend)."""
-    return {"text": text, "voice": voice, "mix": mixed(voice), "lang": "en-gb" if voice.startswith("b") else "en-us",
+    voice, and for its blend; a regional voice's own, with its sound changes)."""
+    line = {"text": text, "voice": voice, "mix": mixed(voice), "lang": "en-gb" if voice.startswith("b") else "en-us",
             "out": out}
+    if region(voice):
+        line["lang"], line["changes"] = region(voice)
+    return line
 
 
 def sample(voice):
@@ -275,11 +336,14 @@ def _let_go():
 
 
 def options(chosen=None):
-    """The voices as a picker's options, grouped by accent and voice, each followed by its blends."""
+    """The voices as a picker's options, grouped by accent and voice, each followed by its blends; the regional voices
+    after the British, a group for each region."""
     from html import escape
+    regional = tuple((name, tuple((v, n) for v, (n, _, r) in REGIONAL.items() if r == key))
+                     for key, (name, _, _) in REGIONS.items())
     return "".join(f"<optgroup label='{escape(label)}'>" + "".join(
         f"<option value='{v}'{' selected' if v == chosen else ''}>{escape(n)}</option>"
-        for v, n in VOICES if base(v) in dict(vs)) + "</optgroup>" for label, vs in GROUPS)
+        for v, n in VOICES if base(v) in dict(vs)) + "</optgroup>" for label, vs in GROUPS[:4] + regional + GROUPS[4:])
 
 
 def _ask(line):
@@ -409,8 +473,10 @@ def _where(text, voice):
         return voice, text, None
     kept = folder() / "samples" if text == spoken(" ".join(sample(voice).split()))[:1200] else folder() / "cache"
     kept.mkdir(parents=True, exist_ok=True)
-    # what a blend or an added voice is made of is part of its clip's name: its shares changed, its clips are made anew
-    made = f"{voice}\n{text}\nlead\n" + (json.dumps(mixed(voice)) if mixed(voice) else "")
+    # what a blend or an added voice is made of is part of its clip's name: its shares changed, its clips are made anew;
+    # so is a regional voice's region, with its sound changes
+    made = (f"{voice}\n{text}\nlead\n" + (json.dumps(mixed(voice)) if mixed(voice) else "")
+            + (json.dumps(region(voice), ensure_ascii=False) if region(voice) else ""))
     return voice, text, kept / (hashlib.sha1(made.encode()).hexdigest() + ".mp3")
 
 

@@ -1,6 +1,7 @@
-"""Kokoro, kept loaded: one JSON line in ({"text", "voice", "mix", "lang", "out"}), one line out (the WAV written, or an
-error). Run by the board with the Python of colony's voice folder, which has kokoro-onnx; it imports nothing of colony's."""
+"""Kokoro, kept loaded: one JSON line in ({"text", "voice", "mix", "lang", "out"}, and for a regional voice "changes"),
+one line out (the WAV written, or an error). Run by the board with the Python of colony's voice folder, which has kokoro-onnx; it imports nothing of colony's."""
 import json
+import re
 import sys
 import zipfile
 
@@ -38,6 +39,16 @@ def style(name):
     return added[name]
 
 
+def sounds(text, lang):
+    """The text as espeak writes its sounds in that English (Kokoro set espeak up as it loaded), one reader kept for
+    each, before any is left out for Kokoro's: a change may need one Kokoro lacks (Scottish ʉ, read as u)."""
+    if lang not in readers:
+        from phonemizer.backend import EspeakBackend
+        readers[lang] = EspeakBackend(lang, preserve_punctuation=True, with_stress=True)
+    return readers[lang].phonemize([text])[0].strip()
+
+
+readers = {}
 print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     try:
@@ -45,8 +56,14 @@ for line in sys.stdin:
         voice = ask.get("voice") or "af_heart"
         if ask.get("mix"):                              # a blend, or an added voice: its parts, weighed
             voice = sum(style(name) * share for name, share in ask["mix"]).astype(numpy.float32)
-        samples, rate = kokoro.create(ask["text"], voice=voice, speed=1.0,
-                                      lang=ask.get("lang") or ("en-gb" if str(ask.get("voice", "")).startswith("b") else "en-us"))
+        lang = ask.get("lang") or ("en-gb" if str(ask.get("voice", "")).startswith("b") else "en-us")
+        if ask.get("changes") is not None:              # a regional voice: its region's sounds, its changes made
+            said = sounds(ask["text"], lang)
+            for pattern, put in ask["changes"]:
+                said = re.sub(pattern, put, said)
+            samples, rate = kokoro.create(said, voice=voice, speed=1.0, is_phonemes=True)
+        else:
+            samples, rate = kokoro.create(ask["text"], voice=voice, speed=1.0, lang=lang)
         peak = float(numpy.abs(samples).max()) if len(samples) else 0.0
         if peak > PEAK:
             samples = samples * (PEAK / peak)

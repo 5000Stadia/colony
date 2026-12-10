@@ -2290,7 +2290,8 @@ class ChatTest(BoardBase):
             self.assertTrue({n for n, _ in parts} <= every)
         ids = [v for v, _ in voice.VOICES]
         self.assertEqual(ids, [x for v in own for x in ([] if v in voice.ONLY_BLENDED else [v])
-                               + [b for b in voice.BLENDS if voice.base(b) == v]], "each voice followed by its blends")
+                               + [b for b in voice.BLENDS if voice.base(b) == v]] + list(voice.REGIONAL),
+                         "each voice followed by its blends, then the regional voices")
         self.assertNotIn("am_santa", ids, "Santa alone is not offered")
         self.assertIn("am_santa_blend2", ids, "its blends are")
         self.assertEqual(voice.base("am_santa_blend2"), "am_santa")
@@ -2314,6 +2315,45 @@ class ChatTest(BoardBase):
         self.assertEqual(voice._where("Hi there.", "af_heart")[2].name,
                          hashlib.sha1("af_heart\nHi there.\nlead\n".encode()).hexdigest() + ".mp3",
                          "Kokoro's own voices keep the clips they have")
+
+    def test_each_region_has_two_women_and_two_men_reading_its_own_sounds(self):
+        from colony import voice
+        import re as _re
+        names = [n for _, n in voice.VOICES]
+        self.assertEqual(len(set(names)), len(names), "every voice its own name")
+        read_in = [frozenset(r) for _, r, _ in voice.REGIONAL.values()]
+        self.assertEqual(len(set(read_in)), len(read_in), "no two read in the same voices")
+        for key in voice.REGIONS:
+            mine = [r for _, r, k in voice.REGIONAL.values() if k == key]
+            self.assertEqual(sorted(r[0][1] for r in mine), list("ffmm"), f"{key}: two women, two men")
+            self.assertTrue(all(len({x[1] for x in r}) == 1 for r in mine), "a voice's parts of one gender")
+            if voice.REGIONS[key][1].startswith("en-gb") or key in ("aus", "irish"):
+                self.assertTrue(all(x[0] == "b" for r in mine for x in r), f"{key}: read in British voices")
+        for v, (name, r, key) in voice.REGIONAL.items():
+            self.assertTrue(set(r) <= set(dict(voice.VOICES)), "read in voices of the picker's")
+            self.assertEqual(voice.mixed(v), [[x, 1 / len(r)] for x in r] if len(r) > 1 else [[r[0], 1.0]])
+            self.assertTrue(voice.sample(v).startswith(name + ". Here's"))
+            line = voice._line_for("Hi.", v, "x")
+            self.assertEqual((line["lang"], line["changes"]), voice.region(v))
+        self.assertNotIn("changes", voice._line_for("Hi.", "af_heart", "x"), "the rest read as before")
+        picker = voice.options()
+        self.assertEqual(len(_re.findall("<option ", picker)), len(voice.VOICES))
+        groups = _re.findall("<optgroup label='([^']+)'", picker)
+        self.assertEqual(groups[4:12], [n for n, _, _ in voice.REGIONS.values()], "after the British, a group for each")
+
+        def said(sounds, key):
+            for pattern, put in voice.REGIONS[key][2]:
+                sounds = _re.sub(pattern, put, sounds)
+            return sounds
+        # espeak's own sounds for these words (British, American, Scottish), as the worker gets them
+        self.assertEqual(said("ɡˈʊd dˈeɪ, nˈəʊ wˈʌɹiz, bˈɛtə wˈɔːtə ðə kˈɑː nˈaɪt hˌaʊ", "aus"),
+                         "ɡˈʊd dˈɐɪ, nˈaʊ wˈɐɹiz, bˈɛɾɐ wˈoːɾɐ ðə kˈaː nˈɔɪt hˌæɔ")
+        self.assertEqual(said("θˈɪŋkɪŋ, ðə ɡˈoʊɪŋ nˈaɪt", "irish"), "tˈɪŋkɪn, də ɡˈoːɪn nˈɐɪt")
+        self.assertEqual(said("aɪ ɡˈɛt tˈɛn pˈɛnz, ɡˈoʊɪŋ hˈoʊm", "south"), "aː ɡˈɛt tˈɪn pˈɪnz, ɡˈəʊɪn hˈəʊm")
+        self.assertEqual(said("hˌʌʉ aːr jʉ", "scot"), "hˌʌu aːr ju", "Kokoro has no ʉ")
+        before = voice._where("Hi there.", "aus_matilda")[2]
+        with patch.dict(voice.REGIONS, aus=("Australian", "en-gb", ())):
+            self.assertNotEqual(voice._where("Hi there.", "aus_matilda")[2], before, "a region changed, its clips made anew")
 
     def test_an_added_voice_is_kept_only_with_its_pinned_hash(self):
         from colony import voice
