@@ -10726,7 +10726,7 @@ HELPER_LEGEND = ("<p class='hdlegend'>Marks: <span class='sdot working'></span> 
                  "waiting on its helpers <span class='sdot needs-you'></span> needs you <span class='sdot idle'></span> ready "
                  "<span class='sdot off'></span> off <span class='sdot off asleep'></span> asleep</p>"
                  "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up, diagnosing "
-                 "<i class='hd routine'></i> routine, building <i class='hd chores'></i> chores, small fixes <i class='hd rote'></i> rote, mechanical "
+                 "<i class='hd routine'></i> routine, building <i class='hd chores'></i> chores, small edits <i class='hd rote'></i> rote, mechanical "
                  "<i class='hd other'></i> other <i class='hd routine quiet'></i> quiet a while</p>")
 
 
@@ -15721,7 +15721,7 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
 .hd::before, .hd::after { content:''; position:absolute; -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
 .hd::before { inset:0; --ic:var(--m-figure); background:var(--muted); animation:hdpulse 1.6s ease-in-out infinite }
 .hd::after { right:-5px; top:-3px; width:7px; height:7px; background:var(--ink) }
-.hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-wrench) }
+.hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-pencil) }
 .hd.rote::after { --ic:var(--m-box) } .hd.other::after { --ic:var(--m-ring) }
 .hd.quiet::before { animation:none; opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px }
 nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
@@ -16078,9 +16078,10 @@ def _marks():
     """The marks' shapes (R251), each a 24-unit SVG drawn in one colour, as CSS masks: a cog (working), a clock face
     whose hand .sdot draws (only helpers or commands), a disc (ready), a power sign (off), a moon (asleep), a circle
     with its ! cut out (needs you); a figure (a helper), and the marks over it: its kind, each a sign of what it does (a
-    magnifier step-up: it diagnoses; a hammer routine: it builds; a wrench chores: small fixes; a moving box rote:
+    magnifier step-up: it diagnoses; a hammer routine: it builds; a pencil chores: small edits; a moving box rote:
     mechanical work, such as moving things; a ring other), or an hourglass (gone quiet). The kinds' signs replaced plain shapes at the
-    person's ask, Dec 10; the hammer and the box are drawn after their pictures."""
+    person's ask, Dec 10; the hammer and the box are drawn after their pictures, and
+    the pencil took the wrench's place, being less like the hammer."""
     from urllib.parse import quote
     shapes = {
         "cog": "<circle cx='12' cy='12' r='9.4' fill='none' stroke='#000' stroke-width='4.2' stroke-dasharray='3.69 3.69'/>"
@@ -16100,8 +16101,10 @@ def _marks():
                   "15.2 1.4C15.8 1.7 16.2 2.3 16.7 2.3C17.2 2.3 17.3.9 18.1.9H21Q22.2.9 22.2 2.1V7.4Q22.2 8.6 21 8.6H18.4C17.5 "
                   "8.6 17.6 6.6 16.8 6.6C16.2 6.6 16 7.9 15.4 7.9H9.4C8.6 4.6 4.6 3 0 3Z'/><path d='M10.2 9H14.8V30.6A2.3 2.3 "
                   "0 0 1 10.2 30.6Z'/></g>",
-        "wrench": "<path d='M21.3 6.4l-3.9 3.9-3.6-.1-.1-3.6 3.9-3.9a6 6 0 0 0-7.7 7.4L2.6 17.4a2.6 2.6 0 0 0 3.7 3.7l7.3-7.3"
-                  "a6 6 0 0 0 7.7-7.4z'/>",
+        # a pencil, for chores: small edits; on the opposite angle to the hammer (the person, Dec 10: the wrench was too
+        # like the hammer)
+        "pencil": "<g transform='translate(12 12) rotate(-45) scale(0.95) translate(-12 -12)'><rect x='9' y='-1' width='6' "
+                  "height='4' rx='1.2'/><rect x='9' y='4' width='6' height='13'/><path d='M9 18H15L12 24.5Z'/></g>",
         # a box on the move, for rote work: carrying things from one place to another (the person's picture, Dec 10)
         "box": "<path d='M15.2 2.8L23 6.7L15.2 10.6L7.4 6.7Z'/><path d='M6.8 7.9L14.4 11.7V21.4L6.8 17.6Z'/><path d='M16 11.7"
                "L23.6 7.9V17.6L16 21.4Z'/><g stroke='#000' stroke-width='1.8' stroke-linecap='round'><path d='M1.4 9.8H4.8'/>"

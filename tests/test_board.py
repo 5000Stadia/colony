@@ -1878,11 +1878,11 @@ class ChatTest(BoardBase):
                      ".sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }", ".sdot.off { --mk:var(--off); --ic:var(--m-power) }",
                      ".sdot.asleep { --mk:var(--accent); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
                      ".hd.stepup::after { --ic:var(--m-magnifier) }", ".hd.routine::after { --ic:var(--m-hammer) }",
-                     ".hd.chores::after { --ic:var(--m-wrench) }", ".hd.rote::after { --ic:var(--m-box) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
+                     ".hd.chores::after { --ic:var(--m-pencil) }", ".hd.rote::after { --ic:var(--m-box) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
             self.assertIn(rule, board.CSS)
         shapes = re.findall(r"--m-([a-z]+):url\(\"data:image/svg\+xml,([^\"]+)\"\)", board.CSS)
         self.assertEqual({k for k, _ in shapes} >= {"cog", "clock", "disc", "power", "moon", "needs", "figure", "magnifier",
-                                                     "hammer", "wrench", "box", "ring", "hourglass"}, True)
+                                                     "hammer", "pencil", "box", "ring", "hourglass"}, True)
         used = set(re.findall(r"var\(--m-([a-z]+)\)", board.CSS))
         self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
