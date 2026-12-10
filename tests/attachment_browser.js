@@ -46,12 +46,13 @@ const assert = require('node:assert/strict');
         if (form === '#gc') {
           await page.evaluate(() => { localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'text'); });
           await page.reload();
-          const pill = page.locator('#cplayer .cppill');
+          const pill = page.locator('#cplayer .cppill.held');
           await pill.waitFor();
-          const head = await page.locator('#gc .gchead').boundingBox(), row = await page.locator('#gc .gcrow').boundingBox();
-          const auto = await pill.boundingBox(), gap = row.y - (auto.y + auto.height);
-          assert(auto.x >= head.x + head.width + 8 && gap >= 0 && gap <= 8,
-            name + ' Auto sits alongside To, just above the input: ' + JSON.stringify({head, row, auto, gap}));
+          const head = await page.locator('#gc .gchead').boundingBox();
+          const more = await page.locator('#thumb .thumbbtn').boundingBox();
+          const auto = await pill.boundingBox();
+          assert(auto.y + auto.height <= Math.min(head.y, more.y),
+            name + ' tap-to-resume clears To and the row: ' + JSON.stringify({head, more, auto}));
         }
         const first = await open(form, button);
         // Playwright's empty selection closes its intercepted native picker; the real cancel event also must be inert.

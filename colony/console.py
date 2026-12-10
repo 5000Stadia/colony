@@ -1487,8 +1487,8 @@ const refit = () => {{
   if (document.body.classList.contains('focus')) {{
     const keys = document.querySelector('.keys'), top = termEl.getBoundingClientRect().top;
     let foot = window.visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight;
-    // Auto's message box and player stay usable, with the terminal's keys just above them.
-    document.querySelectorAll('#gc, #cplayer, #thumb .thumbbtn').forEach((el) => {{
+    // The terminal's keys sit above the message box, the player, and the whole thumb row.
+    document.querySelectorAll('#gc, #cplayer .cpbar, #cplayer .cppill, #thumb').forEach((el) => {{
       const r = el.getBoundingClientRect();
       if (!el.hidden && r.height) foot = Math.min(foot, r.top);
     }});

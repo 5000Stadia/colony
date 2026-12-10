@@ -8,6 +8,9 @@ const fs = require('fs');
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => {
     localStorage.setItem('aloud', '1'); localStorage.setItem('automode', 'both');
+    Object.defineProperty(window, 'speechSynthesis', {value: Object.assign(new EventTarget(), {
+      getVoices: () => [], speak(u) { u.onstart?.(); }, cancel() {}, pause() {}, resume() {},
+    })});
     const W = window.WebSocket;
     window.fixtureSockets = [];
     window.WebSocket = class extends W {
@@ -34,11 +37,12 @@ const fs = require('fs');
     await page.waitForTimeout(100); // the phone switches to its fullscreen layout on the next fit
     const state = await page.evaluate(() => {
       const rect = s => { const r = document.querySelector(s).getBoundingClientRect(); return {top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
-      return {focus: document.body.classList.contains('focus'), term: rect('#term'), keys: rect('.keys'), thumb: rect('#thumb .thumbbtn'),
+      return {focus: document.body.classList.contains('focus'), term: rect('#term'), keys: rect('.keys'), row: [...document.querySelectorAll('#thumb .thumbbtn, #thumb .thumbchat, .cppill:not(.held)')]
+          .filter(el => el.offsetHeight).map(el => el.getBoundingClientRect().top),
         screen: rect('.xterm-screen'), cols: fixtureTerminal.cols, rows: fixtureTerminal.rows,
         css: getComputedStyle(document.querySelector('.xterm-viewport')).position,
         height: innerHeight,
-        overlayTop: Math.min(...[...document.querySelectorAll('#gc, #cplayer')].filter(el => !el.hidden && el.offsetHeight)
+        overlayTop: Math.min(...[...document.querySelectorAll('#gc, #cplayer .cpbar, .cppill.held')].filter(el => !el.hidden && el.offsetHeight)
           .map(el => el.getBoundingClientRect().top)),
         connected: fixtureSockets.filter(s => s.readyState === 1).length};
     });
@@ -46,8 +50,8 @@ const fs = require('fs');
     fs.writeFileSync(out + '/console-metrics.json', JSON.stringify(metrics, null, 2));
     await page.screenshot({path: out + '/console-' + name + '.png'});
     assert(state.focus && state.cols > 20 && state.rows > 3 && state.css === 'absolute', name + ' must initialize and load terminal CSS');
-    assert(state.term.bottom <= state.keys.top + 2 && state.keys.bottom <= (state.thumb.height ? state.thumb.top : state.height) + 2,
-      name + ' keys and terminal must fit above ⋯ on a phone: ' + JSON.stringify(state));
+    assert(state.term.bottom <= state.keys.top + 2 && state.keys.bottom <= Math.min(state.height, ...state.row) + 2,
+      name + ' keys and terminal must fit above the whole row on a phone: ' + JSON.stringify(state));
     assert(state.keys.bottom <= state.overlayTop + 2, name + ' Auto controls must leave terminal keys usable');
     assert(state.connected === 1, name + ' needs exactly one attached browser terminal');
   };
@@ -58,6 +62,14 @@ const fs = require('fs');
   await page.waitForFunction(() => colonyPlayer.busy());
   await view('Console');
   await ready('player-navigation');
+  await page.locator('.xterm-helper-textarea').blur();
+  await page.waitForFunction(() => !colonyPlayer.writing());
+  await page.evaluate(() => colonyPlayer.read({key: '0', name: 'plants', kokoro: false}, [
+    {t: 'fixture', k: 'fixture', text: 'The next planting date is on the roadmap.'}
+  ]));
+  await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
+  await page.setViewportSize({width: 375, height: 667});
+  await ready('compact-playing');
   await page.setViewportSize({width: 844, height: 390});
   await page.waitForTimeout(150);
   await ready('landscape');
@@ -78,7 +90,7 @@ const fs = require('fs');
   // Typing can pause Auto; keep its navigation boundary active to exercise detaching in the same document.
   await page.evaluate(() => { colonyPlayer.busy = () => true; });
   const socketsBeforeLeaving = await page.evaluate(() => fixtureSockets.length);
-  await view('Chat');
+  await page.locator('#thumb .thumbchat').tap();
   await page.waitForURL('**/fixture/chat');
   await page.waitForTimeout(1000);
   assert(await page.evaluate(n => fixtureSockets.length === n && fixtureSockets.every(s => s.readyState > 1), socketsBeforeLeaving),
@@ -87,7 +99,7 @@ const fs = require('fs');
   await ready('return-to-console');
   await page.evaluate(() => { document.querySelector('#gc textarea').style.height = '110px'; colonyPlayer.placed(); });
   await ready('expanded-auto-composer');
-  await view('Chat');
+  await page.locator('#thumb .thumbchat').tap();
   await page.waitForURL('**/fixture/chat');
   let release, started;
   const pending = new Promise(r => { release = r; }), loading = new Promise(r => { started = r; });

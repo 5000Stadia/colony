@@ -39,13 +39,13 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
   const shot=async name=>{const dir=process.env.COLONY_TEST_ARTIFACTS;if(dir){fs.mkdirSync(dir,{recursive:true});await page.screenshot({path:dir+'/'+name+'.png'});}};
   const rows=page.locator('.cpmain .cprows li'), words=()=>page.locator('.cpmain .cprows li .cpwords').allTextContents();
   const count=async n=>{await page.waitForFunction(n=>document.querySelectorAll('.cpmain .cprows li').length===n,n);};
-  const pill=()=>page.locator('.cpsay').textContent();
+  const pill=()=>page.locator('.cpcount').textContent();
   const reading=()=>page.evaluate(()=>colonyPlayer.state().reading);
   const poke=async()=>{await page.waitForTimeout(1100);await Promise.all([page.waitForResponse(r=>r.url().includes('/chat/line?')),page.evaluate(()=>colonyPlayer.poke())]);};
   const box=l=>l.boundingBox();
   try{
     await page.goto(base+'/fixture/reading-manual');await page.waitForFunction(()=>window.colonyPlayer&&document.querySelector('.cppill'));
-    await page.waitForFunction(()=>document.querySelector('.cpsay').textContent==='12');
+    await page.waitForFunction(()=>document.querySelector('.cpcount').textContent==='12');
     await page.locator('.cppill').click();await count(12);
     // every row a bin at its right edge, a 40px target on screen, the words their room beside it
     assert.equal(await page.locator('.cpmain .cprows li .cpbin').count(),12);
@@ -60,7 +60,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     assert.equal(await page.locator('.cpundo span').textContent(),'Cleared 1 reply');assert.equal(await pill(),'11');
     assert.equal(await reading(),null,'the bin plays nothing');
     await page.locator('.cpundobtn').click();await count(12);assert.deepEqual(unclears,['c1']);
-    await page.waitForFunction(()=>document.querySelector('.cpsay').textContent==='12');
+    await page.waitForFunction(()=>document.querySelector('.cpcount').textContent==='12');
     // any other row's opens two choices in the row, counted then; nothing plays
     const eighth=rows.nth(7);await eighth.locator('.cpbin').click();
     await page.waitForFunction(()=>document.querySelectorAll('.cpmain .cprows li.cpask').length===1);
@@ -94,7 +94,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.locator('.cpundobtn').click();await count(12);
     assert.deepEqual(unclears,['c1','c2'],'the undo of that clearing alone');
     assert.deepEqual((await words()).map(w=>w.replace(/^\S+ /,'')),said,'the eight back');
-    await page.waitForFunction(()=>document.querySelector('.cpsay').textContent==='12');
+    await page.waitForFunction(()=>document.querySelector('.cpcount').textContent==='12');
     // open on a row that then leaves the line (heard elsewhere): the choices close
     await rows.nth(5).locator('.cpbin').click();assert.equal(await page.locator('li.cpask').count(),1);
     line=line.filter(x=>x.t!=='T5');await poke();await count(11);assert.equal(await page.locator('li.cpask').count(),0);
