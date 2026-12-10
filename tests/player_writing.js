@@ -29,7 +29,7 @@ const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = n
   + 'const voicing = {' + source.slice(voiceStart, voiceEnd) + '};\n'
   + source.slice(allowStart, allowEnd) + source.slice(restoreStart, restoreEnd) + `
   window.testPlayer = {
-    follow: setFollow, following, left(key) { byHand = true; arrived(key); }, showHere, view(v) {view=v;}, of(key, name) {return observer.of(name,key);},
+    follow: setFollow, following, left(key) { byHand = tapped = true; arrived(key); }, reloaded(key) { byHand = true; tapped = false; arrived(key); }, showHere, view(v) {view=v;}, of(key, name) {return observer.of(name,key);},
     arrivals, start, begin, done, hold, skip, previous, rest, warm, document: readDocument, section: documentSection, auto: setAloud, clear: () => clearRows(shownLine()), play: playFrom,
     mode(value) { localStorage.setItem('automode', value); heed(); },
     autoPaused: () => autoPaused(), setAutoPaused: yes => setAutoPaused(yes),
@@ -191,7 +191,7 @@ function browser(kokoro, restore = '', stored = {}) {
     text(key) { const d = deferred(); requests.set(key, d); return {resolve: () => d.resolve(response([{k: key, text: key + ' reply. All done.'}]))}; },
     replayText(t) { const d = deferred(); requests.set('turn:' + t, d);
       return {resolve: (blocks = [{k: t, text: t + ' reply. All done.'}]) => d.resolve(response(blocks))}; },
-    navigation() { storage.set('automode', 'both'); navigation = deferred(); return navigation; },
+    navigation() { storage.set('automode', 'both'); storage.set('follow', 'true'); navigation = deferred(); return navigation; },
   };
 }
 
@@ -913,25 +913,35 @@ const cases = {
     b.typed([{value: 'half an answer', defaultValue: ''}]); b.api.follow(true); assert.equal(b.navigations.length, 0);
     b.typed([{value: 'as it came', defaultValue: 'as it came'}]); await b.api.showHere(); assert.equal(b.navigations.length, 1);
   },
+  async 'follow starts off: a reply read moves no page until it is tapped on'(b) {
+    const xs = await b.line(['A']); b.storage.set('automode', 'both'); b.storage.delete('follow');
+    await b.api.start(xs[0]); await flush(); assert.equal(b.api.following(), false); assert.equal(b.navigations.length, 0);
+    b.api.follow(true); assert.equal(b.navigations.at(-1).url, '/plants'); assert.equal(b.storage.get('follow'), 'true');
+  },
   async 'a page changed by hand while a reply is read turns follow off; its own chat keeps it on'(b) {
     const xs = await b.line(['A']); await b.api.start(xs[0]); b.api.follow(true);
     b.api.left('0'); assert.equal(b.api.following(), true, 'the chat being read');
     b.api.left('1'); assert.equal(b.api.following(), false, "another project's chat"); assert.equal(b.storage.get('follow'), 'false');
     b.api.follow(true); b.api.left(null); assert.equal(b.api.following(), false, 'a page that is no chat');
   },
-  async 'paused, or with nothing being read, a change of page leaves follow on'(b) {
-    await b.line([]); b.storage.set('automode', 'both'); b.api.left(null); assert.equal(b.api.following(), true);
-    const xs = await b.line(['A']); await b.api.start(xs[0]); b.api.hold(true); b.api.left('1');
-    assert.equal(b.api.following(), true);
+  async 'paused, or with nothing being read, a change of page by hand lets go too; a page loaded afresh does not'(b) {
+    await b.line([]); b.storage.set('automode', 'both'); b.api.follow(true);
+    b.api.reloaded(null); assert.equal(b.api.following(), true, 'a phone reopening the page lets nothing go');
+    b.api.left(null); assert.equal(b.api.following(), false, 'nothing being read: gone elsewhere by hand');
+    const xs = await b.line(['A']); await b.api.start(xs[0]); b.api.follow(true); b.api.hold(true);
+    b.api.left('0'); assert.equal(b.api.following(), true, 'held, its own chat keeps it');
+    b.api.left('1'); assert.equal(b.api.following(), false, 'held, another chat lets go');
+    const n = b.navigations.length; b.api.hold(false); await flush();
+    assert.equal(b.navigations.length, n, 'Play leaves the page where the person went');
   },
-  async 'a document being read aloud moves no page and leaves the switch as it is'(b) {
+  async 'a document being read aloud moves no page; a change of page by hand lets follow go as anywhere'(b) {
     const xs = await b.line(['A']); await b.api.start(xs[0]); b.api.follow(true); const n = b.navigations.length;
     const doc = b.document(), p = doc.play(); doc.resolve(); await p; assert.equal(b.api.state().document, true);
-    b.api.left(null); assert.equal(b.api.following(), true, 'leaving while a document is read is not leaving a chat being read');
     await b.api.showHere(); assert.equal(b.navigations.length, n, 'a document has no chat to go to');
+    b.api.left(null); assert.equal(b.api.following(), false, 'gone elsewhere by hand while a document is read: let go as anywhere');
   },
   async 'reading identity uses project keys despite duplicate and renamed labels'(b) {
-    const xs = await b.line(['A']); await b.api.start(xs[0]); b.storage.set('automode', 'both'); const focus = [];
+    const xs = await b.line(['A']); await b.api.start(xs[0]); b.storage.set('automode', 'both'); b.storage.set('follow', 'true'); const focus = [];
     b.api.view({key: '1', name: 'Plants', focus: (...args) => focus.push(args)}); await b.api.showHere();
     assert.equal(focus.length, 0); assert.equal(b.api.of('1', 'Plants'), null);
     b.api.view({key: '0', name: 'New name', focus: (...args) => focus.push(args)}); await b.api.showHere();
@@ -965,7 +975,7 @@ const cases = {
     assert.equal(b.api.state().t, 'h3');
   },
   async 'a History reply tapped, and the rest of its run, follow as Auto does'(b) {
-    await b.line([]); b.storage.set('automode', 'both');
+    await b.line([]); b.storage.set('automode', 'both'); b.storage.set('follow', 'true');
     await b.api.replayFrom([b.row('h1'), b.row('h2')], 0); await flush();
     assert.equal(b.navigations.at(-1).how.automatic, true);
     b.api.done(0); await flush(); assert.equal(b.api.state().t, 'h2');

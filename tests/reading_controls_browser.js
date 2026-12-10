@@ -33,9 +33,11 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
   const inChat=async()=>{await page.waitForURL('**/fixture/reading-chat');await page.waitForFunction(()=>document.querySelector('#chat')?.dataset.key==='0');};
   try{
     await page.goto(base+'/fixture/reading-chat');await page.waitForFunction(()=>colonyPlayer.state().playing);
-    // Follow: a button of its own in the bar, following to begin with; an action, with no on or off to show (the person,
-    // 2026-11-27). No wait to set, no Return beside it.
-    assert.equal(await on(),true);assert.equal(await pressed(),null);
+    // Follow: a button of its own in the bar, off to begin with, so a reply read takes the page nowhere until it is
+    // tapped (the person, Dec 9); an action, with no on or off to show (the person, 2026-11-27). No wait to set, no
+    // Return beside it.
+    assert.equal(await on(),false);assert.equal(await pressed(),null);
+    await page.locator('.cpbar .cpfollow').click();assert.equal(await on(),true);assert(page.url().endsWith('/fixture/reading-chat'));
     // The bar's second line opens with the message's day and time, small, before its first words.
     assert.match(await page.locator('.cpbar .cpwhen').textContent(),/^Thu \d{1,2}:52\s?[AP]M$/);
     assert.equal(await page.locator('.cpbar .cpwords1').textContent(),'First part. Another sentence.');
@@ -80,13 +82,18 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.locator('.cpbar .cpfollow').click();await inChat();
     await page.evaluate(()=>colonyPlayer.setMode('audio'));assert.equal(await on(),false);
     await page.locator('.cpbar .cpfollow').click();assert.equal(await page.evaluate(()=>colonyPlayer.mode()),'both');assert.equal(await on(),true);
-    // Paused, a change of page leaves it on, and Play brings the page to the reply.
-    await page.getByRole('button',{name:'Pause',exact:true}).click();await manual();assert.equal(await on(),true);
-    await page.getByRole('button',{name:'Play',exact:true}).click();await inChat();
+    // Held, a change of page by hand lets go as well, and Play leaves the page where the person went (the person, Dec 9:
+    // where they went by hand, they stay until they tap Follow); one tap and it is back at the reply.
+    await page.getByRole('button',{name:'Pause',exact:true}).click();await manual();assert.equal(await on(),false);
+    await page.getByRole('button',{name:'Play',exact:true}).click();await page.clock.fastForward(3000);
+    assert(page.url().endsWith('/fixture/reading-manual'),'held and left, Play does not pull the page back');
+    await page.locator('.cpbar .cpfollow').click();await inChat();
     // Words typed on the page and not sent keep it there; sent or cleared, the next part brings the page along.
     await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('First part')).onend());
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
-    await page.goto(base+'/fixture/reading-manual');assert.equal(await on(),true,'with nothing being read, going elsewhere leaves it on');
+    await page.goto(base+'/fixture/reading-chat');assert.equal(await on(),true,'a page opened afresh (the phone reopening it) lets nothing go');
+    await manual();assert.equal(await on(),false,'with nothing being read, gone elsewhere by hand: let go too');
+    await page.evaluate(()=>colonyPlayer.setFollow(true));
     await page.evaluate(()=>{document.querySelector('main').insertAdjacentHTML('beforeend',"<textarea id='typed'></textarea>");
       const t=document.getElementById('typed');t.value='half an answer';
       colonyPlayer.read({key:'0',name:'plants',href:'/fixture/reading-chat',kokoro:false},[

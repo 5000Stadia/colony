@@ -18,6 +18,7 @@ const fs = require('node:fs');
     localStorage.setItem('armed', JSON.stringify(fixtureNow - 1000)); localStorage.setItem('alive', JSON.stringify(fixtureNow));
     if (!sessionStorage.getItem('fixtureStarted')) {
       sessionStorage.setItem('fixtureStarted', '1');
+      localStorage.setItem('follow', 'true');            // tapped on before: it starts off
       localStorage.setItem('linenow', JSON.stringify({N: {id: '0|A', p: '0', t: 'A', name: 'plants', href: '/fixture/reading-chat',
         kvoice: 'am_echo', kokoro: false, seat: 'auto', named: false, j: 0, piece: 0,
         blocks: [{k: 'part1', text: 'First part. Another sentence.'}, {k: 'part2', text: 'Second part. More sentences.'}, {k: 'part3', text: 'Third part. New sentences.'}, {k: 'part4', text: 'Fourth part. More words.'}]},

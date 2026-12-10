@@ -359,6 +359,8 @@ none absorbed in the wrong thing).
 
 ## M6 — Later
 
+- [~] R254 A bigger reply box on the Inbox's cards: four lines to start, growing with the words — the person's ask, Dec 9
+- [x] R253 Chat's follow off until tapped, and let go on any move away by hand (a page or a scroll, playing, held or between replies) — the person's ask, Dec 9
 - [x] R252 Regional voices in Chat: two women and two men for each of eight regional Englishes (32), the person's yes Dec 9
 - [x] R251 Tab icons read at a glance: the person picked per meaning (note n0e19d39c): a turning cog (working), a ticking clock (only helpers or commands), a purple ! (needs you), a solid green dot (ready), a red power sign (off), a moon (asleep), a figure per helper and an amber hourglass for a quiet one (related: R136); approved Dec 9 (note n85af30b7)
 - [x] R250 More voices in Chat: each other language's pair, six free voices, and a named blend of every voice, picked by ear from three (97 in all)

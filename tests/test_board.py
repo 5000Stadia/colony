@@ -11192,6 +11192,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   wav.write('data', 36); wav.writeUInt32LE(n, 40);
   await context.route('**/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
   await context.addInitScript(() => { const A = window.Audio; window.sounds = [];
+    localStorage.setItem('follow', 'true');                    // tapped on: it starts off
     window.Audio = function (...x) { const a = new A(...x); window.sounds.push(a); return a; }; });
   const reading = (p) => p.waitForFunction(() => { const s = window.colonyPlayer.state();
     return s.reading && s.playing && !s.paused && !window.sounds[0].paused && window.sounds[0].currentTime > 0; }, null, {timeout: 10000});
@@ -13008,7 +13009,7 @@ class TellProjectsTest(BoardBase):
         # the player and the box are kept across pages, so only a whole load brings the new ones
         page = board.render(board.registry(), 0, "overview")
         self.assertIn(f"<meta name='colony-player' content='{board.player_version()}'>", page)
-        self.assertIn("if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { location.href = got; return; }",
+        self.assertIn("if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { whole(got); return; }",
                       board.PLAYER, "by hand only: a move that follows the reading never stops it")
 
     def test_with_its_next_turn_copies_and_a_whole_nest_wait_too_and_nothing_is_pasted(self):
@@ -13287,7 +13288,7 @@ class PlayerWritingTest(unittest.TestCase):
         result = subprocess.run([node, str(ROOT / "tests" / "player_writing.js")],
                                 input=board.player_js(), text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("PASS "), 240, result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 242, result.stdout)
 
 
 class DocumentAudioTest(BoardBase):

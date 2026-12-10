@@ -19,7 +19,7 @@ const assert = require('node:assert/strict');
     HTMLMediaElement.prototype.pause=function(){fixtureAudioCalls.push('pause');};
     Object.defineProperty(window,'speechSynthesis',{value:Object.assign(new EventTarget(),{
       getVoices:()=>[],speak(u){if(u.text)fixtureSaid.push(u);},cancel(){},pause(){},resume(){}})});
-    localStorage.setItem('aloud','1'); localStorage.setItem('automode','both');
+    localStorage.setItem('aloud','1'); localStorage.setItem('automode','both'); localStorage.setItem('follow','true');   // tapped on: it starts off
   });
   await page.route('**/chat/line?**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({line:[],projects:{'0':{name:'plants',href:'/fixture/reading-chat'}},total:0,ready:false})}));
   await page.route('**/chat/feed?**',r=>r.fulfill({status:304,body:''}));

@@ -4353,6 +4353,10 @@ PLAYER = """
     if (touched && ev.detail) return;                    // a compatibility click must not open a second picker
     const file = button.form && button.form.querySelector('input[type=file]'); if (file) file.click(); });
   const busy = () => !!(window.colonyPlayer && window.colonyPlayer.busy());
+  // A page the person's own tap loads whole (a link or a form with nothing being read, which change the page in place
+  // only while something is): the page after the load knows it was theirs, for ten seconds, so Follow lets go there
+  // as it does on a page changed in place. A page reopened by the phone, or reloaded, carries no mark.
+  const handLoad = () => { try { sessionStorage.setItem('colony-hand', String(Date.now())); } catch (e) {} };
   // The page changes in place: the new one's body comes in, the player stays, and its scripts run as they would have.
   // A page the player will show next is fetched ahead and kept half a minute, so going there is at once.
   let going = 0;
@@ -4370,6 +4374,7 @@ PLAYER = """
   const go = async (url, how = {}) => {
     const blocked = () => document.documentElement.classList.contains('media-open') || (how.automatic && !(window.colonyPlayer && window.colonyPlayer.following()));
     if (blocked()) return;
+    const whole = (u) => { if (!how.automatic) handLoad(); location.href = u; };
     const mine = ++going, method = (how.method || 'GET').toUpperCase(), root = document.documentElement;
     root.classList.add('going');                   // on its way: the page dims, so a tap is seen to have landed
     let r = null, html = '', got = url, redirected = false;
@@ -4380,7 +4385,7 @@ PLAYER = """
       if (blocked()) { root.classList.remove('going'); return; }
       if (mine !== going) return;
       root.classList.remove('going');
-      if (!r) { if (method === 'GET') location.href = url; else refused(how.form, 'Not sent: the board could not be reached. Try again.'); return; }
+      if (!r) { if (method === 'GET') whole(url); else refused(how.form, 'Not sent: the board could not be reached. Try again.'); return; }
       if (!(r.headers.get('content-type') || '').includes('text/html')) { if (method === 'GET') location.href = r.url; else if (!r.ok) refused(how.form, (await r.text()).trim()); return; }
       html = await r.text(); got = r.url; redirected = r.redirected;
       if (blocked()) { root.classList.remove('going'); return; }
@@ -4388,13 +4393,13 @@ PLAYER = """
     root.classList.remove('going');
     const doc = new DOMParser().parseFromString(html, 'text/html');
     if (mine !== going) return;
-    if (!doc.querySelector('body > main')) { if (method === 'GET') location.href = got; else if (r && !r.ok) refused(how.form, ((doc.querySelector('p') || doc.body).textContent || '').trim()); return; }
+    if (!doc.querySelector('body > main')) { if (method === 'GET') whole(got); else if (r && !r.ok) refused(how.form, ((doc.querySelector('p') || doc.body).textContent || '').trim()); return; }
     const from = location.href, to = method !== 'GET' && !redirected ? location.href : got;
     if (blocked()) return;
     // the board was updated since this page opened: the player and the message box kept across pages are the old ones,
     // so a move by the person's hand loads the new page whole, once (Nov 30: a fix to the box never reached their phone)
     const pv = (d) => (d.head.querySelector('meta[name=colony-player]') || {}).content || '';
-    if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { location.href = got; return; }
+    if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { whole(got); return; }
     document.dispatchEvent(new Event('colony-leave'));
     leave(); if (window.colonyPlayer) window.colonyPlayer.leave();
     try {
@@ -4448,6 +4453,9 @@ PLAYER = """
     if (u.pathname + u.search === location.pathname + location.search && u.hash) return;
     ev.preventDefault(); go(u.href);
   });
+  O.add.call(window, 'click', (ev) => { if (!ev.isTrusted || ev.defaultPrevented) return;
+    const a = ev.target.closest && ev.target.closest('a[href]');
+    if (a && (!a.target || a.target === '_self') && !a.hasAttribute('download') && new URL(a.href, location.href).origin === location.origin) handLoad(); });
   O.add.call(window, 'submit', (ev) => {
     if (ev.defaultPrevented || !busy()) return;
     const f = ev.target, b = ev.submitter;
@@ -4462,7 +4470,8 @@ PLAYER = """
     if (method === 'GET') { action.search = new URLSearchParams(d).toString(); go(action.href); }
     else go(action.href, {method, body: multi ? d : new URLSearchParams(d), form: f});
   });
-  window.colonyNav = {keep: O, prefetch, go: (u, how = {}) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() || how.automatic ? go(new URL(u, location.href).href, how) : (location.href = u),
+  O.add.call(window, 'submit', (ev) => { if (ev.isTrusted && !ev.defaultPrevented) handLoad(); });
+  window.colonyNav = {keep: O, prefetch, go: (u, how = {}) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() || how.automatic ? go(new URL(u, location.href).href, how) : (handLoad(), location.href = u),
     replace: (u) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() ? go(new URL(u, location.href).href, {replace: true}) : location.replace(u),
     reload: () => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() ? go(location.href, {replace: true}) : location.reload()};
 })();
@@ -4577,9 +4586,10 @@ PLAYER = """
   const mode = () => { try { return localStorage.getItem('automode') || 'both'; } catch (e) { return 'both'; } };
   const textOnly = (reply) => !reply.tapped && aloud() && mode() === 'text';
   // Whether the page follows what is read: a switch the person sets (R161), in place of rules that guessed when to.
-  // On, the page goes to what is being read from anywhere; off, it is never moved. 'audio', a mode once chosen in the
+  // On, the page goes to what is being read from anywhere; off, it is never moved. Off until the person taps it on (the
+  // person, Dec 9: new replies should not take the page anywhere until they ask). 'audio', a mode once chosen in the
   // settings, is the same as off.
-  const followOn = () => get('follow') !== false;
+  const followOn = () => get('follow') === true;
   const following = () => mode() !== 'audio' && followOn();
   // Auto reads what lands while it is on: a part is new when its own time is after Auto was armed (each part's, not its
   // turn's, as the board judges it). Armed from now when it is turned on, and on a tap after a stop of two hours or
@@ -5308,16 +5318,20 @@ PLAYER = """
     return Promise.resolve(colonyNav.go(N.href, {automatic: true}));
   }
   // The switch. Turned on, the page goes to what is being read at once. It turns itself off when the person changes
-  // the page by hand, while a reply is being read, to anywhere but that reply's chat: they have gone to look at
-  // something else, and the reading would only bring them straight back.
+  // the page by hand to anywhere but the chat being read, whether a reply is playing, held, or none is: they have gone
+  // to look at something else, and the next reply would only bring them straight back (the person, Dec 9: a page they
+  // went to stays until they tap Follow again). A page loaded afresh is theirs only while a reply plays, or where
+  // their own tap loaded it whole (tapped, kept across the load); a phone reopening the page lets nothing go.
   let byHand = true, resuming = false;             // how the page on screen was reached; a reading about to go on after a load
+  let tapped = (() => { try { const at = +sessionStorage.getItem('colony-hand') || 0; sessionStorage.removeItem('colony-hand'); return Math.abs(Date.now() - at) < 10e3; } catch (e) { return false; } })();
   function setFollow(yes, why) {
     if (yes && mode() === 'audio') try { localStorage.setItem('automode', 'both'); } catch (e) {}
-    put('follow', yes ? null : false); log('follow', yes ? 'on' : 'off: ' + (why || 'tapped'));
+    put('follow', !!yes); log('follow', yes ? 'on' : 'off: ' + (why || 'tapped'));
     changed(); if (yes) showHere();
   }
   const live = () => !!N && !N.document && ((playing && !paused) || resuming);
-  const arrived = (key) => { if (byHand && following() && live() && String(key) !== String(N.p)) setFollow(false, 'the page changed by hand'); };
+  const arrived = (key) => { if (byHand && following() && (tapped || live()) && !(N && !N.document && String(key) === String(N.p)))
+    setFollow(false, 'the page changed by hand'); };
   // A new voice or speed takes effect at once: Kokoro's speed on the clip playing; otherwise from the piece being heard.
   const anew = (voiceChanged) => {
     if (voiceChanged) cancelClips();
@@ -5541,7 +5555,7 @@ PLAYER = """
   bar.querySelectorAll('.cpback').forEach((b) => on(b, 'click', () => { $('.cpset').hidden = $('.cpheard').hidden = true; $('.cpmain').hidden = false;
     drawnSheet = ''; draw(); }));
   on($('.cpseg'), 'click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
-    const was = following(); P.setMode(b.dataset.m); if (was !== following()) put('follow', was ? null : false);   // sound or none: follow stays as it was
+    const was = following(); P.setMode(b.dataset.m); if (was !== following()) put('follow', was);   // sound or none: follow stays as it was
     draw(); sets(false); });
   // Play: the line as the chips show it, from its first reply or the row tapped, and on down it
   function playFrom(xs, i) {
@@ -5922,7 +5936,7 @@ PLAYER = """
   };
   document.body.appendChild(bar);
   // each change of page: whose doing it was, and a page that is no chat at all is not the chat being read
-  on(window, 'colony-view', (ev) => { byHand = !(ev.detail && ev.detail.follow); if (!readingFollow.inChat()) arrived(null); });
+  on(window, 'colony-view', (ev) => { byHand = tapped = !(ev.detail && ev.detail.follow); if (!readingFollow.inChat()) arrived(null); });
   const loaded = () => { if (!readingFollow.inChat()) arrived(null); resuming = false; };     // a fresh load is the person's
   if (document.readyState === 'loading') on(document, 'DOMContentLoaded', loaded); else loaded();
   // The message box over every page while Auto reads with text (Audio + text, Text only; R112): a line on it names
@@ -8226,7 +8240,9 @@ CHAT = """
   // tap goes back to the sentence and follows again. Away is back up the page by more than a line, where following
   // would only carry them down again (the person, Nov 19: scrolled up, it held on and took them to the next line), or
   // down to where the sentence is out of sight; a scroll down that leaves it in sight goes the way the reading goes.
-  // Not by a timer: still, they may be reading what they scrolled to. A scroll the reading made is not theirs.
+  // Not by a timer: still, they may be reading what they scrolled to. A scroll the reading made is not theirs. The same
+  // with the reading held, and with none of this chat's being read, where away is back up the page: down is where its
+  // next reply lands (the person, Dec 9: where they went by hand, they stay until they tap Follow).
   const handMoved = (ev) => { const t = ev.target;
     if (!ev.isTrusted || (t && t.closest && t.closest('#cplayer, #thumb, .thumbsheet, #voicesheet, input, textarea, select, [contenteditable]'))) return;
     if (!handScroll) handFrom = scrollY;
@@ -8235,12 +8251,12 @@ CHAT = """
   window.addEventListener('wheel', handMoved, {passive: true});
   window.addEventListener('keydown', (ev) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(ev.key)) handMoved(ev); });
   const lookedAway = () => { const was = handScroll; handScroll = false;
-    if (!was || !followed || !P.following() || !box.isConnected) return;
-    const s = P.of(view.name, view.key); if (!s || !s.playing || s.paused) return;
-    const what = shone && shone.startContainer.isConnected ? shone : box.querySelector(`.say[data-k="${CSS.escape(followed.k)}"]`);
-    if (!what) return;
-    const top = viewTop(), bottom = viewBottom() + 12, back = scrollY < handFrom - 24;
-    if (!back && [...what.getClientRects()].some((q) => q.bottom > top && q.top < bottom)) return;      // on, and in sight
+    if (!was || !P.following() || !box.isConnected) return;
+    const s = P.of(view.name, view.key), back = scrollY < handFrom - 24;
+    const what = s && followed && (shone && shone.startContainer.isConnected ? shone : box.querySelector(`.say[data-k="${CSS.escape(followed.k)}"]`));
+    if (what) { const top = viewTop(), bottom = viewBottom() + 12;
+      if (!back && [...what.getClientRects()].some((q) => q.bottom > top && q.top < bottom)) return; }   // on, and in sight
+    else if (!back || (s && !followed)) return;        // nothing of this chat's being read: down is where its next reply lands
     followed = null; shine(null); P.setFollow(false, back ? 'scrolled back' : 'scrolled away'); };
   window.addEventListener('scroll', () => { if (!handScroll) return; clearTimeout(awayTimer); awayTimer = setTimeout(lookedAway, 350); }, {passive: true});
   sheet.querySelector('.shut').addEventListener('click', () => { sheet.hidden = true; });
