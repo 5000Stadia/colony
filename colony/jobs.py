@@ -37,8 +37,7 @@ GAP = 600                               # seconds with nothing written, outside 
 DAYS = 7                                # how far back `colony jobs` looks by default
 FAR = 60 * 86400                        # how far back an item's jobs, or an id, are looked for
 BUCKET = 600                            # the agent's own cost is kept by ten minutes, to split among items
-PRICED = 2                              # the prices those are kept in (2: R203's cache rates by model): a transcript
-                                        # kept in others is read again
+PRICED = 3                              # Dec 10: reread costs whose Codex counts could have been skipped on replay
 OUTCOMES = ("accepted", "corrected", "redone")
 FINDERS = ("builder", "review", "live", "person")
 CODEX_WAITS = {"wait", "wait_agent", "sleep"}
@@ -706,9 +705,10 @@ def _lead_costs(root, roots, cache, since, split=False):
             size = f.stat().st_size
         except OSError:
             continue
-        st = kept.setdefault(str(f), {"at": 0, "buckets": {}, "seen": [], "model": None, "priced": PRICED})
-        if size < st["at"] or st.get("priced") != PRICED:
-            st.update(at=0, buckets={}, seen=[], priced=PRICED)
+        st = kept.get(str(f))
+        if st is None or size < st["at"] or st.get("priced") != PRICED:
+            # Dec 10: on replay, the previous running total made a one-call Codex transcript look like a duplicate.
+            st = kept[str(f)] = {"at": 0, "buckets": {}, "seen": [], "model": None, "priced": PRICED}
         if size > st["at"]:
             with open(f, "rb") as fh:
                 fh.seek(st["at"])

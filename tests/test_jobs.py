@@ -327,6 +327,19 @@ class JobsTest(unittest.TestCase):
 
     # ------------------------------------------------------------ the agent's own share of an item
 
+    def test_repricing_a_cached_codex_transcript_counts_its_only_call(self):
+        rollout = self.codex_home / "lead.jsonl"
+        call = codex_count(T0 + 1200, (1_000_000, 0, 0), 1_000_000)
+        write_jsonl(rollout, [dict(type="turn_context", payload=dict(model="gpt-6.2-sol")), call])
+        self.thread("lead", rollout, T0, "cli", self.root)
+        cache = {}
+        with patch.object(jobs, "PRICED", jobs.PRICED - 1):
+            self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
+        self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
+        with rollout.open("a") as fh:
+            fh.write(json.dumps(call) + "\n")
+        self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
+
     def test_the_agents_own_turns_are_split_among_the_items_in_progress_then(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
