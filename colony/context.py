@@ -683,8 +683,12 @@ def unsafe(root):
     # waited for, it held the refresh, the refresh held the turn, and the project sat (Dec 2)
     if any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)):
         return 'A note waits to be delivered first.'
-    if any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root)):
-        return 'Mail waits to be delivered first.'
+    # Dec 10: the watcher kept plain HOLD mail for the next turn, and the refresh held that same turn.
+    pending = [m for m in mail.inbox(root) if not m['delivered_at'] and not m.get('quiet')]
+    if pending:
+        verdicts = mail.verdicts(root)
+        if any(verdicts.get(m['id'], {}).get('wake', True) for m in pending):
+            return 'Mail waits to be delivered first.'
     return ''
 
 

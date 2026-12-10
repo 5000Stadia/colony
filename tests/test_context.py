@@ -463,7 +463,7 @@ class ContextTest(unittest.TestCase):
                     ("Its console's screen reads working, not idle.", lambda: setattr(screen, 'return_value', {'state': 'working'})),
                     ('A usage pause holds it.', lambda: setattr(paused, 'return_value', {str(self.root): {}})),
                     ('A note waits to be delivered first.', lambda: setattr(notes, 'return_value', [dict(delivered_at=None)])),
-                    ('Mail waits to be delivered first.', lambda: setattr(inbox, 'return_value', [dict(delivered_at=None)]))):
+                    ('Mail waits to be delivered first.', lambda: setattr(inbox, 'return_value', [dict(id='m1', delivered_at=None)]))):
                 with self.subTest(expected=expected):
                     screen.return_value, paused.return_value, notes.return_value, inbox.return_value = {'state': 'idle'}, {}, [], []
                     change()
@@ -927,6 +927,26 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn('print view', self.hook('[colony] Context carry-over (1234567890abcdef).'),
                          "a refresh's request takes nothing with it")
         self.assertIn('print view', self.hook('Carry on.'), 'the next ordinary prompt hands it over')
+
+    def test_mail_judged_to_wait_for_the_next_turn_does_not_hold_a_refresh(self):
+        from colony import continuation, mail
+        self.message('user', 'Build the invoice page.')
+        self.message('assistant', 'Built; its tests pass.')
+        self.usage(130_000)
+        letter = {'id': 'm1', 'delivered_at': None, 'ask': False, 'text': 'FYI only.'}
+        board.append(self.root, mail.JUDGED, {'type': 'judged', 'of': 'm1', 'wake': False})
+        watcher = monitor.Watcher()
+        watcher.judge = mail.judge
+        with patch.object(mail, 'report'), patch.object(mail, 'inbox', return_value=[letter]), patch.object(console, 'running', return_value=True), \
+                patch.object(console, 'attached', return_value=False), patch.object(console, 'drafting', return_value=False), \
+                patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}), \
+                patch.object(console, 'screen', return_value=''), patch.object(console, 'type_into', return_value=True) as typed, \
+                patch.object(continuation, 'hold', return_value=True):
+            watcher._mail_project(self.root, None, False)
+            typed.assert_not_called()
+            context.tick(self.root)
+            typed.assert_called_once()
+            self.assertIn('Context carry-over', typed.call_args.args[1])
 
     def test_quiet_mail_does_not_hold_a_refresh(self):
         # Dec 2: quiet mail waits for the next turn, the due refresh waited for the mail, and turbo held the project for
