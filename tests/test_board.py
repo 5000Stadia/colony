@@ -3206,6 +3206,30 @@ class CarryOnTest(BoardBase):
                                               "No longer on hold: the look came back.\n- [ ] R7 next\n")
         self.assertEqual(carryon.startable(self.root), ["R6", "R7"])
 
+    def test_a_details_file_naming_a_product_state_or_another_item_s_hold_does_not_hold_its_item(self):
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [ ] R6 the calendar\n")
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        details = self.root / "roadmap" / "R6.md"
+        held = lambda: board.items(board.roadmap(self.root))["R6"]["held"]
+        # Dec 10: a lead's new item, held by its own feature's heading, could not join its version
+        for words in ("- **On hold and finished work leave the Calendar.** A held job stayed on it.\n",
+                      "A side status (On hold from anywhere, Waiting on parts) listed after the stages.\n",
+                      "## Parked, and verify and repair added\n\nThe statuses a job can take.\n",
+                      "Quoted, On hold, Out and Back were never reachable.\n",
+                      "It bears on hosting (R6, on hold) and data handling.\n",
+                      "It is in the Going live section of the books' roadmap, on hold until their design pass.\n"):
+            details.write_text("# R6 the calendar\n\n" + words)
+            self.assertFalse(held(), words)
+        for words in ("On hold: the sensor has not arrived.\n", "## On hold (until 5 Dec)\n", "## On hold\n",
+                      "**On hold (17 Nov).** The board waits.\n", "**On hold**: waits on the person's look.\n",
+                      "Not started. On hold until a client is near.\n", "Parked by the person (gate g1, Nov 8).\n",
+                      "This item is on hold and waits on the gauge.\n"):
+            details.write_text("# R6 the calendar\n\n" + words)
+            self.assertTrue(held(), words)
+        details.write_text("# R6 the calendar\n\n## On hold (until 5 Dec)\n\n## Off hold for the water text (5 Dec)\n")
+        self.assertFalse(held(), "released, as before")
+
     def test_a_restart_of_the_board_does_not_wake_it_again_and_an_item_the_person_parked_is_not_work_to_start(self):
         from colony import carryon
         board.track(self.root)

@@ -68,9 +68,15 @@ def still_held(words):
 
 # A details file can describe a hold on just one test or deliverable. Only a status marker
 # opening a clause, or an explicit reference to the whole item, changes the item's state there.
+# A status says its terms ("On hold: …", "## Off hold (5 Dec)", "Parked until …"); the same words naming a
+# product's own state ("**On hold and finished work leave the Calendar.**", "(On hold from anywhere, …)") or
+# another item's hold ("Bookflow's R243, on hold until …", "(R6, on hold)") are no status of this item. Read as
+# one, they held seven open items across four projects, and one lead could not add its item to its version (Dec 10).
+_MARK = r"(parked|on hold|off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)"
 _DETAIL_STATUS = re.compile(
-    r"(?:^[ \t#>*_-]*|[.;:(,—–]\s*|\b(?:this|the) (?:roadmap item|item|checkpoint|version) (?:is |was )?)"
-    r"(parked|on hold|off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)\b", re.I | re.M)
+    r"(?:^[ \t#>*_-]*|[.;:—–]\s*)" + _MARK + r"(?=[*_]*(?:\s*[:.;—–(]|[ \t]*$|\s+(?:until|till|since|by|again|for|"
+    r"behind|pending|while|after|awaiting|waiting)\b))"
+    r"|\b(?:this|the) (?:roadmap item|item|checkpoint|version) (?:is |was )?" + _MARK + r"\b", re.I | re.M)
 
 
 def item_held(words, details):
@@ -79,7 +85,7 @@ def item_held(words, details):
         return True
     state = False
     for marker in _DETAIL_STATUS.finditer(details):
-        state = marker[1].lower() in ("parked", "on hold")
+        state = (marker[1] or marker[2]).lower() in ("parked", "on hold")
     return state
 
 
