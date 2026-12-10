@@ -446,11 +446,12 @@ def hold(now=None):
 
 
 def carry_on(root, job, popen=None):
-    """Start a paused job's run again, in its own conversation."""
+    """Start a paused job again, resuming its conversation when it has one."""
     job.update(state="running", resumed=board.now())
     (folder(root) / f"{job['id']}.json").write_text(json.dumps(job))
     with open(folder(root) / f"{job['id']}.log", "ab") as log:
-        (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"], "--resume"],
+        (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"],
+                                     *(["--resume"] if job.get("session") else [])],
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                                     env=dict(os.environ, COLONY_PROJECT=str(root)))
 
@@ -572,20 +573,21 @@ def run(root, ident, popen=None, resume=False):
     session = job.get("session") or p.hand_session(said)
     if error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
         paused, error = "its program's usage limit stopped it", None
-    if paused and session:
+    if paused:
+        # Dec 10: an interrupt before the startup session ID left the job stopped forever. Keep its original
+        # brief for the reset when startup was interrupted before a conversation could be recovered.
         job.update(state="paused", session=session, paused=board.now(), paused_why=paused)
         path.write_text(json.dumps(job))
         what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
+        kept = "conversation and work so far" if session else "original brief and any work so far"
+        next_run = "carries it on where it stopped" if session else "restarts it with that brief"
         board.add_note(root, None, f"{what}, which colony runs on {p.label} as job {ident}, is paused: {paused}. Its "
-                       f"conversation and its work so far are kept, in {job['cwd']}"
+                       f"{kept} are kept, in {job['cwd']}"
                        + (f" (branch {job['branch']})" if job.get("branch") else "")
-                       + f"; colony carries it on where it stopped once {p.label}'s limit resets, and its report comes "
+                       + f"; colony {next_run} once {p.label}'s limit resets, and its report comes "
                        "to you then. Don't start it again; carry on with other work meanwhile.",
                        author="colony", kind="helper", quiet=True)
         return job
-    if paused:
-        error = f"it was paused at a usage limit ({paused}), but its conversation could not be found to carry on"
-        stopped = error
     if late and not stopped:
         stopped = error = f"it ran past {LONGEST // 3600} hours, so colony stopped it there and asked for its report"
     report = answer.read_text().strip() if answer.exists() else ""

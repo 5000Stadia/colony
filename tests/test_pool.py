@@ -530,6 +530,33 @@ class PoolTest(unittest.TestCase):
                 hand.hook(io.StringIO(json.dumps(payload)), out)
             self.assertEqual(out.getvalue() == "", runs_here, "the next start runs at home, once; the one after is placed again")
 
+    def test_a_helper_paused_before_its_session_is_printed_restarts_with_its_brief_at_reset(self):
+        import subprocess
+
+        choice = dict(program="claude", model="m", why="placed there")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it."}, str(self.root), popen=MagicMock())
+        ident = job["id"]
+        reset = self.now + 3600
+        windows = {"weekly": {"used": 100, "resets_at": reset}}
+        proc = MagicMock(returncode=1)
+        proc.wait.side_effect = subprocess.TimeoutExpired("claude", hand.STEP)
+        with patch.object(board, "projects", return_value=[self.root]), \
+                patch.object(usage, "read", return_value=windows), patch.object(usage, "on_credits", return_value=False), \
+                patch.object(hand, "settle") as settle:
+            self.assertEqual(hand.hold(self.now), [(ident, "paused")])
+            paused = hand.run(self.root, ident, popen=MagicMock(return_value=proc))
+            settle.assert_called_once_with(proc)
+            self.assertEqual(paused["state"], "paused")
+            self.assertFalse(paused.get("session"))
+            self.assertEqual(hand.hold(reset - 1), [])
+            with patch.object(hand.subprocess, "Popen") as spawn:
+                self.assertEqual(hand.hold(reset), [(ident, "resumed")])
+                self.assertEqual(spawn.call_args.args[0][-1], ident)
+            restarted = MagicMock(returncode=0)
+            hand.run(self.root, ident, popen=MagicMock(return_value=restarted))
+            restarted.stdin.write.assert_called_once_with(
+                hand.PREAMBLE.format(doc=providers.of(self.root).instructions) + "Build it.")
+
     def test_a_run_past_its_time_is_paused_and_asked_for_its_report_not_ended(self):
         # a project's report, Nov 24: a build stopped at four hours had spent two of them waiting for a test slot,
         # its work done and committed, and its report went with it
