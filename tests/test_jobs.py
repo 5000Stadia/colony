@@ -412,6 +412,23 @@ class JobsTest(unittest.TestCase):
         (inner / ".board").mkdir(parents=True)
         self.assertEqual(jobs._commits(inner, {}), [])
 
+    def test_the_next_commit_gets_the_agents_cost_even_if_a_descendant_has_an_earlier_date(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["add", "ROADMAP.md"], check=True)
+        b = int(T0) // jobs.BUCKET * jobs.BUCKET + jobs.BUCKET
+        for subject, t in (("R2: the second part", b + 25), ("Upkeep", b - 25)):
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", subject], check=True,
+                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{t} +0000", GIT_AUTHOR_DATE=f"@{t} +0000"))
+        transcript = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
+        write_jsonl(transcript, [reply(b + 5, "l1", [], usage=(1_000_000, 0, 0, 0))])
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+        old_cache = {"commits_named": {"head": head, "rows": [[b + 25, ["R2"]], [b - 25, []]]}}
+        for cache in ({}, old_cache):
+            with self.subTest(cached="commits_named" in cache):
+                self.assertEqual(jobs.lead_share(self.root, "R2", T0, cache=cache)[0], 4)
+                self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 0)
+
 
 class WeeksTest(unittest.TestCase):
     def setUp(self):

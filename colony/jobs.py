@@ -839,8 +839,8 @@ def named_in(subject):
 
 
 def _commits(root, cache):
-    """The project's line of commits, its first parents (the agent's own, and its merges of helpers' work): [(time,
-    the items it names)], oldest first, read again only when its head moves. None where the project has no repository
+    """The project's first-parent commits (the agent's own, and its merges of helpers' work): [(time, the items it
+    names)], in timestamp order, read again only when its head moves. Empty where the project has no repository
     of its own (one inside another's would read that one's commits, and its items' numbers)."""
     import os
     top = board.git(root, "rev-parse", "--show-toplevel").strip()
@@ -855,7 +855,9 @@ def _commits(root, cache):
             if t.isdigit():
                 rows.append([int(t), sorted(named_in(subject))])
         kept = cache["commits_named"] = {"head": head, "rows": rows}
-    return [(t, set(ids)) for t, ids in kept["rows"]]
+    # Dec 10: a descendant dated earlier than its parent made the time lookup skip the parent's qualifying commit.
+    # Sort cached rows too, keeping first-parent order for equal timestamps.
+    return [(t, set(ids)) for t, ids in sorted(kept["rows"], key=lambda row: row[0])]
 
 
 def _named_at(commits, known, b):
