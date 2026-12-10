@@ -373,14 +373,26 @@ def carries(st):
     return kept
 
 
+def restoration_slot(st, session_id):
+    """A move and a native restoration can be outstanding in the same source conversation."""
+    job = st.get('job') or {}
+    if job.get('session') == session_id and job.get('phase') in ('prepared', 'emitted'):
+        return 'job'
+    if (st.get('native_compaction') or {}).get('session') == session_id:
+        return 'native_compaction'
+    return 'job'
+
+
 def carry_reply(root, key, payload):
     if not register(root, key, payload):
         return False
     with locked(root):
         st = read(file(root))
         job = st.get('job') or {}
-        if job.get('phase') == 'emitted' and job.get('session') == payload['session_id']:
-            restored(root, st)
+        slot = restoration_slot(st, payload['session_id'])
+        restoration = st.get(slot) or {}
+        if restoration.get('phase') == 'emitted' and restoration.get('session') == payload['session_id']:
+            restored(root, st, slot)
         if job.get('phase') != 'requested' or job.get('session') != payload['session_id']:
             return False
         _, answer = program(root).turn_text(payload)
@@ -413,6 +425,15 @@ def before_compact(root, key, payload):
     with locked(root):
         st = read(file(root))
         job = st.get('job') or {}
+        # Dec 10: native compaction in a long turn replaced the move already queued for its end.
+        # Restore the source conversation separately while the move waits for its normal dispatch.
+        slot = 'job'
+        if (job.get('move_to') and job.get('session') == s['id']
+                and job.get('phase') in ('due', 'requested', 'ready', 'moving', 'moved')):
+            slot = 'native_compaction'
+            job = st.get(slot) or {}
+        else:
+            st.pop('native_compaction', None)  # The new compaction supersedes any leftover restoration from a move.
         if job.get('session') != s['id'] or job.get('phase') not in ('ready', 'compacting', 'unknown', 'prepared'):
             st['carries'] = carries(st)                      # this conversation's own, before its job is replaced
             st.pop('carry', None)
@@ -434,7 +455,7 @@ def before_compact(root, key, payload):
             recent = []
             job['tail_deferred'] = str(err)
         job.update(phase='prepared', tail=recent, before=snap['tokens'], source=s['path'], boundary=snap['offset'])
-        st['job'] = job
+        st[slot] = job
         atomic_json(file(root), st)
 
 
@@ -462,8 +483,8 @@ def historical(root, job, *, omit_carry=False):
     return text
 
 
-def restored(root, st):
-    job = st['job']
+def restored(root, st, slot='job'):
+    job = st[slot]
     job['phase'] = 'restored'
     st['last'] = time.time()
     snap = transcript(session(root))
@@ -479,6 +500,8 @@ def restored(root, st):
         why.append(f'The newest exchange was restored trimmed: {trimmed:,} bytes of its middle left out.')
     log(root, job, 'restored', ' '.join(why), trigger='native' if job.get('automatic') else 'scheduled',
         cause=job.get('reason'), carry_at=job.get('written'), trimmed=trimmed)
+    if slot == 'native_compaction':
+        st.pop(slot)
     atomic_json(file(root), st)
 
 
@@ -592,11 +615,13 @@ def on_prompt(root, key, payload):
             if len(text.encode()) > OUTPUT_BUDGET:
                 raise ValueError('Restoration exceeds the provider output budget; retained for recovery.')
             return text
+        slot = restoration_slot(st, payload['session_id'])
+        job = st.get(slot) or {}
         if job.get('session') != payload['session_id'] or job.get('phase') not in ('prepared', 'emitted'):
             return '' if compact_start else reminder(root, st)
         snap = transcript(session(root))
         if job['id'] in snap['markers']:
-            restored(root, st)
+            restored(root, st, slot)
             return ''
         if not compact_start and snap['compact'] <= job.get('boundary', snap['offset']):
             return ''  # PreCompact is not evidence that compaction succeeded.
@@ -611,7 +636,8 @@ def delivered(root, payload):
     """Called only after the hook has flushed its context to the provider."""
     with locked(root):
         st = read(file(root))
-        job = st.get('job') or {}
+        slot = restoration_slot(st, payload.get('session_id'))
+        job = st.get(slot) or {}
         if job.get('phase') == 'prepared' and job.get('session') == payload.get('session_id'):
             job['phase'] = 'emitted'
             atomic_json(file(root), st)
@@ -803,6 +829,9 @@ def tick(root):
             keep = job if job.get('move_to') and job.get('phase') in ('moved', 'prepared', 'emitted') else {}
             st, job = dict(last=now, carries=carries(st), **({'job': keep} if keep else {})), keep
         st['session'] = s['id']
+        native = st.get('native_compaction') or {}
+        if native.get('session') == s['id'] and native.get('phase') == 'emitted' and native['id'] in snap['markers']:
+            restored(root, st, 'native_compaction')
         phase = job.get('phase')
         if phase == 'emitted' and job['id'] in snap['markers']:
             restored(root, st)

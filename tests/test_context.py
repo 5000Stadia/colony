@@ -726,6 +726,29 @@ class ContextTest(unittest.TestCase):
         self.assertIn('Context carry-over', typed.call_args[0][1], 'the turn over, it goes')
         self.assertEqual(context.read(context.file(self.root))['job'].get('move_to'), 'claude')
 
+    def test_native_compaction_restores_the_source_and_keeps_its_queued_move(self):
+        from colony import continuation, pool
+        self.message('user', 'Keep the invoice blue.')
+        self.message('assistant', 'The invoice is blue.')
+        self.running_turn(140_000)
+        with patch.object(pool, 'agent_room', return_value=None):
+            move = context.move(self.root, 'claude')
+        context.before_compact(self.root, 'codex', self.payload)
+        self.event('compacted', dict(message='Native summary.'))
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+        text = context.on_prompt(self.root, 'codex', prompt)
+        self.assertIn('Keep the invoice blue.', text)
+        context.delivered(self.root, prompt)
+        self.message('developer', text)
+        self.task('task_complete', 'long-turn')
+        with patch.object(continuation, 'hold', return_value=True), patch.object(context, 'safe', return_value=True), \
+                patch.object(console, 'type_into', return_value=True) as typed:
+            context.tick(self.root)
+        typed.assert_called_once()
+        self.assertIn(f'Context carry-over ({move["id"]})', typed.call_args.args[1])
+        job = context.read(context.file(self.root))['job']
+        self.assertEqual((job['phase'], job.get('move_to')), ('requested', 'claude'))
+
     def out_of_room(self, codex, *, credits=False):
         """A Codex-led project whose program answers no call any more (its console takes the words and answers
         nothing), Claude Code's week with room, and the watcher's passes a minute apart on a clock of the test's own:
