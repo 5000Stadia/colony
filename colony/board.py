@@ -16062,12 +16062,14 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
 @media (min-width: 701px) { .thumb, .thumbsheet, .thumbshade { display:none !important } }
 /* seated on the message box's top edge: ⋯ at the right, Chat's ↓ beside it (only once scrolled up), the box's tab short of both */
 @media (max-width: 700px) {
-  .thumb.seated .thumbbtn { width:40px; height:40px; min-height:40px }
-  html.thumbseat body:not(.typing) .toend { left:auto; right:60px; transform:none; bottom:var(--thumbb, 190px); width:40px; height:40px; z-index:45 }
-  html.thumbseat .gchead { max-width:calc(100% - 118px) }
+  /* small, to fit between the player's bar and the box (the person, Dec 10: they can be smaller to fit better) */
+  .thumb.seated .thumbbtn { width:30px; height:30px; min-height:30px } .thumb.seated .thumbbtn svg { width:16px; height:16px }
+  html.thumbseat body:not(.typing) .toend { left:auto; right:48px; transform:none; bottom:var(--thumbb, 190px); width:30px; height:30px;
+    min-height:30px; font-size:15px; z-index:45 }
+  html.thumbseat .gchead { max-width:calc(100% - 96px) }
   /* the player's pill at rest, beside the tab too, keeps left of both, so neither moves; where it doesn't fit beside
      the tab it stands above it, as it did */
-  html.thumbseat .cplayer.cpidle .cpminirow { margin-right:98px }
+  html.thumbseat .cplayer.cpidle .cpminirow { margin-right:76px }
 }
 """
 

@@ -13287,7 +13287,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   let me = await box('#thumb .thumbbtn'), row = await box('#gc .gcrow'), head = await box('#gc .gchead');
   assert(Math.abs(me.y + me.height - (row.y - 3)) <= 2 && me.x > 320 && me.x + me.width <= 390,
     'on the box\'s top edge, at its right: ' + JSON.stringify([me, row]));
-  assert(head.x + head.width <= 390 - 104, 'the tab, Cc and all, short of both: ' + JSON.stringify(head));
+  assert(head.x + head.width <= 390 - 82, 'the tab, Cc and all, short of both: ' + JSON.stringify(head));
   assert(await page.locator('#toend').isHidden(), 'no ↓ at the end');
   const shots = process.argv[3];
   if (shots) await page.screenshot({path: shots + '/seat-end.png'});
