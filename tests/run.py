@@ -171,6 +171,14 @@ def main(argv=None):
                                   "--cpus", str(jobs), "--label", f"colony suite ({ROOT.name})", "--",
                                   sys.executable, str(Path(__file__).resolve()), "-j", str(jobs),
                                   "--timeout", str(args.timeout), *args.modules])
+    # Nothing of the console it was started from reaches a test: an inherited $TMUX sent console tests to the person's
+    # own tmux server (R259's notes), and COLONY_PROJECT points the CLI at a real project. Their tmux servers run in a
+    # folder of this run's own.
+    for name in ("TMUX", "TMUX_PANE", "COLONY_PROJECT", "COLONY_CONSOLE", "COLONY_HAND"):
+        os.environ.pop(name, None)
+    if not os.environ.get("TMUX_TMPDIR"):
+        import tempfile
+        os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="colony-suite-tmux-")
     try:
         times = json.loads(TIMES.read_text())
     except (OSError, ValueError):

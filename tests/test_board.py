@@ -10757,6 +10757,10 @@ class InboxTest(HoursBase):
             version, = plants["versions"]
             self.assertEqual([(r["title"], r["until"]) for r in version["groups"]["aside"]],
                              [("Start reminders next week?", until)])
+            board.add_gate(self.root, "3 of 9: put weekly digests on the list to discuss?", item="R3")
+            plants = next(p for p in inbox.glance() if p["name"] == "plants")
+            self.assertIn("3 of 9: put weekly digests on the list to discuss?",
+                          [r["title"] for r in plants["versions"][0]["groups"]["needs"]], "a question whole, not to its colon")
 
     def test_overview_shows_version_counts_and_opens_only_the_waiting_fold(self):
         from colony import inbox, progress

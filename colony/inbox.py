@@ -281,7 +281,9 @@ def glance(reg=None, *, waiting=None):
             # item's one title)
             title = (glance_title(w) if kind == "gate" else plan[iid]["text"] if iid in plan else
                      "Review this version" if kind == "checkpoint" and version in buckets else glance_title(w))
-            label = board.lead_clause(board.plain(title), 40)
+            # an item's title to its first clause; a question whole as far as it goes ("42 of 42: put …" kept only "42 of 42")
+            label = (board.short(board.plain(title), 64) if kind in ("gate", "ask") else
+                     board.lead_clause(board.plain(title), 40))
             status = statuses.get(w["key"], "try" if kind == "verify" else "needs")
             row = {"id": iid, "key": w["key"], "kind": kind, "title": label}
             if w["key"] in aside:
