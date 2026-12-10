@@ -9,7 +9,8 @@ import soundfile
 from kokoro_onnx import Kokoro
 
 LEAD = 0.2
-PEAK = 0.98                    # louder than this, a clip is brought down to it whole: past 1.0 an MP3 crackles
+PEAK = 0.9                     # louder than this, a clip is brought down to it whole: past 1.0 an MP3 crackles, and
+                               # MP3 itself overshoots a few hundredths (at 0.98, Quartz's sample still came back at 1.01)
 folder = sys.argv[1]
 if len(sys.argv) > 2:          # a thread count: the clips made ahead, on a few of the machine's threads (voice.py)
     import onnxruntime
