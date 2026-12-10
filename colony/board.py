@@ -5401,14 +5401,16 @@ PLAYER = """
     sample.play().catch(() => {});
   }
   // The player, over every page above the box and the tabs (R123, the person's pick: "Replies you haven't heard wait in
-  // a line. Play goes through the line, and Auto keeps it going as more arrive"). At rest a headphones pill with how
-  // many replies wait: a ring and "Auto · 5" while Auto is on and able to play, "Auto · tap to resume" where the phone
-  // let the sound go. A tap opens the line. Reading, a bar: whose reply and where in the line, its first words, ⏮, ❚❚, ⏭.
+  // a line. Play goes through the line, and Auto keeps it going as more arrive"). At rest a pill with a speaking mouth
+  // and how many replies wait: a ring and "Auto · 5" while Auto is on and able to play, "Auto · tap to resume" where the
+  // phone let the sound go. A tap opens the line. Reading, a bar: whose reply and where in the line, its first words, ⏮, ❚❚, ⏭.
   const PICON = @ICONS@;
-  const HEAD = "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'>"
-    + "<path d='M4 14v-2a8 8 0 0 1 16 0v2'/><rect x='3' y='14' width='5' height='6' rx='2'/><rect x='16' y='14' width='5' height='6' rx='2'/><path class='cpaudiooff' d='m3 3 18 18'/></svg>";
+  const HEAD = "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>"
+    + "<path d='M1 12C2.8 9.3 4.4 8.1 5.6 8.2c1.1.1 1.6 1 2.15 1s1.05-.9 2.15-1c1.2-.1 2.8 1.1 4.6 3.8-1.8 2.7-4.1 4-6.75 4S2.8 14.7 1 12Z'/>"
+    + "<path d='M1 12c2.3.7 4.5.9 6.75.9s4.45-.2 6.75-.9'/><path d='M17.3 9c1.6 1.8 1.6 4.2 0 6'/><path d='M20.2 6.3c2.9 3.3 2.9 8.1 0 11.4'/>"
+    + "<path class='cpaudiooff' d='m3 3 18 18'/></svg>";
   // the follow switch: lines of text with a play mark on the one being read, which is lit while the page follows it,
-  // and struck through while it doesn't (as the headphones are in Text only)
+  // and struck through while it doesn't (as the mouth is in Text only)
   // (the crosshair it had is ⌖'s, pointing at a thing to change, R174)
   // Follow is an action, not a switch: a tap goes to what is being read and follows it from there, and the button looks
   // the same before and after (the person, 2026-11-27: as a switch it could show on while not following, and so take
@@ -15379,7 +15381,7 @@ body .chat { padding-bottom:calc(12px + var(--room, 0px)) }
 main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--room, 0px) + 8px) }
 .cptransport { display:flex; align-items:center; gap:6px }.cpcontrols { flex:1; min-width:0 }.cplayer.cpidle .cptransport { justify-content:flex-end }.cplayer.cpidle .cpcontrols { flex:0 1 auto }
 .cpfollow { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; cursor:pointer }
-/* At rest, the pill (R123): headphones and how many replies wait; Auto on and able to play, a ring and "Auto · 5"; Auto
+/* At rest, the pill (R123): a speaking mouth and how many replies wait; Auto on and able to play, a ring and "Auto · 5"; Auto
    on but the sound let go, "Auto · tap to resume" in the colour of what waits on the person */
 .cpminirow { display:none; justify-content:flex-end; pointer-events:none } .cpminirow .cppill { pointer-events:auto } .cplayer.cpidle .cpminirow { display:flex }
 .cpautohold { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:52px; margin:12px 0 0; padding:10px 16px; border:0; border-radius:14px; background:var(--accent); color:var(--card); font-size:16px; font-weight:700; cursor:pointer }
