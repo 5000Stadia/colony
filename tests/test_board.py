@@ -10506,6 +10506,124 @@ class InboxTest(HoursBase):
         from colony import inbox
         return inbox.html(board.registry())
 
+    def glance_projects(self):
+        from colony import inbox, lead, progress
+        base = Path(self.tmp.name)
+        for project, member, outcome, scope, plan in (
+            (self.root, base / "plants-helper", "Keep a reliable watering log", ["R1", "R2", "R3"],
+             ROADMAP + "- [?] R4 plant labels\n"),
+            (base / "market", base / "market-helper", "Take orders online", ["R1"],
+             "# Roadmap\n\n## M1 — Orders\n\n- [~] R1 add an order form\n"),
+        ):
+            project.mkdir(exist_ok=True)
+            member.mkdir()
+            path = project / "ROADMAP.md"
+            path.write_text(plan.replace("[x] R1", "[ ] R1"))
+            if project != self.root:
+                board.track(project)
+            board.track(member)
+            lead.pair(project, member, actor=project)
+            version = progress.define(project, "M1", outcome, outcome, items=scope)
+            progress.start(project, version["id"], source=project)
+            path.write_text(plan.replace("[ ] R3", "[?] R3"))
+        paused = base / "paused-shop"
+        paused.mkdir()
+        board.track(paused)
+        board.add_gate(paused, "A paused project's unanswered gate")
+        board.pause_project(paused)
+        board.add_gate(self.root, "Weekly emails?", item="R3")
+        hidden = board.add_gate(self.root, "Choose a label size?")
+        return inbox.put_later(self.root, ["gate:" + hidden["id"]], "2026-10-09")
+
+    def test_inbox_glance_groups_and_names_items_without_counting_held_or_set_aside(self):
+        from colony import inbox
+        with self.clock(12):
+            self.assertEqual(inbox.glance(), [], "no tree from ordinary roadmap work outside a version")
+            until = self.glance_projects()
+            entries = inbox.glance()
+            json.dumps(entries)
+            names = [p["name"] for p in entries]
+            self.assertEqual(names, [board.name_of(p) for _, p, _ in board.arranged(board.projects())
+                                     if p.name in {"plants", "market", "paused-shop"}])
+            projects = {p["name"]: p for p in entries}
+            plants = projects["plants"]
+            version, = plants["versions"]
+            self.assertEqual(version["outcome"], "Keep a reliable watering log")
+            self.assertEqual({s: [(r["id"], r["title"]) for r in rows] for s, rows in version["groups"].items()},
+                             {"done": [("R1", "add plants")], "building": [("R2", "water log")],
+                              "held": [("R3", "reminders")], "needs": [("R3", "reminders")]})
+            self.assertEqual(plants["groups"]["try"][0]["title"], "plant labels")
+            self.assertEqual(plants["groups"]["aside"][0]["until"], until)
+            self.assertEqual(len(inbox.stack()), 2)
+            self.assertTrue(projects["paused-shop"]["paused"])
+            self.assertEqual(projects["paused-shop"]["groups"], {})
+
+            page = self.top()
+            self.assertIn("class='glance-group glance-held'><b>Held until the version is presented", page)
+            self.assertIn("class='glance-group glance-needs'", page)
+            self.assertIn("class='glance-group glance-try'", page)
+            self.assertIn("class='glance-needs'>Choose a label size? <span>· set aside until Fri Oct 9", page)
+            self.assertIn("<a href='/inbox?tab=try' title='R4'>plant labels</a>", page)
+            self.assertIn("<a href='/?p=0&amp;view=roadmap' title='R2'>water log</a>", page)
+            self.assertIn("<summary>✓ 1 done</summary><ul><li title='R1'>add plants</li>", page)
+            self.assertRegex(page, r"<details class='glance-project' data-k='glance-project-\d+'><summary><b>market</b>")
+            self.assertIn("paused-shop · paused by you", page)
+            self.assertNotIn("A paused project's unanswered gate", page)
+            tried = inbox.html(board.registry(), part="try")
+            self.assertIn("Keep a reliable watering log", tried)
+            self.assertLess(tried.index("id='in-glance'"), tried.index("class='card incard'"))
+
+            for card in inbox.stack():
+                for key in card["keys"]:
+                    board.clear_waiting(self.root, key)
+            hidden, = inbox.away(self.root)
+            inbox.bring_back(self.root, [hidden])
+            board.clear_waiting(self.root, hidden)
+            self.assertEqual(inbox.stack(), [])
+            held = self.top()
+            self.assertIn("<details class='glance-project' open><summary><b>plants</b>", held,
+                          "a held item stays in sight even when the stack is empty")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_inbox_glance_fits_a_phone_above_the_card(self):
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+const fs = require('node:fs');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const base = process.argv[1], shots = process.argv[2];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  for (const [tab, path] of [['needs', '/inbox'], ['try', '/inbox?tab=try']]) {
+    await page.goto(base + path);
+    const tree = page.locator('#in-glance'), card = page.locator('.incard').first();
+    const [t, c] = await Promise.all([tree.boundingBox(), card.boundingBox()]);
+    assert(t && c && t.y + t.height <= c.y, 'tree is above the first card');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth === 390), 'no horizontal overflow');
+    const folded = tree.locator('summary').filter({hasText: 'market'});
+    assert(await folded.evaluate(s => !s.parentElement.open && s.offsetHeight < 40), 'building-only fits one folded row');
+    if (shots) await page.screenshot({path: shots + '/inbox-' + tab + '.png'});
+  }
+  await page.locator('#in-glance .glance-needs a').tap();
+  await page.waitForURL(base + '/inbox');
+  assert((await page.locator('.incard').textContent()).includes('Weekly emails?'), 'tap takes you to its card');
+  await page.locator('.incard').evaluate(card => { card.dataset.sameCard = 'yes'; });
+  const plan = process.argv[3];
+  fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace('water log', 'track the next watering'));
+  await page.locator('#in-glance .glance-building a', {hasText: 'track the next watering'}).waitFor({timeout: 15000});
+  assert(await page.locator('.incard').getAttribute('data-same-card') === 'yes', 'the feed updates the tree in place');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        with self.clock(12):
+            self.glance_projects()
+            port = self.server()
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_SHOTS", ""),
+                                     str(self.root / "ROADMAP.md")],
+                                    capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_projects_chip_shows_its_cards_alone_in_its_part(self):
         # R200, the person (Nov 26): filter tabs by project, to flip quickly to the one they're answering
         from colony import inbox
@@ -10591,7 +10709,7 @@ class InboxTest(HoursBase):
             board.project_settings(self.root, {"color": "plum"})        # a card wears its project's colour, as its page does
             self.assertIn("<div class='card incard' style='--pc:#6b3f78;--pcd:#c79ad6'>", self.top())
             self.assertIn("<b>Email or SMS?</b>", page)
-            self.assertNotIn("Open on Sundays?", page, "one item on the page, nothing else to look at")
+            self.assertNotIn("Open on Sundays?", page.partition("<div class='card incard'")[2], "one card at a time")
             self.assertIn("plants</a><span class='muted'>a decision · waiting 3 hours</span>", page)
             self.assertIn("<span class='tag'>Recommended</span>Email</button>", page, "its answers open, not folded away")
             self.assertNotIn("<details class='one'", page)
@@ -10626,7 +10744,8 @@ class InboxTest(HoursBase):
             self.assertIn("<option value='2'>2 of 3 · shop</option>", top, "every card in the picker, by place and project")
             middle = inbox.html(board.registry(), "2")
             self.assertIn("<b>Open on Sundays?</b>", middle)
-            self.assertNotIn("Email or SMS?", middle.split("<select")[0] + middle.split("</select>")[1])
+            self.assertNotIn("Email or SMS?", middle.partition("<div class='card incard'")[2])
+            self.assertIn("<a href='/inbox'>Email or SMS?</a>", middle, "the tree leads back to the other card")
             self.assertIn("<option value='2' selected>2 of 3 · shop</option>", middle)
             self.assertIn("<a class='instep' href='/inbox' aria-label='Previous card'>‹</a>", middle, "back to the top")
             self.assertIn("<a class='instep' href='/inbox?at=3' aria-label='Next card'>›</a>", middle)
@@ -10891,7 +11010,7 @@ class InboxTest(HoursBase):
             tried = inbox.html(board.registry(), 1, "try")
             self.assertIn("The water log is built.", tried)
             self.assertIn("Nothing waits on these: the projects go on past them.", tried)
-            self.assertNotIn("Email or SMS?", tried)
+            self.assertNotIn("Email or SMS?", tried.partition("<div class='card incard'")[2])
             side = board.sidebar(board.registry(), 0)
             self.assertIn("id='badge-0' title='waiting on you'>1<", side)
             self.assertIn("<a class='inkind needs' id='inbox-needs' href='/inbox' title='Needs you' aria-label='Needs you: 1'>", side,

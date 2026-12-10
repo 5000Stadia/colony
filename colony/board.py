@@ -11795,7 +11795,7 @@ def lessons_kept():
 # Keeps a list of what waits on the person current without getting in their way: it redraws only when
 # something changed, never while they type or scroll in it, and keeps where they had scrolled to.
 KEEP_CURRENT = """
-function keepCurrent(el, url, after) {
+function keepCurrent(el, url, after, select) {
   if (!el) return;
   let last = el.innerHTML, touched = 0, reading = false, left = false, controller = null;
   document.addEventListener('colony-leave', () => {
@@ -11808,7 +11808,8 @@ function keepCurrent(el, url, after) {
     reading = true; controller = new AbortController();
     try {
       const r = await fetch(url, {cache: 'no-store', signal: controller.signal}); if (!r.ok) return;
-      const html = await r.text();
+      let html = await r.text();
+      if (select) html = new DOMParser().parseFromString(html, 'text/html').querySelector(select)?.innerHTML ?? '';
       if (left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000 || html === last) return;
       const kept = [...el.querySelectorAll('*')].filter((x) => x.scrollTop).map((x) => [x.className, x.textContent.slice(0, 80), x.scrollTop]);
       const opened = new Set([...el.querySelectorAll('details[open][data-k]')].map((d) => d.dataset.k));   // what they unfolded stays so
@@ -16007,6 +16008,23 @@ details.rneed > summary::-webkit-details-marker { display:none }
 @media (prefers-color-scheme: dark) { .inchip i { background:var(--pcd, var(--muted)) }
   .inchip.on { border-color:var(--pcd, var(--accent)); background:color-mix(in srgb, var(--pcd, var(--accent)) 20%, var(--card)) } }
 .incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
+#in-glance:not(:empty) { margin:0 0 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); font-size:13px }
+#in-glance > * + * { border-top:1px solid var(--line) }
+.glance-project > summary, .glance-paused { padding:7px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.glance-project > summary { list-style-position:inside; cursor:pointer }
+.glance-branches { padding:0 10px 7px 23px; overflow-wrap:anywhere }
+.glance-version > b { display:block; margin-bottom:2px }
+.glance-version + *:not(:empty) { margin-top:5px }
+.glance-group, .glance-done { margin-left:8px }
+.glance-group { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; color:var(--muted) }
+.glance-group ul, .glance-done ul { margin:0; padding:0; list-style:none; min-width:0 }
+.glance-group a { color:inherit }
+.glance-needs { color:var(--needs) }
+.glance-try { color:var(--try) }
+.glance-held, .glance-aside .glance-try { color:color-mix(in srgb, var(--try) 70%, var(--muted)) }
+.glance-aside .glance-needs { color:color-mix(in srgb, var(--needs) 70%, var(--muted)) }
+.glance-aside li span, .glance-done { color:var(--muted) }
+.glance-done { cursor:pointer }
 .inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
 /* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */
 .inhead .inplay { position:absolute; right:-6px; top:-8px; width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
