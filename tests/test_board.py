@@ -12510,7 +12510,8 @@ class PhonePageTest(HoursBase):
         # the person: "the send now button and the status line at the bottom of the chat ... hide underneath"
         self.assertIn("body .chat { padding-bottom:calc(12px + var(--room, 0px)) }", board.CSS)
         self.assertNotIn("body.cpon .chat { padding-bottom", board.CSS, "the player's room alone no longer wins over the box's")
-        self.assertIn("'--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px')", board.PLAYER)
+        self.assertIn("const room = ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px'", board.PLAYER)
+        self.assertIn("style.setProperty('--room', room)", board.PLAYER)
         # a phone's bounce at the end hides what floats a moment: the room kept for it stays, and there is no bounce
         self.assertIn("ndh = !ns ? 0 : ns.offsetHeight ? ns.offsetHeight + 28 : ndh;", board.PLAYER)
         self.assertIn("html.atend, html.atend body { overscroll-behavior-y:none }", board.CSS)
@@ -14673,39 +14674,115 @@ const {chromium} = require('/opt/colony-test-playwright');
     def test_on_a_phone_the_pill_at_rest_the_more_button_and_the_way_down_share_the_composer_row_apart(self):
         # the person, Dec 10: ⋯ and ↓ on the message box's top edge at its right; the pill at rest sits in that row too
         (self.root / "ROADMAP.md").write_text(ROADMAP.replace("[~] R2", "[?] R2"))
-        self.talk(self.root, *[x for i in range(14) for x in (("you", self.at(10, 2 * i), f"q{i}"),
-                                                              ("say", self.at(10, 2 * i + 1), f"Answer {i}. " + "More words. " * 30))])
+        self.talk(self.root, *[x for i in range(8) for x in (
+            ("you", self.at(10, 2 * i), "How is the planting plan coming along?"),
+            ("say", self.at(10, 2 * i + 1), "The planting plan is ready for a look. The ferns are in the shaded beds, "
+             "and the watering schedule is set for the week. I'll check the seedlings again on Friday."))])
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
   const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
-  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
   const [base, shots] = process.argv.slice(1), assert = (ok, why) => { if (!ok) throw new Error(why); };
-  await page.addInitScript(() => { try { localStorage.setItem('aloud', '1'); localStorage.setItem('linemode', 'text'); } catch (e) {} });
-  await page.goto(base + '/?p=0&view=chat');
-  await page.waitForFunction(() => document.querySelector('#thumb.seated') && document.querySelector('.cppill') && document.querySelector('.cppill').offsetWidth, null, {timeout: 10000});
-  await page.evaluate(() => scrollTo(0, 0));
-  await page.locator('#toend').waitFor({state: 'visible', timeout: 5000});
-  await page.waitForTimeout(400);
-  const box = async (s) => { const b = await page.locator(s).boundingBox(); return b && {x: b.x, y: b.y, r: b.x + b.width, b: b.y + b.height}; };
-  const me = await box('#thumb .thumbbtn'), pill = await box('.cppill'), down = await box('#toend'), head = await box('#gc .gchead');
-  const composer = await box('#gc'), row = await box('#gc .gcrow');
-  const ready = await box('.chat details.needs.try');
-  assert(ready, 'the chat shows Ready to try');
-  assert(Math.abs(composer.b - 844) <= 1, 'the composer reaches the bottom edge: ' + JSON.stringify(composer));
-  assert(Math.abs(me.b - (row.y - 3)) <= 2 && Math.abs(me.b - down.b) <= 1, '30px controls stay seated: ' + JSON.stringify([me, down, row]));
-  assert(Math.abs(me.b - me.y - 30) <= 1 && Math.abs(down.b - down.y - 30) <= 1, 'both seated controls are 30px tall');
-  assert(pill && pill.b <= row.y, 'the pill is clear of the input row');
-  if (shots) await page.screenshot({path: shots + '/seat-pill.png'});
-  const apart = (a, b) => !a || !b || a.r <= b.x || b.r <= a.x || a.b <= b.y || b.b <= a.y;
-  assert(me.r <= 390 && me.r > 370, '⋯ at the right edge: ' + JSON.stringify(me));
-  for (const [n, a, b] of [['pill and ⋯', pill, me], ['↓ and ⋯', down, me], ['↓ and the pill', down, pill], ['the tab and ↓', head, down], ['the tab and ⋯', head, me], ['Ready to try and ⋯', ready, me], ['Ready to try and the composer', ready, row], ['Ready to try and ↓', ready, down], ['Ready to try and the pill', ready, pill]])
-    assert(apart(a, b), n + ' apart: ' + JSON.stringify([a, b]));
+  for (const [width, height] of [[390, 844], [375, 667]]) {
+    const page = await browser.newPage({viewport: {width, height}, isMobile: true, hasTouch: true});
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(() => {
+      localStorage.setItem('aloud', '1');
+      localStorage.setItem('armed', JSON.stringify(Date.now()));
+      HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };
+      HTMLMediaElement.prototype.pause = function () {};
+      Object.defineProperty(window, 'speechSynthesis', {value: Object.assign(new EventTarget(), {
+        getVoices: () => [], speak(u) { u.onstart?.(); }, cancel() {}, pause() {}, resume() {},
+      })});
+    });
+    let waiting = 0;
+    await page.route('**/chat/line?**', async route => {
+      const response = await route.fetch(), data = await response.json();
+      data.line = data.line.slice(0, waiting); data.total = data.line.length;
+      await route.fulfill({json: data});
+    });
+    const more = page.locator('.thumbbtn'), pill = page.locator('.cppill'), down = page.locator('#toend');
+    const box = async s => { const el = page.locator(s), b = await el.count() ? await el.boundingBox() : null; return b && {x: b.x, y: b.y, r: b.x + b.width, b: b.y + b.height}; };
+    const apart = (a, b) => !a || !b || a.r <= b.x || b.r <= a.x || a.b <= b.y || b.b <= a.y;
+    const shot = async name => {
+      if (shots) await page.screenshot({path: shots + '/' + width + '-' + name + '.png'});
+    };
+    const layout = async (name, ...buttons) => {
+      const controls = ['#thumb .thumbbtn', ...buttons], others = ['.cpbar', '.cppill.held', '#gc .gchead', '#gc .gcrow', '.chat details.needs.try'];
+      const bounds = Object.fromEntries(await Promise.all([...controls, ...others].map(async s => [s, await box(s)])));
+      const me = bounds[controls[0]], row = bounds['#gc .gcrow'], head = bounds['#gc .gchead'];
+      assert(row && head && bounds['.chat details.needs.try'], name + ': composer, tab and Ready to try show');
+      assert(Math.abs((await box('#gc')).b - height) <= 1, name + ': the composer reaches the bottom edge');
+      assert(me.r <= width && me.r > width - 20 && Math.abs(me.b - (row.y - 3)) <= 2, name + ': seated at the right');
+      for (const s of controls) {
+        const b = bounds[s];
+        assert(b && b.r - b.x === 44 && b.b - b.y === 44 && Math.abs(b.b - me.b) <= 1, name + ': ' + s + ' is a round control in the row');
+      }
+      const visible = [...controls, ...others].filter(s => bounds[s]);
+      for (const [i, a] of visible.entries())
+        for (const b of visible.slice(i + 1))
+          assert(apart(bounds[a], bounds[b]) || (a === '#gc .gchead' && b === '#gc .gcrow'),
+            name + ': ' + a + ' and ' + b + ' clear each other: ' + JSON.stringify([bounds[a], bounds[b]]));
+      await shot(name);
+    };
+    await page.goto(base + '/?p=0&view=chat');
+    await page.locator('#thumb.seated .thumbbtn').waitFor();
+    await page.locator('.cppill.held').waitFor();
+    assert(await pill.textContent() === 'Auto · tap to resume', 'a phone that needs a tap asks in words');
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await down.waitFor({state: 'hidden'});
+    await layout('chat-held');
+    await pill.tap();
+    await page.locator('.cppill.on').waitFor();
+    assert(await pill.textContent() === '', 'no zero count or repeated Auto label');
+    await down.waitFor({state: 'hidden'});
+    await layout('chat-end', '.cppill');
+    const rest = await Promise.all([more.boundingBox(), pill.boundingBox()]);
+    await page.evaluate(() => scrollTo(0, 0));
+    await down.waitFor({state: 'visible'});
+    await layout('chat-up', '.cppill', '#toend');
+    assert(JSON.stringify(rest) === JSON.stringify(await Promise.all([more.boundingBox(), pill.boundingBox()])),
+      'showing the way down leaves both right buttons in place');
+    await page.evaluate(() => colonyPlayer.read({key: '0', name: 'plants', kokoro: false}, [
+      {t: 'fixture', k: 'fixture', text: 'The next planting date is on the roadmap.'}
+    ]));
+    await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
+    await down.tap();
+    await down.waitFor({state: 'hidden'});
+    await layout('chat-playing');
+    await page.evaluate(() => scrollTo(0, 0));
+    await down.waitFor({state: 'visible'});
+    await page.locator('#gc textarea').fill('Draft');
+    assert(await more.isHidden() && await down.isHidden() && await pill.isHidden(), 'the row hides while typing');
+    await page.locator('#gc textarea').fill('');
+    await page.evaluate(() => { localStorage.removeItem('linenow'); localStorage.setItem('automode', 'text'); });
+    await page.reload();
+    await page.locator('.cppill.held').tap();
+    await page.locator('.cppill.on.textonly').waitFor();
+    assert(await page.locator('.cppill .cpaudiooff').evaluate(x => getComputedStyle(x).display !== 'none'), 'Text only shows the strike');
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await down.waitFor({state: 'hidden'});
+    await layout('chat-text-only', '.cppill');
+    waiting = 3;
+    await page.evaluate(() => localStorage.setItem('automode', 'both'));
+    await page.reload();
+    await page.locator('.cppill.held').tap();
+    await page.waitForFunction(() => document.querySelector('.cpcount').textContent === '3');
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await down.waitFor({state: 'hidden'});
+    await layout('chat-count', '.cppill');
+    await pill.tap();
+    await page.getByRole('button', {name: 'Pause Auto', exact: true}).tap();
+    await page.locator('.cpgrab').tap();
+    await page.locator('.cppill.autopaused').waitFor();
+    assert(await pill.evaluate(el => getComputedStyle(el, '::after').content === '"Ⅱ"'), 'paused Auto has a visible cue');
+    await page.close();
+  }
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
         port = self.serve()
-        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_SHOTS", "")],
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_R259_SHOTS", "")],
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -14881,8 +14958,8 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertIn("class='listen'", feed)
         for gone in ("class='auto'", "class='cont'", "class='hold'", "class='skip'"):
             self.assertNotIn(gone, feed, "▷ alone under a reply")
-        # the pill: the count, a ring and "Auto · 5" while Auto is on and able to play, "tap to resume" where it can't
-        self.assertIn("const say = aloud() ? (autoPaused() ? 'Auto paused · ' + n : held2 ? 'Auto · tap to resume' : 'Auto · ' + n) : String(n);", js)
+        # The ring shows able Auto, the badge only counts waiting replies, and the held state asks for a tap.
+        self.assertIn("const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';", js)
         self.assertIn(".cppill.on { border-color:var(--accent)", css)
         self.assertIn("on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });", js)
         # Auto is one switch, every project's: a chip filters the rows and Play, and arrivals are judged by their own time
@@ -18781,7 +18858,9 @@ class ThumbTest(HoursBase):
         def marked_tabs(*args):
             return tabs(*args).replace(
                 "<span class='tablabel'>Roadmap</span>",
-                "<span class='tablabel'>Roadmap</span><span class='badge try' aria-label='2 ready to try'>2</span>")
+                "<span class='tablabel'>Roadmap</span><span class='badge try' aria-label='2 ready to try'>2</span>").replace(
+                "<span class='tablabel'>Chat</span>",
+                "<span class='tablabel'>Chat</span><span class='badge' aria-label='3 unread replies'>3</span>")
 
         port = self.server()
         script = r"""
@@ -18791,22 +18870,34 @@ const {chromium} = require('/opt/colony-test-playwright');
   const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   const base = process.argv[1], assert = (ok, why) => { if (!ok) throw new Error(why); };
   const more = page.locator('#thumb .thumbbtn'), fan = page.getByRole('group', {name: 'Project views, Apps', exact: true});
+  await page.addInitScript(() => {
+    HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };
+    HTMLMediaElement.prototype.pause = function () {};
+    Object.defineProperty(window, 'speechSynthesis', {value: Object.assign(new EventTarget(), {
+      getVoices: () => [], speak(u) { u.onstart?.(); }, cancel() {}, pause() {}, resume() {},
+    })});
+  });
   await page.goto(base + '/?p=0&view=chat');
+  assert(await page.locator('.thumbchat').count() === 0, 'Chat itself has no shortcut');
   assert(await page.locator('.tabs').isHidden(), 'the bottom tabs are hidden on a phone');
   assert(await page.locator('.phone-view').count() === 0, 'Chat needs no suffix');
   assert(await more.evaluate(b => getComputedStyle(b, '::after').content !== 'none'), 'the closed button shows a dot');
   await more.focus();
   await page.keyboard.press('Enter');
   const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
-  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase, New in Showcase|Chat|Console|Apps', 'the project views and marks: ' + names);
-  assert(await fan.locator('button[aria-current=page]').innerText() === 'Chat', 'Chat is marked as the current view');
+  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
+  assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Chat', 'Chat is marked as the current view');
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
   await page.keyboard.press('Escape');
   assert(await fan.isHidden() && await more.evaluate(b => b === document.activeElement), 'Escape closes the fan and restores focus');
   const player = await page.locator('#cplayer').elementHandle();
-  await page.evaluate(() => { colonyPlayer.busy = () => true; });
   await page.request.get(base + '/?p=0&view=showcase');   // its new showing seen (R260), so only the current view's mark is left
+  await page.evaluate(() => colonyPlayer.read({key: '0', name: 'plants', kokoro: false}, [
+    {t: 'fixture', k: 'fixture', text: 'The next planting date is on the roadmap.'}
+  ]));
+  await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
+  const reading = await page.evaluate(() => colonyPlayer.state().reading);
   await more.tap();
   const road = fan.getByRole('button', {name: 'Roadmap, 2 ready to try'});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
@@ -18814,13 +18905,26 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.locator('.phone-view', {hasText: 'Roadmap'}).waitFor({timeout: 5000});
   assert(new URL(page.url()).searchParams.get('view') === 'roadmap', 'the fan follows the tab URL');
   assert(await player.evaluate(el => document.getElementById('cplayer') === el), 'busy navigation keeps the same player');
-  assert(await fan.isHidden() && !(await more.evaluate(b => b.classList.contains('marked'))), 'the current view does not light the dot');
+  assert(await fan.isHidden() && await more.evaluate(b => b.classList.contains('marked')), 'the Chat mark lights the dot on Roadmap');
+  const chat = page.locator('#thumb .thumbchat');
+  assert(await chat.getAttribute('aria-label') === 'Chat, 3 unread replies' && await chat.locator('.badge').innerText() === '3',
+    'the shortcut carries the view mark');
+  await chat.tap();
+  await page.waitForURL('**&view=chat');
+  await page.locator('.tabs a.on[data-view=chat]').waitFor({state: 'attached'});
+  assert(await player.evaluate(el => document.getElementById('cplayer') === el), 'the shortcut keeps the player in the document');
+  assert(await page.evaluate(reading => JSON.stringify(colonyPlayer.state().reading) === JSON.stringify(reading)
+    && colonyPlayer.state().playing && !colonyPlayer.state().paused, reading), 'the shortcut keeps playing the same part');
+  await more.tap();
+  await road.tap();
+  await page.locator('.phone-view', {hasText: 'Roadmap'}).waitFor();
   await more.tap();
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Roadmap', 'the new view is marked');
   await fan.getByRole('button', {name: 'Library'}).tap();
   await page.locator('.phone-view', {hasText: 'Library'}).waitFor({timeout: 5000});
   for (const path of ['/', '/inbox']) {
     await page.goto(base + path);
+    assert(await chat.count() === 0, 'no shortcut on ' + path);
     await more.tap();
     assert(await page.locator('.thumbsheet').isVisible(), 'Apps alone on ' + path);
     assert(await page.locator('#thumbfan [aria-current], #thumbfan .tablabel').count() === 0, 'no project views on ' + path);

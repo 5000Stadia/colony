@@ -4219,9 +4219,9 @@ LASTPAGE = """
 """
 
 
-# The phone's thumb button (R175, R259): one round button at the thumb's edge, gathering what is wanted at hand: a
-# project's views (the tab bar's, which a phone no longer shows), Apps, and in dev mode ⌖, to point at a thing on the
-# board. It sits at the right edge, where lines of text end rather than begin (at the left it hid the start of a
+# The phone's thumb button (R175, R259): the rightmost button in the row at the thumb's edge, gathering what is wanted
+# at hand: a project's views (the tab bar's, which a phone no longer shows), Apps, and in dev mode ⌖, to point at a
+# thing on the board. It sits where lines of text end rather than begin (at the left it hid the start of a
 # chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
 # Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. The page frame carries it, so it
 # is made again with each page.
@@ -4245,6 +4245,7 @@ THUMB = """
     console: '<path d="m4 6 6 6-6 6m9 0h7"/>',
   };
   const t = document.createElement('div'); t.id = 'thumb'; t.className = 'thumb';
+  t.classList.toggle('project', !!views);
   t.innerHTML = "<button type='button' class='thumbbtn' aria-expanded='false'>" + (views || AIM ? MORE : GRID) + "</button>"
     + "<div id='thumbfan' class='thumbfan' role='group' hidden>"
     + (AIM ? "<button type='button' class='thumbgo' data-go='aim'><span class='thumbdot'>" + AIMI + "</span><span class='thumbsay'>Point at a thing</span></button>" : '')
@@ -4276,7 +4277,17 @@ THUMB = """
       else marked ||= attention || marks.length > 0;
       const details = marks.map((el) => el.getAttribute('aria-label') || el.title || el.textContent.trim()).filter(Boolean);
       b.setAttribute('aria-label', [name, ...details, ...((attention || marks.length) && !details.length ? ['New activity'] : [])].join(', '));
-      b.addEventListener('click', () => { fanned(false); colonyNav.go(link.href); });
+      const go = () => { fanned(false); colonyNav.go(link.href); };
+      b.addEventListener('click', go);
+      if (link.dataset.view === 'chat' && !link.matches('.on')) {
+        const chat = document.createElement('button'); chat.type = 'button'; chat.className = 'thumbchat';
+        chat.innerHTML = svg(paths.chat);
+        chat.append(...marks.map((el) => el.cloneNode(true)));
+        chat.classList.toggle('new', attention);
+        chat.setAttribute('aria-label', b.getAttribute('aria-label'));
+        chat.addEventListener('click', go);
+        t.prepend(chat);
+      }
       return b;
     });
     fan.prepend(...choices);
@@ -4335,25 +4346,28 @@ THUMB = """
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (!sheet.hidden || !fan.hidden)) { shut(); btn.focus(); } });
   // Above the controls at the right edge. A short chat's message box higher on the page and an idle pill
   // stepped aside for a field do not move it. Above what floats (the player, a chat's Needs you), or a
-  // chat's own box at the page's end (with no pill under it since the pill hides when nothing waits), it stands a
-  // button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup): the last
-  // reply's time and context, at the right of its row, are not left under it
-  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, .chat details.needs', ROOMY = FLOATS + ', #composer';
+  // chat's own box at the page's end, the row stands a button higher than the room a page's end keeps for them.
+  // It asks for that much more (--thumbup), so the last reply's time and context are not left under it.
+  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill.held, .chat details.needs, #composer';
   let queued = 0, still = 0, up = null;
   // Where the message box over every page shows (R112), it sits on the box's top edge at its right, in the row of
-  // the box's To/Cc tab, with Chat's ↓ beside it, and stays there while the page scrolls (the person, Dec 10, their
-  // picture: above the message box on the right; the tab kept short of them)
+  // the box's To/Cc tab, with the voice and either Chat's ↓ or the way back to Chat, and stays there while the
+  // page scrolls (the person, Dec 10: above the box on the right, the tab kept short of the row).
   const seat = () => { queued = 0; if (!t.isConnected) return;
     const box = document.querySelector('#gc:not([hidden]) .gcrow'), at = box && box.offsetHeight ? box.getBoundingClientRect() : null;
     const seated = !!(at && at.top > innerHeight / 2);
-    const foot = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--board-foot')) || 0;
-    let b = innerHeight - foot, moved = !seated, over = seated, gap = 8;
+    const style = getComputedStyle(document.documentElement);
+    const foot = parseFloat(style.getPropertyValue('--board-foot')) || 0;
+    const size = parseFloat(style.getPropertyValue('--thumb-size')), step = parseFloat(style.getPropertyValue('--thumb-step'));
+    const edge = innerWidth - parseFloat(style.getPropertyValue('--thumb-right')) - size - step * (views ? 2 : 1) - 8;
+    let b = innerHeight - foot, moved = !seated, over = false, gap = 8;
     if (seated) { b = at.top; gap = 3; }
-    const rs = seated ? [] : [...document.querySelectorAll('#composer, ' + FLOATS)]
+    const rs = seated ? [] : [...document.querySelectorAll(FLOATS)]
       .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
-      .map((el) => [el, el.getBoundingClientRect()]).filter(([, r]) => r.right > innerWidth - 76 && r.height);
+      .map((el) => el.getBoundingClientRect()).filter((r) => r.right > edge && r.height);
     while (moved) { moved = false;
-      for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(ROOMY); } }
+      for (const r of rs) if (r.top < b && r.bottom > b - size - 12) { b = r.top; moved = over = true; } }
+    const changedSeat = t.classList.contains('seated') !== seated;
     t.classList.toggle('seated', seated);
     document.documentElement.classList.toggle('thumbseat', seated);
     const bottom = Math.round(innerHeight - b + gap) + 'px';
@@ -4364,7 +4378,8 @@ THUMB = """
     }
     // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
     const want = over ? btn.offsetHeight + 8 : 0;
-    if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); } };
+    if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); }
+    if (changedSeat) colonyPlayer.placed(); };
   const soon = () => { if (!queued) queued = requestAnimationFrame(seat); };
   window.addEventListener('resize', soon);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', soon);
@@ -5478,9 +5493,9 @@ PLAYER = """
     sample.play().catch(() => {});
   }
   // The player, over every page above the box and the tabs (R123, the person's pick: "Replies you haven't heard wait in
-  // a line. Play goes through the line, and Auto keeps it going as more arrive"). At rest a pill with a speaking mouth
-  // and how many replies wait: a ring and "Auto · 5" while Auto is on and able to play, "Auto · tap to resume" where the
-  // phone let the sound go. A tap opens the line. Reading, a bar: whose reply and where in the line, its first words, ⏮, ❚❚, ⏭.
+  // a line. Play goes through the line, and Auto keeps it going as more arrive"). At rest the speaking mouth opens
+  // the line. Its badge counts replies waiting, and a ring shows Auto is on and able to play. Where the phone let the
+  // sound go it asks for a tap in words. Reading, a bar: whose reply and where in the line, its first words, ⏮, ❚❚, ⏭.
   const PICON = @ICONS@;
   const HEAD = "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>"
     // open lips after the person's picture (IMG_0508), with sound arcs for its speech bubble: a bubble would echo
@@ -5498,7 +5513,7 @@ PLAYER = """
     + "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' aria-hidden='true'>"
     + "<path d='M4 5.5h16M10.5 12h9M4 18.5h16'/><path d='M3.2 9.2v5.6l4.4-2.8z' fill='currentColor' stroke='none'/></svg></button>";
   const bar = document.createElement('div'); bar.id = 'cplayer'; bar.className = 'cplayer cpidle'; bar.hidden = true;
-  bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'><button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay'></span></button></div>"
+  bar.innerHTML = "<div class='cptransport'><div class='cpcontrols'><div class='cpminirow'><button type='button' class='cppill' aria-haspopup='dialog'>" + HEAD + "<span class='cpsay' aria-hidden='true'></span><span class='cpcount' aria-hidden='true'></span></button></div>"
     + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'><small class='cpwhen'></small><span class='cpwords1'></span></span></button>"
     + "<button type='button' class='cpbefore' aria-label='Back a part'>" + PICON.back + "</button>"
     + "<button type='button' class='cphold'></button><button type='button' class='cpnext' aria-label='Next reply'>" + PICON.skip + "</button></div></div></div>"
@@ -5626,14 +5641,16 @@ PLAYER = """
     return comesAfter(ahead.length + visible().filter((x) => S.want.has(id(x)) && !S.begun.has(id(x))).length); };
   const draw = () => {
     bar.hidden = false;
-    const n = visible().length, live = aloud() && able(), held2 = aloud() && !able();
+    const n = visible().length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;
     document.documentElement.classList.toggle('autoon', live);              // Auto on and able: its ring
     document.documentElement.classList.toggle('cpgo', !!N && playing && !paused);      // sounding now
     bar.classList.toggle('cpidle', !N); document.body.classList.toggle('cpon', !!N);
     pill.classList.toggle('on', live); pill.classList.toggle('held', held2); pill.classList.toggle('none', !aloud() && !n);
     pill.classList.toggle('textonly', mode() === 'text');
-    const say = aloud() ? (autoPaused() ? 'Auto paused · ' + n : held2 ? 'Auto · tap to resume' : 'Auto · ' + n) : String(n);
+    pill.classList.toggle('autopaused', autoHeld);
+    const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';
     if ($('.cpsay').textContent !== say) $('.cpsay').textContent = say;
+    if ($('.cpcount').textContent !== count) $('.cpcount').textContent = count;
     const pausing = $('.cpautohold'), action = autoPaused() ? 'Resume Auto' : 'Pause Auto', icon = autoPaused() ? 'play' : 'pause';
     pausing.hidden = !aloud(); pausing.setAttribute('aria-label', action); pausing.title = action;
     if (pausing.dataset.on !== icon) { pausing.dataset.on = icon; pausing.innerHTML = PICON[icon] + '<span>' + action + '</span>'; }
@@ -5866,10 +5883,14 @@ PLAYER = """
       else { el.style.bottom = 'auto'; el.style.top = Math.round(foot - up - el.offsetHeight) + 'px'; } };
     if (!gc.hidden && !gcTyping) { at(gc, lift); lift += gc.offsetHeight; }
     document.documentElement.style.setProperty('--gch', (gc.hidden ? 0 : gc.offsetHeight) + 'px');
-    // The idle pill can sit beside the To tab. Give wider tabs, chips and the recipient list room above the input.
+    // The phone's round voice button sits in the thumb row. A held or playing player stays above the To/Cc tab
+    // when the row is seated there. Elsewhere the idle pill can sit beside the tab, where it clears the chips and list.
     const mini = bar.classList.contains('cpidle') && !bar.classList.contains('open');
+    const phone = matchMedia('(max-width: 700px)').matches && document.getElementById('thumb');
+    const seatedRow = phone && phone.classList.contains('seated');
+    const docked = phone && !pill.classList.contains('held');
     let overlap = 0;
-    if (mini && !gc.hidden && !gcTyping && pill.offsetWidth) {
+    if (mini && !seatedRow && !docked && !gc.hidden && !gcTyping && pill.offsetWidth) {
       const r = pill.getBoundingClientRect(), row = gc.querySelector('.gcrow').getBoundingClientRect();
       const covers = [...gc.querySelectorAll('.gchead, .gcfiles, .gclist')].map((el) => el.getBoundingClientRect())
         .filter((q) => q.height && q.right + 8 > r.left && q.left - 8 < r.right);
@@ -5884,11 +5905,11 @@ PLAYER = """
     document.documentElement.classList.toggle('apart', !plain); document.documentElement.classList.toggle('cpsmall', mini && !bar.hidden);
     document.documentElement.style.setProperty('--stk', Math.round(lift + (mini ? 8 : bar.offsetHeight)) + 'px');
     document.documentElement.style.setProperty('--pillw', (mini ? pill.offsetWidth : 0) + 'px');
-    // opened beside a wide pill ("Auto · 0") it was left half the screen: open, it takes the full width, above the pill
+    // opened beside a wide pill it was left half the screen: open, it takes the full width, above the pill
     document.documentElement.style.setProperty('--stko', Math.round(lift + playerRoom) + 'px');
     // never over a box, a field or a button (a fresh install's test: the ♪ sat on a reply's Send at a desk, and on the Add
     // project form on a phone): with one under it, the pill steps aside until the page has moved on
-    bar.classList.toggle('cpaside', mini && !bar.hidden && fieldUnder(pill));
+    bar.classList.toggle('cpaside', mini && !docked && !bar.hidden && fieldUnder(pill));
     // room for it at the chat's end stays put while it hides a moment (a phone bouncing at the end moves its view):
     // a page that shrank and grew back with each bounce jumped up and down under the finger
     ndh = !ns ? 0 : ns.offsetHeight ? ns.offsetHeight + 28 : ndh;
@@ -5900,7 +5921,11 @@ PLAYER = """
       nd.style.bottom = answering ? 'auto' : ''; nd.style.maxHeight = answering ? Math.round((v ? v.height : innerHeight) - 16) + 'px' : ''; }
     document.documentElement.style.setProperty('--ndh', ndh + 'px');
     // the end of a page clears all that floats over it: the last reply's time and buttons are never under it
-    document.documentElement.style.setProperty('--room', ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px'); };
+    const room = ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px', style = document.documentElement.style;
+    if (style.getPropertyValue('--room') !== room) {
+      style.setProperty('--room', room);
+      if (phone) document.dispatchEvent(new Event('colony-player-room'));
+    } };
   let placing = 0;
   const soon = () => { if (!placing) placing = requestAnimationFrame(() => { placing = 0; placed(); }); };
   on(window, 'scroll', soon, {passive: true}); on(window, 'resize', soon);
@@ -8048,7 +8073,9 @@ def chat_page(key, root):
             + (f"<select id='kvoice' aria-label='Voice' data-voice='{e(voice_of(key, root)[0])}'>"
                f"{voice_choices(voice_of(key, root)[0] if voice_of(key, root)[1] else '')}</select>" if voice.ready() else "")
             + "<button type='button' class='shut' aria-label='Close'>✕</button></div>"
-            "<button class='toend' id='toend' hidden aria-label='Back to the latest'>↓</button>"
+            "<button class='toend' id='toend' hidden aria-label='Back to the latest'>"
+            "<svg width='21' height='21' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' "
+            "stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 4v15m-6-6 6 6 6-6'/></svg></button>"
             f"<script>const ICON = {json.dumps(ICONS)};{CHAT}</script>")
 
 
@@ -8219,6 +8246,11 @@ CHAT = """
   const down = document.getElementById('toend');
   const where = () => { down.hidden = atEnd(); };
   window.addEventListener('scroll', where, {passive: true});
+  // When the player opens or the message box finds its seat, the latest still clears what floats above it.
+  document.addEventListener('colony-player-room', () => {
+    if (stick && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
+    where();
+  });
   down.addEventListener('click', () => window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'}));
   // Grown by a line while typing, the box is placed again at once and the cursor re-seated: a phone otherwise draws
   // the cursor where the box was before it grew (never while dictated or composed words are still being formed)
@@ -8465,7 +8497,7 @@ CHAT = """
   // the lowest a sentence shows clear: above the box, the player's bar and the phone's thumb button, by a margin, so the
   // page turns before a line reaches them (the person, Nov 19: the last line before a turn sat behind the player)
   const viewBottom = () => { const v = window.visualViewport; let b = v ? v.height : innerHeight;
-    [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar'), document.querySelector('#thumb .thumbbtn')].forEach((el) => {
+    [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar'), document.getElementById('thumb')].forEach((el) => {
       if (el && !el.hidden && el.offsetHeight) { const r = el.getBoundingClientRect(); if (r.top > 0 && r.top < b) b = r.top; } });
     return b - 12; };
   const trace = (k, said, back) => { clearTimeout(turning);
@@ -15611,21 +15643,29 @@ body .chat { padding-bottom:calc(12px + var(--room, 0px)) }
 main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--room, 0px) + 8px) }
 .cptransport { display:flex; align-items:center; gap:6px }.cpcontrols { flex:1; min-width:0 }.cplayer.cpidle .cptransport { justify-content:flex-end }.cplayer.cpidle .cpcontrols { flex:0 1 auto }
 .cpfollow { display:inline-flex; align-items:center; justify-content:center; flex:none; padding:0; cursor:pointer }
-/* At rest, the pill (R123): a speaking mouth and how many replies wait; Auto on and able to play, a ring and "Auto · 5"; Auto
-   on but the sound let go, "Auto · tap to resume" in the colour of what waits on the person */
+/* The voice button (R123, R259) shows how many replies wait. When the phone let the sound go, the pill asks for
+   a tap to resume in the colour of what waits on the person. */
 .cpminirow { display:none; justify-content:flex-end; pointer-events:none } .cpminirow .cppill { pointer-events:auto } .cplayer.cpidle .cpminirow { display:flex }
 .cpautohold { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:52px; margin:12px 0 0; padding:10px 16px; border:0; border-radius:14px; background:var(--accent); color:var(--card); font-size:16px; font-weight:700; cursor:pointer }
 .cpautohold[hidden] { display:none }.cpautohold svg { width:18px; height:18px }
 .cplayer.cpidle .cpbar { display:none }
-/* idle, the row is its two buttons: a tap beside them reaches the page (and the thumb button, R175) */
+/* A tap beside the voice button reaches the page (and the thumb button, R175). */
 .cplayer.cpidle .cptransport { pointer-events:none }
 .cpminirow { transition:opacity .15s } .cplayer.cpaside .cpminirow { opacity:0 } .cplayer.cpaside .cppill { pointer-events:none }
 .cppill { display:inline-flex; align-items:center; gap:8px; width:auto; height:40px; min-height:40px; padding:0 14px; border-radius:999px;
   border:1px solid var(--line); background:var(--card); color:var(--ink); font-size:14px; font-weight:600; white-space:nowrap;
   box-shadow:0 3px 12px rgba(0,0,0,.16); cursor:pointer } .cppill svg { flex:none; color:var(--accent) }
-/* one Listen button (R200): shown only when something waits to be heard or Auto is on; the page-follow switch is the
-   bar's, while reading */
-.cppill.none { display:none }
+.cppill:not(.held) { position:relative; width:44px; height:44px; min-height:44px; justify-content:center; padding:0 }
+.cppill:not(.held) svg { width:21px; height:21px }
+.cppill.textonly:not(.held) svg { color:var(--muted) }
+.cpsay:empty, .cpcount:empty { display:none }
+.cpcount, .cppill.autopaused::after { position:absolute; min-width:16px; height:16px; padding:0 4px; border-radius:10px;
+  background:var(--accent); color:var(--card); font-size:10px; line-height:16px; text-align:center }
+.cpcount { top:-4px; right:-4px }
+.cppill.autopaused::after { content:'Ⅱ'; bottom:-3px; right:-3px; background:var(--muted) }
+/* The way into the line is always at hand on a project (R259); elsewhere it shows when Auto is on or replies wait.
+   The page-follow switch is the bar's, while reading (R200). */
+body:not(:has(.tabs[data-view])) .cppill.none { display:none }
 .cppill:not(.textonly) .cpaudiooff { display:none }
 .cppill.on { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 3px 12px rgba(0,0,0,.16) }
 .cppill.held, .cppill.held svg { color:var(--flag) } .cppill.held { border-color:var(--flag); background:var(--flag-bg) }
@@ -15791,7 +15831,7 @@ details.chatlive > summary::-webkit-details-marker { display:none } details.chat
   color:var(--muted); padding:2px 0 } .composer .attached[hidden] { display:none } .composer .attached button { width:28px; height:28px;
   min-height:28px; font-size:16px; background:var(--sunk); color:var(--ink) }
 .toend { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(var(--down-base, 190px) + env(safe-area-inset-bottom)); z-index:35; width:44px; height:44px;
-  min-height:44px; padding:0; border-radius:50%; font-size:20px; background:var(--card); color:var(--ink); border:1px solid var(--line);
+  min-height:44px; padding:0; border-radius:50%; display:grid; place-items:center; background:var(--card); color:var(--ink); border:1px solid var(--line);
   box-shadow:0 2px 10px rgba(0,0,0,.18) } .toend[hidden] { display:none }
 body.typing .toend { top:calc(var(--kbtop, 100vh) - 124px); bottom:auto; transform:translate(-50%, -100%) }
 .composer .attach { flex:none; display:inline-flex; align-items:center; justify-content:center; width:40px; height:40px; border-radius:50%;
@@ -16288,16 +16328,19 @@ p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a {
 .infoot form { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 } .infoot label { display:flex; align-items:center; gap:6px; font-size:14px; color:var(--muted) }
 .infoot input[type=date] { font:inherit; font-size:15px; padding:6px 8px; min-width:9.5em; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink) }
 .inaside { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); font-size:14px }
-/* The phone's thumb button (R175) and its Apps sheet */
-.thumb { position:fixed; right:12px; bottom:8px; z-index:44; display:flex; flex-direction:column; align-items:flex-end; --thumb-size:44px;
+/* The phone's thumb row (R175, R259) and its Apps sheet */
+:root { --thumb-size:44px; --thumb-step:52px; --thumb-right:12px }
+.thumb { position:fixed; right:var(--thumb-right); bottom:8px; z-index:44; display:flex; flex-direction:column; align-items:flex-end;
   transition:transform .2s ease, opacity .2s ease }
 .thumb.open { z-index:48 } .thumb.away { opacity:0; pointer-events:none } .thumb.tucked:not(.open) { transform:translateX(46px); opacity:.85 }
-.thumb button { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
-.thumbbtn { position:relative; width:var(--thumb-size); height:var(--thumb-size); min-height:var(--thumb-size); padding:0; border-radius:50%; border:1px solid var(--line); background:var(--card);
+.thumb button, .cppill, .toend { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
+:is(.thumbbtn, .thumbchat) { position:relative; width:var(--thumb-size); height:var(--thumb-size); min-height:var(--thumb-size); padding:0; border-radius:50%; border:1px solid var(--line); background:var(--card);
   color:var(--accent); box-shadow:0 3px 12px rgba(0,0,0,.16); display:flex; align-items:center; justify-content:center; cursor:pointer }
+.thumbchat { position:absolute; right:var(--thumb-left-slot); bottom:0 }
+.thumbchat :is(.badge, .dot) { position:absolute; top:-4px; right:-4px; margin:0 }
 .thumbbtn span { display:flex } .thumb.open .thumbbtn { background:var(--accent); color:var(--card); border-color:transparent }
 .thumbshut, .thumb.open .thumbrest { display:none !important } .thumb.open .thumbshut { display:flex !important }
-.thumbbtn.marked::after { content:''; position:absolute; top:1px; right:1px; width:8px; height:8px;
+.thumbbtn.marked::after, .thumbchat.new::after { content:''; position:absolute; top:1px; right:1px; width:8px; height:8px;
   border:2px solid var(--card); border-radius:50%; background:var(--flag) }
 .thumbfan { position:absolute; bottom:100%; right:-4px; display:flex; flex-direction:column; width:max-content; gap:8px; padding:6px 4px 10px;
   max-height:calc(100dvh - var(--thumbb, 8px) - var(--thumb-size) - env(safe-area-inset-top)); overflow-y:auto; overscroll-behavior:contain } .thumbfan[hidden] { display:none }
@@ -16330,17 +16373,19 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   main:not(:has(.composer))::after { height:calc(var(--room, 0px) + var(--thumbup, 0px) + 8px) }
   body .chat { padding-bottom:calc(12px + var(--room, 0px) + var(--thumbup, 0px)) } }
 @media (min-width: 701px) { .thumb, .thumbsheet, .thumbshade { display:none !important } }
-/* seated on the message box's top edge: ⋯ at the right, Chat's ↓ beside it (only once scrolled up), the box's tab short of both */
+/* Keep the two right slots fixed when ↓ comes and goes. The player owns the voice button so it and its line
+   survive navigation. The To/Cc tab stays short of the whole row. */
 @media (max-width: 700px) {
-  /* small, to fit between the player's bar and the box (the person, Dec 10: they can be smaller to fit better) */
-  .thumb.seated { --thumb-size:30px } .thumb.seated .thumbbtn svg { width:16px; height:16px }
-  html.thumbseat body:not(.typing) .toend { left:auto; right:48px; transform:none; bottom:var(--thumbb, var(--down-base)); width:30px; height:30px;
-    min-height:30px; font-size:15px; z-index:45 }
-  html.thumbseat .gchead { max-width:calc(100% - 96px) }
-  /* the player's pill at rest, beside the tab too, keeps left of both, so neither moves; where it doesn't fit beside
-     the tab it stands above it, as it did */
-  html.thumbseat .cplayer.cpidle .cpminirow { margin-right:76px }
-  /* With the idle player shifted left, give the chat's Needs you and Ready to try the row above it. */
+  body { --thumb-left-slot:var(--thumb-step) }
+  body:has(#cplayer.cpidle .cppill:not(.held)) { --thumb-left-slot:calc(2 * var(--thumb-step)) }
+  body:has(#thumb) .cppill:not(.held) { position:fixed; bottom:var(--thumbb, 8px); right:calc(var(--thumb-right) + var(--thumb-step)) }
+  body:has(#thumb.project):not(.typing) .toend { left:auto; right:calc(var(--thumb-right) + var(--thumb-left-slot));
+    transform:none; bottom:var(--thumbb, 8px); color:var(--accent); box-shadow:0 3px 12px rgba(0,0,0,.16); z-index:45 }
+  body:is(.typing, .gctyping):has(#thumb.project) .toend,
+  html:is(.media-open, .answering) body:has(#thumb) :is(.toend, .cppill:not(.held)) { display:none }
+  html.thumbseat body:not(.gctyping) .gchead { min-height:46px; align-items:center; max-width:calc(100% - 120px) }
+  html.thumbseat body:has(#thumb.project):not(.gctyping) .gchead { max-width:calc(100% - 120px - var(--thumb-step)) }
+  /* The seated row and the held voice pill both go below the chat's Ready to try and Needs you. */
   html.thumbseat.cpsmall .chat details.needs { right:10px; bottom:calc(var(--stko, 64px) + 4px);
     max-height:calc(100dvh - var(--stko, 64px) - 120px) }
 }
