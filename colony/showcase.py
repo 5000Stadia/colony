@@ -57,8 +57,13 @@ def versions(root):
 def earlier(root, entry):
     """The entries shown before `entry` with the same link: the ones a new showing folds under itself."""
     k = same(entry.get("link") or "")
-    return [x for x in entries(root) if k and x["id"] != entry["id"] and same(x.get("link") or "") == k
-            and x["at"] <= entry["at"]]
+    if not k:
+        return []
+    all_entries = entries(root)
+    for i, x in enumerate(all_entries):
+        if x["id"] == entry["id"]:
+            return [old for old in all_entries[i + 1:] if same(old.get("link") or "") == k]
+    return []
 
 
 def add(root, title, what, try_="", link="", item=None):

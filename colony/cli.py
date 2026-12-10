@@ -915,8 +915,9 @@ def cmd_show(a):
     except ValueError as err:
         print(f"colony: {err}", file=sys.stderr)
         return 2
-    print(f"shown {x['id']}: {x['title']} (the person may comment; it arrives as a note)")
     before = showcase.earlier(root, x)
+    board.showcase_notice(root, x, version=bool(before))
+    print(f"shown {x['id']}: {x['title']} (the person may comment; it arrives as a note)")
     if before:                       # a new version of a deliverable: one card, the earlier showings kept under it
         print(f"It becomes the card for {x['link']}, its earlier showings ({len(before)}) folded under it, each kept with its "
               "date, story and comments.")

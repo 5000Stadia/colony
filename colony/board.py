@@ -2874,6 +2874,13 @@ PERSONS_LOOK = contextvars.ContextVar("persons_look", default=True)
 PAGE_READS = contextvars.ContextVar("page_reads", default=None)
 
 
+def today_records(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def page_base(root, mark=True):
     """Where a project's page for the day starts what landed (and its Overview, what changed): the person's last look at
     it on an earlier day (when, and the commit it stood at), or on a first look, the start of the day before, marked
@@ -2882,15 +2889,12 @@ def page_base(root, mark=True):
     mark = mark and PERSONS_LOOK.get()
     path = home() / "today.json"
     with board_lock("today") if mark else nullcontext():
-        try:
-            every = json.loads(path.read_text())
-        except (OSError, ValueError):
-            every = {}
+        every = today_records(path)
         rec, day = every.get(str(root)) or {}, hours.day_start(epoch(now()))
         board_time = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
         if rec.get("day") != board_time(day):
             before = hours.day_start(day - 1)
-            rec = {"day": board_time(day), "from": rec.get("last") or {
+            rec = {**rec, "day": board_time(day), "from": rec.get("last") or {
                 "at": board_time(before), "head": git(root, "rev-list", "-1", f"--before=@{int(before)}", "HEAD").strip(),
                 "first": True}}
         if mark:
@@ -2898,6 +2902,24 @@ def page_base(root, mark=True):
             every[str(root)] = rec
             save_json(path, every)
     return rec["from"]
+
+
+def showcase_activity(root, opened):
+    """Whether there are showings and whether the newest is past the person's last look at this view."""
+    mark = opened and PERSONS_LOOK.get()
+    path = home() / "today.json"
+    with board_lock("today") if mark else nullcontext():
+        entries = showcase.entries(root)
+        if not entries:
+            return False, False
+        latest = entries[0]["id"]
+        every = today_records(path)
+        rec = every.get(str(root)) or {}
+        unread = rec.get("showcase") != latest
+        if mark and unread:
+            every[str(root)] = dict(rec, showcase=latest)
+            save_json(path, every)
+    return True, unread and not opened
 
 
 @contextmanager
@@ -6515,13 +6537,17 @@ const x_still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 def tabs(pid, view, root=None):
     """A project's tabs. Showcase only once the project has shown something (or when it is the page open): an empty
     tab is one more place to look that says nothing."""
-    tab = lambda v, label, href: f"<a class='{'on' if view == v else ''}' href='{href}'>{label}</a>"
-    shown = root is None or view == "showcase" or showcase.entries(root)
+    def tab(v, label, href, mark=""):
+        return f"<a class='{'on' if view == v else ''}' href='{href}'>{label}{mark}</a>"
+
+    always_show = root is None or view == "showcase"
     root = root if root is not None else projects()[pid]
+    shown, new = showcase_activity(root, view == "showcase")
+    mark = "<span class='tabmark' role='img' aria-label='New in Showcase'></span>" if new else ""
     return ("<div class='tabs'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
             + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap")
             + tab("library", "Library", f"{project_url(root)}&view=library")
-            + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase") if shown else "")
+            + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark) if shown or always_show else "")
             + tab("chat", "Chat", f"{project_url(root)}&view=chat")
             + tab("console", "Console", f"{project_url(root)}&view=console") + "</div>")
 
@@ -6918,6 +6944,19 @@ def first_words(text, n=12):
     return " ".join(w[:n]) + ("…" if len(w) > n else "")
 
 
+def showcase_notice(root, entry, version=False):
+    """Put one Colony notice in the same line the player's replies use."""
+    line_since()                  # the first notice must be after the line's starting point
+    kind = "a new version" if version else "a new thing"
+    heading = f"{name_of(root)} put {kind} in its Showcase: "
+    title = short(entry["title"], 100)
+    k = "notice-" + entry["id"]
+    append(root, "line.jsonl", {"k": k, "t": k, "at": now(), "text": heading + title,
+                               "author": "colony", "showcase": {"id": entry["id"], "link": entry["link"],
+                                                              "heading": heading, "title": title,
+                                                              "what": short(entry["what"], 140)}})
+
+
 def _said(kept, row, at):
     k = row.get("k")
     if k and k not in kept["rows"]:
@@ -6927,13 +6966,14 @@ def _said(kept, row, at):
         kept["turns"].setdefault(row["t"], []).append(k)
         if "colony" in row:
             kept["spans"].add(row["colony"])
+        if row.get("author") == "colony" and "showcase" in row:
+            kept["notices"][k] = row
 
 
 def line_rows(root):
-    """What the project's agent said since the line began, part by part: {rows: key -> its turn, time and first words,
-    order, turns: turn -> its parts, spans: the WIDE spans of colony's notices it replied to}."""
+    """Replies and Colony notices by key, time and turn, with the WIDE spans of prompts the agent replied to."""
     return _record(Path(root) / ".board" / "line.jsonl",
-                   lambda: {"rows": {}, "order": [], "turns": {}, "spans": set()}, _said)
+                   lambda: {"rows": {}, "order": [], "turns": {}, "spans": set(), "notices": {}}, _said)
 
 
 def _marked(kept, row, at):
@@ -7335,7 +7375,7 @@ def answered_line(root):
     with _RECLOCK:
         rec, hs = line_rows(root), heard_state(root)
         rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
-                if rec["rows"][k]["e"] <= upto and not _gone(hs, k)]
+                if k not in rec["notices"] and rec["rows"][k]["e"] <= upto and not _gone(hs, k)]
     if rows:
         append_rows(root, "heard.jsonl", rows)
     return len(rows)
@@ -7469,6 +7509,15 @@ def earlier_turns(root, s, at):
     return chat.from_turn(*hit[1], at) if hit[1] else []
 
 
+def showcase_notice_html(key, root, row):
+    from . import opener
+    x = row["showcase"]
+    href, tab = opener.entry_link(key, root, x) or opener.entry_link(key, root, dict(x, link=""))
+    return (f"<div class='say msg colony' data-k='{e(row['k'])}' data-t='{e(row['t'])}' data-at='{e(row['at'])}'>"
+            f"{e(x['heading'])}<a href='{e(href)}'{opener.NEW_TAB if tab else ''}>{e(x['title'])}</a>"
+            f" · {e(x['what'])}</div>")
+
+
 def chat_feed(key, root, shown=SHOWN, to=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -7488,10 +7537,22 @@ def chat_feed(key, root, shown=SHOWN, to=""):
                      else earlier_turns(root, s, at) + turns)
         shown = min(MOST, max(shown, next((len(turns) - i for i, t in enumerate(turns) if t["at"] == at), 0)))
     out = []
-    if len(turns) > shown:
+    with _RECLOCK:
+        notices = sorted(line_rows(root)["notices"].values(), key=lambda row: row["at"])
+    notice_count = max(shown, next((len(notices) - i for i, row in enumerate(notices) if row["k"] == to), 0))
+    if len(turns) > shown or len(notices) > notice_count:
         out.append(f"<div class='earlier' data-k='earlier'><button type='button' class='quiet more' "
                    f"data-n='{min(MOST, shown + MORE)}'>Show earlier</button></div>")
     turns = turns[-shown:]
+    pending = iter(notices[-notice_count:])
+    notice = next(pending, None)
+
+    def notices_through(at):
+        nonlocal notice
+        while notice and iso_epoch(notice["at"]) <= at:
+            out.append(showcase_notice_html(key, root, notice))
+            notice = next(pending, None)
+
     letters = mail_by_turn(root, turns)
     # what each turn left in context, as its own program counted it (R176): arithmetic on the transcript, nothing spent;
     # Claude Code writes no window there, its status line gives this session's
@@ -7500,6 +7561,7 @@ def chat_feed(key, root, shown=SHOWN, to=""):
     window = told.get("window") if s and told.get("id") and told.get("id") == s.get("id") else None
     went = left_by_turn(root, turns)
     for i, t in enumerate(turns):
+        notices_through(iso_epoch(t["at"]))
         k = f"{e(t['at'])}"
         out.extend(left_html(m, key) for m in went.get(i, []))     # what the person left for it, where it went in
         if t["from"] == "you":                          # with the pictures it sent, as pictures
@@ -7552,6 +7614,7 @@ def chat_feed(key, root, shown=SHOWN, to=""):
                 run = []
             if kind == "say":
                 when = (t.get("times") or [])[j] if j < len(t.get("times") or []) else t.get("last") or t["at"]
+                notices_through(iso_epoch(when))
                 written = chat_prose(text, key, root, titles=False)
                 shown_text = name_items(written, root)
                 source = ""
@@ -7568,7 +7631,8 @@ def chat_feed(key, root, shown=SHOWN, to=""):
                        # ▷ alone: it holds the reply as it is read and goes on where it stopped; Auto is the line's (R123)
                        f"<button class='listen' data-t='{k}' aria-label='Read this reply aloud'>{ICONS['play']}</button>"
                        f"{context_used(held.get(i), window)}{said_at(t.get('last') or t['at'])}</div>")
-    if not turns:
+    notices_through(float("inf"))
+    if not turns and not notices:
         out.append("<p class='muted'>No conversation yet: what you send here starts one.</p>")
     out.extend(left_html(m, key) for m in went.get(None, []))     # gone in with a turn not written here yet
     # what the person left for the agent's next turn (R214): theirs, waiting to go in with whatever turn comes next,
@@ -15606,6 +15670,7 @@ ul { margin:0; padding-left:18px } li { margin:3px 0 }
 main.wide { max-width:none } header.slim { display:flex; align-items:center; gap:18px } header.slim h1 { margin:10px 0 }
 .tabs { display:flex; gap:4px; margin:6px 0 10px } .tabs a { padding:4px 12px; border-radius:7px; color:var(--muted); text-decoration:none }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
+.tabmark { display:inline-block; width:8px; height:8px; margin-left:4px; border-radius:50%; background:var(--flag); vertical-align:middle }
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
 nav .proj.home { border-bottom:1px solid var(--line); border-radius:7px 7px 0 0; margin-bottom:8px; padding-bottom:9px }
