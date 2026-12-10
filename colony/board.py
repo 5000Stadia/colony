@@ -6409,6 +6409,7 @@ document.addEventListener('change', (ev) => { const x = ev.target;
 // What is written in a decision's box, and what is attached there, goes with whichever answer is tapped, and the taps
 // say so while the box holds anything: a tap had sent its option alone, the box's words left behind (the person,
 // 2026-11-27). The box is the one nearest the tap that answers the same decision.
+const cardAnswer = 'form:is([action="/answer"], [action="/reply"], [action="/choose"], [action="/approve"], [action="/progress/decision"])';
 const noteBox = (f, gate) => { for (let n = f.parentElement; n && n !== document.body; n = n.parentElement) {
     const t = [...n.querySelectorAll('form[action="/answer"] textarea[name=text]')].find((x) => x.form !== f
       && (x.form.querySelector('input[name=gate]') || {}).value === gate);
@@ -6429,16 +6430,52 @@ document.addEventListener('change', (ev) => { const t = ev.target;
 window.colonyWhen = (t) => { const on = t.value !== 'now', w = t.closest('.howclock'); t.classList.toggle('on', on);
   if (!w) return; w.classList.toggle('on', on); const s = w.querySelector('.whenis');
   if (s) s.textContent = ({next: 'Next turn', top: 'Strongest'})[t.value] || ''; };
-document.addEventListener('change', (ev) => { const t = ev.target;
-  if (t.matches && t.matches('select.how')) window.colonyWhen(t); });
+let cardWhenSave = Promise.resolve(), cardWhenVersion = 0;
+document.addEventListener('change', (ev) => {
+  const t = ev.target; if (!t.matches('select.how')) return;
+  window.colonyWhen(t);
+  if (!t.hasAttribute('data-card-when')) return;
+  const clock = t.closest('.howclock');
+  clock.querySelector('.whenerror')?.remove();
+  const how = t.value, version = ++cardWhenVersion;
+  document.querySelectorAll('[data-card-when]').forEach((clock) => {
+    clock.value = how; window.colonyWhen(clock); });
+  // Two quick changes must reach the board in the order they were made.
+  cardWhenSave = cardWhenSave.then(async () => {
+    const ok = await fetch('/card/when', {method: 'POST', body: new URLSearchParams({how}), keepalive: true})
+      .then((r) => r.ok, () => false);
+    if (!ok && version === cardWhenVersion) {
+      const error = document.createElement('span'); error.className = 'whenerror'; error.setAttribute('role', 'status');
+      error.textContent = 'Timing could not be saved.'; clock.append(error);
+    }
+  });
+});
+const cardField = (f, name, value) => {
+  const input = f.querySelector('input[type=hidden][name=' + name + ']') || document.createElement('input');
+  input.type = 'hidden'; input.name = name; input.value = value;
+  if (!input.parentNode) f.append(input);
+};
+document.addEventListener('submit', (ev) => {
+  const f = ev.target; if (ev.defaultPrevented || !f.matches?.(cardAnswer)) return;
+  const card = f.closest('.incard') || f.closest('.need'), clock = card?.querySelector('[data-card-when]');
+  if (!clock) return;
+  cardField(f, 'how', clock.value);
+  if (f.closest('#inbox') && window.colonyInboxAnswer) {
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    const b = ev.submitter, gate = f.querySelector('input[name=gate]')?.value;
+    const box = b?.matches('button.choice') && noteBox(f, gate);
+    window.colonyInboxAnswer(card, f, b, box, cardWhenSave);
+  }
+}, true);
 document.addEventListener('submit', async (ev) => {
   const f = ev.target, b = ev.submitter;
-  if (!f.matches || !f.matches('form[action="/answer"]') || !(b && b.matches('button.choice'))) return;
+  if (ev.defaultPrevented || !f.matches || !f.matches('form[action="/answer"]') || !(b && b.matches('button.choice'))) return;
   ev.preventDefault(); ev.stopPropagation();
   const gate = (f.querySelector('input[name=gate]') || {}).value || '';
   const box = noteBox(f, gate), words = box ? box.value.trim() : '', picked = box && box.form.querySelector('input[type=file]');
   const sent = new FormData(f), files = picked ? [...picked.files] : []; if (words) sent.set('comment', words);
-  const when = box && box.form.querySelector('select.how'); if (when) sent.set('how', when.value);   // Now, or its next turn
+  const when = box && [...box.form.elements].find((x) => x.name === 'how');
+  if (!sent.has('how') && when) sent.set('how', when.value);   // The report's own box still sets its timing.
   files.forEach((x) => sent.append('file', x, x.name));
   const rule = document.createElement('style');
   rule.textContent = `.need:has(input[name=gate][value="${CSS.escape(gate)}"]), .card.gate:has(input[name=gate][value="${CSS.escape(gate)}"]),
@@ -6454,19 +6491,6 @@ document.addEventListener('submit', async (ev) => {
     inReport.replaceChildren(said); }
   const r = await fetch('/answer', {method: 'POST', body, redirect: 'manual'}).catch(() => null);
   if (r && (r.ok || r.type === 'opaqueredirect')) { if (inReport && inReport.closest('.rneed')) inReport.closest('.rneed').classList.add('answered');
-    // the Inbox shows one card and holds it still, so the next comes here: left to itself the answered card stayed, its
-    // question gone and its head and foot left (the person's screenshot, 2026-11-13)
-    const stack = f.closest('#inbox');
-    // at the same place in the stack (R172): the next card now stands there
-    // in the same part of it (R188): Ready to try goes on to the next try; and of the same project, its chip chosen (R200)
-    if (stack) { const at = (stack.querySelector('.incount') || {dataset: {}}).dataset.at,
-        base = (stack.querySelector('.intabs') || {dataset: {}}).dataset.base || '/inbox',
-        place = (n) => n && n !== '1' ? base + (base.includes('?') ? '&' : '?') + 'at=' + n : base, q = place(at).slice('/inbox'.length);
-      const next = await fetch('/inbox/feed' + q, {cache: 'no-store'}).then((x) => x.ok ? x.text() : null).catch(() => null);
-      if (next && next.includes("class='card incard")) { stack.innerHTML = next; rule.remove(); scrollTo(0, 0);
-        const now = (next.match(/data-at='(\\d+)'/) || [, '1'])[1];           // past the end, the last: the address says so
-        if (q) history.replaceState(history.state, '', place(now)); }
-      else if (window.colonyNav) colonyNav.go(base); else location.href = base; }
     return; }
   rule.remove();
   if (inReport) inReport.replaceChildren(...kept);
@@ -7782,8 +7806,8 @@ def chat_feed(key, root, shown=SHOWN, to=""):
                           f"<button type='button' class='needplay' data-t='g{e(g['id'])}' "
                           f"data-say='{e(speak_items(gate_spoken(g, root), root))}' "
                           f"aria-label='Read this question aloud'>{ICONS['play']}</button><span class='q'>{e(short(g['question'], 110))}</span>"
-                          f"<span class='fold muted'>Fold ▴</span></summary>"
-                          f"{gate_body(root, key, g, '/')}</details>" for g in asks)
+                          f"<span class='fold muted'>Fold ▴</span>{card_clock('gate')}</summary>"
+                          f"{gate_body(root, key, g, '/', in_card=True)}</details>" for g in asks)
         if held_up:
             k = "needs-" + hashlib.sha1(repr(found).encode()).hexdigest()[:8]
             out.append(f"<details class='needs blocking' data-k='{k}' open><summary><span class='sdot needs-you'></span>"
@@ -8006,7 +8030,7 @@ CLOCK = ("<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='cu
 WHEN_SAID = {"next": "Next turn", "top": "Strongest"}     # what the clock says beside it, chosen
 
 
-def when_choice(root=None, form="", default="now"):
+def when_choice(root=None, form="", default="now", *, card=False):
     """The choice beside Send (R214), the same everywhere the person writes to an agent or answers it: Now (it goes in
     and wakes the agent) or With its next turn (it waits, takes no turn of its own and wakes no one, a sleeping console
     included, and goes in with the agent's next turn of any kind). Given a project, Chat's: with Strongest, now where
@@ -8014,12 +8038,12 @@ def when_choice(root=None, form="", default="now"):
     (spelled out, it took half a phone's row: the person's picture, Nov 30), the phone's own list under it, and the
     choice said beside it while it is not Now. default: next only where the person set it so (Approve and Send back,
     Nov 30); a decision's answer starts at Now, never chosen for them."""
-    owner = f" form='{e(form)}'" if form else ""
+    owner = (" data-card-when" if card else "") + (f" form='{e(form)}'" if form else "")
     on = " on" if default != "now" else ""
     pick = lambda v: " selected" if default == v and v != "now" else ""
     return (f"<span class='howclock{on}'>{CLOCK}<span class='whenis'>{WHEN_SAID.get(default, '')}</span>"
             f"<select name='how' class='how{on}'{owner} "
-            # Now is first, so the default where none is set; never kept from an earlier answer (autocomplete off)
+            # The board supplies the initial choice, so the browser must not restore an older one.
             "autocomplete='off' aria-label='When this reaches the agent'><option value='now'>Now</option>"
             + (strongest_option(root) if root else "") + f"<option value='next'{pick('next')}>With its next turn</option>"
             "</select></span>")
@@ -10261,7 +10285,7 @@ def gate_rounds(root, gate):
     return first, rounds
 
 
-def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=False, taps=True):
+def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=False, taps=True, *, in_card=False):
     """The same point decisions in Needs you, Waiting on you and the item's record. With its number on the day's page;
     folded, its own answer box tucks away beside the page's box for answering by number. A tail (clearing it unanswered)
     goes with its own answer, folded with it. Bare, its answer alone: no question, why or the way here (a status
@@ -10341,7 +10365,7 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
                 + f"<textarea name='text' placeholder='{hint}'>{e(comment)}</textarea>"
                 + ("" if points else "<button type='button' class='attach' aria-label='Attach photos or files'>+</button><input type='file' name='file' multiple hidden>")
                 # Now, or left for the agent's next turn (R214): a tap on an option goes with it too
-                + f"{when_choice()}<button>{button}</button></form>")
+                + ("" if in_card else when_choice()) + f"<button>{button}</button></form>")
     if gate["answer"]:
         answer_text = ("Cleared without an answer." if gate.get("cleared") else e(gate["answer"])
                        if gate.get("answered_by") in ("colony", "agent") else f"Your answer: {e(gate['answer'])}"
@@ -11545,7 +11569,7 @@ def reply_form(pid, hidden, ask_id, keys):
     fid = f"reply-{pid}-{e(ask_id)}"
     return (f"<form class='add' id='{fid}' method='post' action='/reply'>{hidden}<input type='hidden' name='ask' value='{e(ask_id)}'>"
             f"<textarea name='text' placeholder='Your reply goes to its console'></textarea></form>"
-            f"<div class='needfoot'>{clear_form(hidden, keys)}<span class='sendwith'>{when_choice(form=fid)}"
+            f"<div class='needfoot'>{clear_form(hidden, keys)}<span class='sendwith'>"
             f"<button form='{fid}'>Send</button></span></div>")
 
 
@@ -11837,7 +11861,23 @@ def open_html(pid, p, got=None):
     return f"<a class='go' href='{e(project_url(p))}&view=library'>Open its live sites →</a>" if live else ""
 
 
-def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=True, *, anchor=""):
+def moment_clock(group, settings=None):
+    """A card shares one timing choice across its forms. Until the person first sets it, a sign-off is quiet
+    by default (Nov 30), and a decision is sent now (R214). A console screen with no answer has no clock."""
+    w = group[0]
+    if w["kind"] == "screen":
+        return ""
+    return card_clock(w["kind"], settings)
+
+
+def card_clock(kind, settings=None):
+    saved = (registry()["settings"] if settings is None else settings).get("card_when")
+    if saved not in ("now", "next"):
+        saved = "next" if kind == "verify" else "now"
+    return when_choice(default=saved, card=True)
+
+
+def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=True, *, anchor="", heading=True):
     """One moment as the person answers it (waiting_parts): a decision, a choice on screen, a question with what it
     left to verify, a version to review. Bare, only its answer (the status report sets its own words above it, R150):
     no label, nor the question it would repeat. Unfolded (the Inbox's card, R160), a decision's answers are open."""
@@ -11846,7 +11886,9 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
     w = group[0]
     keys = ",".join(x["key"] for x in group)
     foot = f"<div class='needfoot'>{clear_form(hidden, keys)}</div>"
-    who = lambda what: "" if bare else f"<div class='who'><span class='kind'>{e(name_of(p)) + ' · ' if label else ''}{what}</span></div>"
+    clock = moment_clock(group) if heading and not bare else ""
+    who = lambda what: "" if bare else (f"<div class='who'><span class='kind'>"
+                                        f"{e(name_of(p)) + ' · ' if label else ''}{what}</span>{clock}</div>")
     say = lambda html: "" if bare else html            # what the report already says in its own words
     attrs = "class='need bare'" if bare else "class='need'"
     if anchor:
@@ -11876,7 +11918,7 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
                 f"<input name='text' placeholder='Add a note (optional), then either'><span class='both'>"
                 # (the person, Nov 30) a verdict needs no turn of its own: it goes in with the agent's next, unless
                 # they pick Now
-                + when_choice(default="next") +
+                + (when_choice(default="next") if bare else "<input type='hidden' name='how' value='next'>") +
                 f"<button title='Approved: done, with your note if you wrote one'>Approve</button>"
                 f"<button class='quiet' name='verdict' value='not-yet' title='Not approved: back to its agent, with your note'>"
                 "Send back</button></span></form></div>")
@@ -11914,7 +11956,7 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         link = own(card_link(p, g.get("open"), g.get("question"), g.get("why"), g.get("told"), g.get("default"),
                              *(g.get("options") or ())))
         rows.append(f"<div {attrs}>{who('gate' + (' on ' + e(g['item']) if g.get('item') else ''))}{link}"
-                    + gate_body(p, pid, g, back, number=number, fold=fold and not bare, bare=bare,
+                    + gate_body(p, pid, g, back, number=number, fold=fold and not bare, bare=bare, in_card=not bare,
                                 tail=f"<div class='needfoot'>{clear_form(hidden, keys, 'Clear without an answer')}</div>" if folded else "")
                     + ("" if folded else foot) + "</div>")
     elif w["kind"] == "choice":
@@ -11983,7 +12025,7 @@ def lessons_kept():
 # Keeps a list of what waits on the person current without getting in their way: it redraws only when
 # something changed, never while they type or scroll in it, and keeps where they had scrolled to.
 KEEP_CURRENT = """
-function keepCurrent(el, url, after, select) {
+function keepCurrent(el, url, after, select, held = () => false) {
   if (!el) return;
   let last = el.innerHTML, touched = 0, reading = false, left = false, controller = null;
   document.addEventListener('colony-leave', () => {
@@ -11992,13 +12034,13 @@ function keepCurrent(el, url, after, select) {
   const busy = () => { touched = Date.now(); };
   ['scroll', 'touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach((t) => el.addEventListener(t, busy, {capture: true, passive: true}));
   const refresh = async () => {
-    if (document.hidden || reading || left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000) return;
+    if (document.hidden || reading || left || held() || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000) return;
     reading = true; controller = new AbortController();
     try {
       const r = await fetch(url, {cache: 'no-store', signal: controller.signal}); if (!r.ok) return;
       let html = await r.text();
       if (select) html = new DOMParser().parseFromString(html, 'text/html').querySelector(select)?.innerHTML ?? '';
-      if (left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000 || html === last) return;
+      if (left || held() || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000 || html === last) return;
       const kept = [...el.querySelectorAll('*')].filter((x) => x.scrollTop).map((x) => [x.className, x.textContent.slice(0, 80), x.scrollTop]);
       const opened = new Set([...el.querySelectorAll('details[open][data-k]:not(.hversion)')].map((d) => d.dataset.k));
       el.innerHTML = last = html;
@@ -13529,6 +13571,8 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _send(self, code, body):
+        if getattr(self, "_card_delivery", None):
+            self._card_receipts[self._card_delivery] = (code, body)
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -13549,6 +13593,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _redirect(self, to):
+        if getattr(self, "_card_delivery", None):
+            self._card_receipts[self._card_delivery] = (303, to)
         self.send_response(303)
         self.send_header("Location", to)
         self.send_header("Content-Length", "0")
@@ -13713,6 +13759,20 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(data)
         reg = registry()
+        if url.path in ("/inbox", "/inbox/feed"):
+            from . import inbox
+            at = q.get("at", [""])[0]                       # a place in the stack the person moved to (R172)
+            part = q.get("tab", [""])[0]                    # which of its parts (R188, R200)
+            part = part if part in ("try", "colony") else "needs"
+            only = q.get("n", [""])[0]                      # one project's cards, by its folder's name (R200)
+            fragment = self.headers.get("X-Colony-Inbox") == "fragment"
+            if url.path == "/inbox" and not fragment:
+                html = inbox.page(reg, at, part, only)
+            else:
+                html = inbox.html(reg, at, part, only)
+                if fragment:
+                    html = inbox.container(html)
+            return self._send(200, html.encode())
         if url.path == '/settings/intelligence-status':
             return self._send(200, intelligence_status(reg).encode())
         if url.path == '/settings/intelligence-usage':
@@ -14058,14 +14118,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, needs_you(reg).encode())
         if url.path == "/needs-you":
             return self._send(200, needs_page(reg).encode())
-        if url.path in ("/inbox", "/inbox/feed"):                # what waits on the person, one at a time (R160)
-            from . import inbox
-            q = urllib.parse.parse_qs(url.query)
-            at = q.get("at", [""])[0]                       # a place in the stack the person moved to (R172)
-            part = q.get("tab", [""])[0]                    # which of its parts (R188, R200)
-            part = part if part in ("try", "colony") else "needs"
-            only = q.get("n", [""])[0]                      # one project's cards, by its folder's name (R200)
-            return self._send(200, (inbox.page(reg, at, part, only) if url.path == "/inbox" else inbox.html(reg, at, part, only)).encode())
         if url.path in ("/reports", "/reports/feed"):            # status reports (R150)
             from . import reports
             return self._send(200, (reports.page(reg) if url.path == "/reports" else reports.feed_html(reg)).encode())
@@ -14134,7 +14186,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect(opener.ref(root, path.relative_to(base)))
         self._send(404, b"not here")
 
+    _card_receipts = {}
+    _card_receipts_lock = threading.Lock()
+
     def do_POST(self):
+        self._card_delivery = None
         if urllib.parse.urlparse(self.path).path == "/page/send":
             return self._page_send()
         if not self._from_this_page():
@@ -14164,11 +14220,40 @@ class Handler(BaseHTTPRequestHandler):
                     len(v) != 1 for k, v in values.items() if k.startswith("point_") or k in ("gate", "p")):
                 return self._send(400, b"Give each consultant point exactly one choice in one project gate.")
             form = {k: v[0] for k, v in values.items() if v[0]}
+        path = urllib.parse.urlparse(self.path).path
+        delivery = form.get('card_delivery', '')
+        if path not in ('/answer', '/reply', '/choose', '/approve', '/progress/decision') or not re.fullmatch(r'[0-9a-f]{32}', delivery):
+            return self._post_form(path, form, values, upload)
+
+        # The first request may have reached the board even when its reply did not reach the phone. A native
+        # retry of that submit gets the same result, including an error page, without repeating the answer.
+        key = (str(home()), path, delivery)
+        with self._card_receipts_lock:
+            old = self._card_receipts.get(key)
+            if old:
+                status, result = old
+                return self._redirect(result) if status == 303 else self._send(status, result)
+            self._card_delivery = key
+            try:
+                return self._post_form(path, form, values, upload)
+            finally:
+                if len(self._card_receipts) > 128:
+                    self._card_receipts.pop(next(iter(self._card_receipts)))
+
+    def _post_form(self, path, form, values, upload):
         if 'model_pick' in form:
             value = form['model_pick']
             form['model'], _, form['effort'] = value.rpartition(':') if value != 'auto' else ('', '', '')
+        if path == '/card/when':
+            how = form.get('how')
+            if how not in ('now', 'next'):
+                return self._send(400, b"Choose Now or With its next turn.")
+            with board_lock('card-when'):
+                reg = registry()
+                reg['settings']['card_when'] = how
+                save_registry(reg)
+            return self._send(204, b"")
         reg = registry()
-        path = urllib.parse.urlparse(self.path).path
         if path == '/resume-restored':
             if len(values.get('key', [])) != 1 or not random_secrets.compare_digest(
                     form.get('key', ''), page_sig(home(), home() / 'restore-hold.json')):
@@ -14414,7 +14499,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/providers":
-            on = urllib.parse.parse_qs(body_text).get("on", []) if body_text else []
+            on = values.get("on", [])
             try:
                 set_setting("providers", ",".join(on))
             except KeyError:
@@ -14965,7 +15050,7 @@ class Handler(BaseHTTPRequestHandler):
                     lead.assign(root, form.get('item', ''), None if form.get('member') == 'inherit' else Path(form.get('member', '')))
                 elif path == '/progress/decision':
                     progress.decide(root, form.get('candidate', ''), form.get('action', ''),
-                                    text=text, next_checkpoint=form.get('next') or None)
+                                    text=text, next_checkpoint=form.get('next') or None, low=low)
                 elif form.get('action') == 'pause':
                     progress.pause(root, True)
                 elif form.get('action') == 'resume':
@@ -15029,6 +15114,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, shell(reg, pid, f"<h1>Gate answer not saved</h1><p>{e(str(err))}</p>"
                                              f"<p><a href='{project_url(pid)}'>Back to the project</a></p>").encode())
         elif path == "/choose" and form.get("option"):
+            # A native prompt is already inside a turn. Pressing its choice lets that turn finish.
             name = console.session_name(root)
             keys = providers.of(root).choose(console.screen(name), form["option"])
             if keys:
@@ -15174,10 +15260,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"This question could not be found in this project.")
         elif path == "/console/stop":
             console.stop(root)
-        self.send_response(303)
-        self.send_header("Location", back)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        return self._redirect(back)
 
 
 def stack_sample(times=40, gap=0.05):
@@ -15231,11 +15314,11 @@ CSS = """
 /* one concept, one colour (the person, Nov 29): needs you purple, ready to try blue, colony's own yellow; the flag's
    amber is for warnings */
 :root { color-scheme: light dark; --bg:#fbfaf8; --card:#fff; --ink:#1a1a19; --muted:#6b6a66; --line:#e4e1db;
-  --accent:#2f5d50; --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0;
+  --board-accent:#2f5d50; --accent:var(--board-accent); --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0;
   --try:#2f6aa8; --try-bg:#e8f0fa; --own:#9c6606; --own-bg:#fef7ea; --needs:#7650a8; --needs-bg:#f2ecf9;
   --ready:#2e8b57; --off:#c0392b; }
 @media (prefers-color-scheme: dark) { :root { --bg:#16171a; --card:#1e2024; --ink:#e8e6e2; --muted:#9a9791;
-  --line:#2f3238; --accent:#7fb5a2; --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b;
+  --line:#2f3238; --board-accent:#7fb5a2; --accent:var(--board-accent); --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b;
   --try:#86b4e8; --try-bg:#1b2633; --own:#e4b04a; --own-bg:#2b2317; --needs:#bba0e2; --needs-bg:#272033;
   --ready:#5cc98a; --off:#ef6f63; } }
 * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); display:flex; min-height:100vh;
@@ -15493,6 +15576,7 @@ html.answering .chat details.needs { display:block; z-index:60 }
 .chat details.need > summary { cursor:pointer; list-style:none } .chat details.need > summary::-webkit-details-marker { display:none } .chat details.need .fold, .chat details.need[open] .q { display:none }
 .chat details.need[open] .fold { display:inline }
 .chat details.need > summary { display:flex; align-items:center; gap:8px }
+.chat details.need > summary .howclock { margin-left:auto }
 .chat details.need .needplay { flex:none; width:30px; height:30px; min-height:30px; padding:0; border:0; border-radius:50%;
   background:transparent; color:var(--needs); display:inline-flex; align-items:center; justify-content:center }
 .chat details.need .needplay svg { width:17px; height:17px }
@@ -15546,6 +15630,9 @@ table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.be
 .howclock { position:relative; display:inline-flex; align-items:center; justify-content:center; gap:4px; flex:none; width:34px; height:34px;
   border-radius:17px; color:var(--muted); background:var(--sunk); font-size:13px; white-space:nowrap }
 .howclock.on { width:auto; padding:0 11px 0 8px; color:var(--card); background:var(--accent) } .howclock .whenis:empty { display:none }
+.howclock:focus-within { outline:2px solid var(--accent); outline-offset:2px }
+.howclock .whenerror { position:absolute; z-index:1; right:0; top:100%; width:max-content; padding:4px 8px;
+  border-radius:7px; color:var(--flag); background:var(--card); pointer-events:none }
 .howclock select.how { position:absolute; inset:0; width:100%; height:100%; min-height:0; margin:0; padding:0; opacity:0; border:0; cursor:pointer;
   font-size:16px }
 form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.add .howclock + button { margin-left:0 }
@@ -16269,10 +16356,16 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .glance-aside .glance-needs { color:color-mix(in srgb, var(--needs) 70%, var(--muted)) }
 .glance-aside li span, .glance-done { color:var(--muted) }
 details.glance-done { cursor:pointer }
-.inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
-/* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */
-.inhead .inplay { position:absolute; right:-6px; top:-8px; width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
+/* Long project names and waiting times can wrap while the two controls keep their place. */
+.inhead { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 8px; margin-bottom:10px; font-size:14px }
+.inhead .inproj { overflow-wrap:anywhere }
+.inhead .inmeta { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px }
+.inhead .incontrols { display:flex; align-items:center; gap:4px; margin-top:-4px }
+.inhead .inplay { width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
   background:transparent; color:var(--accent); display:inline-flex; align-items:center; justify-content:center } .inhead .inplay svg { width:21px; height:21px }
+.incard { position:relative; scroll-margin-top:calc(var(--navh, 0px) + 8px) }
+.incard.inanswered > :not(.incheck) { visibility:hidden }
+.incheck { position:absolute; left:50%; transform:translate(-50%, -50%); color:var(--board-accent); font-size:80px; line-height:1; }
 .inhead .inproj { font-weight:700; font-size:16px; text-decoration:none } .due { font-weight:600 } .due.near { color:var(--flag) }
 p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a { display:block; overflow-wrap:anywhere }
 /* the reply's + sits at the left, round and quiet, and Send at the right: both pushed right, the + floated mid-row */
