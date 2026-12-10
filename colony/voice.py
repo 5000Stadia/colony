@@ -41,7 +41,7 @@ GROUPS = (("American, women", (("af_heart", "Heart"), ("af_bella", "Bella"), ("a
 # draws then sounded off at those shares, so each voice had three draws and the person picked the most human by ear
 # (note n1042a161): these are their picks, each by its id with (its own name, the voice of its gender, any voice). Four
 # voices have a second blend, a draw the person liked as well. The names are the agent's, at the person's ask, one per
-# blend and none a voice's: the picker shows "Juniper · Heart blend", and its sample says "Juniper".
+# blend and none a voice's, shown alone (the person wants every voice to have one name): "Juniper", not what it's from.
 BLENDS = {"af_heart_blend": ("Juniper", "zf_xiaoni", "af_sarah"), "af_bella_blend": ("Lyra", "af_aoede", "bm_daniel"),
           "af_nicole_blend": ("Vivian", "af_amber", "af_heart"), "af_aoede_blend": ("Melody", "af_river", "am_onyx"),
           "af_kore_blend": ("Marisol", "ef_dora", "am_echo"), "af_sarah_blend": ("Hazel", "af_heart", "af_river"),
@@ -73,19 +73,17 @@ SHARES = (0.30, 0.45, 0.25)
 BLEND = "_blend"
 
 
-def _blended(name):
-    """What a blend starts from: "Heart blend", "Alpha blend (Hindi)"."""
-    return re.sub(r"^(\S+)", r"\1 blend", name)
-
-
 def base(voice):
     """The voice a blend starts from: af_heart for af_heart_blend and for a second, af_heart_blend2."""
     return re.sub(BLEND + r"\d*$", "", voice)
 
 
+# Voices offered only in their blends: Santa alone sounded bad to the person, its blends good (Dec 9).
+ONLY_BLENDED = {"am_santa"}
 # Each voice, then its blends, as the picker shows them: {id: what it is called}.
 VOICES = tuple(x for _, vs in GROUPS for v, n in vs
-               for x in ((v, n), *((b, f"{BLENDS[b][0]} · {_blended(n)}") for b in BLENDS if base(b) == v)))
+               for x in (() if v in ONLY_BLENDED else ((v, n),))
+               + tuple((b, BLENDS[b][0]) for b in BLENDS if base(b) == v))
 # The six added voices: fetched from their source at the commit pinned here, and kept only where each file's hash is
 # the one here, so what is fetched can never change under colony. The voice reads each as the numbers it holds.
 ADDED = "https://raw.githubusercontent.com/n33kos/kokoro-voices/bbf160ee12f887b872d4f7f18ec0c29ce186086c/voices/"
@@ -222,8 +220,8 @@ def _line_for(text, voice, out):
 
 
 def sample(voice):
-    """A voice's sample: its name (a blend's own), then SAMPLE."""
-    return f"{BLENDS[voice][0] if voice in BLENDS else dict(VOICES).get(voice, voice)}. {SAMPLE}"
+    """A voice's sample: its name, then SAMPLE."""
+    return f"{dict(VOICES).get(voice, voice)}. {SAMPLE}"
 
 
 def make_samples(fetch=False):

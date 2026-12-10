@@ -2289,10 +2289,12 @@ class ChatTest(BoardBase):
             self.assertEqual(len({n for n, _ in parts}), 3)
             self.assertTrue({n for n, _ in parts} <= every)
         ids = [v for v, _ in voice.VOICES]
-        self.assertEqual(ids, [x for v in own for x in (v, *(b for b in voice.BLENDS if voice.base(b) == v))],
-                         "each voice followed by its blends")
+        self.assertEqual(ids, [x for v in own for x in ([] if v in voice.ONLY_BLENDED else [v])
+                               + [b for b in voice.BLENDS if voice.base(b) == v]], "each voice followed by its blends")
+        self.assertNotIn("am_santa", ids, "Santa alone is not offered")
+        self.assertIn("am_santa_blend2", ids, "its blends are")
         self.assertEqual(voice.base("am_santa_blend2"), "am_santa")
-        self.assertEqual(dict(voice.VOICES)["hf_alpha_blend"], "Asha · Alpha blend (Hindi)")
+        self.assertEqual(dict(voice.VOICES)["hf_alpha_blend"], "Asha", "a blend's one name, alone")
         named = [n for n, _, _ in voice.BLENDS.values()]
         firsts = {n.split()[0] for v, n in voice.VOICES if v in own}
         self.assertEqual(len(set(named)), len(named), "each blend its own name")
