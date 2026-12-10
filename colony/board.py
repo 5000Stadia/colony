@@ -15876,7 +15876,11 @@ body.copying .keys .selectall { display:block }
 .jump { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); z-index:6; width:44px; height:44px;
   border-radius:50%; padding:0; font-size:20px; background:var(--accent); color:var(--card); box-shadow:0 2px 10px rgba(0,0,0,.35) }
 .jump[hidden], .badge[hidden] { display:none }
-@media (pointer: coarse) { #term .xterm-viewport { overflow-y:hidden !important } }
+@media (pointer: coarse) {
+  #term .xterm-viewport { overflow-y:hidden !important }
+  /* xterm parks the empty input offscreen at 0×0 until it positions it at the terminal cursor. */
+  #term .xterm-helper-textarea { left:0; min-width:1px; min-height:1px }
+}
 #hist { position:absolute; inset:0; z-index:25; margin:0; padding:12px; overflow:auto;
   white-space:pre-wrap; word-break:break-word; font:12.5px/1.45 ui-monospace,Menlo,monospace; background:#16171a; color:#d7d4ce;
   -webkit-user-select:text; user-select:text; -webkit-overflow-scrolling:touch }
