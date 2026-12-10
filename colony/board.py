@@ -5435,8 +5435,10 @@ PLAYER = """
   // phone let the sound go. A tap opens the line. Reading, a bar: whose reply and where in the line, its first words, ⏮, ❚❚, ⏭.
   const PICON = @ICONS@;
   const HEAD = "<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>"
-    + "<path d='M1 12C2.8 9.3 4.4 8.1 5.6 8.2c1.1.1 1.6 1 2.15 1s1.05-.9 2.15-1c1.2-.1 2.8 1.1 4.6 3.8-1.8 2.7-4.1 4-6.75 4S2.8 14.7 1 12Z'/>"
-    + "<path d='M1 12c2.3.7 4.5.9 6.75.9s4.45-.2 6.75-.9'/><path d='M17.3 9c1.6 1.8 1.6 4.2 0 6'/><path d='M20.2 6.3c2.9 3.3 2.9 8.1 0 11.4'/>"
+    // open lips after the person's picture (IMG_0508), with sound arcs for its speech bubble: a bubble would echo
+    // Chat's own and ⋯ beside it, and lips alone, struck through in Text only, read as the sign for hidden
+    + "<path d='M.3 12.5C2.06 9.86 4.04 8.43 5.69 8.43c.99 0 1.65.55 2.31.55s1.32-.55 2.31-.55c1.65 0 3.63 1.43 5.39 4.07-1.76 2.86-4.4 4.51-7.7 4.51s-5.94-1.65-7.7-4.51Z'/>"
+    + "<path d='M3.82 12.5c2.53-1.375 5.83-1.375 8.36 0-2.53 1.485-5.83 1.485-8.36 0Z'/><path d='M18 9.5c1.4 1.7 1.4 4.3 0 6'/><path d='M20.7 7c2.7 3.1 2.7 7.9 0 11'/>"
     + "<path class='cpaudiooff' d='m3 3 18 18'/></svg>";
   // the follow switch: lines of text with a play mark on the one being read, which is lit while the page follows it,
   // and struck through while it doesn't (as the mouth is in Text only)
