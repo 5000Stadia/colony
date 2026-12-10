@@ -1151,6 +1151,19 @@ class SupplyTest(TurboBase):
         self.assertEqual(supply.observe(self.root, False, now=t + 72), "queued", "read at once on coming to rest")
         self.assertEqual(self.reads, 3)
 
+    def test_a_failed_append_is_retried_at_the_original_transition_time(self):
+        t, h = float(int(self.now)), 3600
+        self.why["queued"] = True
+        supply.observe(self.root, False, now=t)
+        with patch.object(Path, "open", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                supply.observe(self.root, True, now=t + h)
+        supply.observe(self.root, False, now=t + 2 * h)
+        supply.observe(self.root, False, now=t + 2 * h + 4)
+        self.assertEqual([(x["at"], x["state"]) for x in self.lines()],
+                         [(t, "queued"), (t + h, "working"), (t + 2 * h, "queued")])
+        self.assertEqual(supply.hours(t, t + 3 * h).projects[str(self.root)], {"queued": 2, "working": 1})
+
     def test_queued_beside_a_wait_on_the_person_is_logged_apart(self):
         # R227's live check reads these hours against Dec 1-5, when they were logged as waiting
         t, h = float(int(self.now)), 3600

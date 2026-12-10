@@ -34,6 +34,7 @@ on its try). What the records cannot tell is said under the table.
 import json
 import math
 import time
+from collections import deque
 from pathlib import Path
 
 from . import board
@@ -64,8 +65,9 @@ def decide(working, held="", turbo_held="", queued=False):
     return "queued" if queued else "empty"
 
 
-_last = None                    # project: ((state, beside_wait) logged, when queued and waiting were last read, the
+_last = None                    # project: ((state, beside_wait) observed, when queued and waiting were last read, the
                                 # rest state and its beside_wait then)
+_pending = {}                   # project: transitions still to append, in observation order
 
 
 def _logged():
@@ -102,13 +104,24 @@ def observe(root, working, snap=None, now=None):
             # R227: queued with something waiting on the person beside it, hours the Dec 1-5 baseline logged as waiting
             rest, read_at = (state, state == "queued" and bool(board.waiting_items(root, snap))), now
         mark = rest
-    _last[key] = (mark, read_at, rest if not (working or held) else None)
     if mark != was:
+        # Dec 10, 2026: a failed append lost a working interval when the next pass found the project queued again.
+        row = {"at": round(now, 1), "project": key, "state": mark[0], **({"beside_wait": True} if mark[1] else {})}
+        _pending.setdefault(key, deque()).append((json.dumps(row) + "\n").encode())
+    _last[key] = (mark, read_at, rest if not (working or held) else None)
+    pending = _pending.get(key)
+    if pending:
         p = path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a") as fh:
-            fh.write(json.dumps({"at": round(now, 1), "project": key, "state": mark[0],
-                                 **({"beside_wait": True} if mark[1] else {})}) + "\n")
+        while pending:
+            line = pending[0]
+            with p.open("ab", buffering=0) as fh:
+                at = fh.tell()
+                if fh.write(line) != len(line):
+                    fh.truncate(at)  # a full disk can write only a prefix; leave a complete JSONL file for the retry
+                    raise OSError("short write to the supply log")
+            pending.popleft()
+        del _pending[key]
     return mark[0]
 
 
@@ -116,6 +129,7 @@ def forget():
     """Tests: the next look reads the log afresh."""
     global _last
     _last = None
+    _pending.clear()
 
 
 class Table:
