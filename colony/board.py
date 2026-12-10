@@ -4152,8 +4152,12 @@ LASTPAGE = """
 """
 
 
-# The phone's thumb button gathers project views, Apps and, in dev mode, Point at a thing.
-# It sits at the right edge above the floating controls, or on the message box's top edge.
+# The phone's thumb button (R175, R259): one round button at the thumb's edge, gathering what is wanted at hand: a
+# project's views (the tab bar's, which a phone no longer shows), Apps, and in dev mode ⌖, to point at a thing on the
+# board. It sits at the right edge, where lines of text end rather than begin (at the left it hid the start of a
+# chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
+# Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. The page frame carries it, so it
+# is made again with each page.
 THUMB = """
 (() => {
   const AIM = @AIM@;
