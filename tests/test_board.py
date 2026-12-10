@@ -1687,16 +1687,16 @@ class ChatTest(BoardBase):
         self.assertIn("gap > 60 && gap < innerHeight", page, "a keyboard's worth, never more than a screen")
         # the phone went on reporting the keyboard's room after it went down: with no box to type in, all sits at the foot
         self.assertIn("gap > 60 && gap < innerHeight && keyed()", page)
-        self.assertIn("const plain = !v || !keyed ||", page)
+        self.assertIn("const plain = !v || !keyed ||", board.PLAYER)
         # the message box sized only while shown (a fresh load shut it on its "Message"), its files let go with a small ×
-        self.assertIn("const grow = () => { if (gc.hidden) return;", page)
-        self.assertIn("else requestAnimationFrame(() => grow())", page)
-        self.assertIn("x.addEventListener('click', () => { gfile.value = ''; chosen(); }); gfiles.append(n, x);", page)
+        self.assertIn("const grow = () => { if (gc.hidden) return;", board.PLAYER)
+        self.assertIn("else requestAnimationFrame(() => grow())", board.PLAYER)
+        self.assertIn("x.addEventListener('click', () => { gfile.value = ''; chosen(); }); gfiles.append(n, x);", board.PLAYER)
         # whether the page follows what is read is the person's switch (R161): no clock, no wait after a touch
-        self.assertIn("const following = () => mode() !== 'audio' && followOn();", page)
-        self.assertNotIn("followGrace", page); self.assertNotIn("remaining()", page + board.CHAT)
+        self.assertIn("const following = () => mode() !== 'audio' && followOn();", board.PLAYER)
+        self.assertNotIn("followGrace", board.PLAYER); self.assertNotIn("remaining()", board.PLAYER + board.CHAT)
         # a tap on the player's own controls (Skip) leaves a scroll the reading began alone
-        self.assertIn("if (ev.target && ev.target.closest && ev.target.closest('#cplayer')) return;", page)
+        self.assertIn("if (ev.target && ev.target.closest && ev.target.closest('#cplayer')) return;", board.PLAYER)
         self.assertIn("<body data-project='plants'>", page, "a project's page says whose it is, by name")
         self.assertIn("'page:' + proj", page, "each project's last page is kept, and going to it goes back there")
 
@@ -2152,7 +2152,7 @@ class ChatTest(BoardBase):
         self.assertIn("data-voice='0'", page, "not installed: the phone's own voice")
         self.assertNotIn("id='kvoice'", page)
         self.assertIsNone(voice.speak("Hello there."))
-        self.assertLess(page.index("window.colonyPlayer = {"), page.index("<nav"), "the player is there before the chat's script looks for it")
+        self.assertLess(page.index("<script src='/static/player.js?v="), page.index("<nav"), "the player is there before the chat's script looks for it")
         self.assertIn("new MutationObserver(() => { mark(); relight(); P.poke(); })", board.CHAT,
                       "what lands in a chat has the board's player look at the line at once")
         self.assertIn("talk.pause()", board.PLAYER, "❚❚ beside ⏭ holds the reading, ▶ takes it up")
@@ -11619,6 +11619,107 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class PageSpeedTest(HoursBase):
+    server = DailyPageTest.server
+
+    def test_notes_change_on_append_and_replacement_and_return_independent_copies(self):
+        note = board.add_note(self.root, {"item": "R2"}, "first", author="person")
+        with patch.object(board, "read", wraps=board.read) as read:
+            board.notes(self.root)[0]["anchor"]["item"] = "R3"
+            self.assertEqual(board.notes(self.root)[0]["anchor"], {"item": "R2"})
+            read.assert_called_once_with(self.root, "notes.jsonl")
+            board.append(self.root, "notes.jsonl", dict(type="addressed", of=note["id"], at=board.now(), text="done"))
+            self.assertEqual(board.notes(self.root)[0]["reply"], "done")
+            self.assertEqual(read.call_count, 2)
+            path = self.root / ".board/notes.jsonl"
+            replacement = path.with_suffix(".tmp")
+            replacement.write_bytes(path.read_bytes().replace(b"first", b"fresh"))
+            stamp = path.stat()
+            os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            replacement.replace(path)
+            self.assertEqual(board.notes(self.root)[0]["text"], "fresh")
+            self.assertEqual(read.call_count, 3)
+
+    def large_milestone(self):
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("# Roadmap\n\n## M1 — First\n" + "".join(
+            f"- [ ] R{i} Item {i}\n" for i in range(1, board.INLINE_MILESTONE_ITEMS + 2)))
+
+    def test_large_milestone_loads_its_live_items_only_when_opened(self):
+        self.large_milestone()
+        url = f"http://127.0.0.1:{self.server()}"
+        with urllib.request.urlopen(url + "/?n=plants&view=roadmap") as response:
+            page = response.read().decode()
+        self.assertIn("data-lazy='/roadmap/milestone?n=plants&amp;id=M1'", page)
+        self.assertNotIn("class='ititle'>Item 20", page)
+        board.add_note(self.root, {"item": "R20"}, "Added since the page loaded", author="person")
+        with urllib.request.urlopen(url + "/roadmap/milestone?n=plants&id=M1") as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            fragment = response.read().decode()
+        self.assertIn("class='ititle'>Item 20", fragment)
+        self.assertIn("Added since the page loaded", fragment)
+        self.assertIn("href='/item?n=plants&id=R20'", fragment)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(url + "/roadmap/milestone?n=plants&id=M9")
+        self.assertEqual(caught.exception.code, 404)
+
+    def test_the_player_is_a_versioned_asset_with_a_gzip_variant(self):
+        import gzip
+        url = f"http://127.0.0.1:{self.server()}"
+        with urllib.request.urlopen(url + "/?n=plants") as response:
+            page = response.read().decode()
+        source = re.search(r"<script src='(/static/player\.js\?v=[a-f\d]+)' data-nests=", page)[1]
+        self.assertNotIn("window.colonyNav = {keep:", page)
+        for coding in ("gzip", "gzip;q=0"):
+            request = urllib.request.Request(url + source, headers={"Accept-Encoding": coding})
+            with patch.object(board, "projects", side_effect=AssertionError("an asset does not enumerate projects")), \
+                    urllib.request.urlopen(request) as response:
+                self.assertIn("immutable", response.headers["Cache-Control"])
+                self.assertIn("javascript", response.headers["Content-Type"])
+                self.assertEqual(response.headers["Vary"], "Accept-Encoding")
+                self.assertEqual(response.headers.get("Content-Encoding"), "gzip" if coding == "gzip" else None)
+                body = response.read()
+                js = gzip.decompress(body) if coding == "gzip" else body
+                self.assertIn(b"window.colonyNav = {keep:", js)
+                self.assertEqual(js, board.player_asset()[1])
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "requires isolated Chrome/Playwright")
+    def test_cached_player_survives_in_place_navigation_and_opens_large_milestones(self):
+        self.large_milestone()
+        script = """
+const assert = require('node:assert/strict');
+const { chromium } = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    const page = await browser.newPage();
+    let playerLoads = 0;
+    page.on('request', (r) => { if (r.url().includes('/static/player.js?')) ++playerLoads; });
+    await page.goto(process.argv[1] + '/?n=plants&view=chat');
+    await page.waitForFunction(() => window.colonyPlayer && window.colonyNav);
+    await page.evaluate(async () => {
+      window.oldPlayer = window.colonyPlayer;
+      window.colonyPlayer.following = () => true;
+      window.colonyPlayer.writing = () => false;
+      await window.colonyNav.go('/?n=plants&view=roadmap', {automatic: true});
+    });
+    assert.equal(await page.evaluate(() => window.colonyPlayer === window.oldPlayer), true);
+    assert.equal(playerLoads, 1);
+    const list = page.locator('#ms-M1 details.mall');
+    const fragment = page.waitForResponse((r) => r.url().includes('/roadmap/milestone?'));
+    await list.locator(':scope > summary').click();
+    assert.equal((await fragment).status(), 200);
+    await list.locator('.ititle').filter({hasText: /^Item 20$/}).click();
+    await list.locator("form[action='/note'] textarea").filter({visible: true}).waitFor();
+  } finally { await browser.close(); }
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{self.server()}"],
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class ReadAloudTest(HoursBase):
     """R173: a play button on every project page, reading it in the project's voice: the board's own page files carry
     it, and a project's own site carries it with one line."""
@@ -11658,7 +11759,7 @@ class ReadAloudTest(HoursBase):
         board.choose_voice(0, self.root, "")
         self.assertNotIn('"bf_emma"', self.get(port, "/read-aloud.js?n=plants")[2], "a voice changed since is the one")
         self.assertIn("name='read_aloud' value='on' checked", board.settings_page(board.registry()), "on unless turned off")
-        self.assertNotIn("window.colonyNoVoice = true;", board.render(board.registry(), 0))
+        self.assertNotIn(" data-no-voice", board.render(board.registry(), 0))
         self.assertIn("const READ = true, POINT = true, BOARD = \"\"", js, "a page file reads and points; its box is its own")
         self.assertIn('aria-label="Back to Colony"', js, "a way back to the board")
         self.assertIn("BACK = (BOARD || BASE) + '/?' + QUERY", js, "to the project's page, at the board the script came from")
@@ -11678,7 +11779,7 @@ class ReadAloudTest(HoursBase):
         board.set_setting("dev_bar", "on")
         page = board.render(board.registry(), 0)
         self.assertIn(board.NO_VOICE, page, "and none of the board's play buttons or its player")
-        self.assertIn("window.colonyNoVoice = true;", page, "nor Auto, whatever the phone kept")
+        self.assertIn(" data-no-voice", page, "nor Auto, whatever the phone kept")
         board.set_setting("read_aloud", "on")
         self.assertIn("const VOICE", self.get(port, "/read-aloud.js?n=plants")[2])
         before = int(self.get(port, "/read-aloud/count")[2])

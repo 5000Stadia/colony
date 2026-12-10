@@ -137,13 +137,14 @@ class ProviderResumeTest(unittest.TestCase):
         class R:
             def __init__(self, out): self.stdout = out
         def run(args, **kw):
-            return R('1\n') if args[0] == 'tmux' else R('\n'.join(tree.get(args[-1], [])))
+            return R('1\n')
         def readlink(path):
             pid = path.split('/')[2]
             if pid in exe:
                 return exe[pid]
             raise OSError(pid)
-        with patch.object(console.subprocess, 'run', side_effect=run), patch.object(console.os, 'readlink', side_effect=readlink):
+        with patch.object(console.subprocess, 'run', side_effect=run), patch.object(console.os, 'readlink', side_effect=readlink), \
+                patch.object(console, '_child_pids', side_effect=lambda pid: tree.get(pid, [])):
             self.assertEqual(console._running_exe('s').group(1), '2.1.319')
 
     def test_a_switch_goes_ahead_while_the_wrong_program_waits_at_its_first_question(self):

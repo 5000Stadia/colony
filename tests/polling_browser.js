@@ -72,7 +72,11 @@ const assert = require('node:assert/strict');
     await advance(4000);
     const oldStatus=(await active('status'))[0],oldFeed=(await active('feed0'))[0];
     assert.notEqual(oldStatus,undefined);assert.notEqual(oldFeed,undefined);
-    await page.evaluate(()=>colonyNav.go('/?p=1&view=chat',{automatic:true}));
+    await page.evaluate(()=>{
+      colonyPlayer.following = () => true;
+      colonyPlayer.writing = () => false;
+      return colonyNav.go('/?p=1&view=chat',{automatic:true});
+    });
     await page.waitForFunction(()=>document.querySelector('#chat').dataset.key==='1');
     assert.equal(await page.evaluate(id=>pollFixture.requests[id].aborted,oldStatus),true);
     assert.equal(await page.evaluate(id=>pollFixture.requests[id].aborted,oldFeed),true);
@@ -117,6 +121,20 @@ const assert = require('node:assert/strict');
     await advance(4000);
     await finish((await active('current'))[0],'<p>Fresh current item</p>');
     await page.waitForFunction(()=>document.getElementById('current').textContent.includes('Fresh current item'));
+    await page.evaluate((idle)=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      pollFixture.active('status').forEach((r)=>pollFixture.finish(r.id,idle));
+      pollFixture.active('current').forEach((r)=>pollFixture.finish(r.id,'<p>Fresh current item</p>'));
+    },status('idle'));
+    await advance(10000);
+    assert.equal((await active('status')).length,0,'status waits while the document is hidden');
+    assert.equal((await active('current')).length,0,'list refreshes wait while the document is hidden');
+    await page.evaluate(()=>{
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal((await active('status')).length,1,'the status catches up on return');
+    assert.equal((await active('current')).length,1,'the list catches up on return');
     assert.deepEqual(errors,[]);
     console.log('PASS polling backpressure: single-flight, failure recovery, navigation discard, message drain, Stop and global send');
   } finally {await browser.close();}
