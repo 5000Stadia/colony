@@ -3131,29 +3131,52 @@ def project_list(plist, sub=None, fold="list"):
     return "".join(out)
 
 
+def home_project(i, p, glance, lines, needs, links):
+    """A project's version in one line, with its tree, state and measures underneath."""
+    from . import inbox, lead
+    state = on_now_html(lines)
+    measures = measures_html(p, brief=True)
+    if needs or (glance and glance["versions"]):
+        counts = glance["counts"] if glance else {}
+        labels = {"needs": "needs you", "try": "to try", "held": "held", "building": "building", "done": "done"}
+        strip = "".join(f"<span class='glance-{s}'>{'✓ ' if s == 'done' else ''}{counts[s]} {label}</span>"
+                        for s, label in labels.items() if counts.get(s))
+        current = glance["current"] if glance else None
+        outcome = lead_clause(plain(current["outcome"]), 60) if current else ""
+        title = f"<span class='houtcome'>{e(outcome)}</span>" if outcome else ""
+        if strip:
+            title += f"<span class='hcounts'>{strip}</span>"
+        tree = inbox.glance_html([glance], links, branches_only=True) if glance else ""
+        details = (f"<details class='hversion' data-k='home-project-{lead.identity(p)}'{' open' if needs else ''}>"
+                   f"<summary>{title or 'Project details'}</summary>{tree}{state}{measures}</details>")
+    else:
+        details = state + measures
+    cards = f"<div class='hneeds'>{needs}</div>" if needs else ""
+    return f"<section class='hproj{'' if needs else ' quiet'}'>{project_row(i, p)}{details}{cards}</section>"
+
+
 def home_list(reg):
-    """Every project, those waiting on the person first: each its line (state, what it is at), its measures, and
-    under it what waits on the person, answered right there; then the quiet ones, a line each. And colony's own
-    asks of them (model choices) above all, under the notices colony has for them."""
+    """Every project, with its version at a glance and its waiting cards answerable right there."""
+    from . import inbox
     plist = projects(reg)
+    tree = {p["pid"]: p for p in inbox.glance(reg, overview=True)}
     choices = model_changes(pending_only=True)
     waiting, quiet, resting = [], [], {}
     for i, p, _ in arranged(plist):
         if not p.exists():
             continue
-        decided, box, others = waiting_parts(i, p, "/", label=False, day=True)
+        links = {}
+        decided, box, others = waiting_parts(i, p, "/", label=False, day=True, links=links)
         needs = "".join(decided) + box + "".join(others)
         lines, rest = on_now(p)
-        if needs:
-            waiting.append(f"<section class='hproj'>{project_row(i, p)}{on_now_html(lines)}{measures_html(p, brief=True)}"
-                           f"<div class='hneeds'>{needs}</div></section>")
-        elif rest:
+        glance = tree.get(i)
+        if rest and not needs and not (glance and glance["versions"]):
             resting.setdefault(rest, []).append(p)
         else:
-            quiet.append(f"<section class='hproj quiet'>{project_row(i, p)}{on_now_html(lines)}{measures_html(p, brief=True)}</section>")
+            (waiting if needs else quiet).append(home_project(i, p, glance, lines, needs, links))
     top = notices_html("/") + "".join([choices] if choices else [])
     return (top + "".join(waiting)
-            + (f"<h2>Nothing waiting on you</h2>" if waiting and quiet else "") + "".join(quiet) + resting_html(resting)
+            + ("<h2>Nothing waiting on you</h2>" if waiting and quiet else "") + "".join(quiet) + resting_html(resting)
             + ("" if plist else start_here()) + setup_card(reg))
 
 
@@ -3411,7 +3434,8 @@ def home_page(reg, told=""):
     # the page opens on the day's answer (R200): what waits on the person, the weeks used, Catch me up
     return shell(reg, HOME_PAGE, "<h1 class='vh'>Overview</h1>" + machine_bar() + said
                  + f"<div id='today'>{today_html(reg)}</div>" + tell_box(reg) + "<div id='home'>" + home_list(reg)
-                 + "</div>" + home_foot(reg) + f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('home'), '/home/feed');"
+                 + "</div>" + home_foot(reg) + f"<script>{KEEP_CURRENT}{HOME_FOLDS}"
+                 "{ const home = document.getElementById('home'); homeFolds(home); keepCurrent(home, '/home/feed', homeFolds); }"
                  f"keepCurrent(document.getElementById('today'), '/home/today');"
                  f"keepCurrent(document.getElementById('computer'), '/home/computer');{TODAY_LISTEN}{OPEN_AT}</script>")
 
@@ -9469,9 +9493,13 @@ def measures_html(root, brief=False):
         else:
             reached = m["target"] is not None and m["values"] and len(m["values"]) and (
                 m["values"][-1] >= m["target"] if (m["values"][0] <= m["target"]) else m["values"][-1] <= m["target"])
-            value = (f"<b>{measures.fmt(last['value'])}</b>{target}{' <span class=reached>✓ reached</span>' if reached else ''} "
-                     f"<span class='spark'>{measures.spark(m['values'])}</span>"
-                     + (" <span class='muted'>(method changed)</span>" if m["changed"] else ""))
+            trend = m["values"][-12:]
+            spark = f" <span class='spark'>{measures.spark(trend)}</span>" if len(set(trend)) > 1 else ""
+            value = (f"<b>{measures.fmt(last['value'])}</b>{target}{' <span class=reached>✓ reached</span>' if reached else ''}"
+                     + spark + (" <span class='muted'>(method changed)</span>" if m["changed"] else ""))
+            if m["target"] is not None and m["target"] > 0 and last["value"] >= 0:
+                value += (f"<progress class='mtarget' aria-label='{e(m['name'])}' "
+                          f"max='{m['target']:g}' value='{min(last['value'], m['target']):g}'></progress>")
         when = ("" if not last else f" · {how} {e(local_day(last['at']))}" if brief else
                 f" · {how} at {e(last['commit'][:7])}, {e(local_day(last['at']))}")
         why = f"<div class='muted small'>{e(last['reason'])}</div>" if last and last.get("reason") else ""
@@ -11435,7 +11463,7 @@ def waiting_on(pid, p, back, label=True, with_gates=True):
     return decided + ([box] if box else []) + others
 
 
-def waiting_parts(pid, p, back, label=True, with_gates=True, day=None):
+def waiting_parts(pid, p, back, label=True, with_gates=True, day=None, *, links=None):
     """The project's moments as the person answers them, where they stand: (its decisions, the box answering them by
     number, the rest). Its gates are the day's decisions, by number, answered together in one box (each reaches the
     agent as a note); a choice gets a button per option; a question (with what it left to verify) gets a reply typed
@@ -11451,8 +11479,14 @@ def waiting_parts(pid, p, back, label=True, with_gates=True, day=None):
     rest = [g for g in groups if g[0]["kind"] != "gate"]
     box = answer_box(pid, p, numbered, back, day=label if day is None else day) if ours else ""
     for group in ours + rest:
-        (decided if group[0]["kind"] == "gate" else others).append(
-            moment_html(pid, p, group, back, label, number.get(group[0]["gate"]["id"]) if group[0]["kind"] == "gate" else None))
+        w = group[0]
+        gate = w["kind"] == "gate"
+        anchor = ""
+        if links is not None:
+            anchor = f"home-card-{pid}-{w['key'].replace(':', '-')}"
+            links.update({(pid, row["key"]): f"#{anchor}" for row in group})
+        (decided if gate else others).append(
+            moment_html(pid, p, group, back, label, number.get(w["gate"]["id"]) if gate else None, anchor=anchor))
     return decided, box, others
 
 
@@ -11671,7 +11705,7 @@ def open_html(pid, p, got=None):
     return f"<a class='go' href='{e(project_url(p))}&view=library'>Open its live sites →</a>" if live else ""
 
 
-def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=True):
+def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=True, *, anchor=""):
     """One moment as the person answers it (waiting_parts): a decision, a choice on screen, a question with what it
     left to verify, a version to review. Bare, only its answer (the status report sets its own words above it, R150):
     no label, nor the question it would repeat. Unfolded (the Inbox's card, R160), a decision's answers are open."""
@@ -11682,7 +11716,9 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
     foot = f"<div class='needfoot'>{clear_form(hidden, keys)}</div>"
     who = lambda what: "" if bare else f"<div class='who'><span class='kind'>{e(name_of(p)) + ' · ' if label else ''}{what}</span></div>"
     say = lambda html: "" if bare else html            # what the report already says in its own words
-    need = "need bare" if bare else "need"
+    attrs = "class='need bare'" if bare else "class='need'"
+    if anchor:
+        attrs += f" id='{e(anchor)}'"
     verify = [x["item"] for x in group if x["kind"] == "verify"]
     opened = []                                  # whether any part of the card opens its own link (R170)
 
@@ -11726,7 +11762,7 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
                        + f"<option value='{progress.PAUSE}'>Pause after this one</option></select></label>")
         # what its agent checked, as done, then what is theirs to look at: its definition of done is the agent's own
         # bar, and on the card it read as checks left to them (the person's reply to such a card, Nov 25)
-        rows.append(f"<div class='{need}'>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b>"
+        rows.append(f"<div {attrs}>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b>"
                     + (f"<p><span class='muted'>{project_label(p)} checked:</span> {e(candidate['checks'])}</p>" if candidate.get('checks') else ""))
                     + f"<p><a href='{e(href)}'>Open the completed work</a></p>"
                     + (say(f"<p><span class='muted'>For you to look at:</span> {e(c['check'])}</p>") if c.get('check') else "")
@@ -11745,14 +11781,14 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         # the project's addresses in its place read as a link that didn't work (2026-11-20, on a when-to-start question)
         link = own(card_link(p, g.get("open"), g.get("question"), g.get("why"), g.get("told"), g.get("default"),
                              *(g.get("options") or ())))
-        rows.append(f"<div class='{need}'>{who('gate' + (' on ' + e(g['item']) if g.get('item') else ''))}{link}"
+        rows.append(f"<div {attrs}>{who('gate' + (' on ' + e(g['item']) if g.get('item') else ''))}{link}"
                     + gate_body(p, pid, g, back, number=number, fold=fold and not bare, bare=bare,
                                 tail=f"<div class='needfoot'>{clear_form(hidden, keys, 'Clear without an answer')}</div>" if folded else "")
                     + ("" if folded else foot) + "</div>")
     elif w["kind"] == "choice":
         # its own way to write an answer, or to talk it over, is the message box: a message sent now answers it
         shown = [o for o in w["options"] if not re.match(r"(?:[☐☑] )?(?:type something|chat about this)", o, re.I)]
-        rows.append(f"<div class='{need}'>{who('asking in its console')}"
+        rows.append(f"<div {attrs}>{who('asking in its console')}"
                     + say(name_items("".join(f"<div>{e(q)}</div>" for q in w["question"]), p))
                     + "<div class='choices'>" + "".join(
                         f"<form method='post' action='/choose'>{hidden}<input type='hidden' name='option' value='{e(o)}'>"
@@ -11762,17 +11798,17 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
     elif w["kind"] == "screen":
         label = "unsent draft in its console" if w.get("draft") else "needs you in its console"
         body = f"<p>{e(w['lines'][0])}</p>" if w.get("draft") else f"<pre>{e(chr(10).join(w['lines']))}</pre>"
-        rows.append(f"<div class='{need}'>{who(label)}" + say(body)
+        rows.append(f"<div {attrs}>{who(label)}" + say(body)
                     + f"<a class='go' href='{project_url(p)}&view=console'>Open its console →</a>{foot}</div>")
     elif w["kind"] == "ask":
         a = w["ask"]
         link = own(card_link(p, "", a["text"]), live=True)
-        rows.append(f"<div class='{need}'>{who('asked in its console · ' + said_at(a['at']))}"
+        rows.append(f"<div {attrs}>{who('asked in its console · ' + said_at(a['at']))}"
                     + say(ask_html(a['text'], p, a.get('question', ''))) + f"{link}{to_verify}{reply_form(pid, hidden, a['id'], keys)}</div>")
     else:                                         # items ready for the person's OK, with no question beside them
         # named as the Inbox names it (R188): under its Ready to try, not Needs you (the person, Nov 24, found one here
         # and looked for it in Needs you)
-        rows.append(f"<div class='{need}'>{who(('ready to try' if len(verify) == 1 else f'{len(verify)} ready to try') + ' · in the Inbox under Ready to try')}"
+        rows.append(f"<div {attrs}>{who(('ready to try' if len(verify) == 1 else f'{len(verify)} ready to try') + ' · in the Inbox under Ready to try')}"
                     f"{own(None, live=True)}{to_verify}{foot}</div>")
     # an address written out anywhere in it is a link to tap (the person, Nov 14: a sign-off's "what" named its demo's
     # address as plain text, where only its To check was linked): the whole moment, whatever its kind
@@ -11832,7 +11868,7 @@ function keepCurrent(el, url, after, select) {
       if (select) html = new DOMParser().parseFromString(html, 'text/html').querySelector(select)?.innerHTML ?? '';
       if (left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000 || html === last) return;
       const kept = [...el.querySelectorAll('*')].filter((x) => x.scrollTop).map((x) => [x.className, x.textContent.slice(0, 80), x.scrollTop]);
-      const opened = new Set([...el.querySelectorAll('details[open][data-k]')].map((d) => d.dataset.k));   // what they unfolded stays so
+      const opened = new Set([...el.querySelectorAll('details[open][data-k]:not(.hversion)')].map((d) => d.dataset.k));
       el.innerHTML = last = html;
       el.querySelectorAll('details[data-k]').forEach((d) => { if (opened.has(d.dataset.k)) d.open = true; });
       for (const [cls, text, top] of kept) {
@@ -11843,6 +11879,26 @@ function keepCurrent(el, url, after, select) {
     } catch (e) {}
     finally { reading = false; controller = null; }
   }, 4000);
+}
+"""
+
+
+# Remember explicit choices for the Overview's version folds. Untouched folds follow the current waiting state.
+HOME_FOLDS = """
+function homeFolds(home) {
+  for (const fold of home.querySelectorAll('.hversion')) {
+    const key = fold.dataset.k;
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) fold.open = saved === 'open';
+    } catch (e) {}
+    let open = fold.open;
+    fold.addEventListener('toggle', () => {
+      if (fold.open === open) return;
+      open = fold.open;
+      try { localStorage.setItem(key, open ? 'open' : 'shut'); } catch (e) {}
+    });
+  }
 }
 """
 
@@ -15189,6 +15245,14 @@ a.mwait { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding
 .hproj.quiet { padding:2px 12px; margin:6px 0 } .hproj .measures { border:0; margin:0; padding:0 0 4px }
 /* (R200) the front page: what each project is on, under its name, in full words; its cut-short line in the row goes */
 .hproj .prowline .pwork { visibility:hidden } .hfocus { padding:0 0 8px 22px; font-size:14px; line-height:1.4 }
+.hversion { margin:4px 0; font-size:13px; overflow-wrap:anywhere }
+.hversion > summary { cursor:pointer; padding:4px 0 4px 6px }
+.houtcome { font-weight:600; margin-right:10px }
+.hcounts { display:inline; color:var(--muted) }
+.hcounts > span { display:inline-block; margin-right:6px; white-space:nowrap }
+.hversion > .glance-branches { padding-top:4px }
+.hversion .hfocus { font-size:inherit } .hversion .measures { margin-left:22px }
+.hneeds .need:target { scroll-margin-top:65px; background:var(--sunk) }
 .hline { overflow-wrap:anywhere } .hline b { font-weight:600; color:var(--muted) }
 .resting summary { cursor:pointer; font-weight:600 } .resting p { margin:6px 0 0; font-size:14px } .resting b { font-weight:600; color:var(--muted) }
 .vh { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap }
@@ -15208,6 +15272,7 @@ a.mwait { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding
 .hneeds { border-top:1px solid var(--line); margin-top:4px } .hneeds .need:first-child { border-top:0 }
 .steer { display:flex; gap:8px; margin:4px 0 8px } .steer form { margin:0 }
 .measures .measure { padding:6px 0; border-bottom:1px solid var(--line) } .measures .measure:last-child { border-bottom:0 }
+.measures .mtarget { display:block; width:min(100%, 120px); height:6px; margin:4px 0; accent-color:var(--accent) }
 .measures .mname { margin-right:6px } .measures .reached { color:var(--accent); font-weight:600 } .measures .spark { letter-spacing:1px; color:var(--accent) } .flag { color:var(--flag) }
 .small { font-size:13px }
 .lanes { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin:8px 0 }
@@ -16027,21 +16092,22 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
 #in-glance:not(:empty) { margin:0 0 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); font-size:13px }
 #in-glance > * + * { border-top:1px solid var(--line) }
-.glance-project > summary, .glance-paused { padding:7px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.glance-project > summary { padding:7px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .glance-project > summary { list-style-position:inside; cursor:pointer }
 .glance-branches { padding:0 10px 7px 23px; overflow-wrap:anywhere }
 .glance-version > b { display:block; margin-bottom:2px }
 .glance-version + *:not(:empty) { margin-top:5px }
-.glance-group, .glance-done { margin-left:8px }
+.glance-group, details.glance-done { margin-left:8px }
 .glance-group { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; color:var(--muted) }
 .glance-group ul, .glance-done ul { margin:0; padding:0; list-style:none; min-width:0 }
 .glance-group a { color:inherit }
 .glance-needs { color:var(--needs) }
 .glance-try { color:var(--try) }
-.glance-held, .glance-aside .glance-try { color:color-mix(in srgb, var(--try) 70%, var(--muted)) }
+.glance-held { color:var(--ink) }
+.glance-aside .glance-try { color:color-mix(in srgb, var(--try) 70%, var(--muted)) }
 .glance-aside .glance-needs { color:color-mix(in srgb, var(--needs) 70%, var(--muted)) }
 .glance-aside li span, .glance-done { color:var(--muted) }
-.glance-done { cursor:pointer }
+details.glance-done { cursor:pointer }
 .inhead { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin-bottom:10px; padding-right:44px; font-size:14px }
 /* the play button keeps its corner beside the project's name: as one more thing in the row, a long name sent it to a line of its own */
 .inhead .inplay { position:absolute; right:-6px; top:-8px; width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
