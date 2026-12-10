@@ -266,6 +266,7 @@ def _remade():
     out = {voice.folder() / "env": "the voice's own Python (colony voice --setup)",
            voice.folder() / "cache": "the voice's clips, made as it reads aloud",
            voice.folder() / "samples": "the voice's samples, made as the board starts",
+           voice.folder() / "added": "the voices added to Kokoro's, fetched again as the board starts",
            board.cache() / "context-cache": "colony's reading of transcripts, made again as it reads",
            board.cache() / "line-scratch": "colony's scratch, made again as it reads"}
     out.update({voice.folder() / f: "the voice's model (colony voice --setup)" for f in voice.FILES})

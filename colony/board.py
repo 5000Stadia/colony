@@ -14803,7 +14803,7 @@ def serve(port, lan=False, watch=True):
     vision.install_all()
     rewire_projects()
     from . import serving, voice
-    threading.Thread(target=voice.make_samples, daemon=True).start()   # every voice's sample, made once and kept
+    threading.Thread(target=voice.make_samples, args=(True,), daemon=True).start()   # every voice's sample, made once and kept
     threading.Thread(target=voice.ahead_keep, daemon=True).start()     # clips made ahead, where the person turned it on
     threading.Thread(target=serving.keep, args=(port,), daemon=True).start()   # https as it was, and once it can be
     threading.Thread(target=line_keep, daemon=True).start()            # the unheard line, fed with no page open

@@ -2264,6 +2264,62 @@ class ChatTest(BoardBase):
             self.assertEqual(len(made), len(voice.VOICES) + 3, "made already: not again")
         self.assertIn("jazz quartet", board.player_js(), "the player asks for the very words made ahead")
 
+    def test_every_voice_has_its_blend_after_it_forty_forty_twenty(self):
+        from colony import voice
+        import re as _re
+        kokoro = set("""af_alloy af_aoede af_bella af_heart af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky am_adam
+            am_echo am_eric am_fenrir am_liam am_michael am_onyx am_puck am_santa bf_alice bf_emma bf_isabella bf_lily bm_daniel
+            bm_fable bm_george bm_lewis jf_alpha jf_gongitsune jf_nezumi jf_tebukuro jm_kumo zf_xiaobei zf_xiaoni zf_xiaoxiao
+            zf_xiaoyi zm_yunjian zm_yunxi zm_yunxia zm_yunyang ef_dora em_alex em_santa ff_siwis hf_alpha hf_beta hm_omega hm_psi
+            if_sara im_nicola pf_dora pm_alex pm_santa""".split())
+        every = kokoro | set(voice.ADDED_SHA)
+        own = [v for _, vs in voice.GROUPS for v, _ in vs]
+        self.assertTrue(set(own) <= every)
+        self.assertEqual(set(voice.BLENDS), set(own), "each voice offered has a blend, and only those")
+        self.assertTrue({v for v in kokoro if v[:2] in ("af", "am", "bf", "bm") and v != "bm_fable"} | {"bm_fable"} <= set(own),
+                        "every English voice")
+        langs = {v[0] for v in own if v[0] not in "ab"}
+        self.assertEqual(langs, set("jzefhip"), "each other language")
+        for v in own:
+            parts = voice.mixed(v + voice.BLEND)
+            self.assertEqual([s for _, s in parts], [0.4, 0.4, 0.2])
+            self.assertEqual(parts[0][0], v)
+            self.assertEqual(parts[1][0][1], v[1], "the second of its gender")
+            self.assertEqual(len({n for n, _ in parts}), 3)
+            self.assertTrue({n for n, _ in parts} <= every)
+        ids = [v for v, _ in voice.VOICES]
+        self.assertEqual(ids[1::2], [v + voice.BLEND for v in ids[0::2]], "each followed by its blend")
+        self.assertEqual(dict(voice.VOICES)["hf_alpha_blend"], "Alpha blend (Hindi)")
+        picker = voice.options("af_heart_blend")
+        self.assertEqual(len(_re.findall("<option ", picker)), len(voice.VOICES))
+        self.assertIn("value='af_heart_blend' selected", picker)
+        self.assertIsNone(voice.mixed("am_echo"), "Kokoro's own voice, by name")
+        self.assertEqual(voice.mixed("af_mica"), [["af_mica", 1.0]])
+        self.assertEqual(voice._line_for("Hi.", "bm_fable_blend", "x")["lang"], "en-gb")
+        self.assertEqual(voice._line_for("Hi.", "jf_alpha", "x")["lang"], "en-us")
+
+    def test_an_added_voice_is_kept_only_with_its_pinned_hash(self):
+        from colony import voice
+        import hashlib, io
+        good = b"the voice"
+        bodies = {"af_mica": good, "af_quartz": b"something else"}
+
+        def fetch(url, timeout=None):
+            name = url.rsplit("/", 1)[1][:-3]
+            if name not in bodies:
+                raise OSError("offline")
+            return io.BytesIO(bodies[name])
+        said = []
+        with patch.dict(voice.ADDED_SHA, {"af_mica": hashlib.sha256(good).hexdigest()}), \
+                patch("urllib.request.urlopen", fetch):
+            voice.fetch_added(said.append)
+            kept = sorted(f.name for f in (voice.folder() / "added").iterdir())
+            self.assertEqual(kept, ["af_mica.pt"], "the one whose hash is pinned; neither the changed one nor a part")
+            self.assertTrue(any("isn't the one pinned" in x for x in said))
+            self.assertTrue(any("offline" in x for x in said))
+            voice.fetch_added(said.append)
+            self.assertEqual((voice.folder() / "added" / "af_mica.pt").read_bytes(), good)
+
     def test_clips_made_ahead_are_the_very_clips_the_player_asks_for(self):
         from colony import voice
         import shutil

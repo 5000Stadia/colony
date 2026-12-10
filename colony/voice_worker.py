@@ -1,13 +1,15 @@
-"""Kokoro, kept loaded: one JSON line in ({"text", "voice", "out"}), one line out (the WAV written, or an error). Run
-by the board with the Python of colony's voice folder, which has kokoro-onnx; it imports nothing of colony's."""
+"""Kokoro, kept loaded: one JSON line in ({"text", "voice", "mix", "lang", "out"}), one line out (the WAV written, or an
+error). Run by the board with the Python of colony's voice folder, which has kokoro-onnx; it imports nothing of colony's."""
 import json
 import sys
+import zipfile
 
 import numpy
 import soundfile
 from kokoro_onnx import Kokoro
 
 LEAD = 0.2
+PEAK = 0.98                    # louder than this, a clip is brought down to it whole: past 1.0 an MP3 crackles
 folder = sys.argv[1]
 if len(sys.argv) > 2:          # a thread count: the clips made ahead, on a few of the machine's threads (voice.py)
     import onnxruntime
@@ -18,12 +20,35 @@ if len(sys.argv) > 2:          # a thread count: the clips made ahead, on a few 
                                  f"{folder}/voices-v1.0.bin")
 else:
     kokoro = Kokoro(f"{folder}/kokoro-v1.0.onnx", f"{folder}/voices-v1.0.bin")
+added = {}
+
+
+def style(name):
+    """A voice's style: Kokoro's own, or one of the added voices (voice.py fetched it and checked its hash), read as
+    the raw little-endian float32 tensor its torch file holds, [510, 1, 256], and never unpickled."""
+    try:
+        return kokoro.get_voice_style(name)
+    except KeyError:
+        pass
+    if name not in added:
+        with zipfile.ZipFile(f"{folder}/added/{name}.pt") as z:
+            data = z.read(next(n for n in z.namelist() if n.endswith("/data/0")))
+        added[name] = numpy.frombuffer(data, dtype="<f4").reshape(510, 1, 256)
+    return added[name]
+
+
 print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     try:
         ask = json.loads(line)
-        samples, rate = kokoro.create(ask["text"], voice=ask.get("voice") or "af_heart", speed=1.0,
-                                      lang="en-gb" if str(ask.get("voice", "")).startswith("b") else "en-us")
+        voice = ask.get("voice") or "af_heart"
+        if ask.get("mix"):                              # a blend, or an added voice: its parts, weighed
+            voice = sum(style(name) * share for name, share in ask["mix"]).astype(numpy.float32)
+        samples, rate = kokoro.create(ask["text"], voice=voice, speed=1.0,
+                                      lang=ask.get("lang") or ("en-gb" if str(ask.get("voice", "")).startswith("b") else "en-us"))
+        peak = float(numpy.abs(samples).max()) if len(samples) else 0.0
+        if peak > PEAK:
+            samples = samples * (PEAK / peak)
         # a fifth of a second of quiet first: an iPhone going on to the next clip loses its opening moment, and
         # Kokoro speaks within a few hundredths, so that was the sentence's first word; heard, it is a breath
         samples = numpy.concatenate([numpy.zeros(int(rate * LEAD), dtype=samples.dtype), samples])

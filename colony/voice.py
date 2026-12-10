@@ -16,19 +16,67 @@ from . import board
 
 MODEL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
-# its English voices, as the person picks them in Chat, by accent and voice; Fable is shown as Arthur, since Fable
-# is also a model's name
-VOICES = (("af_heart", "Heart"), ("af_bella", "Bella"), ("af_nicole", "Nicole"), ("af_aoede", "Aoede"), ("af_kore", "Kore"),
-          ("af_sarah", "Sarah"), ("af_nova", "Nova"), ("af_sky", "Sky"), ("af_alloy", "Alloy"), ("af_jessica", "Jessica"),
-          ("af_river", "River"), ("am_michael", "Michael"), ("am_fenrir", "Fenrir"), ("am_puck", "Puck"), ("am_echo", "Echo"),
-          ("am_eric", "Eric"), ("am_liam", "Liam"), ("am_onyx", "Onyx"), ("am_adam", "Adam"), ("am_santa", "Santa"),
-          ("bf_emma", "Emma"), ("bf_isabella", "Isabella"), ("bf_alice", "Alice"), ("bf_lily", "Lily"), ("bm_fable", "Arthur"),
-          ("bm_george", "George"), ("bm_lewis", "Lewis"), ("bm_daniel", "Daniel"))
-GROUPS = (("af_", "American, women"), ("am_", "American, men"), ("bf_", "British, women"), ("bm_", "British, men"))
+# The voices, as the person picks them in Chat (the person, Dec 9): Kokoro's English voices, by accent and voice (Fable
+# is shown as Arthur, since Fable is also a model's name); six more made from scratch for Kokoro, from no one's
+# recordings, and given to everyone (CC0, github.com/n33kos/kokoro-voices); and a woman and a man of each other
+# language Kokoro speaks (French has only a woman), its best graded or first, reading English in their own voice.
+GROUPS = (("American, women", (("af_heart", "Heart"), ("af_bella", "Bella"), ("af_nicole", "Nicole"), ("af_aoede", "Aoede"),
+                               ("af_kore", "Kore"), ("af_sarah", "Sarah"), ("af_nova", "Nova"), ("af_sky", "Sky"),
+                               ("af_alloy", "Alloy"), ("af_jessica", "Jessica"), ("af_river", "River"), ("af_mica", "Mica"),
+                               ("af_quartz", "Quartz"), ("af_amber", "Amber"))),
+          ("American, men", (("am_michael", "Michael"), ("am_fenrir", "Fenrir"), ("am_puck", "Puck"), ("am_echo", "Echo"),
+                             ("am_eric", "Eric"), ("am_liam", "Liam"), ("am_onyx", "Onyx"), ("am_adam", "Adam"),
+                             ("am_santa", "Santa"), ("am_granite", "Granite"), ("am_slate", "Slate"), ("am_ash", "Ash"))),
+          ("British, women", (("bf_emma", "Emma"), ("bf_isabella", "Isabella"), ("bf_alice", "Alice"), ("bf_lily", "Lily"))),
+          ("British, men", (("bm_fable", "Arthur"), ("bm_george", "George"), ("bm_lewis", "Lewis"), ("bm_daniel", "Daniel"))),
+          ("Other languages, women", (("jf_alpha", "Alpha (Japanese)"), ("zf_xiaoxiao", "Xiaoxiao (Mandarin)"),
+                                      ("ef_dora", "Dora (Spanish)"), ("ff_siwis", "Siwis (French)"), ("hf_alpha", "Alpha (Hindi)"),
+                                      ("if_sara", "Sara (Italian)"), ("pf_dora", "Dora (Portuguese)"))),
+          ("Other languages, men", (("jm_kumo", "Kumo (Japanese)"), ("zm_yunxi", "Yunxi (Mandarin)"), ("em_alex", "Alex (Spanish)"),
+                                    ("hm_omega", "Omega (Hindi)"), ("im_nicola", "Nicola (Italian)"),
+                                    ("pm_alex", "Alex (Portuguese)"))))
+# Each voice has a blend after it (the person, Dec 9): 40% the voice, 40% another voice of its gender, 20% any voice,
+# the two drawn at random from all there are (Kokoro's 54, other languages too, and the six added), and kept here so a
+# blend never changes. Where a blend the person heard first already fit (Bella's, Aoede's, ...), it was kept.
+BLENDS = {"af_heart": ("zf_xiaoni", "af_sarah"), "af_bella": ("zf_xiaoyi", "hf_beta"), "af_nicole": ("bf_isabella", "zm_yunjian"),
+          "af_aoede": ("af_river", "am_onyx"), "af_kore": ("af_quartz", "jf_alpha"), "af_sarah": ("af_heart", "af_river"),
+          "af_nova": ("bf_lily", "am_puck"), "af_sky": ("af_quartz", "bm_lewis"), "af_alloy": ("af_nova", "bm_george"),
+          "af_jessica": ("af_alloy", "af_nicole"), "af_river": ("af_amber", "am_eric"), "af_mica": ("af_jessica", "zm_yunyang"),
+          "af_quartz": ("zf_xiaoxiao", "zf_xiaobei"), "af_amber": ("ef_dora", "em_alex"),
+          "am_michael": ("am_eric", "bf_lily"), "am_fenrir": ("zm_yunxi", "am_michael"), "am_puck": ("bm_fable", "bf_emma"),
+          "am_echo": ("bm_george", "bm_daniel"), "am_eric": ("zm_yunxia", "em_santa"), "am_liam": ("am_ash", "em_santa"),
+          "am_onyx": ("jm_kumo", "im_nicola"), "am_adam": ("am_eric", "am_santa"), "am_santa": ("zm_yunyang", "am_puck"),
+          "am_granite": ("am_ash", "bf_emma"), "am_slate": ("am_echo", "am_liam"), "am_ash": ("jm_kumo", "bf_lily"),
+          "bf_emma": ("ef_dora", "af_nicole"), "bf_isabella": ("jf_nezumi", "bm_fable"), "bf_alice": ("jf_gongitsune", "af_jessica"),
+          "bf_lily": ("zf_xiaobei", "hf_alpha"), "bm_fable": ("am_echo", "am_santa"), "bm_george": ("zm_yunxia", "bf_emma"),
+          "bm_lewis": ("zm_yunjian", "bf_emma"), "bm_daniel": ("am_liam", "bf_lily"),
+          "jf_alpha": ("hf_beta", "jf_tebukuro"), "zf_xiaoxiao": ("af_nova", "af_sarah"), "ef_dora": ("af_jessica", "am_onyx"),
+          "ff_siwis": ("bf_emma", "hf_beta"), "hf_alpha": ("af_kore", "af_jessica"), "if_sara": ("af_river", "jf_tebukuro"),
+          "pf_dora": ("af_nova", "bf_lily"), "jm_kumo": ("bm_fable", "bm_lewis"), "zm_yunxi": ("am_onyx", "af_nicole"),
+          "em_alex": ("im_nicola", "zm_yunjian"), "hm_omega": ("jm_kumo", "zm_yunjian"), "im_nicola": ("am_michael", "zm_yunxi"),
+          "pm_alex": ("bm_fable", "zm_yunxia")}
+BLEND = "_blend"
+
+
+def _blended(name):
+    """A blend's name: "Heart blend", "Alpha blend (Hindi)"."""
+    return re.sub(r"^(\S+)", r"\1 blend", name)
+
+
+VOICES = tuple(x for _, vs in GROUPS for v, n in vs for x in ((v, n), (v + BLEND, _blended(n))))
+# The six added voices: fetched from their source at the commit pinned here, and kept only where each file's hash is
+# the one here, so what is fetched can never change under colony. The voice reads each as the numbers it holds.
+ADDED = "https://raw.githubusercontent.com/n33kos/kokoro-voices/bbf160ee12f887b872d4f7f18ec0c29ce186086c/voices/"
+ADDED_SHA = {"af_mica": "3f7ecf859dddcc64e3d04bb4c5d0d99751c991bcd864a3019abbeaf6ba68c6a3",
+             "af_quartz": "cf6c844943e5f6a91f44ea5b116b7c00a971c87bfc713a8bbdd1faedf819ea1c",
+             "af_amber": "471daa9809de3f45de5076b245db331a7fc87a306fe3400cd3356a67fc5744b2",
+             "am_granite": "9d564d9fda369753e96216fe306d132286b05eea342b4378fff6399443ef4544",
+             "am_slate": "c3a56146ae166f1754a67873734fe70df71a78803c9fea87e68c055ff6946ffd",
+             "am_ash": "7c4c6447d1fb456f91daf4cd9eb788cb1f65d8d38e524862be1ba9e13e4fff2f"}
 DEFAULT = "am_echo"          # the voice out of the box; the person's own choice stands after it
 # What a voice says when it is chosen, after its name: a sentence that ranges across the sounds of speech (a question,
 # an exclamation, numbers, a time), so voices are compared by ear. Each voice's is made once and kept for good, apart
-# from the clips kept for a while (samples/, about 64 KB each, 1.7 MB for them all), so trying voices never waits.
+# from the clips kept for a while (samples/, about 64 KB each, 6 MB for them all), so trying voices never waits.
 SAMPLE = ("Here's how I sound. The quick brown fox jumps over the lazy dog, and at 3:45 on a breezy Thursday, "
           "would you believe it, the jazz quartet played twelve encores!")
 IDLE = 600                 # seconds without a word before Kokoro is let go: its memory back, a moment's start next time
@@ -110,7 +158,46 @@ def setup(say=print):
             part = folder() / (name + ".part")
             urllib.request.urlretrieve(MODEL + name, part)
             part.rename(folder() / name)
+    fetch_added(say)
     say("Ready: Chat reads replies in Kokoro's voice.")
+
+
+def fetch_added(say=lambda _: None):
+    """The six added voices not fetched yet (about 520 KB each), each kept only where its hash is the one pinned; where
+    one can't be fetched now, it is tried again as the board next starts, and that voice is silent until then."""
+    import urllib.request
+    where = folder() / "added"
+    for name, sha in ADDED_SHA.items():
+        if (where / f"{name}.pt").exists():
+            continue
+        try:
+            with urllib.request.urlopen(ADDED + name + ".pt", timeout=60) as got:
+                data = got.read()
+        except OSError as x:
+            say(f"Couldn't fetch the voice {name}: {x}")
+            continue
+        if hashlib.sha256(data).hexdigest() != sha:
+            say(f"The voice {name} fetched isn't the one pinned: left out.")
+            continue
+        where.mkdir(parents=True, exist_ok=True)
+        (where / f"{name}.part").write_bytes(data)
+        (where / f"{name}.part").rename(where / f"{name}.pt")
+
+
+def mixed(voice):
+    """What a voice is made of where it isn't one of Kokoro's own: [[voice, share], ...]; None where it is."""
+    if voice.endswith(BLEND):
+        own = voice[:-len(BLEND)]
+        same, any_ = BLENDS[own]
+        return [[own, 0.4], [same, 0.4], [any_, 0.2]]
+    return [[voice, 1.0]] if voice in ADDED_SHA else None
+
+
+def _line_for(text, voice, out):
+    """The worker's line for a clip: the voice, what it is made of, and the English it reads (British for a British
+    voice, and for its blend)."""
+    return {"text": text, "voice": voice, "mix": mixed(voice), "lang": "en-gb" if voice.startswith("b") else "en-us",
+            "out": out}
 
 
 def sample(voice):
@@ -118,11 +205,14 @@ def sample(voice):
     return f"{dict(VOICES).get(voice, voice)}. {SAMPLE}"
 
 
-def make_samples():
+def make_samples(fetch=False):
     """Every voice's sample, those not made yet, one after another: run in the background as the board starts, for the
-    board it started with (its home changed under it, as a test's board ends in the process running the tests, it stops)."""
+    board it started with (its home changed under it, as a test's board ends in the process running the tests, it stops);
+    fetch: the added voices fetched first, where they aren't yet."""
     mine = board.home()
     if ready():
+        if fetch:
+            fetch_added()
         for v, _ in VOICES:
             if board.home() != mine:
                 return
@@ -166,11 +256,12 @@ def _let_go():
 
 
 def options(chosen=None):
-    """The voices as a picker's options, grouped by accent and voice."""
+    """The voices as a picker's options, grouped by accent and voice, each followed by its blend."""
     from html import escape
+    names = dict(VOICES)
     return "".join(f"<optgroup label='{escape(label)}'>" + "".join(
-        f"<option value='{v}'{' selected' if v == chosen else ''}>{escape(n)}</option>" for v, n in VOICES if v.startswith(pre))
-        + "</optgroup>" for pre, label in GROUPS)
+        f"<option value='{v}'{' selected' if v == chosen else ''}>{escape(names[v])}</option>"
+        for own, _ in vs for v in (own, own + BLEND)) + "</optgroup>" for label, vs in GROUPS)
 
 
 def _ask(line):
@@ -324,7 +415,7 @@ def speak(text, voice=None, ahead=False, gone=None):
                     # the file the moment it is there, and took it half-written, so the clip stopped short and the
                     # reading went on to the next (2026-11-10: six pairs of asks in six, at speeds that catch the voice up)
                     part = out.with_name("making-" + out.name)
-                    got = _ask({"text": text, "voice": voice, "out": str(part)})
+                    got = _ask(_line_for(text, voice, str(part)))
                     if got.get("error"):
                         part.unlink(missing_ok=True)
                         return None
@@ -513,7 +604,7 @@ def make_ahead(plist, still=lambda: True, busy=in_use):
             if not still() or busy() >= BUSY:
                 break
             part = out.with_name("ahead-" + out.name)
-            if _spare_ask({"text": text, "voice": v, "out": str(part)}).get("error"):
+            if _spare_ask(_line_for(text, v, str(part))).get("error"):
                 part.unlink(missing_ok=True)
                 continue
             os.replace(part, out)
