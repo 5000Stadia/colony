@@ -359,6 +359,7 @@ none absorbed in the wrong thing).
 
 ## M6 — Later
 
+- [ ] R251 Tab icons read at a glance: the person likes the marks but can't tell what they mean; three ways proposed (familiar symbols, words, today's with a key), their pick per meaning decides; on hold: the person's picks (related: R136)
 - [x] R250 More voices in Chat: each other language's pair, six free voices, and a 40/40/20 blend of every voice (94 in all)
 - [x] R177 A hairline usage meter per provider, always in view, as an option
 - [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
