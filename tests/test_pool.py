@@ -169,6 +169,19 @@ class PoolTest(unittest.TestCase):
         with patch.object(usage, "week_limits", lambda root: {"claude": 95}):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "short of the limit: price decides")
 
+    def test_a_week_limit_does_not_send_a_helper_to_a_provider_at_its_short_limit(self):
+        reset = self.now + 3 * 86400
+        self.weeks.update(claude=(94, reset), codex=(44, reset))
+        windows = {"weekly": {"used": 44, "resets_at": reset},
+                   "5-hour": {"used": 100, "resets_at": self.now + 3600}}
+        with patch.object(usage, "week_limits", return_value={"claude": 90}), \
+                patch.object(usage, "read", return_value=windows), patch.object(usage, "on_credits", return_value=False):
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude")
+            self.assertIn("5-hour", got["passed"]["codex"])
+            windows["5-hour"]["resets_at"] = self.now
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+
     def test_a_week_past_its_reset_before_its_next_reading_is_a_fresh_one(self):
         # Dec 1: Codex turned over at 8:41 PM, its next reading came at 8:47; builds started at 8:45 stayed on Claude
         self.weeks = {"claude": (98, self.now + 2.75 * 86400), "codex": (0, self.now - 240)}

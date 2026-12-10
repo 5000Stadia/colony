@@ -449,7 +449,8 @@ def choose(root, tier, now=None):
         for key in providers.PROVIDERS:
             if key == home:
                 continue
-            shut = _shut(root, key, now)
+            # Dec 10: the weekly-cap fallback sent a helper to Codex at 44% weekly and 100% for five hours.
+            shut = _shut(root, key, now) or usage.builds_stop(key, now)
             if shut:
                 out["passed"][key] = shut
                 continue
