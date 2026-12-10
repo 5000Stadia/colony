@@ -566,6 +566,35 @@ class TurboTest(TurboBase):
             self.assertEqual(turbo.held(self.root, {"state": "needs you", "lines": []}), "waiting on the person",
                              "a choice drawn on its screen holds everything: typing in would answer it")
 
+    def test_a_gate_on_one_checkpoint_item_leaves_independent_approved_work_free(self):
+        from colony import lead, progress
+        me = str(self.root.resolve())
+        helper = self.root.parent / "helper"
+        helper.mkdir()
+        group = dict(id="g1", canonical=me, members=[me, str(helper)], lead=me,
+                     generation=0, owners={}, assignments={}, goals={}, paused=False, active_checkpoint="M1",
+                     checkpoints=[{"id": "M1", "state": "active", "items": ["R1", "R2"]}])
+        plan = self.root / "ROADMAP.md"
+        independent = "## M1 — Build · menu\n- [ ] R1 First piece\n- [ ] R2 Independent piece\n"
+        plan.write_text(independent)
+        board.add_gate(self.root, "Which version of the first piece?", item="R1")
+        with patch.object(lead, "group", return_value=group):
+            self.assertEqual(progress.hold(self.root, self.root), "blocking decision")
+            self.assertEqual(turbo.free(self.root, board.waiting_items(self.root)), ["R2"])
+            broad = board.add_gate(self.root, "Should this checkpoint start?")
+            self.assertEqual(turbo.held(self.root), "blocking decision")
+            board.clear_gate(self.root, broad["id"])
+            remote = board.add_gate(helper, "Which version of the second piece?", item="R2")
+            self.assertEqual(turbo.held(self.root), "blocking decision")
+            board.clear_gate(helper, remote["id"])
+            plan.write_text(independent.replace("Independent piece", "Independent piece (after R1)"))
+            self.assertEqual(turbo.held(self.root), "waiting on the person")
+            plan.write_text(independent)
+            self.assertIn((self.root, "noted"), turbo.tick(self.now))
+        [note] = self.turbo_notes()
+        self.assertIn("on R1", note["text"])
+        self.assertEqual(self.keys, [turbo.NUDGE])
+
     def test_when_unsure_it_does_nothing(self):
         for r, why in ((None, "no reading"), ({"at": self.now, "windows": {}}, "no weekly window"),
                        (reading(10, 4, self.now, at_ago=turbo.STALE + 60), "an old reading")):

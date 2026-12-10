@@ -200,6 +200,29 @@ def free(root, waits):
     return [i for i in carryon.startable(root) if i not in review and (not version or i in version["items"])]
 
 
+def checkpoint_gates(group, version):
+    """Due gates that progress treats as holding this checkpoint."""
+    if not version:
+        return []
+    return [g for source in group["members"] for g in board.gates(Path(source))
+            if board.due(g) and (not g.get("item") or g["item"] in version["items"])]
+
+
+def beside_checkpoint_gate(root, waits, group):
+    from . import continuation, progress
+    gates = checkpoint_gates(group, progress.current(root))
+    if not gates or any(not g.get("item") for g in gates) or board.asks(root):
+        return False
+    waiting = {g["item"] for g in gates}
+    items = board.items(board.roadmap(root))
+    available = {i for i in free(root, waits) if i not in waiting and waiting.isdisjoint(items[i]["links"])}
+    me = str(Path(root).resolve())
+    if me == group["lead"]:
+        return bool(available)
+    return any(a["owner"] == me and a["item"] in available and a["state"] in continuation.ASSIGNMENT_ACTIVE
+               for a in group["assignments"].values())
+
+
 def held(root, snap=None):
     """Why turbo leaves a project be now, or None: paused at a usage limit, waiting on the person with nothing else
     approved to do (a gate, a question, a version or an item for their eye hold only their own work; a choice on its
@@ -215,9 +238,12 @@ def held(root, snap=None):
         return "waiting on the person"
     if context.refreshing(root):
         return "refreshing its context"
-    if lead.group(root):
+    if group := lead.group(root):
         why = progress.hold(root, root)
-        if why and (why != "no bounded version selected" or lead.info(root)["checkpoints"]):
+        # Dec 10: a gate on R1 held the whole checkpoint even though its approved R2 could start.
+        if why == "blocking decision" and beside_checkpoint_gate(root, waits, group):
+            why = None
+        if why and (why != "no bounded version selected" or group["checkpoints"]):
             return why
         stopped = continuation.status(root)
         if stopped.get("manual_stop") or stopped.get("native_stop"):
@@ -651,11 +677,16 @@ def visit(state, rec, root, key, now, paused, cross=False):
             done.append((root, "stronger models"))
     if ((pending and not mine.get("woke")) or (wake and not pending)) and ready(root, snap) and settled(root):
         if not pending:
-            from . import carryon
+            from . import carryon, lead, progress
+            waits = board.waiting_items(root, snap)
+            if group := lead.group(root):
+                seen = {w["gate"]["id"] for w in waits if w["kind"] == "gate"}
+                waits += [{"kind": "gate", "gate": g} for g in checkpoint_gates(group, progress.current(root))
+                          if g["id"] not in seen]
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
                                                 want.get("research", ""), rec.get("stretch"), rec.get("early"),
                                                 providers.of(root).label if cross else "",
-                                                carryon.waits_line(board.waiting_items(root, snap))),
+                                                carryon.waits_line(waits)),
                                author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))
