@@ -4104,7 +4104,7 @@ def shell(reg, pid, body, wide=False):
             f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
             f"<script>{'' if voice_on(reg) else 'window.colonyNoVoice = true;'}{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
-            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}{BAR}{thumb_js(reg)}</script></body></html>")
+            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{thumb_js(reg)}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script></body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -4139,51 +4139,8 @@ LASTPAGE = """
 """
 
 
-# On a phone the tab bar sits on the bottom edge. An iPhone can go on placing it as though the keyboard were still up
-# after it has gone, and the bar then floats a keyboard's height up the screen with the page showing under it (the
-# person's screenshot, Oct 22). So wherever the visible part of the page ends, the bar is moved to it; and when a box
-# loses the keyboard, the page is nudged a pixel and back, which makes the phone place fixed things afresh. A gap it
-# had to close goes to the board's log, a few a page, so the phone's own numbers say whether this holds.
-BAR = """
-(() => {
-  const vv = window.visualViewport, bar = document.querySelector('.tabs');
-  if (!vv || !bar) return;
-  let shift = 0, told = 0, queued = 0;
-  const keyed = () => { const t = document.activeElement;
-    return vv.scale > 1.01 || !!(t && t.matches('textarea, input:not([type]), input[type=text], input[type=search], [contenteditable]')); };
-  const seat = () => { queued = 0;
-    if (getComputedStyle(bar).position !== 'fixed' || document.body.classList.contains('typing') || vv.scale > 1.01) {
-      if (shift) { shift = 0; bar.style.transform = ''; } return; }
-    // only a keyboard's worth down: the few pixels a toolbar folding away leaves are the phone's to place
-    // a bounce past the end (or the top) parts the visible part from the page by just the overshoot (the phone's log,
-    // Oct 27: 52px off, 52px past the end): not a keyboard, and the bar sent down by it left the screen for a frame
-    const over = Math.max(0, scrollY + innerHeight - document.body.scrollHeight) + Math.min(0, scrollY);
-    const base = bar.getBoundingClientRect().bottom - shift, gap = Math.round(vv.offsetTop - over + vv.height - base);
-    // never more than a screen: mid-change a phone reports a page-long gap (41515px), which would send the bar off it;
-    // and no keyboard without a box to type in: a phone can go on reporting the keyboard's room after it went down
-    const want = gap > 60 && gap < innerHeight && keyed() ? gap : 0;
-    if (Math.abs(want - shift) < 2) return;
-    shift = want; bar.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
-    if (shift && told++ < 3) fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'bar',
-      shift, inner: innerHeight, client: document.documentElement.clientHeight, vvh: vv.height, vvtop: vv.offsetTop,
-      scroll: scrollY, page: document.body.scrollHeight, path: location.pathname + location.search})})}).catch(() => {});
-  };
-  const soon = () => { if (!queued) queued = requestAnimationFrame(seat); };
-  vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon);
-  window.addEventListener('scroll', soon, {passive: true}); window.addEventListener('pageshow', soon);
-  document.addEventListener('focusout', (ev) => { if (!ev.target.matches('input, textarea, select')) return;
-    setTimeout(() => { const y = scrollY; scrollTo(scrollX, y > 0 ? y - 1 : y + 1); scrollTo(scrollX, y); soon(); }, 350); });
-  soon();
-})();
-"""
-
-# The phone's thumb button (R175): one round button at the thumb's edge, gathering what is wanted at hand: Apps, a
-# sheet of every project's live addresses, and ⌖, to point at a thing on the board (its note goes to colony's agent,
-# where colony is a project here). It sits at the right edge, where lines of text end rather than begin (at the left
-# it hid the start of a chat's Needs you), just above whatever is lowest there (the player's pill or bar, a chat's
-# Needs you, the message box, the tabs), and never while a box is typed in.
-# Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. Phone width only; the reading
-# player's pill stays as it is, one tap to play. The page frame carries it, so it is made again with each page.
+# The phone's thumb button gathers project views, Apps and, in dev mode, Point at a thing.
+# It sits at the right edge above the floating controls, or on the message box's top edge.
 THUMB = """
 (() => {
   const AIM = @AIM@;
@@ -4194,11 +4151,20 @@ THUMB = """
   // at rest "more at hand" (a + would read as the message box's attach and the board's Add), open a ×
   const MORE = "<span class='thumbrest'>" + svg('<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>', true)
     + "</span><span class='thumbshut'>" + svg('<path d="M6 6l12 12M18 6 6 18"/>') + "</span>";
+  const views = document.querySelector('.tabs[data-view]');
+  const paths = {
+    overview: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+    roadmap: '<path d="M5 4v16m4-16h10M9 12h7m-7 8h10"/>',
+    library: '<path d="M4 4v16m5 0V4m5 16V4m2 1 5 14"/>',
+    showcase: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
+    chat: '<path d="M4 4h16v12H9l-5 4z"/>',
+    console: '<path d="m4 6 6 6-6 6m9 0h7"/>',
+  };
   const t = document.createElement('div'); t.id = 'thumb'; t.className = 'thumb';
-  t.innerHTML = "<div class='thumbfan' hidden>"
+  t.innerHTML = "<button type='button' class='thumbbtn' aria-expanded='false'>" + (views || AIM ? MORE : GRID) + "</button>"
+    + "<div id='thumbfan' class='thumbfan' role='group' hidden>"
     + (AIM ? "<button type='button' class='thumbgo' data-go='aim'><span class='thumbdot'>" + AIMI + "</span><span class='thumbsay'>Point at a thing</span></button>" : '')
-    + "<button type='button' class='thumbgo' data-go='apps'><span class='thumbdot'>" + GRID + "</span><span class='thumbsay'>Apps</span></button></div>"
-    + "<button type='button' class='thumbbtn' aria-expanded='false'>" + (AIM ? MORE : GRID) + "</button>";
+    + "<button type='button' class='thumbgo' data-go='apps'><span class='thumbdot'>" + GRID + "</span><span class='thumbsay'>Apps</span></button></div>";
   const shade = document.createElement('div'); shade.className = 'thumbshade'; shade.hidden = true;
   const sheet = document.createElement('div'); sheet.className = 'thumbsheet'; sheet.hidden = true;
   sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Apps');
@@ -4207,7 +4173,38 @@ THUMB = """
   document.body.append(shade, sheet, t);
   const btn = t.querySelector('.thumbbtn'), fan = t.querySelector('.thumbfan'), list = sheet.querySelector('.thumbapps'),
     named = sheet.querySelector('.thumbname');
-  btn.setAttribute('aria-label', AIM ? 'At hand: Apps, and point at a thing' : 'Apps');
+  const contents = [views && 'Project views', 'Apps', AIM && 'Point at a thing'].filter(Boolean).join(', ');
+  fan.setAttribute('aria-label', contents);
+  if (views || AIM) btn.setAttribute('aria-controls', fan.id);
+  let marked = false;
+  if (views) {
+    const choices = [...views.querySelectorAll('a[data-view]')].map((link) => {
+      const name = link.querySelector('.tablabel').textContent;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'thumbgo';
+      b.innerHTML = "<span class='thumbdot'>" + svg(paths[link.dataset.view]) + "</span><span class='thumbsay'></span>";
+      const label = b.querySelector('.thumbsay');
+      label.append(...[...link.childNodes].map((node) => node.cloneNode(true)));
+      // The active view is marked separately from any badge or highlight the link carries.
+      const attention = link.matches('.new, [data-marked]');
+      const marks = [...label.children].filter((el) => !el.hidden && !el.classList.contains('tablabel'));
+      b.classList.toggle('new', attention);
+      if (link.matches('.on')) b.setAttribute('aria-current', 'page');
+      else marked ||= attention || marks.length > 0;
+      const details = marks.map((el) => el.getAttribute('aria-label') || el.title || el.textContent.trim()).filter(Boolean);
+      b.setAttribute('aria-label', [name, ...details, ...((attention || marks.length) && !details.length ? ['New activity'] : [])].join(', '));
+      b.addEventListener('click', () => { fanned(false); colonyNav.go(link.href); });
+      return b;
+    });
+    fan.prepend(...choices);
+    const current = views.querySelector('a.on:not([data-view=chat]) .tablabel');
+    const chip = document.querySelector('nav .proj.on[data-p] .pname .project-label');
+    if (current && chip) {
+      const suffix = document.createElement('span'); suffix.className = 'phone-view';
+      suffix.textContent = ' · ' + current.textContent; chip.after(suffix);
+    }
+  }
+  btn.classList.toggle('marked', marked);
+  btn.setAttribute('aria-label', (views || AIM ? 'At hand: ' : '') + contents + (marked ? '. Project views have new activity' : ''));
   const fanned = (yes) => { fan.hidden = !yes; t.classList.toggle('open', yes); btn.setAttribute('aria-expanded', String(yes)); shade.hidden = !yes && sheet.hidden; };
   // Rename: each app's name for the person's eyes alone, typed over the one its project gave (empty: the project's
   // again); Done keeps what changed (the person, Nov 20)
@@ -4246,15 +4243,14 @@ THUMB = """
     const s = document.createElement('script'); s.src = AIM;
     s.onload = () => { if (window.colonyAim) window.colonyAim.start(); };
     document.body.appendChild(s); };
-  btn.addEventListener('click', () => AIM ? fanned(fan.hidden) : apps());
-  t.querySelectorAll('.thumbgo').forEach((b) => b.addEventListener('click', () => b.dataset.go === 'apps' ? apps() : aim()));
+  btn.addEventListener('click', () => views || AIM ? fanned(fan.hidden) : apps());
+  t.querySelectorAll('.thumbgo[data-go]').forEach((b) => b.addEventListener('click', () => b.dataset.go === 'apps' ? apps() : aim()));
   shade.addEventListener('click', shut);
   sheet.querySelector('.thumbgrab').addEventListener('click', shut);
   sheet.addEventListener('click', (ev) => { if (ev.target.closest('a.app')) setTimeout(shut, 0); });   // it opens in a tab of its own
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (!sheet.hidden || !fan.hidden)) shut(); });
-  // its place: from the bottom edge up, above each thing at the right edge where it would sit (the tabs, the message
-  // box, the player's pill or bar, a chat's Needs you); a message box higher up the page (a short chat) is no reason
-  // to rise, nor a pill stepped aside for a field under it. Above what floats (the player, a chat's Needs you), or a
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (!sheet.hidden || !fan.hidden)) { shut(); btn.focus(); } });
+  // Above the controls at the right edge. A short chat's message box higher on the page and an idle pill
+  // stepped aside for a field do not move it. Above what floats (the player, a chat's Needs you), or a
   // chat's own box at the page's end (with no pill under it since the pill hides when nothing waits), it stands a
   // button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup): the last
   // reply's time and context, at the right of its row, are not left under it
@@ -4266,19 +4262,24 @@ THUMB = """
   const seat = () => { queued = 0; if (!t.isConnected) return;
     const box = document.querySelector('#gc:not([hidden]) .gcrow'), at = box && box.offsetHeight ? box.getBoundingClientRect() : null;
     const seated = !!(at && at.top > innerHeight / 2);
-    let b = innerHeight, moved = !seated, over = seated, gap = 8;
+    const foot = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--board-foot')) || 0;
+    let b = innerHeight - foot, moved = !seated, over = seated, gap = 8;
     if (seated) { b = at.top; gap = 3; }
-    const rs = seated ? [] : [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
+    const rs = seated ? [] : [...document.querySelectorAll('#composer, ' + FLOATS)]
       .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
       .map((el) => [el, el.getBoundingClientRect()]).filter(([, r]) => r.right > innerWidth - 76 && r.height);
     while (moved) { moved = false;
       for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(ROOMY); } }
     t.classList.toggle('seated', seated);
     document.documentElement.classList.toggle('thumbseat', seated);
-    t.style.bottom = Math.round(innerHeight - b + gap) + 'px';
-    document.documentElement.style.setProperty('--thumbb', t.style.bottom);
+    const bottom = Math.round(innerHeight - b + gap) + 'px';
+    if (t.style.bottom !== bottom) {
+      t.style.bottom = bottom;
+      document.documentElement.style.setProperty('--thumbb', bottom);
+      document.dispatchEvent(new Event('colony-thumb-seat'));
+    }
     // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
-    const want = over ? t.offsetHeight + 8 : 0;
+    const want = over ? btn.offsetHeight + 8 : 0;
     if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); } };
   const soon = () => { if (!queued) queued = requestAnimationFrame(seat); };
   window.addEventListener('resize', soon);
@@ -4301,7 +4302,7 @@ THUMB = """
   // the player places a chat's Needs you from the page's root (its classes and measures), and it opens and folds
   watch.observe(document.documentElement, {attributes: true, attributeFilter: ['class', 'style']});
   document.addEventListener('toggle', soon, true);
-  if (sizes) document.querySelectorAll('.tabs, #composer, .chat details.needs').forEach((el) => sizes.observe(el));
+  if (sizes) document.querySelectorAll('#gc, #composer, .chat details.needs').forEach((el) => sizes.observe(el));
   document.addEventListener('colony-leave', () => { watch.disconnect(); if (sizes) sizes.disconnect(); document.removeEventListener('toggle', soon, true); });
   seat();
 })();
@@ -4311,7 +4312,7 @@ THUMB = """
 def thumb_js(reg):
     """The thumb button's script for a page: with ⌖ where colony is a project here, in dev mode, and its Point and say
     is on. Pointing at the board itself is for building colony (the person, Nov 19: a developer's choice, off for
-    those who only use it), so it is dev mode's: off, the thumb button has Apps alone."""
+    those who only use it), so it is dev mode's: off, the thumb button omits Point at a thing."""
     home = colony_project(projects(reg)) if reg["settings"].get("dev_mode") else None
     return THUMB.replace("@AIM@", json.dumps(f"/read-aloud.js?{project_query(home)}&home=1" if home and bar_on(home) else ""))
 
@@ -5763,9 +5764,7 @@ PLAYER = """
     const t = document.activeElement, keyed = (v && v.scale > 1.01) || !!(t && t.matches('textarea, input:not([type]), input[type=text], input[type=search], [contenteditable]'));
     const plain = !v || !keyed || (Math.abs(v.offsetTop - over) < 2 && Math.abs(innerHeight - v.height) < 2);
     const shift = -probe.getBoundingClientRect().top;          // what a box's own measure is off the page's by
-    let lift = 0;                                              // from the foot to what they sit on
-    const tabs = document.querySelector('.tabs');
-    if (tabs && getComputedStyle(tabs).position === 'fixed' && tabs.offsetHeight) lift = tabs.offsetHeight;
+    let lift = plain ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--board-foot')) || 0 : 0;
     const own = document.querySelector('.composer');
     if (own && gc.hidden && ['fixed', 'sticky'].includes(getComputedStyle(own).position)) {
       const r = own.getBoundingClientRect(), top = r.top + shift, bottom = r.bottom + shift, seat = foot - lift;
@@ -5813,7 +5812,7 @@ PLAYER = """
   const soon = () => { if (!placing) placing = requestAnimationFrame(() => { placing = 0; placed(); }); };
   on(window, 'scroll', soon, {passive: true}); on(window, 'resize', soon);
   on(document, 'focusin', soon); on(document, 'focusout', soon);
-  on(document, 'DOMContentLoaded', placed); on(window, 'load', placed);   // it is made before the tabs below it are there
+  on(document, 'DOMContentLoaded', placed); on(window, 'load', placed);
   if (window.visualViewport) { on(window.visualViewport, 'resize', soon); on(window.visualViewport, 'scroll', soon); }
   // Once the keyboard has come up and what floats has moved with it, the cursor of the box being typed in is re-seated:
   // a phone draws it where the box was as the keyboard rose, a line off, until the first letter (the person, Oct 27)
@@ -6087,11 +6086,10 @@ PLAYER = """
       gc.style.bottom = 'auto'; gc.style.top = Math.round(Math.min(high, Math.max(low, v.offsetTop + v.height - h))) + 'px'; }
     ridef = requestAnimationFrame(ride); };
   let gtold = 0;
-  const gmeasure = (when) => { if (gtold++ > 5) return; const v = window.visualViewport, r = gc.getBoundingClientRect(),
-    tabs = document.querySelector('.tabs'), tr = tabs && tabs.getBoundingClientRect();
+  const gmeasure = (when) => { if (gtold++ > 5) return; const v = window.visualViewport, r = gc.getBoundingClientRect();
     fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'gc-' + when, top: Math.round(r.top),
       bottom: Math.round(r.bottom), h: Math.round(r.height), inner: innerHeight, vvh: v && Math.round(v.height), vvtop: v && Math.round(v.offsetTop),
-      tabs: tr && Math.round(tr.top), style: gc.style.cssText, path: location.pathname + location.search,
+      style: gc.style.cssText, path: location.pathname + location.search,
       nav: ((performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {}).type || ''})})}).catch(() => {}); };
   on(gta, 'focus', () => { gcTyping = true; address.close(); document.body.classList.add('gctyping'); cancelAnimationFrame(ridef); ride();
     after(() => gmeasure('typing'), 1200); });
@@ -6502,10 +6500,13 @@ const x_still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 def tabs(pid, view, root=None):
     """A project's tabs. Showcase only once the project has shown something (or when it is the page open): an empty
     tab is one more place to look that says nothing."""
-    tab = lambda v, label, href: f"<a class='{'on' if view == v else ''}' href='{href}'>{label}</a>"
+    def tab(v, label, href):
+        current = " aria-current='page'" if view == v else ""
+        return (f"<a class='{'on' if view == v else ''}' data-view='{v}' href='{href}'{current}>"
+                f"<span class='tablabel'>{label}</span></a>")
     shown = root is None or view == "showcase" or showcase.entries(root)
     root = root if root is not None else projects()[pid]
-    return ("<div class='tabs'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
+    return (f"<div class='tabs' data-view='{view}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
             + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap")
             + tab("library", "Library", f"{project_url(root)}&view=library")
             + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase") if shown else "")
@@ -8091,7 +8092,7 @@ CHAT = """
   const grow = () => { const was = ta.style.height; ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
     if (ta.style.height === was || composing || !document.body.classList.contains('typing')) return;
     onKeys(); requestAnimationFrame(() => { if (composing) return; const a = ta.selectionStart, z = ta.selectionEnd; ta.setSelectionRange(a, z); }); };
-  // Typing on a phone: the box sits on the keyboard, the tabs step aside, and the latest stays just above it.
+  // Typing on a phone: the box sits on the keyboard and the latest stays just above it.
   // The keyboard covers the bottom of the page without resizing it, so its top is read off the visible part.
   const vv = window.visualViewport;
   // placed by its own height rather than shifted up by it: a phone draws the cursor where a shifted box would have been
@@ -15356,8 +15357,8 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
 body.gcon #composer { display:none }
 /* The phone's keyboard and either recipient list get the space their controls need. Playback keeps its place. */
 body.typing .cplayer, body.gctyping .cplayer, body:has(.gclist:not([hidden])) .cplayer { display:none }
-/* typing in it, as the chat's own box: the tabs step aside, the page has room below, and between the box and the keyboard
-   the page's own ground, where the phone's measure and its keyboard differ, so nothing shows through */
+/* typing in it, as in the chat's own box: give the page room below, with its ground between the box and the keyboard
+   where the phone's measure and the keyboard differ */
 body.gctyping .tabs { display:none } body.gctyping main { padding-bottom:70vh }
 body.gctyping .gc::after { content:''; position:absolute; left:0; right:0; top:100%; height:420px; background:var(--bg); pointer-events:none }
 /* the end of a page clears what floats over its foot (the message box, the player or its ♪), as measured where they
@@ -15385,7 +15386,7 @@ main:not(:has(.composer))::after { content:''; display:block; height:calc(var(--
 .cppill.on { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 3px 12px rgba(0,0,0,.16) }
 .cppill.held, .cppill.held svg { color:var(--flag) } .cppill.held { border-color:var(--flag); background:var(--flag-bg) }
 html.going main { opacity:.5; transition:opacity .2s .15s }
-body.cpon:not(.typing) .toend { bottom:calc(190px + var(--cph, 56px) + var(--ndh, 0px) + env(safe-area-inset-bottom)) }
+body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph, 56px) + var(--ndh, 0px) + env(safe-area-inset-bottom)) }
 .cplayer > * { pointer-events:auto; max-width:740px; margin:0 auto }
 .cpbar { display:flex; align-items:center; gap:2px; padding:3px 4px; background:color-mix(in srgb, var(--accent) 8%, var(--card));
   border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
@@ -15545,7 +15546,7 @@ details.chatlive > summary::-webkit-details-marker { display:none } details.chat
 .composer .attached { flex:1 1 100%; display:flex; align-items:center; gap:6px; font-size:14px;
   color:var(--muted); padding:2px 0 } .composer .attached[hidden] { display:none } .composer .attached button { width:28px; height:28px;
   min-height:28px; font-size:16px; background:var(--sunk); color:var(--ink) }
-.toend { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(190px + env(safe-area-inset-bottom)); z-index:35; width:44px; height:44px;
+.toend { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(var(--down-base, 190px) + env(safe-area-inset-bottom)); z-index:35; width:44px; height:44px;
   min-height:44px; padding:0; border-radius:50%; font-size:20px; background:var(--card); color:var(--ink); border:1px solid var(--line);
   box-shadow:0 2px 10px rgba(0,0,0,.18) } .toend[hidden] { display:none }
 body.typing .toend { top:calc(var(--kbtop, 100vh) - 124px); bottom:auto; transform:translate(-50%, -100%) }
@@ -15593,6 +15594,7 @@ ul { margin:0; padding-left:18px } li { margin:3px 0 }
 main.wide { max-width:none } header.slim { display:flex; align-items:center; gap:18px } header.slim h1 { margin:10px 0 }
 .tabs { display:flex; gap:4px; margin:6px 0 10px } .tabs a { padding:4px 12px; border-radius:7px; color:var(--muted); text-decoration:none }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
+.phone-view { display:none }
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
 nav .proj.home { border-bottom:1px solid var(--line); border-radius:7px 7px 0 0; margin-bottom:8px; padding-bottom:9px }
@@ -15848,7 +15850,7 @@ details.full > summary { cursor:pointer; color:var(--accent); font-size:13px }
 .keys button { flex:1 1 auto; min-width:0; padding:10px 6px; background:var(--sunk); color:var(--ink); font-size:15px; white-space:nowrap }
 .touch-only { display:none }
 @media (pointer: coarse) { .keys { display:flex } .touch-only { display:inline-block } }
-/* On a phone the console fills the space between the project chips (top) and the tabs (bottom). */
+/* On a phone the console fills the space between the project chips and the floating controls. */
 body.focus header > :not(.tabs), body.focus .console-bar, body.focus #needs-box, body.focus .vision { display:none }
 body.focus header { margin:0 } body.focus main { padding:0; max-width:none } body.focus #term { border-radius:0; padding:2px }
 body.focus .keys { position:fixed; left:0; right:0; z-index:30; margin:0; padding:6px; gap:5px; flex-wrap:nowrap;
@@ -15951,25 +15953,21 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   nav .hair { position:static }
   /* iPhone zooms in on a box typed in below 16px, and zoomed in, the bottom bar sits mid-screen: no box is below 16px */
   input, textarea, select { font-size:16px }
-  .composer { bottom:calc(64px + env(safe-area-inset-bottom)) }
-  body.typing .tabs { display:none }
+  html { --board-foot:env(safe-area-inset-bottom); --down-base:138px }
+  .tabs[data-view] { display:none }
+  .phone-view { display:inline; font-size:.85em }
+  main { padding-bottom:78px }
+  :where(body:has(.tabs[data-view])) main { padding-bottom:calc(26px + var(--board-foot)) }
+  .composer { bottom:calc(12px + var(--board-foot)) }
   body.typing .composer { position:fixed; left:8px; right:8px; top:calc(var(--kbtop, 100vh) - var(--boxh, 0px)); bottom:auto; transform:none;
     margin:0; box-shadow:0 0 0 8px var(--bg) }
   /* below it to the keyboard, the page's own ground: where the phone's measure and its keyboard differ, nothing shows through */
   body.typing .composer::after { content:''; position:absolute; left:-8px; right:-8px; top:calc(100% + 8px); height:420px;
     background:var(--bg); pointer-events:none }
   body.typing .chat { padding-bottom:140px } body.typing main { padding-bottom:70vh }
-  .voicesheet { bottom:calc(64px + 118px + env(safe-area-inset-bottom)) }
+  .voicesheet { bottom:calc(12px + 118px + var(--board-foot)) }
   body.typing .voicesheet { top:calc(var(--kbtop, 100vh) - 118px); bottom:auto; transform:translate(-50%, -100%) }
-  .tabs { position:fixed; left:0; right:0; bottom:0; z-index:40; margin:0; gap:0; background:var(--card);
-    border-top:1px solid var(--line); padding:4px 6px calc(4px + env(safe-area-inset-bottom)) }
-  /* six tabs fit a 360px phone whole: each as wide as its word, a little air between (at an even split and 3.7vw,
-     Overview, Roadmap and Showcase were cut short and ran together) */
-  .tabs a { flex:1 1 auto; min-width:0; text-align:center; padding:10px 3px 9px; border-radius:0; color:var(--muted);
-    font-size:clamp(11px, 3.3vw, 15px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis } main { padding-bottom:78px }
-  /* the tab bar reads as navigation, not as more keys: its own tinted ground, the current tab in the accent */
-  .tabs { background:color-mix(in srgb, var(--accent) 12%, var(--bg)); border-top:0; box-shadow:0 -1px 0 var(--line) }
-  .tabs a.on { background:transparent; color:var(--accent); font-weight:700; box-shadow:inset 0 3px 0 var(--accent) } }
+}
 /* A finger, not a pointer: whatever is tapped in a list is at least 44px tall. */
 @media (pointer: coarse) {
   button, select, nav .proj, .tabs a, a.prow { min-height:44px }
@@ -16043,19 +16041,25 @@ p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a {
 .infoot input[type=date] { font:inherit; font-size:15px; padding:6px 8px; min-width:9.5em; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink) }
 .inaside { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); font-size:14px }
 /* The phone's thumb button (R175) and its Apps sheet */
-.thumb { position:fixed; right:12px; bottom:8px; z-index:44; display:flex; flex-direction:column; align-items:flex-end; gap:10px;
+.thumb { position:fixed; right:12px; bottom:8px; z-index:44; display:flex; flex-direction:column; align-items:flex-end; --thumb-size:44px;
   transition:transform .2s ease, opacity .2s ease }
 .thumb.open { z-index:48 } .thumb.away { opacity:0; pointer-events:none } .thumb.tucked:not(.open) { transform:translateX(46px); opacity:.85 }
 .thumb button { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
-.thumbbtn { width:44px; height:44px; min-height:44px; padding:0; border-radius:50%; border:1px solid var(--line); background:var(--card);
+.thumbbtn { position:relative; width:var(--thumb-size); height:var(--thumb-size); min-height:var(--thumb-size); padding:0; border-radius:50%; border:1px solid var(--line); background:var(--card);
   color:var(--accent); box-shadow:0 3px 12px rgba(0,0,0,.16); display:flex; align-items:center; justify-content:center; cursor:pointer }
 .thumbbtn span { display:flex } .thumb.open .thumbbtn { background:var(--accent); color:var(--card); border-color:transparent }
 .thumbshut, .thumb.open .thumbrest { display:none !important } .thumb.open .thumbshut { display:flex !important }
-.thumbfan { display:flex; flex-direction:column; gap:10px } .thumbfan[hidden] { display:none }
+.thumbbtn.marked::after { content:''; position:absolute; top:1px; right:1px; width:8px; height:8px;
+  border:2px solid var(--card); border-radius:50%; background:var(--flag) }
+.thumbfan { position:absolute; bottom:100%; right:-4px; display:flex; flex-direction:column; width:max-content; gap:8px; padding:6px 4px 10px;
+  max-height:calc(100dvh - var(--thumbb, 8px) - var(--thumb-size) - env(safe-area-inset-top)); overflow-y:auto; overscroll-behavior:contain } .thumbfan[hidden] { display:none }
 .thumbgo { display:flex; flex-direction:row-reverse; align-items:center; gap:8px; padding:0; border:0; background:none; color:var(--ink); cursor:pointer; font:inherit }
 .thumbdot { width:44px; height:44px; flex:none; border-radius:50%; border:1px solid var(--line); background:var(--card); color:var(--accent);
   box-shadow:0 3px 12px rgba(0,0,0,.16); display:flex; align-items:center; justify-content:center }
-.thumbsay { padding:7px 12px; border-radius:10px; background:var(--card); box-shadow:0 3px 12px rgba(0,0,0,.16); font-size:15px; font-weight:600 }
+.thumbsay { display:flex; align-items:center; gap:6px; white-space:nowrap; padding:7px 12px; border-radius:10px; background:var(--card); box-shadow:0 3px 12px rgba(0,0,0,.16); font-size:15px; font-weight:600 }
+.thumbgo[aria-current=page] :is(.thumbdot, .thumbsay) { background:var(--accent); color:var(--card) }
+.thumbsay .dot { position:static; flex:none }
+.thumbgo.new .thumbsay::after { content:''; width:8px; height:8px; border-radius:50%; background:var(--flag) }
 .thumbshade { position:fixed; inset:0; z-index:47; background:rgba(0,0,0,.28); -webkit-backdrop-filter:blur(2px); backdrop-filter:blur(2px) }
 .thumbsheet { position:fixed; left:0; right:0; bottom:0; z-index:48; max-height:72vh; overflow:auto; background:var(--card); color:var(--ink);
   border-radius:18px 18px 0 0; padding:4px 16px calc(22px + env(safe-area-inset-bottom)); box-shadow:0 -6px 24px rgba(0,0,0,.2) }
@@ -16081,13 +16085,16 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
 /* seated on the message box's top edge: ⋯ at the right, Chat's ↓ beside it (only once scrolled up), the box's tab short of both */
 @media (max-width: 700px) {
   /* small, to fit between the player's bar and the box (the person, Dec 10: they can be smaller to fit better) */
-  .thumb.seated .thumbbtn { width:30px; height:30px; min-height:30px } .thumb.seated .thumbbtn svg { width:16px; height:16px }
-  html.thumbseat body:not(.typing) .toend { left:auto; right:48px; transform:none; bottom:var(--thumbb, 190px); width:30px; height:30px;
+  .thumb.seated { --thumb-size:30px } .thumb.seated .thumbbtn svg { width:16px; height:16px }
+  html.thumbseat body:not(.typing) .toend { left:auto; right:48px; transform:none; bottom:var(--thumbb, var(--down-base)); width:30px; height:30px;
     min-height:30px; font-size:15px; z-index:45 }
   html.thumbseat .gchead { max-width:calc(100% - 96px) }
   /* the player's pill at rest, beside the tab too, keeps left of both, so neither moves; where it doesn't fit beside
      the tab it stands above it, as it did */
   html.thumbseat .cplayer.cpidle .cpminirow { margin-right:76px }
+  /* With the idle player shifted left, give the chat's Needs you and Ready to try the row above it. */
+  html.thumbseat.cpsmall .chat details.needs { right:10px; bottom:calc(var(--stko, 64px) + 4px);
+    max-height:calc(100dvh - var(--stko, 64px) - 120px) }
 }
 """
 
