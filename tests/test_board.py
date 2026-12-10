@@ -1833,7 +1833,20 @@ class ChatTest(BoardBase):
         # the dot's classes
         self.assertEqual(board.dot({"state": "working", "behind": "2 helpers running"}), "working behind")
         self.assertEqual(board.dot({"state": "needs you"}), "needs-you")
-        self.assertIn(".sdot.working.behind { border-style:dotted", board.CSS)
+        self.assertEqual(board.dot({"state": "off", "shown": "asleep"}), "off asleep")
+        # the marks as the person picked them (R251): a shape for each state, colour only where it is a status
+        for rule in (".sdot.working { --mk:var(--accent); --ic:var(--m-cog) }", ".sdot.working.behind { --ic:var(--m-clock) }",
+                     ".sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }", ".sdot.off { --mk:var(--off); --ic:var(--m-power) }",
+                     ".sdot.asleep { --mk:var(--accent); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
+                     ".hd.stepup::after { --ic:var(--m-star) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
+            self.assertIn(rule, board.CSS)
+        shapes = re.findall(r"--m-([a-z]+):url\(\"data:image/svg\+xml,([^\"]+)\"\)", board.CSS)
+        self.assertEqual({k for k, _ in shapes} >= {"cog", "clock", "disc", "power", "moon", "needs", "figure", "star", "square",
+                                                     "diamond", "ring", "hourglass"}, True)
+        used = set(re.findall(r"var\(--m-([a-z]+)\)", board.CSS))
+        self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
+        self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
+        self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
         self.assertIn("nav .proj:has(> .pname > .sdot.working:not(.behind))::after", board.CSS, "mid-turn: a stripe runs along the box")
         # helpers: a dot each, by tier; quiet once their tokens stand still a quarter hour; past six, +N
         board._HELPER_SEEN.clear()
@@ -1856,7 +1869,8 @@ class ChatTest(BoardBase):
         # under the name in the band's box, in the list with its key, and in each poll
         side = board.sidebar(board.registry(), 0)
         self.assertRegex(side, r"</span></span><span class='hdots' data-p='\d+'></span><span class='sline'")
-        self.assertIn("class='hdlegend'>Helpers:", side)
+        self.assertIn("class='hdlegend'>Marks: <span class='sdot working'></span> working", side, "the marks' key, in the list")
+        self.assertIn("class='hdlegend'>Helpers (the mark over each is its kind):", side)
         self.assertIn("nav .navrow .proj { flex-direction:column", board.CSS)
         self.assertIn("helpers", json.loads(board.status_payload(board.registry(), plist))["projects"][0])
         self.assertIn("document.querySelectorAll(`.hdots[data-p=\"${i}\"]`)", board.POLL)

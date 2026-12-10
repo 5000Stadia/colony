@@ -6344,7 +6344,7 @@ async function poll() {
         else { x.dataset.name = s.name; x.setAttribute('aria-label', 'Rename ' + s.name); }
       });
       const dot = document.getElementById('dot-' + i), line = document.getElementById('sline-' + i);
-      const dc = s.state.replace(' ', '-') + (s.behind ? ' behind' : '');      // mid-turn, or only background work
+      const dc = s.state.replace(' ', '-') + (s.behind ? ' behind' : '') + (s.shown === 'asleep' ? ' asleep' : '');  // mid-turn, or only background work
       const hk = JSON.stringify(s.helpers || []);
       document.querySelectorAll(`.hdots[data-p="${i}"]`).forEach((box) => { if (box.dataset.k === hk) return; box.dataset.k = hk;
         box.textContent = ''; const hs = s.helpers || [];
@@ -6359,7 +6359,7 @@ async function poll() {
       const status = document.getElementById('status-' + i);
       if (status) {
         const act = s.activity || {}, st = s.state.replace(' ', '-');
-        status.querySelector('.sdot').className = 'sdot ' + st + (s.behind ? ' behind' : '');
+        status.querySelector('.sdot').className = 'sdot ' + dc;
         status.querySelector('b').textContent = s.shown || s.behind || s.state;
         const sleep = status.querySelector('.asleep');
         if (sleep) sleep.hidden = !s.shown;
@@ -10590,15 +10590,20 @@ def helper_html(i, dots):
     return f"<span class='hdots' data-p='{i}'>{shown}{more}</span>"
 
 
-HELPER_LEGEND = ("<p class='hdlegend'>Helpers: <i class='hd stepup'></i> step-up <i class='hd routine'></i> routine "
-                 "<i class='hd chores'></i> chores <i class='hd rote'></i> rote <i class='hd other'></i> other "
-                 "<i class='hd routine quiet'></i> quiet a while</p>")
+# the key under the list of all projects: what each mark means (R251, the person couldn't tell), then the helpers'
+HELPER_LEGEND = ("<p class='hdlegend'>Marks: <span class='sdot working'></span> working <span class='sdot working behind'></span> "
+                 "waiting on its helpers <span class='sdot needs-you'></span> needs you <span class='sdot idle'></span> ready "
+                 "<span class='sdot off'></span> off <span class='sdot off asleep'></span> asleep</p>"
+                 "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up "
+                 "<i class='hd routine'></i> routine <i class='hd chores'></i> chores <i class='hd rote'></i> rote "
+                 "<i class='hd other'></i> other <i class='hd routine quiet'></i> quiet a while</p>")
 
 
 def dot(snap):
     """A status dot's classes: its state, and behind where only helpers or background commands are at work (R136, the
     person: "maybe we just need more thourough animations for active states")."""
-    return snap["state"].replace(" ", "-") + (" behind" if snap.get("behind") else "")
+    return (snap["state"].replace(" ", "-") + (" behind" if snap.get("behind") else "")
+            + (" asleep" if snap.get("shown") == "asleep" else ""))
 
 
 def seen(snap, root=None):
@@ -14832,10 +14837,12 @@ CSS = """
    amber is for warnings */
 :root { color-scheme: light dark; --bg:#fbfaf8; --card:#fff; --ink:#1a1a19; --muted:#6b6a66; --line:#e4e1db;
   --accent:#2f5d50; --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0;
-  --try:#2f6aa8; --try-bg:#e8f0fa; --own:#9c6606; --own-bg:#fef7ea; --needs:#7650a8; --needs-bg:#f2ecf9; }
+  --try:#2f6aa8; --try-bg:#e8f0fa; --own:#9c6606; --own-bg:#fef7ea; --needs:#7650a8; --needs-bg:#f2ecf9;
+  --ready:#2e8b57; --off:#c0392b; }
 @media (prefers-color-scheme: dark) { :root { --bg:#16171a; --card:#1e2024; --ink:#e8e6e2; --muted:#9a9791;
   --line:#2f3238; --accent:#7fb5a2; --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b;
-  --try:#86b4e8; --try-bg:#1b2633; --own:#e4b04a; --own-bg:#2b2317; --needs:#bba0e2; --needs-bg:#272033; } }
+  --try:#86b4e8; --try-bg:#1b2633; --own:#e4b04a; --own-bg:#2b2317; --needs:#bba0e2; --needs-bg:#272033;
+  --ready:#5cc98a; --off:#ef6f63; } }
 * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); display:flex; min-height:100vh;
   font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
 /* A phone zooms in on a box typed into whose words are under 16px, and stays zoomed after (the person had to pinch
@@ -15527,22 +15534,41 @@ textarea.direction { width:100%; min-height:60vh; font:inherit; font-size:14px; 
    scroll it out (the person: "Settings spill behind message bar unviewable"): room below it, as tall as what floats */
 .psettings .panel::after { content:''; position:absolute; left:0; right:0; top:100%; height:calc(var(--stk, 64px) + 24px); pointer-events:none } hr { border:0; border-top:1px solid var(--line); margin:14px 0 }
 .sdot { width:10px; height:10px; border-radius:50%; flex:none; background:transparent; border:2px solid var(--line); box-sizing:border-box }
-.sdot.off { opacity:.55 }
-/* in the bar, a project's dot is in its own colour, whichever project's page is open */
+/* in the bar, a project's mark is in its own colour, whichever project's page is open */
 nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark) { nav .proj[style] .sdot { --accent:var(--pcd) } }
-.sdot.idle { border-color:var(--accent) }
-.sdot.working { border-color:var(--accent); border-top-color:transparent; animation:spin .8s linear infinite }
-.sdot.working.behind { border-style:dotted; border-top-color:var(--accent); animation:spin 2.8s linear infinite }
-.hdots { display:inline-flex; align-items:center; gap:3px; margin-left:3px; flex:none } .hdots:empty { display:none }
-.hd { display:inline-block; width:7px; height:7px; border-radius:50%; flex:none; background:var(--hd); vertical-align:middle;
-  animation:hdpulse 1.6s ease-in-out infinite } .hd.routine { --hd:#3b82c4 } .hd.stepup { --hd:#8a4fd1 } .hd.chores { --hd:#2a9d8f }
-.hd.rote { --hd:#8a8f98 } .hd.other { --hd:#c47b3b } .hd.quiet { background:transparent; box-shadow:inset 0 0 0 1.6px var(--flag); animation:none }
-nav .proj.on .hd:not(.quiet) { box-shadow:0 0 0 1.2px var(--card) } nav .proj.on .hd.quiet { box-shadow:inset 0 0 0 1.6px var(--card) }
+/* the marks, as the person picked them meaning by meaning (R251): each state its own shape, and colour only where it is
+   a status (green ready, red off, purple needs you); the rest in the project's own colour. MARKS draws each shape. */
+.sdot.working, .sdot.idle, .sdot.off, .sdot.needs-you, .sdot.asleep { width:12px; height:12px; border:0; border-radius:50%;
+  position:relative; display:inline-block; vertical-align:middle; background:none }
+.sdot.working::before, .sdot.idle::before, .sdot.off::before, .sdot.needs-you::before, .sdot.asleep::before { content:'';
+  position:absolute; inset:0; background:var(--mk); -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
+.sdot.working { --mk:var(--accent); --ic:var(--m-cog) } .sdot.working::before { animation:spin 2.4s linear infinite }
+.sdot.working.behind { --ic:var(--m-clock) } .sdot.working.behind::before { animation:none }
+.sdot.working.behind::after { content:''; position:absolute; left:43.75%; top:18%; width:12.5%; height:32%;
+  border-radius:1px; background:var(--mk); transform-origin:50% 100%; animation:tick 12s steps(12) infinite }
+.sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }
+.sdot.off { --mk:var(--off); --ic:var(--m-power) }
+.sdot.asleep { --mk:var(--accent); --ic:var(--m-moon); opacity:.75 }
+@keyframes tick { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .sdot::before, .sdot::after { animation:none !important } }
+/* helpers: a figure each, the mark over it its kind (no colour: purple and blue are the board's for the person), and
+   an amber hourglass over one gone quiet, its tokens unmoved a quarter hour */
+.hdots { display:inline-flex; align-items:center; gap:6px; margin-left:3px; flex:none } .hdots:empty { display:none }
+.hd { display:inline-block; position:relative; width:11px; height:11px; flex:none; vertical-align:middle }
+.hd::before, .hd::after { content:''; position:absolute; -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
+.hd::before { inset:0; --ic:var(--m-figure); background:var(--muted); animation:hdpulse 1.6s ease-in-out infinite }
+.hd::after { right:-4px; top:-2px; width:6px; height:6px; background:var(--ink) }
+.hd.stepup::after { --ic:var(--m-star) } .hd.routine::after { --ic:var(--m-disc) } .hd.chores::after { --ic:var(--m-square) }
+.hd.rote::after { --ic:var(--m-diamond) } .hd.other::after { --ic:var(--m-ring) }
+.hd.quiet::before { animation:none; opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px }
+nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
-.hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { animation:none; margin:0 2px 0 6px }
-.hdlegend .hd:first-child { margin-left:2px } nav .proj > .hdots { display:flex; margin:2px 0 1px 16px }
+.hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { margin:0 6px 0 8px }
+.hdlegend .hd::before, .hdlegend .sdot, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
+.hdlegend .hd:first-child { margin-left:2px } .hdlegend .sdot { margin:0 3px 0 8px } .hdlegend + .hdlegend { margin-top:2px }
+nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
-@keyframes hdpulse { 50% { opacity:.4 } } @media (prefers-reduced-motion: reduce) { .hd { animation:none } }
+@keyframes hdpulse { 50% { opacity:.4 } } @media (prefers-reduced-motion: reduce) { .hd::before { animation:none } }
 nav .proj:has(> .pname > .sdot.working:not(.behind)) { position:relative; overflow:hidden }
 nav .proj:has(> .pname > .sdot.working:not(.behind))::after { content:''; position:absolute; left:0; bottom:0; width:38%; height:3px;
   background:var(--accent); animation:boxrun 1.5s ease-in-out infinite }
@@ -15551,7 +15577,7 @@ nav .proj[style]:has(> .pname > .sdot.working:not(.behind))::after { background:
 nav .proj.on:has(> .pname > .sdot.working:not(.behind))::after { background:var(--card) }
 @keyframes boxrun { from { transform:translateX(-100%) } to { transform:translateX(265%) } }
 @media (prefers-reduced-motion: reduce) { nav .proj::after { animation:none !important; width:100% } }
-.sdot.needs-you { background:var(--needs); border-color:var(--needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
+.sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
 @keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--pulse, var(--flag)) 25%, transparent) } }
 a.status, a.status:visited { display:block; margin:10px 0 4px; padding:10px 14px; border-radius:10px; background:var(--card); border:1px solid var(--line);
@@ -15733,7 +15759,8 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   nav span.nestgroup .members .proj { min-height:32px; padding:2px 10px; font-size:14px }
   nav .proj { flex:none; flex-direction:row; align-items:center; margin:0; padding:0 13px; min-height:42px; border:0;
     border-radius:0; background:var(--card) }
-  nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot:not(.needs-you) { border-color:var(--card) } nav .proj.on .sdot.working:not(.behind) { border-top-color:transparent }
+  nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot.working, nav .proj.on .sdot.asleep { --mk:var(--card) }
+  nav .proj.on .sdot.idle, nav .proj.on .sdot.off:not(.asleep), nav .proj.on .sdot.needs-you { background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
   nav .sline, nav .badge.new { display:none }
   /* the front page's link is no project: a slim bar of its own across the top, the board's links at its right */
   nav .proj.home { display:flex; gap:10px; margin:0; padding:6px 14px; min-height:38px; border:0; border-radius:0;
@@ -15871,3 +15898,34 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   body .chat { padding-bottom:calc(12px + var(--room, 0px) + var(--thumbup, 0px)) } }
 @media (min-width: 701px) { .thumb, .thumbsheet, .thumbshade { display:none !important } }
 """
+
+
+def _marks():
+    """The marks' shapes (R251), each a 24-unit SVG drawn in one colour, as CSS masks: a cog (working), a clock face
+    whose hand .sdot draws (only helpers or commands), a disc (ready), a power sign (off), a moon (asleep), a circle
+    with its ! cut out (needs you); a figure (a helper), and the marks over it: its kind (star step-up, disc routine,
+    square chores, diamond rote, ring other) or an hourglass (gone quiet)."""
+    from urllib.parse import quote
+    shapes = {
+        "cog": "<circle cx='12' cy='12' r='9.4' fill='none' stroke='#000' stroke-width='4.2' stroke-dasharray='3.69 3.69'/>"
+               "<circle cx='12' cy='12' r='5.6' fill='none' stroke='#000' stroke-width='4.4'/>",
+        "clock": "<circle cx='12' cy='12' r='10' fill='none' stroke='#000' stroke-width='3'/><circle cx='12' cy='12' r='2.2'/>",
+        "disc": "<circle cx='12' cy='12' r='10'/>",
+        "power": "<g fill='none' stroke='#000' stroke-width='3.2' stroke-linecap='round'><path d='M6.6 6.6a8 8 0 1 0 10.8 0'/>"
+                 "<path d='M12 2.5v9'/></g>",
+        "moon": "<path d='M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11z'/>",
+        "needs": "<path fill-rule='evenodd' d='M12 1a11 11 0 1 0 0 22a11 11 0 1 0 0-22zM10.5 5h3v9.5h-3zM12 16.2a1.8 1.8 0 1 0 0 3.6"
+                 "a1.8 1.8 0 1 0 0-3.6z'/>",
+        "figure": "<circle cx='12' cy='7' r='5'/><path d='M2.5 23a9.5 9.5 0 0 1 19 0z'/>",
+        "star": "<path d='M12 1l3.4 7.2 7.6.9-5.6 5.3 1.5 7.6L12 18.2 5.1 22l1.5-7.6L1 9.1l7.6-.9z'/>",
+        "square": "<rect x='3' y='3' width='18' height='18' rx='2'/>",
+        "diamond": "<path d='M12 1l11 11-11 11L1 12z'/>",
+        "ring": "<circle cx='12' cy='12' r='8.5' fill='none' stroke='#000' stroke-width='5'/>",
+        "hourglass": "<path d='M4 1h16v4l-5.5 7 5.5 7v4H4v-4l5.5-7L4 5z'/>"}
+    def url(shape):
+        svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>{shape}</svg>"
+        return 'url("data:image/svg+xml,' + quote(svg, safe=" =:/,.'") + '")'
+    return ":root { " + " ".join(f"--m-{k}:{url(v)};" for k, v in shapes.items()) + " }\n"
+
+
+CSS += _marks()
