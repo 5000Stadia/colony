@@ -1857,21 +1857,21 @@ class ChatTest(BoardBase):
         board.mark_ready(self.root, "R2", "The water log is built.", "Open it and add a day.")
         self.assertEqual(board.card_counts(self.root), (0, 1))
         feed = board.chat_feed("0", self.root)
-        self.assertIn("<details class='needs try' data-k='needs'><summary><span class='sdot'></span>Ready to try · 1</summary>", feed,
+        self.assertIn("<details class='needs try' data-k='needs'><summary><span class='sdot'></span>Ready to try · 1" + board.NEEDS_X + "</summary>", feed,
                       "quiet, as in the bar, and in its icon's colour")
         self.assertIn(".chat details.needs.try { border-color:var(--try); background:var(--try-bg) }", board.CSS)
         self.assertNotIn("Needs you ·", feed)
         board.add_gate(self.root, "Email or SMS first?", why="the reminder order")
         self.assertEqual(board.card_counts(self.root), (1, 1))
         self.assertIn("<details class='needs' data-k='needs'><summary><span class='sdot needs-you'></span>Needs you · 1 · Ready to try · 1"
-                      "</summary>", board.chat_feed("0", self.root), "what needs them leads: its colour")
+                      + board.NEEDS_X + "</summary>", board.chat_feed("0", self.root), "what needs them leads: its colour")
 
     def test_what_the_agent_needs_of_the_person_ends_the_chat_each_answered_in_place(self):
         board.track(self.root)
         from colony import hours
         board.add_gate(self.root, "Email or SMS first?", why="the reminder order", default="email first")
         feed = board.chat_feed("0", self.root)
-        self.assertIn("<span class='sdot needs-you'></span>Needs you · 1</summary>", feed)
+        self.assertIn("<span class='sdot needs-you'></span>Needs you · 1" + board.NEEDS_X + "</summary>", feed)
         self.assertIn("action='/answer'", feed)
         self.assertIn("<span class='tag'>Recommended</span>email first</button>", feed, "the default, one tap away")
         self.assertIn("A comment goes with whichever you tap, or send it alone…", feed)
@@ -14867,7 +14867,10 @@ const {chromium} = require('/opt/colony-test-playwright');
     await layout('chat-count', '.cppill');
     await pill.tap();
     await page.getByRole('button', {name: 'Pause Auto', exact: true}).tap();
-    await page.locator('.cpgrab').tap();
+    const x = await page.locator('.cpsheet .cpx').boundingBox(), sheet = await page.locator('.cpsheet').boundingBox();
+    assert(x.width >= 40 && x.x + x.width >= sheet.x + sheet.width - 12 && x.y - sheet.y <= 4, 'an × at the sheet\'s top right');
+    await page.locator('.cpsheet .cpx').tap();
+    await page.locator('.cpsheet').waitFor({state: 'hidden'});
     await page.locator('.cppill.autopaused').waitFor();
     assert(await pill.evaluate(el => getComputedStyle(el, '::after').content === '"Ⅱ"'), 'paused Auto has a visible cue');
     await page.close();
@@ -19070,8 +19073,12 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForTimeout(300);
   assert(apart(await thumb.boundingBox(), await page.locator('.chat details.needs').boundingBox()), 'clear of Needs you opened');
   await page.screenshot({path: shots + '/needs-open.png'});
-  await page.locator('.chat details.needs > summary').tap();
+  // and it closes by the × at its top right
+  const nx = await page.locator('.chat details.needs .needsx').boundingBox(), nb = await page.locator('.chat details.needs').boundingBox();
+  assert(nx && nx.width >= 40 && nx.x + nx.width >= nb.x + nb.width - 8 && nx.y - nb.y <= 4, 'an × at its top right: ' + JSON.stringify([nx, nb]));
+  await page.locator('.chat details.needs .needsx').tap();
   await page.waitForTimeout(300);
+  assert(!(await page.locator('.chat details.needs').evaluate((d) => d.open)), 'the × closes it');
   await thumb.tap();
   const go = page.locator('#thumb .thumbgo');
   assert(await go.count() === 7 && await go.nth(0).isVisible(), 'it fans out');

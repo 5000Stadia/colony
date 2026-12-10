@@ -5523,7 +5523,9 @@ PLAYER = """
     + "<div class='cpbar'>" + FOLLOW('cpfollowbar') + "<button type='button' class='cpwhat' aria-label='The line'><b class='cpname'></b><span class='cpprev'><small class='cpwhen'></small><span class='cpwords1'></span></span></button>"
     + "<button type='button' class='cpbefore' aria-label='Back a part'>" + PICON.back + "</button>"
     + "<button type='button' class='cphold'></button><button type='button' class='cpnext' aria-label='Next reply'>" + PICON.skip + "</button></div></div></div>"
-    + "<div class='cpshade' hidden></div><div class='cpsheet' role='dialog' aria-label='The unheard line' hidden><button type='button' class='cpgrab' aria-label='Close'></button>"
+    + "<div class='cpshade' hidden></div><div class='cpsheet' role='dialog' aria-label='The unheard line' hidden><button type='button' class='cpgrab' aria-hidden='true' tabindex='-1'></button>"
+    // a plain × at its top right as well as the grab and a tap outside (the person, Dec 10)
+    + "<button type='button' class='cpx' aria-label='Close'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>"
     + "<div class='cpdocument' hidden><b class='cpdoctitle'></b><p class='cpdocstatus' role='status'></p><ol class='cprows cpdocrows'></ol><button type='button' class='cpdocstop'>Finish document</button></div>"
     + "<div class='cpmain'><div class='cpchips'></div><ol class='cprows'></ol><p class='cpempty' hidden></p>"
     + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpsum' hidden>Summarize</button>"
@@ -5688,7 +5690,7 @@ PLAYER = """
   on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
   on($('.cpautohold'), 'click', () => setAutoPaused(!autoPaused()));
   on($('.cpwhat'), 'click', openSheet);
-  on(shade, 'click', shutSheet); on($('.cpgrab'), 'click', shutSheet);
+  on(shade, 'click', shutSheet); on($('.cpgrab'), 'click', shutSheet); on($('.cpx'), 'click', shutSheet);
   on(document, 'keydown', (ev) => { if (ev.key === 'Escape' && !sheet.hidden) shutSheet(); });
   on($('.cphold'), 'click', () => hold(playing ? !paused : false));
   on($('.cpnext'), 'click', skip); on($('.cpbefore'), 'click', previous);
@@ -7638,6 +7640,11 @@ def showcase_notice_html(key, root, row):
             f" · {e(x['what'])}</div>")
 
 
+# opened, a chat's Needs you and Ready to try close by an × at their top right too, as well as their heading and a tap outside
+# (the person, Dec 10: as the voice menu's)
+NEEDS_X = ("<button type='button' class='needsx' aria-label='Close'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' "
+           "stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>")
+
 def chat_feed(key, root, shown=SHOWN, to=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -7847,7 +7854,7 @@ def chat_feed(key, root, shown=SHOWN, to=""):
         if held_up:
             k = "needs-" + hashlib.sha1(repr(found).encode()).hexdigest()[:8]
             out.append(f"<details class='needs blocking' data-k='{k}' open><summary><span class='sdot needs-you'></span>"
-                       f"Needs your answer · {len(asks) + len(rest)}</summary>" + "".join(rest) + decided + "</details>")
+                       f"Needs your answer · {len(asks) + len(rest)}{NEEDS_X}</summary>" + "".join(rest) + decided + "</details>")
         else:
             # named as the bar names them (R188, R208): what needs the person apart from what is ready to try, so a try
             # alone never reads Needs you here while the bar's Needs you shows none (the person's screenshot, Nov 30)
@@ -7856,7 +7863,7 @@ def chat_feed(key, root, shown=SHOWN, to=""):
             said = " · ".join(([f"Needs you · {need}"] if need else []) + ([f"Ready to try · {tries}"] if tries else []))
             # and coloured as its icon there: a try alone in the try's blue (the person, Nov 30)
             out.append(f"<details class='needs{'' if need else ' try'}' data-k='needs'><summary><span class='sdot{' needs-you' if need else ''}'></span>"
-                       f"{said}</summary>" + decided + "".join(rest) + "</details>")
+                       f"{said}{NEEDS_X}</summary>" + decided + "".join(rest) + "</details>")
     if line and tasks:
         out.append(f"<details class='chatlive tasks{busy}' data-k='tasks'><summary>{line}</summary>{tasks_html(tasks)}</details>")
     elif line:
@@ -8652,6 +8659,7 @@ CHAT = """
     if (d && d.open && !d.classList.contains('blocking') && !d.contains(ev.target) && !ev.target.closest('#cplayer, #gc') && getComputedStyle(d).position === 'fixed'
         && ![...d.querySelectorAll('textarea')].some((t) => t.value.trim())) d.open = false; });
   box.addEventListener('click', (ev) => {
+    const x = ev.target.closest('details.needs > summary .needsx'); if (x) { ev.preventDefault(); x.closest('details').open = false; return; }
     const s = ev.target.closest('details.needs > summary'); if (!s || s.parentElement.open) return;
     requestAnimationFrame(() => { const d = s.parentElement, bar = document.querySelector('nav');
       if (getComputedStyle(d).position === 'fixed') { const now = d.querySelector('.round.now'); d.scrollTop = now ? now.offsetTop - 8 : 0; return; }
@@ -15354,6 +15362,8 @@ def serve(port, lan=False, watch=True):
 
 
 CSS = """
+/* a length, so the page's scripts read the room under the box as pixels whatever sum gives it */
+@property --board-foot { syntax:'<length>'; inherits:true; initial-value:0px }
 /* one concept, one colour (the person, Nov 29): needs you purple, ready to try blue, colony's own yellow; the flag's
    amber is for warnings */
 :root { color-scheme: light dark; --bg:#fbfaf8; --card:#fff; --ink:#1a1a19; --muted:#6b6a66; --line:#e4e1db;
@@ -15603,6 +15613,12 @@ blockquote { margin:10px 0; padding:2px 0 2px 12px; border-left:3px solid var(--
 .chat details.needs > summary::-webkit-details-marker { display:none }
 .chat details.needs.try { border-color:var(--try); background:var(--try-bg) } .chat details.needs.try > summary { color:var(--try) }
 .chat details.needs.try .sdot { border-color:var(--try) }
+/* opened, its heading stays at its top as it scrolls, with the × at its right */
+.chat details.needs[open] > summary { position:sticky; top:-8px; z-index:1; margin:-8px -12px 0; padding:8px 12px; background:var(--needs-bg) }
+.chat details.needs.try[open] > summary { background:var(--try-bg) }
+.needsx { display:none; flex:none; align-items:center; justify-content:center; width:40px; height:40px; min-height:40px; margin:-8px -8px -8px auto;
+  padding:0; border:0; border-radius:50%; background:transparent; color:inherit; cursor:pointer }
+.chat details.needs[open] > summary .needsx { display:flex }
 /* a chat's Needs you floats on the player (on the message box, where the player isn't shown), its own to that chat:
    folded to a line, it opens upward over the conversation, the latest of what it waits on in view */
 .chat details.needs { position:fixed; left:10px; right:10px; bottom:calc(var(--stk, 64px) + 4px); z-index:44; max-width:718px;
@@ -15797,7 +15813,9 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
   padding:4px 18px calc(18px + env(safe-area-inset-bottom)); background:var(--card); border:1px solid var(--line); border-bottom:0;
   border-radius:20px 20px 0 0; box-shadow:0 -10px 30px rgba(0,0,0,.18) }
 @media (min-width: 701px) { .cplayer > .cpsheet { left:220px } }
-.cpgrab { display:block; width:64px; height:22px; min-height:22px; margin:0 auto 4px; padding:0; border:0; background:transparent; cursor:pointer }
+.cpgrab { display:block; width:64px; height:36px; min-height:36px; margin:0 auto 4px; padding:0; border:0; background:transparent; cursor:pointer }
+.cpx { position:absolute; top:0; right:6px; display:flex; align-items:center; justify-content:center; width:40px; height:40px; min-height:40px;
+  padding:0; border:0; border-radius:50%; background:transparent; color:var(--muted); cursor:pointer } .cpx:hover { background:var(--sunk); color:var(--ink) }
 .cpgrab::before { content:''; display:block; width:40px; height:5px; margin:0 auto; border-radius:3px; background:var(--line) }
 .cpchips { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; margin:2px -18px 8px; padding:0 18px } .cpchips::-webkit-scrollbar { display:none }
 .cpchips button { flex:none; width:auto; height:32px; min-height:32px; padding:0 12px; border:0; border-radius:999px; background:var(--sunk);
@@ -16343,6 +16361,11 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   /* iPhone zooms in on a box typed in below 16px, and zoomed in, the bottom bar sits mid-screen: no box is below 16px */
   input, textarea, select { font-size:16px }
   html { --board-foot:env(safe-area-inset-bottom); --down-base:138px }
+  /* On an iPhone or iPad (the only browsers with -webkit-touch-callout) the box and what floats on it sit close to the
+     screen's foot, clear of the home indicator's swipe: its inset (34pt) is far taller than the indicator, and left a
+     band of empty page under the box once the tabs had gone (the person, Dec 10). Android's inset is its system bar's
+     own height (the gesture line's, or three buttons'), all of which the box keeps clear of. */
+  @supports (-webkit-touch-callout: none) { html { --board-foot:max(0px, env(safe-area-inset-bottom) - 26px) } }
   .tabs[data-view] { display:none }
   .phone-view { display:inline; font-size:.85em }
   main { padding-bottom:78px }
