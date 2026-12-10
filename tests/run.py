@@ -148,6 +148,18 @@ def main(argv=None):
     sys.path.insert(0, str(ROOT))
     os.chdir(ROOT)
     jobs = args.jobs or workers()
+    if not os.environ.get("COLONY_CPUS"):
+        # through the machine's pool of cores (R239), as every project's runs go: run outside it, a suite here (and each
+        # helper's) took cores a release run had waited its turn for (flowSmith's report, Dec 10)
+        from colony import cores
+        try:                                 # as many as are free now, so it starts at once where it can
+            jobs = args.jobs or max(2, min(jobs, cores.total() - cores.RESERVE - len(cores.held())))
+        except OSError:
+            pass
+        os.execv(sys.executable, [sys.executable, "-c", "import sys; from colony import cores; sys.exit(cores.main(sys.argv[1:]))",
+                                  "--cpus", str(jobs), "--label", f"colony suite ({ROOT.name})", "--",
+                                  sys.executable, str(Path(__file__).resolve()), "-j", str(jobs),
+                                  "--timeout", str(args.timeout), *args.modules])
     try:
         times = json.loads(TIMES.read_text())
     except (OSError, ValueError):

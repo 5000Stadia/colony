@@ -16164,7 +16164,9 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   nav .bandlist { flex:none; width:46px; margin:0 1px 0 0; padding:0; justify-content:center; border:0; border-radius:0 }
   nav .bandlist .long { display:none }
   nav .navrow { flex:1; min-width:0; display:flex; align-items:stretch; gap:1px; padding:0; overflow-x:auto; scrollbar-width:none }
-  nav .navrow::-webkit-scrollbar { display:none } nav .navrow .proj { flex-direction:column; align-items:flex-start; justify-content:center } nav .navrow .rename-project { display:none }   /* renamed from its page's title */
+  /* names at the top of their tabs, with room kept under them for helpers' signs: a sign coming or going moves no
+     name and no page (the person's picture, Dec 10: a name centred in its tab jumped up as its signs came) */
+  nav .navrow::-webkit-scrollbar { display:none } nav .navrow .proj { flex-direction:column; align-items:flex-start; justify-content:flex-start; padding-top:7px; padding-bottom:4px; min-height:50px } nav .navrow .rename-project { display:none }   /* renamed from its page's title */
   nav .pinjump:not([hidden]) { display:flex; position:absolute; left:52px; bottom:4px; z-index:2; width:34px; height:34px;
     align-items:center; justify-content:center; border-radius:50%; border:1px solid var(--line); background:var(--card);
     box-shadow:0 2px 8px rgba(0,0,0,.18); font-size:15px; padding:0; cursor:pointer }

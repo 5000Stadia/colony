@@ -50,8 +50,13 @@ const assert = require('node:assert/strict');
           await pill.waitFor();
           const head = await page.locator('#gc .gchead').boundingBox(), row = await page.locator('#gc .gcrow').boundingBox();
           const auto = await pill.boundingBox(), gap = row.y - (auto.y + auto.height);
-          assert(auto.x >= head.x + head.width + 8 && gap >= 0 && gap <= 8,
-            name + ' Auto sits alongside To, just above the input: ' + JSON.stringify({head, row, auto, gap}));
+          // beside To; or, where the thumb's buttons are seated on the box's top edge and the pill keeps left of them, just
+          // above To, clear of it
+          const seated = await page.evaluate(() => document.documentElement.classList.contains('thumbseat'));
+          const above = head.y - (auto.y + auto.height);
+          assert(seated ? above >= 0 && above <= 8 : auto.x >= head.x + head.width + 8 && gap >= 0 && gap <= 8,
+            name + ' Auto sits alongside To, or above it by the seated buttons, just above the input: '
+            + JSON.stringify({head, row, auto, gap, seated, above}));
         }
         const first = await open(form, button);
         // Playwright's empty selection closes its intercepted native picker; the real cancel event also must be inert.

@@ -10985,7 +10985,7 @@ const {chromium} = require('/opt/colony-test-playwright');
             middle = inbox.html(board.registry(), "2")
             self.assertIn("<b>Open on Sundays?</b>", middle)
             self.assertNotIn("Email or SMS?", middle.partition("<div class='card incard'")[2])
-            self.assertIn("<a href='/inbox'>Email or SMS?</a>", middle, "the tree leads back to the other card")
+            self.assertNotIn("<a href='/inbox'>Email or SMS?</a>", middle, "no outline over the card (R257): the steps lead back")
             self.assertIn("<option value='2' selected>2 of 3 · shop</option>", middle)
             self.assertIn("<a class='instep' href='/inbox' aria-label='Previous card'>‹</a>", middle, "back to the top")
             self.assertIn("<a class='instep' href='/inbox?at=3' aria-label='Next card'>›</a>", middle)
@@ -13575,7 +13575,7 @@ class TellProjectsTest(BoardBase):
                       "their direction.", flat)
         for text in (board.PROTOCOL, board.JOIN, board.BEGIN, board.open_gates_line.__doc__ or ""):
             self.assertNotIn("steward", text.lower())
-        for f in ("CLAUDE.md", "AGENTS.md"):
+        for f in self.wired():
             self.assertIn(" ".join(board.PROTOCOL.split("**Who speaks for the person.**")[1].split("\n- ")[0].split()),
                           " ".join((ROOT / f).read_text().split()), f"{f} carries the same bullet")
 
@@ -13590,8 +13590,17 @@ class TellProjectsTest(BoardBase):
         self.assertIn("`[?]` for what ends at the person's try", guide)
         self.assertIn("holding the one question for them", guide)
         self.assertIn("Where you can't tell which it is, make the call and say which", guide)
-        for f in ("CLAUDE.md", "AGENTS.md"):
+        for f in self.wired():
             self.assertIn("sort finished work yourself", " ".join((ROOT / f).read_text().split()), f"{f} carries it")
+
+    @staticmethod
+    def wired():
+        """This checkout's instruction files that carry colony's section: the lead program's, and no inactive one's,
+        whose section colony takes out (1ab40c2)."""
+        files = [f for f in ("CLAUDE.md", "AGENTS.md")
+                 if (ROOT / f).exists() and "## This project is part of a colony" in (ROOT / f).read_text()]
+        assert files, "colony's section is in no instructions file here"
+        return files
 
     def person_notes(self, root):
         return [n["text"] for n in board.notes(root) if n.get("author") == "person"]
@@ -16912,7 +16921,8 @@ class ConsoleBrowserTest(BoardBase):
         secure.socket = tls.wrap_socket(secure.socket, server_side=True)
         threading.Thread(target=secure.serve_forever, daemon=True).start()
         self.addCleanup(secure.server_close); self.addCleanup(secure.shutdown)
-        artifacts = Path(os.environ['COLONY_TEST_ARTIFACTS']); artifacts.mkdir(parents=True, exist_ok=True)
+        artifacts = Path(os.environ.get('COLONY_TEST_ARTIFACTS') or Path(self.tmp.name) / 'artifacts')
+        artifacts.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(['node', str(ROOT / 'tests/console_browser.js'),
                                  f'http://127.0.0.1:{server.server_address[1]}', str(artifacts),
                                  f'https://127.0.0.1:{secure.server_address[1]}'],
@@ -17145,7 +17155,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 '''
-        artifacts = Path(os.environ['COLONY_TEST_ARTIFACTS'])
+        artifacts = Path(os.environ.get('COLONY_TEST_ARTIFACTS') or Path(self.tmp.name) / 'artifacts')
         artifacts.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(['node', '-e', script, self.base, str(self.root), '<img src=x onerror=alert(1)>',
                                  str(artifacts)], capture_output=True, text=True, timeout=90)
@@ -18788,7 +18798,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await more.focus();
   await page.keyboard.press('Enter');
   const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
-  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase|Chat|Console|Apps', 'the project views and marks: ' + names);
+  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase, New in Showcase|Chat|Console|Apps', 'the project views and marks: ' + names);
   assert(await fan.locator('button[aria-current=page]').innerText() === 'Chat', 'Chat is marked as the current view');
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
@@ -18796,6 +18806,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   assert(await fan.isHidden() && await more.evaluate(b => b === document.activeElement), 'Escape closes the fan and restores focus');
   const player = await page.locator('#cplayer').elementHandle();
   await page.evaluate(() => { colonyPlayer.busy = () => true; });
+  await page.request.get(base + '/?p=0&view=showcase');   // its new showing seen (R260), so only the current view's mark is left
   await more.tap();
   const road = fan.getByRole('button', {name: 'Roadmap, 2 ready to try'});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
