@@ -12555,6 +12555,21 @@ class ComputerTest(BoardBase):
                                              + size[str(scratch)], str(inner): size[str(inner)]})
         self.assertEqual(saved["colony"], size[str(board.home())] - size[str(resources._saved())], "the count's own file after")
 
+    def test_a_shared_worktree_is_counted_once_under_its_own_project(self):
+        from colony import maintenance, resources
+        shared = Path(self.tmp.name) / "helper"
+        (shared / ".board").mkdir(parents=True)
+        (shared / ".board" / "settings.json").write_text(json.dumps({"workdir": str(self.root)}))
+        (self.root / "data").write_bytes(b"x" * 20_000)
+        scratch = maintenance.temp_dir(shared, make=True)
+        (scratch / "out").write_bytes(b"x" * 8_000)
+        with patch.object(providers.ClaudeCode, "kept", return_value={}), \
+                patch.object(providers.Codex, "kept", return_value={}):
+            resources._count([shared, self.root])
+        saved = json.loads(resources._saved().read_text())
+        sizes = resources._sizes([self.root, scratch])
+        self.assertEqual(saved["projects"], {str(self.root): sizes[str(self.root)], str(shared): sizes[str(scratch)]})
+
     def test_where_the_board_spends_its_time(self):
         stop = threading.Event()
         busy = threading.Thread(target=stop.wait, name="waiting-here", daemon=True)

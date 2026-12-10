@@ -212,7 +212,14 @@ def _count(roots):
     from . import providers as pv
     try:
         from . import maintenance
-        owned = [(str(r), board.workdir(r)) for r in roots] + [("colony", board.home())]
+        # Dec 10, 2026: projects sharing a worktree each got the full disk charge.
+        # Count the tree under its own project, or the first registered user if it has none.
+        workdirs = {}
+        for r in roots:
+            tree = board.workdir(r)
+            if tree == Path(r) or tree not in workdirs:
+                workdirs[tree] = str(r)
+        owned = [(r, tree) for tree, r in workdirs.items()] + [("colony", board.home())]
         owned += [(str(r), maintenance.temp_dir(r)) for r in roots]       # its consoles' TMPDIR (R210)
         for prov in pv.PROVIDERS.values():
             try:
