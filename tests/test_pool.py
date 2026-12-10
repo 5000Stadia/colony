@@ -73,10 +73,31 @@ class PoolTest(unittest.TestCase):
                 patch.object(turbo, "rate", return_value=0):
             self.assertIsNone(usage.at_finish(self.root, self.now))
             resets = self.weeks["claude"][1]
-            self.weeks["claude"] = (2, resets)
+            self.weeks["claude"] = (2, resets + pool.WEEK)
             self.assertEqual(usage.at_finish(self.root, self.now + 60), ("codex", "back"))
             self.weeks["claude"] = (50, resets)
             self.assertIsNone(pool.priority(self.root, self.now + 120), "a used reset clears the preference once")
+
+    def test_one_low_weekly_reading_cannot_erase_a_nest_preference(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        resets = self.weeks["claude"][1]
+        self.weeks["claude"] = (70, resets)
+        pool.prefer_nest("Suite", "claude", self.now + 7200, self.now)
+        usage.folder().mkdir(parents=True, exist_ok=True)
+        path = usage.folder() / "weeks.jsonl"
+
+        def read(used, offset):
+            self.weeks["claude"] = (used, resets)
+            with path.open("a") as log:
+                log.write(json.dumps(dict(p="claude", at=self.now + offset, used=used, resets_at=resets)) + "\n")
+            return pool.priority(self.root, self.now + offset)
+
+        self.assertEqual(read(70, 0), ("Suite", "claude"))
+        self.assertEqual(read(0, 60), ("Suite", "claude"))
+        self.assertEqual(read(71, 120), ("Suite", "claude"))
+        self.assertEqual(read(2, 180), ("Suite", "claude"))
+        self.assertIsNone(read(3, 240), "a confirmed cut clears the preference")
 
     def test_second_review_prefers_a_comparable_provider_in_both_directions(self):
         with patch.object(usage, "builds_stop", return_value=None):

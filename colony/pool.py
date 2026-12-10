@@ -188,7 +188,7 @@ def prefer_nest(name, key, until=None, now=None):
         used, resets = week(key)
         if used is None or not resets:
             raise ValueError(f"No reading of {providers.get(key).label}'s week yet.")
-        mark = dict(program=key, used=used, resets_at=resets, until=min(until, resets))
+        mark = dict(program=key, used=used, resets_at=resets, until=min(until, resets), at=clock)
     with board.board_lock("nest-priorities"):
         marks = _priorities()
         if mark:
@@ -212,8 +212,11 @@ def priority(root, now=None):
     clock = time.time() if now is None else now
     key = mark["program"]
     used, resets = week(key)
-    reset = (used is not None and used < mark["used"] - RESET_DROP) or (resets and resets > mark["resets_at"] + 3600)
-    if clock < mark["until"] and not reset:
+    moved = resets and resets > mark["resets_at"] + 3600
+    # Dec 10: one 0% report could erase a preference set at 70%. Require the same confirmation as an early reset.
+    cut = (mark.get("at") is not None and used is not None and used <= mark["used"] - RESET_DROP
+           and (began(key, clock, resets)[0] or 0) >= mark["at"])
+    if clock < mark["until"] and not (moved or cut):
         return name, key
     with board.board_lock("nest-priorities"):
         current = _priorities()
