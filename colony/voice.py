@@ -37,35 +37,55 @@ GROUPS = (("American, women", (("af_heart", "Heart"), ("af_bella", "Bella"), ("a
                                     ("pm_alex", "Alex (Portuguese)"))))
 # Each voice has a blend after it (the person, Dec 9): the voice, another voice of its gender, and any voice, the two
 # drawn at random from all there are (Kokoro's 54, other languages too, and the six added), and kept here so a blend
-# never changes. Where a blend the person heard first already fit (Bella's, Aoede's, ...), it was kept. SHARES, theirs
-# too: first 40/40/20; heard, too close to the voice it starts from, so 30/45/25 with the same voices drawn.
-BLENDS = {"af_heart": ("zf_xiaoni", "af_sarah"), "af_bella": ("zf_xiaoyi", "hf_beta"), "af_nicole": ("bf_isabella", "zm_yunjian"),
-          "af_aoede": ("af_river", "am_onyx"), "af_kore": ("af_quartz", "jf_alpha"), "af_sarah": ("af_heart", "af_river"),
-          "af_nova": ("bf_lily", "am_puck"), "af_sky": ("af_quartz", "bm_lewis"), "af_alloy": ("af_nova", "bm_george"),
-          "af_jessica": ("af_alloy", "af_nicole"), "af_river": ("af_amber", "am_eric"), "af_mica": ("af_jessica", "zm_yunyang"),
-          "af_quartz": ("zf_xiaoxiao", "zf_xiaobei"), "af_amber": ("ef_dora", "em_alex"),
-          "am_michael": ("am_eric", "bf_lily"), "am_fenrir": ("zm_yunxi", "am_michael"), "am_puck": ("bm_fable", "bf_emma"),
-          "am_echo": ("bm_george", "bm_daniel"), "am_eric": ("zm_yunxia", "em_santa"), "am_liam": ("am_ash", "em_santa"),
-          "am_onyx": ("jm_kumo", "im_nicola"), "am_adam": ("am_eric", "am_santa"), "am_santa": ("zm_yunyang", "am_puck"),
-          "am_granite": ("am_ash", "bf_emma"), "am_slate": ("am_echo", "am_liam"), "am_ash": ("jm_kumo", "bf_lily"),
-          "bf_emma": ("ef_dora", "af_nicole"), "bf_isabella": ("jf_nezumi", "bm_fable"), "bf_alice": ("jf_gongitsune", "af_jessica"),
-          "bf_lily": ("zf_xiaobei", "hf_alpha"), "bm_fable": ("am_echo", "am_santa"), "bm_george": ("zm_yunxia", "bf_emma"),
-          "bm_lewis": ("zm_yunjian", "bf_emma"), "bm_daniel": ("am_liam", "bf_lily"),
-          "jf_alpha": ("hf_beta", "jf_tebukuro"), "zf_xiaoxiao": ("af_nova", "af_sarah"), "ef_dora": ("af_jessica", "am_onyx"),
-          "ff_siwis": ("bf_emma", "hf_beta"), "hf_alpha": ("af_kore", "af_jessica"), "if_sara": ("af_river", "jf_tebukuro"),
-          "pf_dora": ("af_nova", "bf_lily"), "jm_kumo": ("bm_fable", "bm_lewis"), "zm_yunxi": ("am_onyx", "af_nicole"),
-          "em_alex": ("im_nicola", "zm_yunjian"), "hm_omega": ("jm_kumo", "zm_yunjian"), "im_nicola": ("am_michael", "zm_yunxi"),
-          "pm_alex": ("bm_fable", "zm_yunxia")}
+# never changes. SHARES, theirs too: first 40/40/20; heard, too close to the voice it starts from, so 30/45/25. Some
+# draws then sounded off at those shares, so each voice had three draws and the person picked the most human by ear
+# (note n1042a161): these are their picks, each by its id with (its own name, the voice of its gender, any voice). Four
+# voices have a second blend, a draw the person liked as well. The names are the agent's, at the person's ask, one per
+# blend and none a voice's: the picker shows "Juniper · Heart blend", and its sample says "Juniper".
+BLENDS = {"af_heart_blend": ("Juniper", "zf_xiaoni", "af_sarah"), "af_bella_blend": ("Lyra", "af_aoede", "bm_daniel"),
+          "af_nicole_blend": ("Vivian", "af_amber", "af_heart"), "af_aoede_blend": ("Melody", "af_river", "am_onyx"),
+          "af_kore_blend": ("Marisol", "ef_dora", "am_echo"), "af_sarah_blend": ("Hazel", "af_heart", "af_river"),
+          "af_nova_blend": ("Stella", "jf_tebukuro", "ff_siwis"), "af_sky_blend": ("Celeste", "af_quartz", "bm_lewis"),
+          "af_alloy_blend": ("Sienna", "af_sarah", "em_alex"),
+          "af_jessica_blend": ("Harper", "jf_nezumi", "bf_isabella"),
+          "af_river_blend": ("Willow", "if_sara", "af_heart"), "af_mica_blend": ("Opal", "af_quartz", "af_nicole"),
+          "af_quartz_blend": ("Jade", "af_sarah", "ff_siwis"), "af_amber_blend": ("Aurora", "af_jessica", "af_sky"),
+          "am_michael_blend": ("Grant", "hm_omega", "zm_yunxia"), "am_fenrir_blend": ("Ulric", "am_echo", "af_sky"),
+          "am_puck_blend": ("Oberon", "pm_santa", "af_aoede"), "am_echo_blend": ("Miles", "bm_george", "bm_daniel"),
+          "am_eric_blend": ("Leif", "jm_kumo", "af_jessica"), "am_liam_blend": ("Rowan", "jm_kumo", "pm_santa"),
+          "am_onyx_blend": ("Flint", "bm_daniel", "af_kore"), "am_adam_blend": ("Kris", "pm_santa", "jf_gongitsune"),
+          "am_santa_blend": ("Noel", "bm_fable", "am_onyx"), "am_granite_blend": ("Cliff", "bm_george", "ef_dora"),
+          "am_slate_blend": ("Grey", "am_santa", "bm_lewis"), "am_ash_blend": ("Phoenix", "zm_yunxi", "zm_yunxia"),
+          "bf_emma_blend": ("Clara", "af_sky", "pf_dora"), "bf_isabella_blend": ("Rosalind", "af_river", "zm_yunxia"),
+          "bf_alice_blend": ("Wren", "af_quartz", "bm_fable"), "bf_lily_blend": ("Iris", "af_jessica", "zm_yunyang"),
+          "bm_fable_blend": ("Merlin", "zm_yunxi", "af_sarah"), "bm_george_blend": ("Edmund", "em_santa", "pm_alex"),
+          "bm_lewis_blend": ("Carroll", "am_michael", "im_nicola"),
+          "bm_daniel_blend": ("Declan", "am_granite", "af_aoede"), "jf_alpha_blend": ("Hana", "hf_beta", "jf_tebukuro"),
+          "zf_xiaoxiao_blend": ("Mei", "bf_emma", "pf_dora"), "ef_dora_blend": ("Lucia", "af_jessica", "am_onyx"),
+          "ff_siwis_blend": ("Margot", "af_sky", "am_eric"), "hf_alpha_blend": ("Asha", "ff_siwis", "bm_lewis"),
+          "if_sara_blend": ("Chiara", "zf_xiaobei", "af_nicole"), "pf_dora_blend": ("Flora", "af_heart", "em_alex"),
+          "jm_kumo_blend": ("Sora", "am_santa", "hm_psi"), "zm_yunxi_blend": ("Kai", "am_puck", "pm_alex"),
+          "em_alex_blend": ("Mateo", "im_nicola", "zm_yunjian"), "hm_omega_blend": ("Arjun", "jm_kumo", "zm_yunjian"),
+          "im_nicola_blend": ("Marco", "zm_yunyang", "af_sky"), "pm_alex_blend": ("Tiago", "zm_yunxi", "am_granite"),
+          "am_santa_blend2": ("Klaus", "jm_kumo", "af_jessica"), "zm_yunxi_blend2": ("Ren", "am_onyx", "af_nicole"),
+          "em_alex_blend2": ("Diego", "am_onyx", "af_nova"), "pm_alex_blend2": ("Rafael", "em_santa", "af_amber")}
 SHARES = (0.30, 0.45, 0.25)
 BLEND = "_blend"
 
 
 def _blended(name):
-    """A blend's name: "Heart blend", "Alpha blend (Hindi)"."""
+    """What a blend starts from: "Heart blend", "Alpha blend (Hindi)"."""
     return re.sub(r"^(\S+)", r"\1 blend", name)
 
 
-VOICES = tuple(x for _, vs in GROUPS for v, n in vs for x in ((v, n), (v + BLEND, _blended(n))))
+def base(voice):
+    """The voice a blend starts from: af_heart for af_heart_blend and for a second, af_heart_blend2."""
+    return re.sub(BLEND + r"\d*$", "", voice)
+
+
+# Each voice, then its blends, as the picker shows them: {id: what it is called}.
+VOICES = tuple(x for _, vs in GROUPS for v, n in vs
+               for x in ((v, n), *((b, f"{BLENDS[b][0]} · {_blended(n)}") for b in BLENDS if base(b) == v)))
 # The six added voices: fetched from their source at the commit pinned here, and kept only where each file's hash is
 # the one here, so what is fetched can never change under colony. The voice reads each as the numbers it holds.
 ADDED = "https://raw.githubusercontent.com/n33kos/kokoro-voices/bbf160ee12f887b872d4f7f18ec0c29ce186086c/voices/"
@@ -188,10 +208,9 @@ def fetch_added(say=lambda _: None):
 
 def mixed(voice):
     """What a voice is made of where it isn't one of Kokoro's own: [[voice, share], ...]; None where it is."""
-    if voice.endswith(BLEND):
-        own = voice[:-len(BLEND)]
-        same, any_ = BLENDS[own]
-        return [list(x) for x in zip((own, same, any_), SHARES)]
+    if voice in BLENDS:
+        _, same, any_ = BLENDS[voice]
+        return [list(x) for x in zip((base(voice), same, any_), SHARES)]
     return [[voice, 1.0]] if voice in ADDED_SHA else None
 
 
@@ -203,8 +222,8 @@ def _line_for(text, voice, out):
 
 
 def sample(voice):
-    """A voice's sample: its name, then SAMPLE."""
-    return f"{dict(VOICES).get(voice, voice)}. {SAMPLE}"
+    """A voice's sample: its name (a blend's own), then SAMPLE."""
+    return f"{BLENDS[voice][0] if voice in BLENDS else dict(VOICES).get(voice, voice)}. {SAMPLE}"
 
 
 def make_samples(fetch=False):
@@ -258,12 +277,11 @@ def _let_go():
 
 
 def options(chosen=None):
-    """The voices as a picker's options, grouped by accent and voice, each followed by its blend."""
+    """The voices as a picker's options, grouped by accent and voice, each followed by its blends."""
     from html import escape
-    names = dict(VOICES)
     return "".join(f"<optgroup label='{escape(label)}'>" + "".join(
-        f"<option value='{v}'{' selected' if v == chosen else ''}>{escape(names[v])}</option>"
-        for own, _ in vs for v in (own, own + BLEND)) + "</optgroup>" for label, vs in GROUPS)
+        f"<option value='{v}'{' selected' if v == chosen else ''}>{escape(n)}</option>"
+        for v, n in VOICES if base(v) in dict(vs)) + "</optgroup>" for label, vs in GROUPS)
 
 
 def _ask(line):

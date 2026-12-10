@@ -2275,21 +2275,29 @@ class ChatTest(BoardBase):
         every = kokoro | set(voice.ADDED_SHA)
         own = [v for _, vs in voice.GROUPS for v, _ in vs]
         self.assertTrue(set(own) <= every)
-        self.assertEqual(set(voice.BLENDS), set(own), "each voice offered has a blend, and only those")
+        self.assertEqual({voice.base(b) for b in voice.BLENDS}, set(own), "each voice offered has a blend, and only those")
+        self.assertTrue(all(v + voice.BLEND in voice.BLENDS for v in own))
         self.assertTrue({v for v in kokoro if v[:2] in ("af", "am", "bf", "bm") and v != "bm_fable"} | {"bm_fable"} <= set(own),
                         "every English voice")
         langs = {v[0] for v in own if v[0] not in "ab"}
         self.assertEqual(langs, set("jzefhip"), "each other language")
-        for v in own:
-            parts = voice.mixed(v + voice.BLEND)
+        for b in voice.BLENDS:
+            parts, v = voice.mixed(b), voice.base(b)
             self.assertEqual([s for _, s in parts], [0.30, 0.45, 0.25])
             self.assertEqual(parts[0][0], v)
             self.assertEqual(parts[1][0][1], v[1], "the second of its gender")
             self.assertEqual(len({n for n, _ in parts}), 3)
             self.assertTrue({n for n, _ in parts} <= every)
         ids = [v for v, _ in voice.VOICES]
-        self.assertEqual(ids[1::2], [v + voice.BLEND for v in ids[0::2]], "each followed by its blend")
-        self.assertEqual(dict(voice.VOICES)["hf_alpha_blend"], "Alpha blend (Hindi)")
+        self.assertEqual(ids, [x for v in own for x in (v, *(b for b in voice.BLENDS if voice.base(b) == v))],
+                         "each voice followed by its blends")
+        self.assertEqual(voice.base("am_santa_blend2"), "am_santa")
+        self.assertEqual(dict(voice.VOICES)["hf_alpha_blend"], "Asha · Alpha blend (Hindi)")
+        named = [n for n, _, _ in voice.BLENDS.values()]
+        firsts = {n.split()[0] for v, n in voice.VOICES if v in own}
+        self.assertEqual(len(set(named)), len(named), "each blend its own name")
+        self.assertFalse(set(named) & firsts, "and none a voice's")
+        self.assertTrue(voice.sample("af_heart_blend").startswith("Juniper. Here's"), "its sample says its own name")
         picker = voice.options("af_heart_blend")
         self.assertEqual(len(_re.findall("<option ", picker)), len(voice.VOICES))
         self.assertIn("value='af_heart_blend' selected", picker)
