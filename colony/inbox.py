@@ -171,7 +171,7 @@ PARTS = {"needs": "Needs you", "try": "Ready to try", "colony": "From colony"}
 BADGES = {"needs": " gate", "try": " try", "colony": " own"}
 
 
-def stack(reg=None, part=None):
+def stack(reg=None, part=None, *, waiting=None):
     """Every moment waiting on the person, across the projects that are running, in the Inbox's order; of one part
     (needs, try), given one."""
     reg = reg or board.registry()
@@ -179,7 +179,13 @@ def stack(reg=None, part=None):
     for pid, p, _ in board.arranged(board.projects(reg)):
         if not p.exists() or board.paused(p):
             continue
-        groups = board.cards(p)                          # one item a card: the counts count these too
+        if waiting is None:
+            groups = board.cards(p)                      # the counts count these too
+        else:
+            gone = away(p)
+            rows = board.waiting_items(p, shelved=True)
+            waiting[p] = (rows, gone)
+            groups = board.cards_of(board.moments_of([w for w in rows if w["key"] not in gone]))
         if not groups:
             continue
         last, _, seen = state(p)
@@ -196,7 +202,7 @@ def stack(reg=None, part=None):
     return out
 
 
-def set_aside(reg=None):
+def set_aside(reg=None, *, waiting=None):
     """What is off the list until a date, soonest back first: what the person hid, and a gate its agent dated from a
     day to come. [(project, what, until, keys the person can bring back)]"""
     reg = reg or board.registry()
@@ -204,9 +210,11 @@ def set_aside(reg=None):
     for pid, p, _ in board.arranged(board.projects(reg)):
         if not p.exists() or board.paused(p):
             continue
-        gone = away(p)
+        rows, gone = waiting.get(p, ([], {})) if waiting is not None else ([], away(p))
         if gone:
-            every = {w["key"]: w for w in board.waiting_items(p, shelved=True)}
+            if waiting is None:
+                rows = board.waiting_items(p, shelved=True)
+            every = {w["key"]: w for w in rows}
             for key, at in gone.items():
                 if key in every:
                     out.append((pid, p, every[key]["summary"], at, key))
@@ -214,6 +222,79 @@ def set_aside(reg=None):
             if not g["answer"] and g.get("not_yet"):
                 out.append((pid, p, "has a question for a day to come: " + g["question"], board.epoch(g["not_yet"]), ""))
     return sorted(out, key=lambda x: x[3])
+
+
+def glance_title(w):
+    if w["kind"] == "gate":
+        return w["gate"]["question"]
+    if w["kind"] == "checkpoint":
+        return w["checkpoint"]["outcome"]
+    if w["kind"] == "verify":
+        return w["item"]["what"]
+    if w["kind"] == "ask":
+        return w["ask"].get("question") or w["ask"]["text"]
+    if w["kind"] == "choice":
+        return (w["question"] or ["Choice in the console"])[-1]
+    return "Review an unsent draft" if w.get("draft") else "Open the console"
+
+
+def glance(reg=None, *, waiting=None):
+    """The Inbox tree in board order. Shared roadmap work is shown once, on its lead; each console shows its own cards."""
+    from . import lead, progress
+    out = []
+    for pid, root, _ in board.arranged(board.projects(reg)):
+        if not root.exists():
+            continue
+        project = {"pid": pid, "name": board.name_of(root), "paused": bool(board.paused(root)),
+                   "versions": [], "groups": {}}
+        if project["paused"]:
+            out.append(project)
+            continue
+        if waiting is None:
+            gone = away(root)
+            rows = board.waiting_items(root, shelved=True)
+        else:
+            rows, gone = waiting.get(root, ([], {}))
+        shared = lead.group(root)
+        current = progress.current(root) if shared else None
+        versions = {v["id"]: v for v in ([current] if current else []) + (progress.reviews(root) if shared else [])}
+        buckets = {ident: {} for ident in versions}
+        membership = {item: ident for ident, v in versions.items() for item in v["items"]}
+        # A newer current version takes precedence if it includes an item from an older review.
+        if current:
+            membership.update(dict.fromkeys(current["items"], current["id"]))
+        plan = board.items(board.roadmap(root)) if rows or versions else {}
+        for w in rows:
+            kind = w["kind"]
+            iid = (w["gate"].get("item") if kind == "gate" else w["item"]["id"] if kind == "verify" else None)
+            version = w["checkpoint"]["id"] if kind == "checkpoint" else membership.get(iid)
+            groups = buckets.get(version, project["groups"])
+            title = plan[iid]["text"] if iid in plan else glance_title(w)
+            label = board.lead_clause(board.plain(title), 40)
+            status = "try" if kind == "verify" else "needs"
+            row = {"id": iid, "key": w["key"], "kind": kind, "title": label}
+            if w["key"] in gone:
+                row.update(until=gone[w["key"]], status=status)
+                status = "aside"
+            groups.setdefault(status, []).append(row)
+        if shared and shared["lead"] == str(root.resolve()):
+            held = progress.held_items(root)
+            for ident, version in versions.items():
+                for iid in version["items"]:
+                    item = plan.get(iid)
+                    if not item:
+                        continue
+                    state = item["state"]
+                    status = ("held" if state == "verify" and iid in held else
+                              "building" if state in ("todo", "doing") else "done" if state == "done" else None)
+                    if status:
+                        buckets[ident].setdefault(status, []).append(
+                            {"id": iid, "title": board.lead_clause(board.plain(item["text"]), 40)})
+        project["versions"] = [{"id": ident, "outcome": v["outcome"], "state": v["state"], "groups": buckets[ident]}
+                               for ident, v in versions.items() if buckets[ident] or (current and ident == current["id"])]
+        if any(s != "done" for groups in [project["groups"], *buckets.values()] for s in groups):
+            out.append(project)
+    return out
 
 
 KIND = {"gate": "a decision", "ask": "a question", "checkpoint": "a version to review", "choice": "a choice in its console",
@@ -338,6 +419,65 @@ def where(at, part="needs", only=""):
     return "/inbox" + ("?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote, safe="") if q else "")
 
 
+def glance_html(projects, links):
+    e = board.e
+    labels = {"needs": "Needs you", "try": "Ready to try", "held": "Held", "aside": "Set aside",
+              "building": "Building", "done": "Done"}
+
+    def groups_html(pid, groups, version=None):
+        out = []
+        for status, label in labels.items():
+            rows = groups.get(status, [])
+            if not rows:
+                continue
+            titles = []
+            for row in rows:
+                tooltip = f" title='{e(row['id'])}'" if row["id"] else ""
+                title = e(row["title"])
+                if status in ("needs", "try"):
+                    href = links.get((pid, row["key"]), f"/?p={pid}&view=chat")
+                    titles.append(f"<li><a href='{e(href)}'{tooltip}>{title}</a></li>")
+                elif status in ("held", "building"):
+                    titles.append(f"<li><a href='/?p={pid}&amp;view=roadmap'{tooltip}>{title}</a></li>")
+                elif status == "aside":
+                    date = time.strftime("%a %b %-d", time.localtime(row["until"]))
+                    titles.append(f"<li class='glance-{row['status']}'{tooltip}>{title} <span>· set aside until {e(date)}</span></li>")
+                else:
+                    titles.append(f"<li{tooltip}>{title}</li>")
+            items = "<ul>" + "".join(titles) + "</ul>"
+            if status == "done":
+                ident = e(version["id"]) if version else ""
+                out.append(f"<details class='glance-done' data-k='glance-done-{pid}-{ident}'>"
+                           f"<summary>✓ {len(rows)} done</summary>{items}</details>")
+            else:
+                if status == "held":
+                    label = "Held for version review" if version and version["state"] == "review" else "Held until the version is presented"
+                out.append(f"<div class='glance-group glance-{status}'><b>{label}</b>{items}</div>")
+        return "".join(out)
+
+    out = []
+    for p in projects:
+        pid, name = p["pid"], e(p["name"])
+        if p["paused"]:
+            out.append(f"<div class='glance-paused muted'>{name} · paused by you</div>")
+            continue
+        groups = [p["groups"], *(v["groups"] for v in p["versions"])]
+        opened = any(set(g) - {"building", "done"} for g in groups)
+        summary = f"<b>{name}</b>"
+        if not opened:
+            row = next(g["building"][0] for g in groups if "building" in g)
+            summary += f" <span class='muted'>· building · {e(row['title'])}</span>"
+        body = []
+        for v in p["versions"]:
+            outcome = board.lead_clause(board.plain(v["outcome"]), 54)
+            body.append(f"<div class='glance-version'><b>{e(outcome)}</b>{groups_html(pid, v['groups'], v)}</div>")
+        body.append(groups_html(pid, p["groups"]))
+        toggle = " open" if opened else f" data-k='glance-project-{pid}'"
+        out.append(f"<details class='glance-project'{toggle}>"
+                   f"<summary>{summary}</summary><div class='glance-branches'>{''.join(body)}</div></details>")
+    return "".join(out)
+
+
 def tabs(part, counts, base):
     """The Inbox's parts, each with its count (R188): what needs the person glows, what is ready to try doesn't; From
     colony (R200) is there at 0 too, as its icon in the bar is (Nov 29). Each opens on every project's cards, its icon
@@ -405,7 +545,8 @@ def html(reg, at=1, part="needs", only=""):
     """The Inbox's own part of its page: its parts, the projects' chips, the count and the way through the one shown,
     the card at that place (the top unless the person moved), and what is set aside; or what colony itself asks."""
     e = board.e
-    everything = stack(reg)
+    waiting = None if part == "colony" else {}
+    everything = stack(reg, waiting=waiting)
     needs = [x for x in everything if not board.trying(x["group"])]
     tries = [x for x in everything if board.trying(x["group"])]
     own = board.own_rows()
@@ -428,7 +569,18 @@ def html(reg, at=1, part="needs", only=""):
     out.append(chips(reg, part, pool, only))
     entries = [x for x in pool if key(x["root"]) == only] if only else pool
     named = board.name_of(selected) if selected is not None else only
-    aside = [a for a in set_aside(reg) if not only or key(a[1]) == only]
+    tree = glance(reg, waiting=waiting)
+    if only:
+        pid = board.projects(reg).index(selected) if selected is not None else None
+        tree = [p for p in tree if p["pid"] == pid]
+    links = {}
+    for tab, cards in (("needs", needs), ("try", tries)):
+        if only:
+            cards = [x for x in cards if key(x["root"]) == only]
+        for index, x in enumerate(cards, 1):
+            links.update({(x["pid"], k): where(index, tab, only) for k in x["keys"]})
+    out.append(f"<div id='in-glance'>{glance_html(tree, links)}</div>")
+    aside = [a for a in set_aside(reg, waiting=waiting) if not only or key(a[1]) == only]
     if part == "try" and entries:
         out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
     if entries:
@@ -489,4 +641,5 @@ def page(reg, at=1, part="needs", only=""):
     return board.shell(reg, board.NEEDS_PAGE,
                        f"<h1>Inbox</h1><div id='inbox'>{html(reg, at, part, only)}</div>"
                        f"<script>{board.KEEP_CURRENT}if (!document.querySelector('.incard')) "
-                       f"keepCurrent(document.getElementById('inbox'), '{feed}');{PLAY}{PICK}</script>")
+                       f"keepCurrent(document.getElementById('inbox'), '{feed}');else "
+                       f"keepCurrent(document.getElementById('in-glance'), '{feed}', null, '#in-glance');{PLAY}{PICK}</script>")
