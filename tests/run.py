@@ -63,6 +63,17 @@ def workers():
     return max(1, min(cores, avail // 600, 12))
 
 
+def git_config():
+    """The shared git settings of the repository this checkout belongs to, or None outside one."""
+    try:
+        common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = Path(common) / "config" if common else None
+    return path if path and path.exists() else None
+
+
 def plan(mods, times, jobs):
     """Parts to run: each module whole, or split into contiguous chunks when it is long next to the rest."""
     tests = {m: ids(m) for m in mods}
@@ -168,9 +179,19 @@ def main(argv=None):
     jobs = min(jobs, len(parts)) or 1
     print(f"{len(parts)} parts on {jobs} workers", flush=True)
     began, failed, ran, seen = time.monotonic(), [], 0, {}
+    # This checkout's git settings, which no test may touch: on Dec 10 one wrote core.bare and its fixture's name into
+    # colony's own, and git stopped working in it. A change is named with the parts that had finished by then.
+    config = git_config()
+    before, done = (config.read_bytes() if config else None), []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for fut in as_completed([pool.submit(launch, p, args.timeout) for p in parts]):
             label, p, report, wall = fut.result()
+            done.append(label)
+            if config and before is not None and config.read_bytes() != before:
+                print(f"BAD {config} changed during the run, by the time {', '.join(done)} had finished: "
+                      "a test reached this checkout's repository", flush=True)
+                failed.append((f"git settings ({config})", subprocess.CompletedProcess([], 1, "", "")))
+                before = None
             if report:
                 ran += report["run"]
                 seen.update(report["times"])

@@ -5402,6 +5402,12 @@ PLAYER = """
   };
   ['focusin', 'focusout', 'keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend']
     .forEach((t) => on(document, t, writingChanged, true));
+  // A box of the page's own being typed in (a card's answer, a comment): the player and its message box step out of
+  // sight until it is let go, or they rose with the keyboard over the very box (the person's screenshot, Dec 10). Their
+  // own boxes, Chat's and the console's keep them.
+  const elsewhere = () => { const t = document.activeElement, root = document.documentElement;
+    if (root) root.classList.toggle('boxelsewhere', isBox(t) && !!t.closest && !t.closest('#gc, #cplayer, .composer, .xterm')); };
+  ['focusin', 'focusout'].forEach((t) => on(document, t, () => after(elsewhere, 0), true));
   // A reading shown as playing whose sound has stood still for a few seconds (stopped by the phone, a clip that ended
   // without saying so) is set going again, on to the next clip where this one ended; each time goes to the board's log
   // with what the phone said, so the cause is read from the phone's own numbers.
@@ -5863,7 +5869,9 @@ PLAYER = """
   const FIELD = "input:not([type=hidden]), textarea, select, button, [contenteditable='true'], [contenteditable='']";
   const fieldUnder = (el) => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return false;
     // the thumb button (R175) is no field: it makes room for the pill itself
-    return [...document.querySelectorAll(FIELD)].some((f) => { if (bar.contains(f) || f.closest('#gc, #thumb')) return false;
+    // nor is what a folded box keeps laid out out of sight (a card's clock in its heading, R261, lay under the pill)
+    return [...document.querySelectorAll(FIELD)].some((f) => {
+      if (bar.contains(f) || f.closest('#gc, #thumb, details:not([open]) > :not(summary)')) return false;
       const q = f.getBoundingClientRect(); return q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; }); };
   const placed = () => { gcDraw();
     const v = window.visualViewport, foot = v ? v.offsetTop + v.height : innerHeight;
@@ -6558,8 +6566,11 @@ async function poll() {
     if (document.getElementById('inbox-needs')) {         // (R208) each kind's bubble, dim at 0
       const counts = {needs: st.projects.reduce((k, s) => k + (s.waiting || 0), 0),
                       try: st.projects.reduce((k, s) => k + (s.to_try || 0), 0), colony: st.own || 0};
+      // written only when a count changes: rewritten at every poll, the three icons were redrawn together each time, the
+      // likeliest cause of a slight wiggle the person saw on their phone (Dec 10; not seen in Chrome or WebKit here)
       for (const [k, v] of Object.entries(counts)) { const a = document.getElementById('inbox-' + k); if (!a) continue;
-        const b = a.querySelector('.bubble'); b.textContent = v; b.hidden = !v; a.classList.toggle('none', !v);
+        const b = a.querySelector('.bubble'); if (b.textContent === String(v) && b.hidden === !v) continue;
+        b.textContent = v; b.hidden = !v; a.classList.toggle('none', !v);
         a.setAttribute('aria-label', a.title + ': ' + v); } }
     st.projects.forEach((s, i) => {
       document.querySelectorAll('.project-label, .rename-project').forEach((x) => {
@@ -16406,8 +16417,13 @@ details.glance-done { cursor:pointer }
 .inhead .inplay { width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
   background:transparent; color:var(--accent); display:inline-flex; align-items:center; justify-content:center } .inhead .inplay svg { width:21px; height:21px }
 .incard { position:relative; scroll-margin-top:calc(var(--navh, 0px) + 8px) }
-.incard.inanswered > :not(.incheck) { visibility:hidden }
-.incheck { position:absolute; left:50%; transform:translate(-50%, -50%); color:var(--board-accent); font-size:80px; line-height:1; }
+.incard.inanswered > :not(.incheckwrap) { visibility:hidden }
+/* the check waits behind the card, centred in what shows of it below the bar: answering uncovers it */
+.incheckwrap { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center;
+  visibility:hidden; pointer-events:none }
+.incard.inanswered .incheckwrap { visibility:visible }
+.incheck { position:sticky; top:calc((100vh + var(--navh, 0px)) / 2 - 40px); bottom:calc((100vh - var(--navh, 0px)) / 2 - 40px);
+  color:var(--board-accent); font-size:80px; line-height:1 }
 .inhead .inproj { font-weight:700; font-size:16px; text-decoration:none } .due { font-weight:600 } .due.near { color:var(--flag) }
 p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a { display:block; overflow-wrap:anywhere }
 /* the reply's + sits at the left, round and quiet, and Send at the right: both pushed right, the + floated mid-row */
@@ -16474,6 +16490,7 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   body:has(#thumb) .cppill:not(.held) { position:fixed; bottom:var(--thumbb, 8px); right:calc(var(--thumb-right) + var(--thumb-step)) }
   body:has(#thumb.project):not(.typing) .toend { left:auto; right:calc(var(--thumb-right) + var(--thumb-left-slot));
     transform:none; bottom:var(--thumbb, 8px); color:var(--accent); box-shadow:0 3px 12px rgba(0,0,0,.16); z-index:45 }
+  html.boxelsewhere :is(#cplayer, #gc) { visibility:hidden }
   body:is(.typing, .gctyping):has(#thumb.project) .toend,
   html:is(.media-open, .answering) body:has(#thumb) :is(.toend, .cppill:not(.held)) { display:none }
   html.thumbseat body:not(.gctyping) .gchead { min-height:46px; align-items:center; max-width:calc(100% - 120px) }

@@ -35,7 +35,10 @@ SCHEMAS = {
     'thread_history_1.sqlite': {'a06ad45b4139c3e11664bb3930a0b9e2214fd623233f8bf5c13e1767d37c7f60',
                                 'd47238276e8338970768f8cfb307922075d6d2e2caae1c3c5b0ed031f1f1cdb5',
                                 # Codex 0.171: indexes only, on thread_realtime_items (copied by thread_id)
-                                '73eda4e525763a70d17e61ccc7cf23d3a62695d14777e3fb4ddcad6ccb274790'},
+                                '73eda4e525763a70d17e61ccc7cf23d3a62695d14777e3fb4ddcad6ccb274790',
+                                # Codex 0.176 (migration 10): thread_turns.client_turn_id, a turn's id as its client
+                                # named it, naming no other thread (copied with its turn by thread_id)
+                                '66a909cd6260612ca0004f48ac27201ac5d782916defbe7d595bf1885598d3fb'},
 }
 
 

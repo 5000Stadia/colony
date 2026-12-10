@@ -276,8 +276,10 @@ def glance(reg=None, *, waiting=None):
             iid = (w["gate"].get("item") if kind == "gate" else w["item"]["id"] if kind == "verify" else None)
             version = w["checkpoint"]["id"] if kind == "checkpoint" else membership.get(iid)
             groups = buckets.get(version, project["groups"])
-            # a version to review sits under its own outcome already: the row names the act, not the outcome again
-            title = (plan[iid]["text"] if iid in plan else
+            # a version to review sits under its own outcome already: the row names the act, not the outcome again; a
+            # decision by its own question, as several can hang on one item (Backbone's 13, Dec 10, all read as the
+            # item's one title)
+            title = (glance_title(w) if kind == "gate" else plan[iid]["text"] if iid in plan else
                      "Review this version" if kind == "checkpoint" and version in buckets else glance_title(w))
             label = board.lead_clause(board.plain(title), 40)
             status = statuses.get(w["key"], "try" if kind == "verify" else "needs")
@@ -424,7 +426,10 @@ def card(x, back="/inbox", *, settings=None):
             "<button class='quiet' title='Off your list until that day, then back by itself'>Hide</button></form></div>")
     tint = board.PALETTE.get(board.colour(p))            # the card in its project's own colour, as its page is
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
-    return f"<div class='card incard'{tint}>{head}{extra}{body}{foot}</div>"
+    # the check that answering shows is in the card from the start, last and behind it (the person, Dec 10): a
+    # character, so nothing to load, and a tap only uncovers it
+    check = "<div class='incheckwrap'><span class='incheck' role='img' aria-label='Answer sent'>✓</span></div>"
+    return f"<div class='card incard'{tint}>{head}{extra}{body}{foot}{check}</div>"
 
 
 def place(text):
@@ -641,21 +646,14 @@ PICK = """
 """
 
 
-# Keep the card's space while the check is showing, including when Send was below the fold.
+# Answering keeps the card's space and uncovers the check already in it; the next card comes in as soon as the board
+# answers, with no wait added for the check (the person wanted it as quick as possible).
 ANSWER = r"""
 (() => {
   const stack = document.getElementById('inbox');
   window.colonyInboxAnswer = async (card, form, button, note, saved) => {
     if (card.classList.contains('inanswered')) return;
     card.classList.add('inanswered');
-    const check = document.createElement('div');
-    check.className = 'incheck'; check.setAttribute('role', 'status');
-    check.setAttribute('aria-label', 'Answer sent'); check.textContent = '✓';
-    const rect = card.getBoundingClientRect();
-    const nav = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navh')) || 0;
-    check.style.top = ((Math.max(nav, rect.top) + Math.min(innerHeight, rect.bottom)) / 2 - rect.top) + 'px';
-    card.append(check);
-    const dwell = new Promise((resolve) => setTimeout(resolve, 400));
 
     const hidden = (name, value) => {
       const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value;
@@ -687,8 +685,6 @@ ANSWER = r"""
       HTMLFormElement.prototype.submit.call(form);
       return;
     }
-    await dwell;
-    if (!stack.isConnected) return;
     stack.innerHTML = next.innerHTML;
     const base = stack.querySelector('.intabs').dataset.base;
     const at = Number(stack.querySelector('.incount')?.dataset.at || 1);

@@ -90,6 +90,16 @@ class BoardBase(unittest.TestCase):
             self.addCleanup(os.environ.__setitem__, "COLONY_SECRETS_HOME", secrets_home)
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
+        # Nothing of the shell the suite was started from reaches a test: a helper's COLONY_HAND turned the waiting hook
+        # off and failed UsageTest (R257's notes); git's own variables, or a walk up from a folder git doesn't know,
+        # would send a fixture's `git init` and `git config` to a real repository (colony's own got core.bare and
+        # the fixture's name, Dec 10). Git looks for a repository no higher than this test's own folder.
+        for name in ("COLONY_HAND", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                     "GIT_CEILING_DIRECTORIES"):
+            if name in os.environ:
+                self.addCleanup(os.environ.__setitem__, name, os.environ.pop(name))
+        os.environ["GIT_CEILING_DIRECTORIES"] = str(base.parent)
+        self.addCleanup(os.environ.pop, "GIT_CEILING_DIRECTORIES", None)
         os.environ["COLONY_BOARD_HOME"] = str(base / "home")
         # A test board sees no one's real project folders and, unless a test says so, posts no mail and keeps no
         # active hours, so nothing it checks turns on the hour it runs (the active-hours tests fix their clock).
@@ -10725,7 +10735,8 @@ class InboxTest(HoursBase):
             plants = entries["plants"]
             version, = plants["versions"]
             self.assertEqual(version["outcome"], "Keep a reliable watering log")
-            self.assertEqual([(r["id"], r["title"]) for r in version["groups"]["needs"]], [("R3", "reminders")])
+            self.assertEqual([(r["id"], r["title"]) for r in version["groups"]["needs"]], [("R3", "Weekly emails?")],
+                             "a decision by its own question: several can hang on one item")
             self.assertEqual(plants["groups"]["try"][0]["title"], "plant labels")
             self.assertEqual(plants["groups"]["aside"][0]["until"], until)
             self.assertEqual(len(inbox.stack()), 2)
@@ -10745,7 +10756,7 @@ class InboxTest(HoursBase):
             plants = next(p for p in inbox.glance() if p["name"] == "plants")
             version, = plants["versions"]
             self.assertEqual([(r["title"], r["until"]) for r in version["groups"]["aside"]],
-                             [("reminders", until)])
+                             [("Start reminders next week?", until)])
 
     def test_overview_shows_version_counts_and_opens_only_the_waiting_fold(self):
         from colony import inbox, progress
@@ -11429,14 +11440,15 @@ const {chromium} = require('/opt/colony-test-playwright');
     }, {times: 1});
     await page.locator(selector).first().click();
     await check.waitFor({state: 'visible', timeout: 750});
-    assert(await check.evaluate((el) => getComputedStyle(el).color === 'rgb(47, 93, 80)'), 'the board green');
+    // read in one step from the check on the page now: the next card may already have replaced the one just seen
+    assert(await page.evaluate(() => getComputedStyle(document.querySelector('.incard .incheck')).color === 'rgb(47, 93, 80)'),
+           'the board green');
     if (screenshot) { await shot(screenshot); release(); }
     await page.waitForFunction((text) => {
       const card = document.querySelector('.incard');
       return card && !card.classList.contains('inanswered') && card.textContent.includes(text);
     }, nextText);
-    assert(await page.evaluate(() => document === window.cardDocument && performance.now() - window.cardSentAt >= 400),
-           'same document, with time to see the check');
+    assert(await page.evaluate(() => document === window.cardDocument), 'the same document: no reload');
     assert(await page.locator('.incard').evaluate((el) => {
       const top = el.getBoundingClientRect().top, nav = document.querySelector('nav').getBoundingClientRect();
       return top >= Math.max(0, nav.bottom) - 1 && top < innerHeight / 2;
@@ -11446,6 +11458,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.goto(base + '/inbox?tab=try');
   await state('next');
   await shot('ready-next-turn');
+  assert(await page.locator('.incard .incheck').count() === 1 && !(await page.locator('.incard .incheck').isVisible()),
+         'the check is in the card from the start, out of sight');
   await page.goto(base + '/inbox');
   await state('now');
   await shot('decision-now');
@@ -17582,9 +17596,13 @@ class BusyTest(BoardBase):
                                      str(self.root), "h0badf00"])
         self.addCleanup(stand_in.wait)
         self.addCleanup(stand_in.kill)
-        self.assertIn(stand_in.pid, work.apart())
-        self.hand_off(state="done", jid="h0badf00")
-        self.assertNotIn(stand_in.pid, work.apart(), "its job over, what it left is a leftover again")
+        # only this test's own runs: a suite a helper runs sits under that helper's real run, which keeps it apart
+        real = hand.runners
+        ours = lambda: [p for p in real() if str(self.root) in Path(f"/proc/{p}/cmdline").read_bytes().decode(errors="replace")]
+        with patch.object(hand, "runners", ours):
+            self.assertIn(stand_in.pid, work.apart())
+            self.hand_off(state="done", jid="h0badf00")
+            self.assertNotIn(stand_in.pid, work.apart(), "its job over, what it left is a leftover again")
 
     def test_a_helper_listed_under_the_box_holds_what_would_restart_its_console(self):
         # Nov 23: a console whose only work was a helper's row under the box was reloaded under it (9f9b5ad)
