@@ -558,7 +558,20 @@ def tick(now=None):
             done.append((key, "on"))
         state[key] = rec = dict(rec, **p, at=now)
         rec.setdefault("projects", {})
-        for root, cross in turned(roots, key, now):
+        projects = turned(roots, key, now)
+        attending = {root for root, _ in projects}
+        # Dec 10: a Codex note stayed queued after the project's builds went back to Claude, so visit
+        # never got to withdraw it. Recheck pending notes even for projects that are no longer visited.
+        for root in roots:
+            if root in attending:
+                continue
+            mine = rec["projects"].get(str(root)) or {}
+            try:
+                if unheard(root, mine.get("note")):
+                    drop_note(root, mine, "the project is no longer turned up on this program")
+            except Exception as err:
+                trouble(err)
+        for root, cross in projects:
             try:
                 done += visit(state, rec, root, key, now, paused, cross)
             except Exception as err:                    # one project's trouble never stops turbo for the rest
@@ -620,9 +633,7 @@ def visit(state, rec, root, key, now, paused, cross=False):
         snap = dict(snap, state="idle")                         # asleep (R142): its nudge wakes it (console.type_into)
     why = held(root, snap) if want else "no longer turned up"
     if pending and (why or snap["state"] == "off"):
-        withdraw(root, mine.pop("note"), why or "its console was stopped")
-        for k in ("noted", "woke"):
-            mine.pop(k, None)                                   # it never heard: it may hear when it can
+        drop_note(root, mine, why or "its console was stopped")
         pending = False
     if why:
         return done
@@ -651,6 +662,12 @@ def visit(state, rec, root, key, now, paused, cross=False):
         # a draft that appeared just now keeps it for the next free moment (once woken, never again), or its next turn
         mine["woke"] = console.type_into(console.session_name(root), NUDGE)
     return done
+
+
+def drop_note(root, mine, why):
+    withdraw(root, mine["note"], why)
+    for k in ("note", "noted", "woke"):
+        mine.pop(k, None)                                      # it never heard: it may hear when it can
 
 
 def end(state, key, off):

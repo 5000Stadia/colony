@@ -263,6 +263,28 @@ class TurboTest(TurboBase):
         self.assertIn("(on Codex, its builds here): going deeper", turbo.report(self.now + 60))
         self.assertIn("Turbo is on for Claude Code", turbo.project_line(self.root))
 
+    def test_a_pending_cross_provider_note_is_withdrawn_when_builds_return_home(self):
+        from colony import hand, pool
+        self.patch(providers, "of", lambda root: providers.get("claude"))
+        self.patch(hand, "caught", lambda prov, root=None: True)
+        self.readings["codex"] = self.readings.pop("claude")
+        goes = {"program": "codex"}
+        self.patch(pool, "choose", lambda root, tier, now=None: dict(goes))
+        with patch.object(console, "type_into", return_value=False):
+            self.assertIn((self.root, "noted"), turbo.tick(self.now))
+        [note] = self.turbo_notes()
+        self.assertTrue(turbo.unheard(self.root, note["id"]))
+
+        goes["program"] = "claude"
+        turbo.tick(self.now + 60)
+        self.assertTrue(turbo.load()["codex"]["on"], "the provider itself is still in turbo")
+        self.assertFalse(turbo.unheard(self.root, note["id"]))
+        self.assertNotIn(note["id"], [row["id"] for row in board.open_notes(self.root)])
+
+        goes["program"] = "codex"
+        self.assertIn((self.root, "noted"), turbo.tick(self.now + 120))
+        self.assertEqual(self.keys, [turbo.NUDGE])
+
     def test_a_codex_led_project_with_queued_work_counts_for_claudes_week_where_its_builds_go(self):
         # R202, Nov 27: Claude's last day at 95% with turbo on, and the projects with work queued led on Codex, whose
         # helper starts colony couldn't catch; now it does, with nothing patched to say so
