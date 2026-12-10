@@ -4338,6 +4338,15 @@ PLAYER = """
   // A label first drops a phone's keyboard, moving the + before its click arrives. Keep the writing focus on
   // press, then open the picker directly in the lift/click's user activation (Safari needs that synchronous call).
   // Delegated, so Chat and inline Needs you forms added by navigation share the global composer's behavior.
+  // A card's reply box grows with what is written, up to most of what shows above a phone's keyboard, then scrolls
+  // (the person, Dec 9: the box was too small to write back in); on the Inbox it starts at four lines.
+  // Delegated, as cards come and go with the page.
+  const grow = (t) => { if (!t.matches || !t.matches('form.add textarea')) return;
+    const c = getComputedStyle(t), edge = parseFloat(c.borderTopWidth) + parseFloat(c.borderBottomWidth);
+    const room = Math.round((window.visualViewport ? visualViewport.height : innerHeight) * 0.6);
+    t.style.height = 'auto'; t.style.height = Math.max(parseFloat(c.minHeight) || 0, Math.min(t.scrollHeight + edge, room)) + 'px'; };
+  O.add.call(document, 'input', (ev) => grow(ev.target));
+  O.add.call(document, 'focusin', (ev) => grow(ev.target));
   const attachButton = (ev) => ev.target.closest && ev.target.closest('button.attach, button.gcattach');
   const touchedAttachments = new WeakSet();
   O.add.call(document, 'pointerdown', (ev) => { const button = attachButton(ev); if (!button || ev.button !== 0) return;
@@ -15430,7 +15439,8 @@ a.proj.pinchip .pname::before { content:'📌'; font-size:11px; margin-right:2px
 .listtop a { margin-left:auto; font-size:14px; text-decoration:none }
 .reply { margin-top:6px; padding-left:10px; border-left:2px solid var(--accent) } .who { font-size:12px; color:var(--muted) }
 form.add { margin:8px 0 4px 18px; display:flex; gap:8px; flex-wrap:wrap } form.add textarea { flex:1 1 100%; min-height:44px;
-  font:inherit; padding:7px 9px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
+  font:inherit; padding:7px 9px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink); resize:vertical }
+.incard form.add textarea { min-height:calc(4lh + 16px) }
 .consult-point { width:100%; padding:10px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
 .consult-point label { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap }
 .consult-point label span:first-child { flex:1 1 230px } .consult-point .who { margin-top:4px }

@@ -11048,6 +11048,15 @@ const {chromium} = require('/opt/colony-test-playwright');
   const area = await box('.incard form.add textarea'), plus = await box('.incard form.add .attach'), send = await box('.incard form.add button:not(.attach)');
   assert(Math.abs(plus.x - area.x) < 3, 'the + at the left: ' + JSON.stringify([area, plus]));
   assert(Math.abs((send.x + send.width) - (area.x + area.width)) < 3, 'Send at the right: ' + JSON.stringify([area, send]));
+  // the reply box starts at four lines and grows with what is written, to most of the screen, then scrolls (Dec 9)
+  assert(area.height >= 100, 'four lines to start: ' + JSON.stringify(area));
+  const reply = page.locator('.incard form.add textarea').first();
+  await reply.fill(Array.from({length: 12}, (_, i) => 'Line ' + i + ' of a longer reply.').join('\n'));
+  const grown = await box('.incard form.add textarea');
+  assert(grown.height > area.height + 150 && grown.height <= 700 * 0.6 + 1, 'grown with the words, within the screen: ' + JSON.stringify([area, grown]));
+  await reply.fill(Array.from({length: 40}, (_, i) => 'Line ' + i).join('\n'));
+  const most = await box('.incard form.add textarea');
+  assert(Math.abs(most.height - 420) < 2 && await reply.evaluate((t) => t.scrollHeight > t.clientHeight), 'then it scrolls: ' + JSON.stringify(most));
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
