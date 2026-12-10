@@ -1855,11 +1855,12 @@ class ChatTest(BoardBase):
         for rule in (".sdot.working { --mk:var(--accent); --ic:var(--m-cog) }", ".sdot.working.behind { --ic:var(--m-clock) }",
                      ".sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }", ".sdot.off { --mk:var(--off); --ic:var(--m-power) }",
                      ".sdot.asleep { --mk:var(--accent); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
-                     ".hd.stepup::after { --ic:var(--m-star) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
+                     ".hd.stepup::after { --ic:var(--m-magnifier) }", ".hd.routine::after { --ic:var(--m-hammer) }",
+                     ".hd.chores::after { --ic:var(--m-wrench) }", ".hd.rote::after { --ic:var(--m-repeat) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
             self.assertIn(rule, board.CSS)
         shapes = re.findall(r"--m-([a-z]+):url\(\"data:image/svg\+xml,([^\"]+)\"\)", board.CSS)
-        self.assertEqual({k for k, _ in shapes} >= {"cog", "clock", "disc", "power", "moon", "needs", "figure", "star", "square",
-                                                     "diamond", "ring", "hourglass"}, True)
+        self.assertEqual({k for k, _ in shapes} >= {"cog", "clock", "disc", "power", "moon", "needs", "figure", "magnifier",
+                                                     "hammer", "wrench", "repeat", "ring", "hourglass"}, True)
         used = set(re.findall(r"var\(--m-([a-z]+)\)", board.CSS))
         self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
@@ -14199,6 +14200,38 @@ const {chromium} = require('/opt/colony-test-playwright');
 """
         port = self.serve()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_pill_at_rest_the_more_button_and_the_way_down_share_the_tabs_row_apart(self):
+        # the person, Dec 10: ⋯ and ↓ on the message box's top edge at its right; the pill at rest sits in that row too
+        self.talk(self.root, *[x for i in range(14) for x in (("you", self.at(10, 2 * i), f"q{i}"),
+                                                              ("say", self.at(10, 2 * i + 1), f"Answer {i}. " + "More words. " * 30))])
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  const [base, shots] = process.argv.slice(1), assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.addInitScript(() => { try { localStorage.setItem('aloud', '1'); localStorage.setItem('linemode', 'text'); } catch (e) {} });
+  await page.goto(base + '/?p=0&view=chat');
+  await page.waitForFunction(() => document.querySelector('#thumb.seated') && document.querySelector('.cppill') && document.querySelector('.cppill').offsetWidth, null, {timeout: 10000});
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.locator('#toend').waitFor({state: 'visible', timeout: 5000});
+  await page.waitForTimeout(400);
+  const box = async (s) => { const b = await page.locator(s).boundingBox(); return b && {x: b.x, y: b.y, r: b.x + b.width, b: b.y + b.height}; };
+  const me = await box('#thumb .thumbbtn'), pill = await box('.cppill'), down = await box('#toend'), head = await box('#gc .gchead');
+  if (shots) await page.screenshot({path: shots + '/seat-pill.png'});
+  const apart = (a, b) => !a || !b || a.r <= b.x || b.r <= a.x || a.b <= b.y || b.b <= a.y;
+  assert(me.r <= 390 && me.r > 370, '⋯ at the right edge: ' + JSON.stringify(me));
+  for (const [n, a, b] of [['pill and ⋯', pill, me], ['↓ and ⋯', down, me], ['↓ and the pill', down, pill], ['the tab and ↓', head, down], ['the tab and ⋯', head, me]])
+    assert(apart(a, b), n + ' apart: ' + JSON.stringify([a, b]));
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        port = self.serve()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_SHOTS", "")],
+                                capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_clear_undoes_only_its_own_rows_for_ten_minutes(self):

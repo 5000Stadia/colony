@@ -10725,8 +10725,8 @@ def helper_html(i, dots):
 HELPER_LEGEND = ("<p class='hdlegend'>Marks: <span class='sdot working'></span> working <span class='sdot working behind'></span> "
                  "waiting on its helpers <span class='sdot needs-you'></span> needs you <span class='sdot idle'></span> ready "
                  "<span class='sdot off'></span> off <span class='sdot off asleep'></span> asleep</p>"
-                 "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up "
-                 "<i class='hd routine'></i> routine <i class='hd chores'></i> chores <i class='hd rote'></i> rote "
+                 "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up, diagnosing "
+                 "<i class='hd routine'></i> routine, building <i class='hd chores'></i> chores, small fixes <i class='hd rote'></i> rote, mechanical "
                  "<i class='hd other'></i> other <i class='hd routine quiet'></i> quiet a while</p>")
 
 
@@ -15716,13 +15716,13 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
 @media (prefers-reduced-motion: reduce) { .sdot::before, .sdot::after { animation:none !important } }
 /* helpers: a figure each, the mark over it its kind (no colour: purple and blue are the board's for the person), and
    an amber hourglass over one gone quiet, its tokens unmoved a quarter hour */
-.hdots { display:inline-flex; align-items:center; gap:6px; margin-left:3px; flex:none } .hdots:empty { display:none }
+.hdots { display:inline-flex; align-items:center; gap:7px; margin-left:3px; flex:none } .hdots:empty { display:none }
 .hd { display:inline-block; position:relative; width:11px; height:11px; flex:none; vertical-align:middle }
 .hd::before, .hd::after { content:''; position:absolute; -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
 .hd::before { inset:0; --ic:var(--m-figure); background:var(--muted); animation:hdpulse 1.6s ease-in-out infinite }
-.hd::after { right:-4px; top:-2px; width:6px; height:6px; background:var(--ink) }
-.hd.stepup::after { --ic:var(--m-star) } .hd.routine::after { --ic:var(--m-disc) } .hd.chores::after { --ic:var(--m-square) }
-.hd.rote::after { --ic:var(--m-diamond) } .hd.other::after { --ic:var(--m-ring) }
+.hd::after { right:-5px; top:-3px; width:7px; height:7px; background:var(--ink) }
+.hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-wrench) }
+.hd.rote::after { --ic:var(--m-repeat) } .hd.other::after { --ic:var(--m-ring) }
 .hd.quiet::before { animation:none; opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px }
 nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
@@ -16065,6 +16065,9 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   .thumb.seated .thumbbtn { width:40px; height:40px; min-height:40px }
   html.thumbseat body:not(.typing) .toend { left:auto; right:60px; transform:none; bottom:var(--thumbb, 190px); width:40px; height:40px; z-index:45 }
   html.thumbseat .gchead { max-width:calc(100% - 118px) }
+  /* the player's pill at rest, beside the tab too, keeps left of both, so neither moves; where it doesn't fit beside
+     the tab it stands above it, as it did */
+  html.thumbseat .cplayer.cpidle .cpminirow { margin-right:98px }
 }
 """
 
@@ -16072,8 +16075,10 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
 def _marks():
     """The marks' shapes (R251), each a 24-unit SVG drawn in one colour, as CSS masks: a cog (working), a clock face
     whose hand .sdot draws (only helpers or commands), a disc (ready), a power sign (off), a moon (asleep), a circle
-    with its ! cut out (needs you); a figure (a helper), and the marks over it: its kind (star step-up, disc routine,
-    square chores, diamond rote, ring other) or an hourglass (gone quiet)."""
+    with its ! cut out (needs you); a figure (a helper), and the marks over it: its kind, each a sign of what it does (a
+    magnifier step-up: it diagnoses; a hammer routine: it builds; a wrench chores: small fixes; a repeat sign rote:
+    mechanical work; a ring other), or an hourglass (gone quiet). The kinds' signs replaced plain shapes at the
+    person's ask, Dec 10."""
     from urllib.parse import quote
     shapes = {
         "cog": "<circle cx='12' cy='12' r='9.4' fill='none' stroke='#000' stroke-width='4.2' stroke-dasharray='3.69 3.69'/>"
@@ -16086,9 +16091,13 @@ def _marks():
         "needs": "<path fill-rule='evenodd' d='M12 1a11 11 0 1 0 0 22a11 11 0 1 0 0-22zM10.5 5h3v9.5h-3zM12 16.2a1.8 1.8 0 1 0 0 3.6"
                  "a1.8 1.8 0 1 0 0-3.6z'/>",
         "figure": "<circle cx='12' cy='7' r='5'/><path d='M2.5 23a9.5 9.5 0 0 1 19 0z'/>",
-        "star": "<path d='M12 1l3.4 7.2 7.6.9-5.6 5.3 1.5 7.6L12 18.2 5.1 22l1.5-7.6L1 9.1l7.6-.9z'/>",
-        "square": "<rect x='3' y='3' width='18' height='18' rx='2'/>",
-        "diamond": "<path d='M12 1l11 11-11 11L1 12z'/>",
+        "magnifier": "<circle cx='10' cy='10' r='6.6' fill='none' stroke='#000' stroke-width='4.2'/>"
+                     "<path d='M14.6 14.6l6.6 6.6' stroke='#000' stroke-width='5' stroke-linecap='round'/>",
+        "hammer": "<path d='M2 3.5h12.5l7.5 3.2-7.5 3.3H2z'/><rect x='6' y='9' width='4.6' height='13.5' rx='1.6'/>",
+        "wrench": "<path d='M21.3 6.4l-3.9 3.9-3.6-.1-.1-3.6 3.9-3.9a6 6 0 0 0-7.7 7.4L2.6 17.4a2.6 2.6 0 0 0 3.7 3.7l7.3-7.3"
+                  "a6 6 0 0 0 7.7-7.4z'/>",
+        "repeat": "<g fill='none' stroke='#000' stroke-width='3.4'><path d='M4 11V9a3 3 0 0 1 3-3h11'/><path d='M20 13v2a3 3 0 0 1-3 3H6'/>"
+                  "</g><path d='M16 1.5l6 4.5-6 4.5z'/><path d='M8 13.5l-6 4.5 6 4.5z'/>",
         "ring": "<circle cx='12' cy='12' r='8.5' fill='none' stroke='#000' stroke-width='5'/>",
         "hourglass": "<path d='M4 1h16v4l-5.5 7 5.5 7v4H4v-4l5.5-7L4 5z'/>"}
     def url(shape):
