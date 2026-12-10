@@ -16285,7 +16285,9 @@ body.copying .keys .selectall { display:block }
 main { overflow-wrap:break-word }
 .note, .need, .ready, .reply, header p, .item .body p, ul.events li, .vision, .card > p, .show > div, .psub { overflow-wrap:anywhere }
 button, .badge, .num, .st, .timer, select { overflow-wrap:normal } .badge, .num { white-space:nowrap } select { max-width:100% }
-.statusline .sdot, .statusline b { flex:none } .statusline .muted { min-width:0 }
+.statusline .sdot { flex:none } .statusline .muted { min-width:0 }
+/* a long state ends in … within its card, its dot kept ("2 helpers, 10 shells running" ran past a phone's card, Dec 10) */
+.statusline b { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 table.bench { border-collapse:collapse; font-size:13px; width:100% } table.bench th, table.bench td { padding:4px 8px; text-align:left; white-space:nowrap }
 table.bench tr + tr { border-top:1px solid var(--line) } table.bench td.sc { text-align:right; background:color-mix(in srgb, var(--accent) calc(var(--s) * 45%), transparent) }
 table.bench td.gap { text-align:right; color:var(--muted) } table.best th { width:7em } table.best td { white-space:normal }

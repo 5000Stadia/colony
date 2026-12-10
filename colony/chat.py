@@ -517,10 +517,15 @@ def running(lines, helping=()):
     "2 background tasks", "1 local agent"; Codex: "2 background terminals running") and its helpers: a few words, or "".
     PROVIDER: Claude Code's and Codex's footer wording."""
     found = [f"{len(helping)} helper{'s' if len(helping) > 1 else ''}"] if helping else []
+    # one count for each kind, the largest seen: the footer's total covers its helpers' rows ("waiting on 5 shells"),
+    # each of which was added again ("10 shells, 5 shells, 4 shells", Dec 10)
+    most = {}
     for line in lines:
         for n, what in re.findall(r"\b(\d+) (shells?|background tasks?|background terminals?|local agents?|running tasks?)\b", line):
-            found.append(f"{n} {what}")
-    return ", ".join(dict.fromkeys(found)) + " running" if found else ""
+            kind = what[:-1] if what.endswith("s") else what
+            most[kind] = max(most.get(kind, 0), int(n))
+    found += [f"{n} {kind}{'s' if n != 1 else ''}" for kind, n in most.items()]
+    return ", ".join(found) + " running" if found else ""
 
 
 def background(path):

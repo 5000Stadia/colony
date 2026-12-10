@@ -2195,6 +2195,10 @@ class ChatTest(BoardBase):
         self.assertTrue(sent.endswith("\n\nsee this"))
         self.assertEqual((self.root / ".board" / "uploads" / "shot.png").read_bytes(), b"PNGDATA")
         self.assertEqual(chat.running(["  ⏵⏵ bypass permissions on · 1 shell · ← for agents"]), "1 shell running")
+        # a helper's row naming its own shells is not added again to the footer's total that covers it
+        self.assertEqual(chat.running(["· 10 shells", "◯ colony-routine  waiting on 5 shells · …", "◯ colony-routine  waiting on 4 shells"],
+                                      [{}, {}]), "2 helpers, 10 shells running")
+        self.assertEqual(chat.running(["· 2 background terminals running", "1 background terminal"]), "2 background terminals running")
         # a decision's own box takes them too, and they come back with the question when it is asked again
         from colony import hours
         g = board.add_gate(self.root, "Which pot?")
