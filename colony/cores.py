@@ -1,8 +1,7 @@
 """One pool of the machine's cores for every project's test runs (R239).
 
-`colony run [--cpus N] [--short] -- CMD...` takes N cores, then becomes CMD, which holds them until it exits, however
-it exits: each core is a lock file in the pool's folder, held through an open file CMD inherits, so the kernel gives it
-back when the last process holding it ends. No service runs, and there is nothing to clean up.
+`colony run [--cpus N] [--short] -- CMD...` takes N cores, then becomes CMD. A separate process holds the lock
+files until CMD exits, however it exits. There is no persistent service.
 
 Long runs leave RESERVE cores to short ones (a check that holds up a merge), so those never wait behind long suites.
 Runs of one kind that wait take turns, so a run that needs four is not starved by runs that need one; it keeps the
@@ -14,6 +13,7 @@ import argparse
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -134,6 +134,30 @@ def _log(where, row):
         pass
 
 
+def _watch_command(files):
+    # Dec 10, 2026: a failing shell left its background server holding inherited locks.
+    # A pidfd follows this process through exec and releases the watcher even on SIGKILL.
+    open_pidfd = getattr(os, "pidfd_open", None)
+    if open_pidfd is None:
+        raise OSError("this system cannot watch the command's lifetime")
+    pidfd = open_pidfd(os.getpid())
+    watch = """import select
+import sys
+
+poll = select.poll()
+poll.register(int(sys.argv[1]), select.POLLIN)
+poll.poll()
+"""
+    try:
+        return subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", watch, str(pidfd)],
+            pass_fds=(pidfd, *(f.fileno() for f in files)), start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    finally:
+        os.close(pidfd)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="colony run", description="Run a command on cores of the machine's shared pool: "
                                  "it waits until they are free, then holds them until it exits (R239).")
@@ -153,22 +177,29 @@ def main(argv):
     if not cmd:
         ap.error("give the command after --")
     say = lambda text: print(f"colony run: {text}", file=sys.stderr, flush=True)
+    watcher = None
     if not os.environ.get("COLONY_CPUS"):
         label = a.label or f"{Path.cwd().name}: {' '.join(cmd)[:80]}"
         start = time.monotonic()
         try:
             files = take(a.cpus, short=a.short, label=label, say=say)
+            try:
+                watcher = _watch_command(files)
+            finally:
+                for f in files:
+                    f.close()
         except OSError as err:
             say(f"the pool can't be reached ({err}); running without it")
             files = []
         waited = time.monotonic() - start
         if waited >= 60:
             say(f"took {len(files)} {'core' if len(files) == 1 else 'cores'} after {waited / 60:.0f} min")
-        for f in files:
-            os.set_inheritable(f.fileno(), True)         # CMD holds them from here
         os.environ["COLONY_CPUS"] = str(len(files) or a.cpus)
     try:
         os.execvp(cmd[0], cmd)
     except OSError as err:
+        if watcher is not None:
+            watcher.terminate()
+            watcher.wait()
         say(f"{cmd[0]}: {err.strerror}")
         return 127

@@ -1,5 +1,6 @@
 """The machine's shared pool of cores for test runs (R239, colony/cores.py)."""
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,21 @@ class Command(unittest.TestCase):
         self.assertEqual(got.returncode, 3)
         self.assertEqual(got.stdout.strip(), "2")
 
+    def test_a_background_server_cannot_keep_the_commands_cores(self):
+        got = self.run_("--", "sh", "-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!; exit 3")
+        pid = int(got.stdout)
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        self.assertEqual(got.returncode, 3)
+        self.assert_cores_are_released()
+        os.kill(pid, 0)
+
+    def assert_cores_are_released(self):
+        for _ in range(50):
+            if not cores.held(self.tmp.name):
+                return
+            time.sleep(0.02)
+        self.assertEqual(cores.held(self.tmp.name), [])
+
     def test_the_cores_come_back_when_the_command_is_killed(self):
         p = subprocess.Popen([sys.executable, "-m", "colony", "run", "--cpus", "3", "--", "sleep", "30"],
                              env=self.env, cwd=self.tmp.name)
@@ -102,7 +118,7 @@ class Command(unittest.TestCase):
         self.assertEqual(len(cores.held(self.tmp.name)), 3)
         self.assertEqual(cores.held(self.tmp.name)[0][1]["pid"], p.pid)   # the command itself holds them
         p.kill(); p.wait()
-        self.assertEqual(cores.held(self.tmp.name), [])
+        self.assert_cores_are_released()
 
     def test_a_run_inside_a_run_goes_straight_on(self):
         hold = cores.take(cores.total(), short=True, where=self.tmp.name, patience=1)
