@@ -359,7 +359,7 @@ none absorbed in the wrong thing).
 
 ## M6 — Later
 
-- [~] R250 More voices in Chat: every English voice, a woman and a man of each other language, six free voices made from scratch, and a 40/40/20 blend of each; the person's ask, Dec 9 (related: R110)
+- [x] R250 More voices in Chat: each other language's pair, six free voices, and a 40/40/20 blend of every voice (94 in all)
 - [x] R177 A hairline usage meter per provider, always in view, as an option
 - [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
 - [ ] R179 Connections with keys out of the agents' reach, before the first mail or task connector — a project's report, Nov 19; proposed, waits for the person (related: R174)
