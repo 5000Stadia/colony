@@ -1373,16 +1373,17 @@ class LeadTest(unittest.TestCase):
         progress.decide(self.root, revised['candidate']['id'], 'approve')
         self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
 
-    def test_a_card_issued_without_its_version_and_question_must_be_presented_again(self):
+    def test_a_card_shown_before_ids_named_their_version_settles_it_only_where_it_is_the_one_waiting(self):
         c = self.completed_candidate()
         legacy_id = '1234567890abcdef'
         lead.update(self.root, lambda g: g['checkpoints'][0]['candidate'].update(id=legacy_id))
-
+        self.assertIsNone(progress.stale(self.root, progress.current(self.root)), 'a card already shown stays as it is')
+        lead.update(self.root, lambda g: g['checkpoints'].append(dict(g['checkpoints'][0], id='M1-other')))
         with self.assertRaisesRegex(ValueError, 'no longer current'):
-            progress.decide(self.root, legacy_id, 'approve')
-        self.assertEqual(progress.waiting(self.root), [])
-        self.assertIn('Present the version again', board.notes(self.root)[-1]['text'])
-        self.assertEqual(progress.current(self.root)['state'], 'review')
+            progress.decide(self.root, legacy_id, 'approve')     # two versions share its id: it settles neither
+        lead.update(self.root, lambda g: g['checkpoints'].pop())
+        progress.decide(self.root, legacy_id, 'approve')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
 
     def test_a_version_that_waits_on_the_person_ends_in_the_question_their_approve_answers(self):
         # (R199) the person, Nov 26: a card saying only that it needs them leaves unclear what they decide, and why it

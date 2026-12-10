@@ -270,8 +270,6 @@ def stale(root, c, g=None):
     g, evidence = g or lead.info(root), c.get('candidate')
     if not evidence:
         return None
-    if not evidence['id'].startswith(REVIEW_ID_PREFIX):
-        return 'the review record did not distinguish the version and its question'
     if evidence['artifact_hash'] != artifact_identity(evidence['artifact'], root):
         return 'the completed work was changed or moved'
     deployed = evidence['deployed'] and evidence['commit'] != g.get('deployed_commit') and not any(
@@ -425,8 +423,10 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     stop = next_checkpoint == PAUSE
     next_checkpoint = None if stop else next_checkpoint
     g = lead.info(root)
-    c = next((v for v in g['checkpoints'] if v['state'] == 'review' and v['candidate']['id'] == candidate), None) \
-        if candidate.startswith(REVIEW_ID_PREFIX) else None
+    # a card shown before Dec 10 carries an id from its evidence alone: it still settles its version where it is the
+    # only one waiting with that id (one card then, on a held project), never where two versions share it
+    match = [v for v in g['checkpoints'] if v['state'] == 'review' and v['candidate']['id'] == candidate]
+    c = match[0] if len(match) == 1 or candidate.startswith(REVIEW_ID_PREFIX) and match else None
     if not c:
         raise ValueError('This review is no longer current; inspect the current completed candidate.')
     building = under_way(root)                      # another version, started while this one waited on the person

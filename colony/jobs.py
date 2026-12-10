@@ -37,7 +37,8 @@ GAP = 600                               # seconds with nothing written, outside 
 DAYS = 7                                # how far back `colony jobs` looks by default
 FAR = 60 * 86400                        # how far back an item's jobs, or an id, are looked for
 BUCKET = 600                            # the agent's own cost is kept by ten minutes, to split among items
-PRICED = 3                              # Dec 10: reread costs whose Codex counts could have been skipped on replay
+PRICED = 3                              # the prices those are kept in: a transcript kept in others is read again
+                                        # (2: R203's cache rates by model; 3, Dec 10: Codex counts a replay skipped)
 OUTCOMES = ("accepted", "corrected", "redone")
 FINDERS = ("builder", "review", "live", "person")
 CODEX_WAITS = {"wait", "wait_agent", "sleep"}
