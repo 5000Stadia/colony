@@ -1006,6 +1006,30 @@ class LedgerTest(unittest.TestCase):
             self.assertEqual(pool.holds("codex"), 680.0)
             spent.assert_not_called()
 
+    def test_spending_in_the_cut_hour_does_not_inflate_the_new_week_capacity(self):
+        now = time.time()
+        hour = int(now) // 3600 * 3600
+        cut_hour = hour - 2 * 3600
+        cut = cut_hour + 41 * 60
+        resets = hour + 3 * 86400
+        model = "claude-cut-test"
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
+                patch.object(selection.bench, "token_price", return_value=(1, 1)), \
+                patch.object(pool, "week", lambda key: (30, resets) if key == "claude" else (None, None)), \
+                patch.dict(tokens._PRICES, clear=True):
+            state = {"files": {}, "hours": {}, "v": 3, "looked": now}
+            tokens._add_model(state, cut_hour, "claude", model, 100_000_000, 0, 0, 0)
+            tokens._add_model(state, cut_hour + 3600, "claude", model, 20_000_000, 0, 0, 0)
+            tokens._save(state)
+            (usage.folder() / "weeks.jsonl").write_text("".join(
+                json.dumps(dict(p="claude", at=at, used=used, resets_at=resets)) + "\n"
+                for at, used in ((cut - 60, 59), (cut, 10), (now, 30))
+            ))
+            self.assertEqual(pool.began("claude", now), (cut, 10))
+            self.assertEqual(pool.holds("claude", now), 100.0)
+            [fit] = pool.refit(now=now)
+            self.assertEqual(fit[2:4], (100.0, 100.0))
+
     def test_a_programs_spend_is_priced_by_model(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, COLONY_BOARD_HOME=home), \
                 patch.object(selection.bench, "token_price", lambda m: {"claude-opus-5-5": (4, 20), "gpt-6.2-sol": (1, 8)}.get(m)):

@@ -24,6 +24,7 @@ use), that week is as good as at its end: it weighs nearly nothing, nothing is k
 can go there goes, until a reading shows the reset.
 """
 import json
+import math
 import time
 
 from . import board, providers
@@ -226,6 +227,12 @@ def priority(root, now=None):
     return None
 
 
+def _capacity_start(since, resets):
+    # Dec 10: a 2:41 PM cut counted the whole 2 PM bucket, including a costly run before the cut.
+    # The hourly ledger cannot split that bucket. Omit the partial cut hour from the capacity fit.
+    return math.ceil(since / 3600) * 3600 if since > resets - WEEK else since
+
+
 def holds(key, now=None):
     """What a program's whole week holds, in dollars at API prices: what it has spent since its week began over the
     percent used. Kept as last estimated while too little of the week is used to tell; None before any estimate.
@@ -237,7 +244,7 @@ def holds(key, now=None):
     # Dec 10: a 44% reading without a reset time had no week baseline to subtract.
     since, base = began(key, now, resets)
     if used and since is not None and resets and resets > now and used - base >= FLOOR:
-        spent = tokens.dollars(key, since, now)
+        spent = tokens.dollars(key, _capacity_start(since, resets), now)
         if spent > 0:
             saved[key] = {"dollars": round(spent * 100 / (used - base), 2), "at": now, "used": used}
             _path().parent.mkdir(parents=True, exist_ok=True)
@@ -278,7 +285,7 @@ def refit(write=False, now=None):
         elif not covered(key, since):
             rows.append(("holds.json", what, before, None, "the ledger no longer holds the start of its week"))
         else:
-            after = round(spend(key, since, v["at"]) * 100 / (v["used"] - base), 2)
+            after = round(spend(key, _capacity_start(since, resets), v["at"]) * 100 / (v["used"] - base), 2)
             rows.append(("holds.json", what, before, after, "from the ledger, its week to the estimate"))
             v["dollars"] = after
     own = usage.own_weeks()
