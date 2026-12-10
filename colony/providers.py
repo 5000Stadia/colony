@@ -364,6 +364,9 @@ class Provider:
         """Whether wire() has been done (the doctor asks). Required."""
         raise NotImplementedError
 
+    def strip_instructions(self, root):
+        """Remove colony's project instructions when this provider no longer runs a console in the folder."""
+
     # What wire(private=True) and write_helpers put in a project, as patterns for its repository's local exclude
     # (relative to the project's folder); None where the program reads its instructions only from a file the project
     # may track, so a private project can't run on it.
@@ -1217,6 +1220,11 @@ class ClaudeCode(Provider):
 
     HEADINGS = ("## This project is part of a colony", "## The board")
     private_files = ("CLAUDE.local.md", ".claude/settings.local.json", ".claude/agents/colony-*.md")
+
+    def strip_instructions(self, root):
+        # PROVIDER: Claude Code reads both the shared and local files.
+        _cut(root / self.instructions, self.HEADINGS)
+        _cut(root / "CLAUDE.local.md", self.HEADINGS)
 
     def _unhook(self, settings):
         """Colony's hooks and status line taken out of a shared settings file, the rest left; rewritten only if
@@ -3138,6 +3146,19 @@ class Codex(Provider):
         _keep(override, self.OVERRIDE_MARK + own + ("\n" if own and not own.endswith("\n") else "")
               + self._block(root, protocol))
         self._retire_hooks(root)
+
+    def strip_instructions(self, root):
+        headings = ("## This project is part of a colony",)
+        path = root / self.instructions
+        _cut(path, headings)
+        # PROVIDER: Codex reads the override in place of the shared file. Drop colony's generated copy if its
+        # remaining instructions are already in the shared file, so Codex picks up future edits there directly.
+        override = root / "AGENTS.override.md"
+        if _cut(override, headings) and override.exists():
+            own = path.read_text() if path.exists() else ""
+            mirror = own + ("\n" if own and not own.endswith("\n") else "")
+            if override.read_text() in (self.OVERRIDE_MARK, self.OVERRIDE_MARK + mirror):
+                override.unlink()
 
     def _block(self, root, protocol):
         block = protocol.lstrip("\n").rstrip("\n") + self.DELIVERY + self.GOAL
