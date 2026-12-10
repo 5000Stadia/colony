@@ -360,7 +360,7 @@ none absorbed in the wrong thing).
 ## M6 — Later
 
 - [x] R252 Regional voices in Chat: two women and two men for each of eight regional Englishes (32), the person's yes Dec 9
-- [~] R251 Tab icons read at a glance: the person picked per meaning (note n0e19d39c): a turning cog (working), a ticking clock (only helpers or commands), a purple ! (needs you), a solid green dot (ready), a red power sign (off), a moon (asleep), a figure per helper and an amber hourglass for a quiet one (related: R136)
+- [?] R251 Tab icons read at a glance: the person picked per meaning (note n0e19d39c): a turning cog (working), a ticking clock (only helpers or commands), a purple ! (needs you), a solid green dot (ready), a red power sign (off), a moon (asleep), a figure per helper and an amber hourglass for a quiet one (related: R136)
 - [x] R250 More voices in Chat: each other language's pair, six free voices, and a named blend of every voice, picked by ear from three (97 in all)
 - [x] R177 A hairline usage meter per provider, always in view, as an option
 - [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
