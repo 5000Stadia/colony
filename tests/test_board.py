@@ -10458,6 +10458,23 @@ class InboxTest(HoursBase):
         self.assertIn("Open on Sundays?", north)
         self.assertNotIn("Open on Mondays?", north, "choosing one shows its cards alone")
 
+    def test_a_bookmarked_project_filter_still_selects_the_original_after_a_name_collision(self):
+        from colony import inbox
+        first, second = (Path(self.tmp.name) / parent / "shared" for parent in ("one", "two"))
+        first.mkdir(parents=True)
+        board.track(first)
+        board.add_gate(first, "Approve the first plan?")
+        self.assertIn("Approve the first plan?", inbox.html(board.registry(), only="shared"))
+
+        second.mkdir(parents=True)
+        board.track(second)
+        board.add_gate(second, "Approve the second plan?")
+        page = inbox.html(board.registry(), only="shared")
+        self.assertIn("Approve the first plan?", page)
+        self.assertNotIn("Approve the second plan?", page)
+        self.assertIn(f"data-base='{inbox.where(1, only=str(first))}'", page)
+        self.assertIn("Approve the second plan?", inbox.html(board.registry(), only=str(second)))
+
     def test_one_card_at_a_time_oldest_first_across_projects_and_the_next_follows_an_answer(self):
         shop = Path(self.tmp.name) / "shop"
         shop.mkdir()

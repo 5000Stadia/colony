@@ -409,6 +409,14 @@ def html(reg, at=1, part="needs", only=""):
     needs = [x for x in everything if not board.trying(x["group"])]
     tries = [x for x in everything if board.trying(x["group"])]
     own = board.own_rows()
+    key = handle(reg)
+    selected = None
+    if only and part != "colony":
+        # Dec 10, 2026: registering a second shared folder broke existing ?n=shared bookmarks.
+        # Accept the old name for the first project in registry order, and always accept exact paths.
+        selected = next((p for p in board.projects(reg) if only in (str(p), p.name)), None)
+        if selected is not None:
+            only = key(selected)
     base = where(1, part, only)
     out = [board.notices_html(base), tabs(part, {"needs": len(needs), "try": len(tries), "colony": own}, base)]
     if part == "colony":                              # colony's own (R200): its third count, apart from the projects'
@@ -418,9 +426,8 @@ def html(reg, at=1, part="needs", only=""):
         return "".join(out)
     pool = tries if part == "try" else needs
     out.append(chips(reg, part, pool, only))
-    key = handle(reg)
     entries = [x for x in pool if key(x["root"]) == only] if only else pool
-    named = next((board.name_of(x["root"]) for x in pool if key(x["root"]) == only), only)
+    named = board.name_of(selected) if selected is not None else only
     aside = [a for a in set_aside(reg) if not only or key(a[1]) == only]
     if part == "try" and entries:
         out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
