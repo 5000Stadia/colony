@@ -3719,6 +3719,19 @@ class GlanceTest(BoardBase):
                          "a turn still at work is no rest")
         self.assertFalse(claude.resting("✻ Calculating… (12s · ↓ 1k tokens)\n" + foot))
         self.assertFalse(claude.resting("✻ Waiting for 2 background agents to finish\n"), "no box, nowhere to type")
+        # A command that looks at another console, or greps for the words, leaves them in the transcript: indented
+        # there, they are its output, not its status (Codex's lead read so stayed working 13 hours, Dec 3).
+        looked = ("● Bash(grep -n \"esc to interrupt\" tests/*.py)\n"
+                  "  ⎿  board-Bookflow: 50:  ⏵⏵ bypass permissions on · 2 shells · esc to interrupt\n"
+                  "     ◦ Checking status (20m 33s • esc to interrupt) · 4 background terminals running\n\n"
+                  "● The screen reader is fixed.\n\n✻ Baked for 2m 3s\n")
+        self.assertEqual(claude.classify(looked + foot), "idle")
+        self.assertEqual(claude.classify(looked + foot.replace("1 shell", "esc to interrupt")), "working",
+                         "its own footer still says it works")
+        self.assertEqual(claude.classify(looked.replace("✻ Baked for 2m 3s", "✻ Checking… (3s · esc to interrupt)") + foot),
+                         "working", "and so does its own live line")
+        self.assertTrue(claude.resting(looked.replace("✻ Baked for 2m 3s", "✻ Waiting for 1 background agent to finish")
+                                       + foot), "the words in its transcript don't keep it from resting")
         self.assertEqual(claude.classify("✻ Calculating… (12s · ↓ 1k tokens)\n  ⎿  ☐ fix the bug\n" + foot), "working")
         asked = f"  Do you want sales orders written up as a spec row?\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ bypass permissions on · …\n  ● main"
         self.assertEqual(claude.classify(asked), "idle", "its own question above the typing box is for the person to type to")

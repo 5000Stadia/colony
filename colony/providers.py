@@ -1858,7 +1858,10 @@ class ClaudeCode(Provider):
         anything else is waiting for the person to type. On a narrow window (a phone attached) the status line
         is cut short, so its spinner counts too: "✻ Calculating…" while working, "✻ Worked for 3s" once done.
         Its spinner lines stay in the transcript once passed ("✻ Waiting for 2 background agents to finish"), so
-        with the box on screen only the live one counts: the last unindented line above it."""
+        with the box on screen only the live one counts: the last unindented line above it. "esc to interrupt" counts
+        where it draws it, on a spinner line at the left edge or in the footer under the box: a command or a reply in
+        the transcript can hold the words (a look at another console's screen), and read as work it kept a turn that
+        had ended looking busy (Codex, Dec 3: 13 hours, its mail held)."""
         lines = screen.splitlines()
         box = self._box(lines)
         low = "\n".join(self._menu_lines(lines, box)).lower()
@@ -1868,7 +1871,7 @@ class ClaudeCode(Provider):
         if box is not None:
             above = [l for l in lines[:box - 1] if l.strip() and not l[:1].isspace()]
             live = above[-1] if above else ""
-        if "esc to interrupt" in screen.lower() or re.search(r"^\s*[✻✶✳✢✽·*+] \S[^\n]*?…", live, re.M) \
+        if "esc to interrupt" in low or self._interrupt_line(screen) or re.search(r"^\s*[✻✶✳✢✽·*+] \S[^\n]*?…", live, re.M) \
                 or re.search(r"waiting for \d+ background", live.lower()):     # its background agents are still at work
             return "working"
         if any(k in low for k in ("do you want", "trust this folder", "yes, proceed")):
@@ -1883,10 +1886,17 @@ class ClaudeCode(Provider):
         import re
         lines = screen.splitlines()
         box = self._box(lines)
-        if box is None or "esc to interrupt" in screen.lower():
+        if box is None or "esc to interrupt" in "\n".join(self._menu_lines(lines, box)).lower():
             return False
         above = [l for l in lines[:box - 1] if l.strip() and not l[:1].isspace()]
-        return bool(above) and bool(re.search(r"waiting for \d+ background", above[-1].lower()))
+        return bool(above) and not self._interrupt_line(screen) \
+            and bool(re.search(r"waiting for \d+ background", above[-1].lower()))
+
+    @staticmethod
+    def _interrupt_line(screen):
+        """Its own spinner line saying it can be interrupted: at the left edge, never a transcript's indented copy."""
+        import re
+        return bool(re.search(r"^[✻✶✳✢✽·*+] [^\n]*esc to interrupt", screen, re.M | re.I))
 
     def busy(self, root, name):
         """A turn can end with work still at work: a command it put in the background, which Claude Code runs through
