@@ -4248,10 +4248,11 @@ THUMB = """
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (!sheet.hidden || !fan.hidden)) shut(); });
   // its place: from the bottom edge up, above each thing at the right edge where it would sit (the tabs, the message
   // box, the player's pill or bar, a chat's Needs you); a message box higher up the page (a short chat) is no reason
-  // to rise, nor a pill stepped aside for a field under it. Above what floats (the player, a chat's Needs you), it
-  // stands a button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup):
-  // the last reply's time and context, at the right of its row, are not left under it
-  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, .chat details.needs';
+  // to rise, nor a pill stepped aside for a field under it. Above what floats (the player, a chat's Needs you), or a
+  // chat's own box at the page's end (with no pill under it since the pill hides when nothing waits), it stands a
+  // button higher than the room a page's end keeps for them, so it asks for that much more (--thumbup): the last
+  // reply's time and context, at the right of its row, are not left under it
+  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill, .chat details.needs', ROOMY = FLOATS + ', #composer';
   let queued = 0, still = 0, up = null;
   const seat = () => { queued = 0; if (!t.isConnected) return;
     const rs = [...document.querySelectorAll('.tabs, #composer, ' + FLOATS)]
@@ -4259,7 +4260,7 @@ THUMB = """
       .map((el) => [el, el.getBoundingClientRect()]).filter(([, r]) => r.right > innerWidth - 76 && r.height);
     let b = innerHeight, moved = true, over = false;
     while (moved) { moved = false;
-      for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(FLOATS); } }
+      for (const [el, r] of rs) if (r.top < b && r.bottom > b - 56) { b = r.top; moved = true; over = over || el.matches(ROOMY); } }
     t.style.bottom = Math.round(innerHeight - b + 8) + 'px';
     // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
     const want = over ? t.offsetHeight + 8 : 0;
