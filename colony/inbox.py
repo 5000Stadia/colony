@@ -269,7 +269,9 @@ def glance(reg=None, *, waiting=None):
             iid = (w["gate"].get("item") if kind == "gate" else w["item"]["id"] if kind == "verify" else None)
             version = w["checkpoint"]["id"] if kind == "checkpoint" else membership.get(iid)
             groups = buckets.get(version, project["groups"])
-            title = plan[iid]["text"] if iid in plan else glance_title(w)
+            # a version to review sits under its own outcome already: the row names the act, not the outcome again
+            title = (plan[iid]["text"] if iid in plan else
+                     "Review this version" if kind == "checkpoint" and version in buckets else glance_title(w))
             label = board.lead_clause(board.plain(title), 40)
             status = "try" if kind == "verify" else "needs"
             row = {"id": iid, "key": w["key"], "kind": kind, "title": label}

@@ -1302,7 +1302,13 @@ class ConsoleTest(BoardBase):
                     ["pgrep", "-P", got[2], "-x", command], capture_output=True).returncode == 0):
                 return name
             time.sleep(0.1)
-        self.fail(f"the console never settled on {command}: {got}")
+        # what the pane was running and who was attached, so a failure names its cause (it failed twice under a loaded
+        # machine with other suites running, and passed alone)
+        tree = subprocess.run(["ps", "-o", "pid,ppid,etimes,args", "--ppid", got[2]] if len(got) == 3 else ["true"],
+                              capture_output=True, text=True).stdout
+        clients = subprocess.run(["tmux", "list-clients", "-t", name], capture_output=True, text=True)
+        self.fail(f"the console never settled on {command}: {got}\npane's children:\n{tree}\nclients: "
+                  f"{clients.stdout or clients.stderr}")
 
     def until(self, read, want, timeout=5):
         """What `read` gives once it gives `want`, or what it gave last after the timeout."""
