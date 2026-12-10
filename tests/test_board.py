@@ -12496,6 +12496,25 @@ class ComputerTest(BoardBase):
         (proc / "stat").write_text(f"cpu  {100 * tick} 0 0 {300 * tick} 0 0 0 0 0 0\n")
         return base, proc, tick
 
+    def test_a_new_scope_keeps_its_cpu_time_when_an_old_scope_exits(self):
+        from colony import resources
+        base, proc, tick = self.machine()
+        old = next(base.glob("app.slice/colony-*.scope"))
+        (old / "cpu.stat").write_text("usage_usec 100000000\n")
+
+        def later(_):
+            shutil.rmtree(old)
+            new = old.with_name(f"{console.UNIT}{console.session_name(self.root)}-18.scope")
+            new.mkdir()
+            (new / "cpu.stat").write_text("usage_usec 5000000\n")
+            (proc / "stat").write_text(f"cpu {106 * tick} 0 0 {304 * tick} 0 0 0 0\n")
+
+        with patch.object(resources, "_last", {}), patch.object(resources, "base", return_value=base), \
+                patch.object(resources, "PROC", proc), patch.object(resources.time, "sleep", side_effect=later), \
+                patch.object(resources, "disk", return_value=None):
+            got = resources.reading([self.root])
+        self.assertEqual(dict(got["cpu"]["parts"]), {("project", self.root): 5 / 10})
+
     def test_each_part_goes_to_its_owner_and_they_add_up(self):
         from colony import resources
         base, proc, tick = self.machine()

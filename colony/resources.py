@@ -96,7 +96,7 @@ def _used_usec(unit):
 
 
 def _sample(roots):
-    """The machine's CPU time so far and each owner's, with memory as it is now."""
+    """The machine's CPU time so far and each unit's, with memory by owner as it is now."""
     b = base()
     f = [int(x) for x in _read(PROC / "stat").split("\n", 1)[0].split()[1:9]]
     tick = os.sysconf("SC_CLK_TCK")
@@ -107,9 +107,13 @@ def _sample(roots):
     folders = [(board.workdir(r), r) for r in roots]
     cpu, mem = {}, {}
     for unit in _units(b):
+        try:
+            inode = unit.stat().st_ino
+        except FileNotFoundError:
+            continue
         who = _owner(unit, own, names, folders)
+        cpu[unit, inode] = (who, _used_usec(unit))
         if who:
-            cpu[who] = cpu.get(who, 0) + _used_usec(unit) / 1e6
             mem[who] = mem.get(who, 0) + _held(unit)
     return dict(at=time.time(), total=sum(f) / tick, idle=(f[3] + f[4]) / tick, cpu=cpu, mem=mem,
                 ram=info.get("MemTotal", 0), free=info.get("MemAvailable", 0))
@@ -130,8 +134,14 @@ def reading(roots):
             prev, now = now, _sample(roots)
         span = max(now["total"] - prev["total"], 1e-9)
         busy = max(0.0, 1 - (now["idle"] - prev["idle"]) / span)
-        parts = [(who, max(0.0, v - prev["cpu"].get(who, v)) / span) for who, v in now["cpu"].items()]
-        cpu = _whole(1.0, parts, busy)
+        # Dec 10, 2026: an exited scope's old total canceled its replacement's CPU time.
+        # Take deltas per cgroup before adding them up. A new cgroup's baseline is zero.
+        parts = {}
+        for unit, (who, used) in now["cpu"].items():
+            if who:
+                _, before = prev["cpu"].get(unit, (None, 0))
+                parts[who] = parts.get(who, 0) + max(0, used - before)
+        cpu = _whole(1.0, [(who, used / (span * 1e6)) for who, used in parts.items()], busy)
         cpu["cores"] = os.cpu_count()
         mem = _whole(now["ram"], list(now["mem"].items()), now["ram"] - now["free"])
         _last.update(sample=now, said=dict(cpu=cpu, mem=mem))
