@@ -10608,53 +10608,35 @@ class InboxTest(HoursBase):
         hidden = board.add_gate(self.root, "Choose a label size?")
         return inbox.put_later(self.root, ["gate:" + hidden["id"]], "2026-10-09")
 
-    def test_inbox_glance_shows_only_box_contents_and_disappears_when_empty(self):
+    def test_the_overview_tree_holds_box_contents_and_the_inbox_has_none(self):
         from colony import inbox
         with self.clock(12):
             self.assertEqual(inbox.glance(), [], "no tree from ordinary roadmap work outside a version")
             until = self.glance_projects()
-            entries = inbox.glance()
-            json.dumps(entries)
-            plants, = entries
-            self.assertEqual(plants["name"], "plants")
+            entries = {p["name"]: p for p in inbox.glance()}
+            json.dumps(list(entries.values()))
+            self.assertNotIn("paused-shop", entries)
+            plants = entries["plants"]
             version, = plants["versions"]
             self.assertEqual(version["outcome"], "Keep a reliable watering log")
-            self.assertEqual({s: [(r["id"], r["title"]) for r in rows] for s, rows in version["groups"].items()},
-                             {"needs": [("R3", "reminders")]})
+            self.assertEqual([(r["id"], r["title"]) for r in version["groups"]["needs"]], [("R3", "reminders")])
             self.assertEqual(plants["groups"]["try"][0]["title"], "plant labels")
             self.assertEqual(plants["groups"]["aside"][0]["until"], until)
             self.assertEqual(len(inbox.stack()), 2)
+            # the person, Dec 10: the top of the Inbox is for the next card; the tree is the Overview's alone
+            for part in ("needs", "try"):
+                page = inbox.html(board.registry(), part=part)
+                self.assertNotIn("glance", page)
+                self.assertIn("class='card incard'", page)
 
-            page = self.top()
-            self.assertIn("class='glance-group glance-needs'", page)
-            self.assertIn("class='glance-group glance-try'", page)
-            self.assertIn("class='glance-needs'>Choose a label size? <span>· set aside until Fri Oct 9", page)
-            self.assertIn("<a href='/inbox?tab=try' title='R4'>plant labels</a>", page)
-            self.assertNotIn("<b>market</b>", page)
-            self.assertNotIn("paused-shop", page)
-            self.assertNotIn("A paused project's unanswered gate", page)
-            tried = inbox.html(board.registry(), part="try")
-            self.assertIn("Keep a reliable watering log", tried)
-            self.assertLess(tried.index("id='in-glance'"), tried.index("class='card incard'"))
-
-            for card in inbox.stack():
-                for key in card["keys"]:
-                    board.clear_waiting(self.root, key)
-            self.assertIn("Choose a label size?", self.top(), "set-aside cards keep the outline visible by themselves")
-            hidden, = inbox.away(self.root)
-            inbox.bring_back(self.root, [hidden])
-            board.clear_waiting(self.root, hidden)
-            self.assertEqual(inbox.stack(), [])
-            self.assertNotIn("id='in-glance'", self.top(), "building, held and done work do not fill empty boxes")
-
-    def test_inbox_glance_lists_a_future_gate_with_its_version(self):
+    def test_the_overview_tree_lists_a_future_gate_with_its_version(self):
         from colony import inbox
         with self.clock(12):
             until = self.glance_projects()
             pending, = [g for g in board.gates(self.root) if g["question"] == "Weekly emails?"]
             board.clear_gate(self.root, pending["id"])
             board.add_gate(self.root, "Start reminders next week?", item="R3", not_before=until)
-            plants, = inbox.glance()
+            plants = next(p for p in inbox.glance() if p["name"] == "plants")
             version, = plants["versions"]
             self.assertEqual([(r["title"], r["until"]) for r in version["groups"]["aside"]],
                              [("reminders", until)])
@@ -10666,7 +10648,7 @@ class InboxTest(HoursBase):
             progress.pause(self.root, True, by=self.root, why="Check the watering records")
             with patch.object(inbox, "glance", wraps=inbox.glance) as glance:
                 page = board.home_list(board.registry())
-            glance.assert_called_once_with(board.registry(), overview=True)
+            glance.assert_called_once_with(board.registry())
         plants, market = page.split("<section class='hproj", 2)[1:]
         self.assertIn("Keep a reliable watering log", plants)
         self.assertRegex(plants, r"<details class='hversion' data-k='home-project-[^']+' open>")
@@ -10688,48 +10670,39 @@ class InboxTest(HoursBase):
         self.assertIn("paused-shop", market)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
-    def test_inbox_glance_fits_a_phone_above_the_card(self):
+    def test_answering_a_card_on_a_phone_brings_the_next_card_into_view(self):
+        # the person, Dec 10: having confirmed an item, they were left under a reloaded top section, not at the next card
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
-const fs = require('node:fs');
 (async () => {
   const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   const base = process.argv[1], shots = process.argv[2];
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
-  for (const [tab, path] of [['needs', '/inbox'], ['try', '/inbox?tab=try']]) {
-    await page.goto(base + path);
-    const tree = page.locator('#in-glance'), card = page.locator('.incard').first();
-    const [t, c] = await Promise.all([tree.boundingBox(), card.boundingBox()]);
-    assert(t && c && t.y + t.height <= c.y, 'tree is above the first card');
-    assert(await page.evaluate(() => document.documentElement.scrollWidth === 390), 'no horizontal overflow');
-    assert(await tree.locator('summary').allTextContents().then(names => names.join(',') === 'plants'),
-      'only projects with box contents are listed');
-    if (shots && tab === 'needs') {
-      await page.screenshot({path: shots + '/inbox-390x844.png'});
-      const desktop = await browser.newPage({viewport: {width: 1280, height: 900}});
-      await desktop.goto(base + path);
-      await desktop.screenshot({path: shots + '/inbox-1280x900.png'});
-      await desktop.close();
-    }
-  }
-  await page.locator('#in-glance .glance-needs a').tap();
-  await page.waitForURL(base + '/inbox');
-  assert((await page.locator('.incard').textContent()).includes('Weekly emails?'), 'tap takes you to its card');
-  await page.locator('.incard').evaluate(card => { card.dataset.sameCard = 'yes'; });
-  const plan = process.argv[3];
-  fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace('reminders', 'watering alerts'));
-  await page.locator('#in-glance .glance-needs a', {hasText: 'watering alerts'}).waitFor({timeout: 15000});
-  assert(await page.locator('.incard').getAttribute('data-same-card') === 'yes', 'the feed updates the tree in place');
+  await page.goto(base + '/inbox?tab=try');
+  const card = page.locator('.incard').first();
+  const first = await card.locator('.verdict input[name=item]').getAttribute('value');
+  const approve = card.locator('form.verdict button', {hasText: 'Approve'});
+  await approve.scrollIntoViewIfNeeded();
+  await Promise.all([page.waitForNavigation(), approve.tap()]);
+  const next = page.locator('.incard').first();
+  const second = await next.locator('.verdict input[name=item]').getAttribute('value');
+  assert(second && second !== first, 'the next card is shown: ' + first + ' then ' + second);
+  const [top, height] = await next.evaluate(c => [c.getBoundingClientRect().top, innerHeight]);
+  assert(top >= 0 && top < height / 2, 'the next card starts in the top half of the screen: ' + top);
+  assert(await page.locator('.glance-branches').count() === 0, 'no outline above it');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth === 390), 'no horizontal overflow');
+  if (shots) await page.screenshot({path: shots + '/inbox-next-card-390x844.png'});
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
         with self.clock(12):
             self.glance_projects()
+            plan = self.root / "ROADMAP.md"
+            plan.write_text(plan.read_text().replace("- [?] R4 plant labels\n", "- [?] R4 plant labels\n- [?] R5 seed trays\n"))
             port = self.server()
-            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_SHOTS", ""),
-                                     str(self.root / "ROADMAP.md")],
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_SHOTS", "")],
                                     capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

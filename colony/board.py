@@ -3146,7 +3146,7 @@ def home_project(i, p, glance, lines, needs, links):
         title = f"<span class='houtcome'>{e(outcome)}</span>" if outcome else ""
         if strip:
             title += f"<span class='hcounts'>{strip}</span>"
-        tree = inbox.glance_html([glance], links, branches_only=True) if glance else ""
+        tree = inbox.glance_html([glance], links) if glance else ""
         details = (f"<details class='hversion' data-k='home-project-{lead.identity(p)}'{' open' if needs else ''}>"
                    f"<summary>{title or 'Project details'}</summary>{tree}{state}{measures}</details>")
     else:
@@ -3159,7 +3159,7 @@ def home_list(reg):
     """Every project, with its version at a glance and its waiting cards answerable right there."""
     from . import inbox
     plist = projects(reg)
-    tree = {p["pid"]: p for p in inbox.glance(reg, overview=True)}
+    tree = {p["pid"]: p for p in inbox.glance(reg)}
     choices = model_changes(pending_only=True)
     waiting, quiet, resting = [], [], {}
     for i, p, _ in arranged(plist):
@@ -16092,10 +16092,6 @@ details.rneed > summary::-webkit-details-marker { display:none }
 @media (prefers-color-scheme: dark) { .inchip i { background:var(--pcd, var(--muted)) }
   .inchip.on { border-color:var(--pcd, var(--accent)); background:color-mix(in srgb, var(--pcd, var(--accent)) 20%, var(--card)) } }
 .incount { margin:0 0 8px; font-size:14px } .innav { display:flex; align-items:center; gap:6px } .innav .inall { margin-left:auto } .instep { display:inline-flex; align-items:center; justify-content:center; flex:none; width:42px; height:42px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--accent); font-size:26px; line-height:1; text-decoration:none } .instep.off { color:var(--muted); opacity:.4 } .inpick { display:inline; margin:0; min-width:0 } .inpick select { min-height:42px; max-width:52vw; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-size:16px; font-weight:700; text-overflow:ellipsis } .incard { padding:16px } .incard[style] { --accent:var(--pc); border-top:3px solid var(--pc) } @media (prefers-color-scheme: dark) { .incard[style] { --accent:var(--pcd); border-top-color:var(--pcd) } } .incard .need { border-top:0; padding:0 } .incard .need > .who, .incard form.clear { display:none }
-#in-glance:not(:empty) { margin:0 0 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); font-size:13px }
-#in-glance > * + * { border-top:1px solid var(--line) }
-.glance-project > summary { padding:7px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.glance-project > summary { list-style-position:inside; cursor:pointer }
 .glance-branches { padding:0 10px 7px 23px; overflow-wrap:anywhere }
 .glance-version > b { display:block; margin-bottom:2px }
 .glance-version + *:not(:empty) { margin-top:5px }
