@@ -1340,6 +1340,50 @@ class LeadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'recorded tested integration'):
             progress.ready(self.root, c['candidate']['artifact'], 'f' * 40, 'fixture passed', ask='Does it?', version=c['id'])
 
+    def test_approving_one_card_settles_only_its_version_when_both_show_the_same_artifact(self):
+        self.pair()
+        first = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        following = progress.define(self.root, 'M2', 'Sharing works', 'R4 works', items=['R4'])
+        progress.start(self.root, first['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[?] R2').replace('[ ] R4', '[?] R4'))
+        commit = self.commit(self.root, 'Log and sharing built')
+        lead.tested(self.root, commit, 'fixture passed')
+        artifact = self.base / 'deliverable.txt'
+        artifact.write_text('A shareable water log')
+        ask = 'Does it work as you expect?'
+        first = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask=ask)
+        progress.start(self.root, following['id'], source=self.root)
+        second = progress.ready(self.root, str(artifact), commit, 'fixture passed', ask=ask)
+
+        progress.decide(self.root, second['candidate']['id'], 'approve')
+
+        self.assertEqual([c['id'] for c in progress.reviews(self.root)], [first['id']])
+        items = board.items(board.roadmap(self.root))
+        self.assertEqual((items['R2']['state'], items['R4']['state']), ('verify', 'done'))
+
+    def test_changing_the_approval_question_invalidates_the_previous_card(self):
+        first = self.completed_candidate()
+        evidence = first['candidate']
+        revised = progress.ready(self.root, evidence['artifact'], evidence['commit'], evidence['checks'],
+                                 ask='Does each date have a total?')
+
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            progress.decide(self.root, evidence['id'], 'approve')
+        progress.decide(self.root, revised['candidate']['id'], 'approve')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+
+    def test_a_card_issued_without_its_version_and_question_must_be_presented_again(self):
+        c = self.completed_candidate()
+        legacy_id = '1234567890abcdef'
+        lead.update(self.root, lambda g: g['checkpoints'][0]['candidate'].update(id=legacy_id))
+
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            progress.decide(self.root, legacy_id, 'approve')
+        self.assertEqual(progress.waiting(self.root), [])
+        self.assertIn('Present the version again', board.notes(self.root)[-1]['text'])
+        self.assertEqual(progress.current(self.root)['state'], 'review')
+
     def test_a_version_that_waits_on_the_person_ends_in_the_question_their_approve_answers(self):
         # (R199) the person, Nov 26: a card saying only that it needs them leaves unclear what they decide, and why it
         # was or wasn't approved

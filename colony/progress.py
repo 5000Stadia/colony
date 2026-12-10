@@ -9,6 +9,7 @@ import urllib.request
 from . import board, lead
 
 LATER = re.compile(r'\blater\b', re.I)
+REVIEW_ID_PREFIX = 'v2-'
 
 LEAD_HANDOFF = ('Before finishing this goal, present the verified version with colony progress --ready. '
                 'If approved work can proceed, select or define its next checkpoint, run colony progress --start ID, '
@@ -269,6 +270,8 @@ def stale(root, c, g=None):
     g, evidence = g or lead.info(root), c.get('candidate')
     if not evidence:
         return None
+    if not evidence['id'].startswith(REVIEW_ID_PREFIX):
+        return 'the review record did not distinguish the version and its question'
     if evidence['artifact_hash'] != artifact_identity(evidence['artifact'], root):
         return 'the completed work was changed or moved'
     deployed = evidence['deployed'] and evidence['commit'] != g.get('deployed_commit') and not any(
@@ -361,7 +364,6 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         artifact = str(Path(artifact).expanduser().resolve())
     evidence = dict(artifact=artifact, artifact_hash=artifact_identity(artifact), commit=commit, checks=checks,
                     deployed=deployed, plan_revision=lead.revision(root))
-    ident = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
     # (R198) what the agent's own checks settle needs no sign-off (guides/roadmap.md): a version with no item at [?] is
     # accepted on its checks, and the roadmap carries on (R197). One the person sent back, or already shown them, stays
     # theirs to answer. Nov 26: a working feature, its every check passed, held its project idle for the person's OK.
@@ -373,6 +375,10 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         except ValueError as err:
             raise ValueError(f'{err} This version waits on the person, so give --ask "the question": what their '
                              'Approve answers, as in "Does each plant\'s page show when it is next due?"') from None
+    # Dec 10: two versions sharing evidence used the same card ID, and editing the question kept old approvals valid.
+    # Distinguish the new IDs so an older card cannot settle a review it did not uniquely identify.
+    shown = dict(evidence, checkpoint=c['id'], run=c['run'], ask=ask)
+    ident = REVIEW_ID_PREFIX + hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()[:16]
     def change(g):
         for value in g['checkpoints']:
             if value['id'] == c['id']:
@@ -419,7 +425,8 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     stop = next_checkpoint == PAUSE
     next_checkpoint = None if stop else next_checkpoint
     g = lead.info(root)
-    c = next((v for v in reviews(root) if v['candidate']['id'] == candidate), None)
+    c = next((v for v in g['checkpoints'] if v['state'] == 'review' and v['candidate']['id'] == candidate), None) \
+        if candidate.startswith(REVIEW_ID_PREFIX) else None
     if not c:
         raise ValueError('This review is no longer current; inspect the current completed candidate.')
     building = under_way(root)                      # another version, started while this one waited on the person
