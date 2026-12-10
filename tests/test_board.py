@@ -18933,17 +18933,17 @@ class ThumbTest(HoursBase):
     def test_every_page_carries_the_button_with_aim_only_where_colony_is_a_project_here(self):
         port = self.server()
         page = self.get(port, "/inbox")[2]
-        self.assertIn("const AIM = \"\";", page, "colony not a project here: Apps alone")
+        self.assertIn("const AIM = views ? \"\" : '';", page, "colony not a project here: Apps alone")
         with patch.object(board, "colony_project", return_value=self.root):
             page = self.get(port, "/?p=0")[2]
-            self.assertIn('const AIM = "/read-aloud.js?n=plants&home=1";', page)
+            self.assertIn('const AIM = views ? "/read-aloud.js?n=plants&home=1" : \'\';', page)
             board.project_settings(self.root, {"dev_bar": "off"})
-            self.assertIn("const AIM = \"\";", self.get(port, "/?p=0")[2], "its Point and say off: no ⌖")
+            self.assertIn("const AIM = views ? \"\" : '';", self.get(port, "/?p=0")[2], "its Point and say off: no ⌖")
             board.project_settings(self.root, {"dev_bar": "on"})
             board.set_setting("dev_mode", "off")
-            self.assertIn("const AIM = \"\";", self.get(port, "/?p=0")[2], "dev mode off: pointing at the board is a developer's")
+            self.assertIn("const AIM = views ? \"\" : '';", self.get(port, "/?p=0")[2], "dev mode off: pointing at the board is a developer's")
             board.set_setting("dev_mode", "on")
-            self.assertIn('const AIM = "/read-aloud.js?n=plants&home=1";', self.get(port, "/?p=0")[2])
+            self.assertIn('const AIM = views ? "/read-aloud.js?n=plants&home=1" : \'\';', self.get(port, "/?p=0")[2])
             board.project_settings(self.root, {"dev_bar": "off"})
         self.assertIn("are off", self.get(port, "/read-aloud.js?n=plants&home=1")[2], "the project's switch off: nothing")
         board.project_settings(self.root, {"dev_bar": "on"})
@@ -19126,6 +19126,13 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.screenshot({path: shots + '/aim.png'});
   await page.locator('.box button.send').tap();
   await page.locator('.box.open').waitFor({state: 'detached', timeout: 5000}).catch(() => { throw new Error('sent: the box closes'); });
+  // on a page that is no project's, ⋯ is no fan: the button opens Apps at once, and ⌖ is a project page's (Dec 10)
+  for (const path of ['/', '/inbox']) {
+    await page.goto(base + path);
+    await thumb.tap();
+    assert(await page.locator('.thumbsheet').isVisible(), 'Apps at once on ' + path);
+    assert(await page.locator('#thumb .thumbgo', {hasText: 'Point at a thing'}).count() === 0, 'no ⌖ on ' + path);
+  }
   // a desktop has no thumb button
   const wide = await (await browser.newContext({viewport: {width: 1200, height: 900}})).newPage();
   await wide.goto(base + '/?p=0&view=roadmap');

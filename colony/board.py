@@ -379,7 +379,7 @@ SETTING_HELP = {
     "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
     "voice_ahead": "the voice makes the clips of the newest 30 replies waiting in Chat ahead of their playing, so playing one starts at once: at the lowest priority, on a quarter of the machine's threads, and only while the machine is less than 70% in use (off: each clip is made as it is played)",
     "dev_bar": "colony's bar over the apps projects serve while they are built, and on their pages: ⌖ to point at a thing and say what to change (off: no bar, and the apps are reached straight)",
-    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and the phone's thumb button has ⌖ to point at a thing on the board itself",
+    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and on a phone a project page's ⋯ has ⌖ to point at a thing on the board itself",
     "trust": "a new console's start-up questions (folder trust, permission mode, Remote Control, hooks) are answered so it runs as set up",
     "permissions": "what new sessions may do unasked: ask, edits, auto (all but the dangerous), all, or plan",
     "model": "main-agent model pin for this provider (blank: colony Auto)",
@@ -4221,13 +4221,14 @@ LASTPAGE = """
 
 # The phone's thumb button (R175, R259): the rightmost button in the row at the thumb's edge, gathering what is wanted
 # at hand: a project's views (the tab bar's, which a phone no longer shows), Apps, and in dev mode ⌖, to point at a
-# thing on the board. It sits where lines of text end rather than begin (at the left it hid the start of a
-# chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
+# thing on the board. ⌖ is a project page's: elsewhere (the front page, the Inbox) the button opens Apps at once
+# (Dec 10). It sits where lines of text end rather than begin (at the left it hid the start of a chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
 # Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. The page frame carries it, so it
 # is made again with each page.
 THUMB = """
 (() => {
-  const AIM = @AIM@;
+  const views = document.querySelector('.tabs[data-view]');
+  const AIM = views ? @AIM@ : '';
   document.querySelectorAll('#thumb, .thumbsheet, .thumbshade').forEach((x) => x.remove());
   const svg = (inner, fill) => `<svg viewBox="0 0 24 24" width="22" height="22" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'} aria-hidden="true">${inner}</svg>`;
   const GRID = svg([5, 12, 19].map((y) => [5, 12, 19].map((x) => `<circle cx="${x}" cy="${y}" r="1.9"/>`).join('')).join(''), true);
@@ -4235,7 +4236,6 @@ THUMB = """
   // at rest "more at hand" (a + would read as the message box's attach and the board's Add), open a ×
   const MORE = "<span class='thumbrest'>" + svg('<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>', true)
     + "</span><span class='thumbshut'>" + svg('<path d="M6 6l12 12M18 6 6 18"/>') + "</span>";
-  const views = document.querySelector('.tabs[data-view]');
   const paths = {
     overview: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
     roadmap: '<path d="M5 4v16m4-16h10M9 12h7m-7 8h10"/>',
@@ -4411,7 +4411,8 @@ THUMB = """
 def thumb_js(reg):
     """The thumb button's script for a page: with ⌖ where colony is a project here, in dev mode, and its Point and say
     is on. Pointing at the board itself is for building colony (the person, Nov 19: a developer's choice, off for
-    those who only use it), so it is dev mode's: off, the thumb button omits Point at a thing."""
+    those who only use it), so it is dev mode's: off, the thumb button omits Point at a thing. On a page that is no
+    project's (the front page, the Inbox) it is left out too, and the button opens Apps at once."""
     home = colony_project(projects(reg)) if reg["settings"].get("dev_mode") else None
     return THUMB.replace("@AIM@", json.dumps(f"/read-aloud.js?{project_query(home)}&home=1" if home and bar_on(home) else ""))
 
