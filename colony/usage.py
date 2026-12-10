@@ -222,7 +222,10 @@ def reading(key):
     """A program's latest report, as it was made: {at, windows}, or None."""
     if key == "claude":
         try:
-            return json.loads((folder() / "claude.json").read_text())
+            report = json.loads((folder() / "claude.json").read_text())
+            # Dec 10: an idle console reprinted its 70% reading after 12 hours. Date it by the conversation
+            # change recorded by the status line, so receipt of a reprint cannot make it fresh for turbo.
+            return dict(report, at=report["seen"]) if "seen" in report else report
         except (OSError, ValueError):
             return None
     return (codex_live() or codex()) if key == "codex" else None

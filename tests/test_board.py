@@ -8269,6 +8269,25 @@ class UsageTest(BoardBase):
         self.assertEqual([s for _, s in usage.check()], ['resumed'])
         self.assertEqual(usage.check(), [], 'resume only once')
 
+    def test_reprinting_an_idle_claude_reading_does_not_make_turbo_see_it_as_fresh(self):
+        from colony import turbo, usage
+        now = time.time()
+        old = now - turbo.STALE - 60
+        transcript = Path(self.tmp.name) / "idle.jsonl"
+        transcript.write_text("{}\n")
+        os.utime(transcript, (old, old))
+        payload = {"transcript_path": str(transcript), "rate_limits": {
+            "seven_day": {"used_percentage": 70, "resets_at": now + 8 * 3600}}}
+        with patch.object(usage.time, "time", return_value=old):
+            usage.record_claude(payload)
+        with patch.object(usage.time, "time", return_value=now):
+            usage.record_claude(payload)
+            self.assertFalse(turbo.pace(usage.reading("claude"), now)["on"])
+            self.assertAlmostEqual(usage.reading("claude")["at"], old, places=4)
+            os.utime(transcript, (now, now))
+            usage.record_claude(payload)
+            self.assertTrue(turbo.pace(usage.reading("claude"), now)["on"])
+
     def test_an_idle_consoles_old_limits_do_not_replace_a_newer_reading(self):
         # Dec 6: idle consoles handed their status lines what the week stood at days before (0, 26, 36) between
         # readings of 50; the pool read two in a row as a cut and placed builds on the other program
