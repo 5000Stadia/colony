@@ -1487,6 +1487,7 @@ if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {{
   status.append(retry); return;
 }}
 status.hidden = true;
+const touch = matchMedia('(pointer: coarse)').matches;
 const term = new Terminal({{fontSize: 13, cursorBlink: true, theme: {{background: '#16171a'}}}});
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
@@ -1517,7 +1518,11 @@ function connect() {{
   if (left || (ws && ws.readyState < 2)) return;
   const socket = ws = new WebSocket(`${{location.protocol === 'https:' ? 'wss' : 'ws'}}://${{location.host}}/console/ws?p={pid}&t={token}`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => {{ tries = 0; term.reset(); send({{r: [term.cols, term.rows]}}); term.focus(); }};
+  ws.onopen = () => {{
+    tries = 0; term.reset(); send({{r: [term.cols, term.rows]}});
+    // On a phone, let the tap give the textarea focus inside the keyboard-opening gesture.
+    if (!touch) term.focus();
+  }};
   ws.onmessage = (ev) => term.write(new Uint8Array(ev.data), () => {{ if (typeof showJump === 'function') showJump(); }});
   ws.onclose = () => {{
     if (left || ws !== socket) return;
@@ -1555,7 +1560,6 @@ term.onData((d) => send({{i: withMod(d)}}));
 const KEYS = {{esc: '\\x1b', tab: '\\t', up: '\\x1b[A', down: '\\x1b[B', enter: '\\r'}};
 document.querySelectorAll('.keys button[data-k]').forEach((b) => tap(b, () => send({{i: KEYS[b.dataset.k]}})));
 // On a phone the console takes the whole screen: the terminal, the keys, a way out.
-const touch = matchMedia('(pointer: coarse)').matches;
 const focus = (on) => {{ document.body.classList.toggle('focus', on); setTimeout(refit, 50); }};
 if (touch && {focus}) focus(true);
 document.getElementById('fullscreen').addEventListener('click', () => focus(true));
@@ -1629,8 +1633,8 @@ pad.addEventListener('touchmove', (ev) => {{
   if (!moved && Math.abs(y - y0) > 8) moved = true;
   if (moved) drain();
 }}, {{passive: false, capture: true}});
-const release = () => {{
-  if (!moved && y0 !== null) term.focus();          // a tap: the keyboard, as on the terminal itself
+const release = (ev) => {{
+  if (ev.type === 'touchend' && !moved && y0 !== null) term.focus();          // a tap: the keyboard, as on the terminal itself
   if (moved && Math.abs(vel) > 0.25) {{
     let v = vel * 16;
     const step = () => {{ acc += v; drain(); v *= 0.94; if (Math.abs(v) >= 0.8) glide = requestAnimationFrame(step); }};

@@ -1373,6 +1373,77 @@ class ConsoleTest(BoardBase):
         self.assertIn("403", head.splitlines()[0])
         self.assertFalse(console.live(self.root), "a refused connection starts nothing")
 
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Playwright mount needed")
+    @patch.dict(os.environ)
+    @patch.object(providers, "installed", return_value=True)
+    def test_phone_console_tap_focuses_an_editable_textarea_and_sends_input(self, _installed):
+        # The browser bridge attaches tmux through a PTY even when unittest was started inside tmux.
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
+        board.track(self.root)
+        console.COMMAND = "stty -echo; printf 'Phone console ready\\n'; exec cat"
+        port = self.serve()
+        script = r"""
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
+
+(async () => {
+  const browser = fs.existsSync(webkit.executablePath()) ? await webkit.launch() :
+    await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox']});
+  try {
+    const page = await browser.newPage(devices['iPhone 13']);
+    const assets = process.env.COLONY_TEST_XTERM;
+    if (assets) {
+      await page.route('https://cdn.jsdelivr.net/npm/@xterm/**', route =>
+        route.fulfill({path: path.join(assets, path.basename(new URL(route.request().url()).pathname))}));
+    }
+    await page.goto(process.argv[1], {waitUntil: 'domcontentloaded'});
+    const history = new URL('/console/text?p=0', page.url()).href;
+    const waitForOutput = text => page.waitForFunction(async ([url, text]) =>
+      (await (await fetch(url)).text()).includes(text), [history, text], {polling: 250, timeout: 15000});
+    await waitForOutput('Phone console ready');
+    await page.evaluate(() => {
+      let trustedTap = false;
+      document.addEventListener('touchend', event => {
+        trustedTap = event.isTrusted && event.target.matches('.touchpad');
+      }, true);
+      document.addEventListener('focusin', event => {
+        if (trustedTap && event.target.matches('.xterm-helper-textarea')) window.focusedDuringTap = true;
+      });
+      document.addEventListener('touchend', () => { trustedTap = false; });
+    });
+    await page.locator('#term .touchpad').tap();
+    assert.equal(await page.evaluate(() => window.focusedDuringTap), true,
+      'the first terminal tap should move focus into xterm during trusted touchend');
+    const state = await page.locator('#term .xterm-helper-textarea').evaluate(el => {
+      const {left, top, right, bottom, width, height} = el.getBoundingClientRect();
+      const view = visualViewport;
+      return {
+        focused: document.activeElement === el,
+        editable: !el.readOnly && !el.disabled && el.inputMode !== 'none' &&
+          getComputedStyle(el).visibility === 'visible',
+        withinViewport: width > 0 && height > 0 && left >= view.offsetLeft &&
+          top >= view.offsetTop && right <= view.offsetLeft + view.width &&
+          bottom <= view.offsetTop + view.height,
+        rect: {left, top, right, bottom, width, height},
+      };
+    });
+    assert.ok(state.focused && state.editable && state.withinViewport, JSON.stringify(state));
+
+    await page.keyboard.type('hello from the phone');
+    await page.keyboard.press('Enter');
+    await waitForOutput('hello from the phone');
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{port}/?n=plants&view=console"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_the_console_bridges_to_the_projects_own_session_and_outlives_the_browser(self):
         board.track(self.root)
         console.COMMAND = "cat"
