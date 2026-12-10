@@ -1290,6 +1290,27 @@ class ConsoleTest(BoardBase):
                    f"Origin: {origin}\r\n\r\n").encode())
         return s, s.recv(4096).decode(errors="replace")
 
+    def settled(self, command, timeout=15):
+        """Waits until the session is attached through the board and its pane runs `command`: under a loaded machine
+        (load 13 to 20, Dec 10) what was typed after a fixed half second reached a shell not yet running it."""
+        name, deadline = console.session_name(self.root), time.time() + timeout
+        while time.time() < deadline:
+            got = subprocess.run(["tmux", "display", "-p", "-t", name, "#{session_attached} #{pane_current_command} #{pane_pid}"],
+                                 capture_output=True, text=True).stdout.split()
+            # run through a shell, the command is the pane's own or its child
+            if len(got) == 3 and got[0] != "0" and (got[1] == command or subprocess.run(
+                    ["pgrep", "-P", got[2], "-x", command], capture_output=True).returncode == 0):
+                return name
+            time.sleep(0.1)
+        self.fail(f"the console never settled on {command}: {got}")
+
+    def until(self, read, want, timeout=5):
+        """What `read` gives once it gives `want`, or what it gave last after the timeout."""
+        deadline = time.time() + timeout
+        while (got := read()) != want and time.time() < deadline:
+            time.sleep(0.1)
+        return got
+
     def test_a_page_looks_at_each_console_once(self):
         # Nov 29: the front page looked at 18 consoles 52 times, each look a run of tmux, slow on a loaded machine
         looks = []
@@ -1323,7 +1344,7 @@ class ConsoleTest(BoardBase):
         self.assertTrue(head.startswith("HTTP/1.1 101"), "WebKit, so every iPhone browser, refuses anything else")
         s.settimeout(5)
         s.recv(65536)                       # tmux's first screen: attached, so what is typed reaches the session
-        time.sleep(0.3)
+        self.settled("cat")
         msg = json.dumps({"i": "hello board\r"}).encode()
         mask = os.urandom(4)
         s.sendall(bytes([0x81, 0x80 | len(msg)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(msg)))
@@ -1358,8 +1379,7 @@ class ConsoleTest(BoardBase):
             s, head = self.handshake(port, f"http://127.0.0.1:{port}", console.token())
             s.settimeout(5)
             s.recv(65536)
-            time.sleep(0.5)
-            name = console.session_name(self.root)
+            name = self.settled("cat")
             mode = lambda: subprocess.run(["tmux", "display", "-p", "-t", name, "#{pane_in_mode}"],
                                           capture_output=True, text=True).stdout.strip()
 
@@ -1368,15 +1388,17 @@ class ConsoleTest(BoardBase):
                 s.sendall(bytes([0x81, 0x80 | len(msg)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(msg)))
                 time.sleep(0.5)
             frame({"i": "\x1b[<64;40;12M" * 6})
-            self.assertEqual(mode(), "1", "a swipe up scrolls tmux's copy of its history")
+            self.assertEqual(self.until(mode, "1"), "1", "a swipe up scrolls tmux's copy of its history")
             frame({"i": "x"})
-            self.assertEqual(mode(), "0", "a key goes to the program, on the live screen")
+            self.assertEqual(self.until(mode, "0"), "0", "a key goes to the program, on the live screen")
             frame({"i": "\x1b[<64;40;12M" * 6})
+            self.assertEqual(self.until(mode, "1"), "1", "scrolled up again")
             frame({"live": 1})
-            self.assertEqual(mode(), "0", "the arrow brings the latest back, however far up")
+            self.assertEqual(self.until(mode, "0"), "0", "the arrow brings the latest back, however far up")
             frame({"i": "\x1b[<64;40;12M" * 6})
+            self.assertEqual(self.until(mode, "1"), "1", "and once more")
             console.press(name, ["Enter"])
-            self.assertEqual(mode(), "0", "what the board types never lands in the scrolling")
+            self.assertEqual(self.until(mode, "0"), "0", "what the board types never lands in the scrolling")
             s.close()
 
 
@@ -1856,11 +1878,11 @@ class ChatTest(BoardBase):
                      ".sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }", ".sdot.off { --mk:var(--off); --ic:var(--m-power) }",
                      ".sdot.asleep { --mk:var(--accent); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
                      ".hd.stepup::after { --ic:var(--m-magnifier) }", ".hd.routine::after { --ic:var(--m-hammer) }",
-                     ".hd.chores::after { --ic:var(--m-wrench) }", ".hd.rote::after { --ic:var(--m-repeat) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
+                     ".hd.chores::after { --ic:var(--m-wrench) }", ".hd.rote::after { --ic:var(--m-box) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
             self.assertIn(rule, board.CSS)
         shapes = re.findall(r"--m-([a-z]+):url\(\"data:image/svg\+xml,([^\"]+)\"\)", board.CSS)
         self.assertEqual({k for k, _ in shapes} >= {"cog", "clock", "disc", "power", "moon", "needs", "figure", "magnifier",
-                                                     "hammer", "wrench", "repeat", "ring", "hourglass"}, True)
+                                                     "hammer", "wrench", "box", "ring", "hourglass"}, True)
         used = set(re.findall(r"var\(--m-([a-z]+)\)", board.CSS))
         self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")

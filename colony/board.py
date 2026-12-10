@@ -15722,7 +15722,7 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
 .hd::before { inset:0; --ic:var(--m-figure); background:var(--muted); animation:hdpulse 1.6s ease-in-out infinite }
 .hd::after { right:-5px; top:-3px; width:7px; height:7px; background:var(--ink) }
 .hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-wrench) }
-.hd.rote::after { --ic:var(--m-repeat) } .hd.other::after { --ic:var(--m-ring) }
+.hd.rote::after { --ic:var(--m-box) } .hd.other::after { --ic:var(--m-ring) }
 .hd.quiet::before { animation:none; opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px }
 nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
@@ -16078,9 +16078,9 @@ def _marks():
     """The marks' shapes (R251), each a 24-unit SVG drawn in one colour, as CSS masks: a cog (working), a clock face
     whose hand .sdot draws (only helpers or commands), a disc (ready), a power sign (off), a moon (asleep), a circle
     with its ! cut out (needs you); a figure (a helper), and the marks over it: its kind, each a sign of what it does (a
-    magnifier step-up: it diagnoses; a hammer routine: it builds; a wrench chores: small fixes; a repeat sign rote:
-    mechanical work; a ring other), or an hourglass (gone quiet). The kinds' signs replaced plain shapes at the
-    person's ask, Dec 10."""
+    magnifier step-up: it diagnoses; a hammer routine: it builds; a wrench chores: small fixes; a moving box rote:
+    mechanical work, such as moving things; a ring other), or an hourglass (gone quiet). The kinds' signs replaced plain shapes at the
+    person's ask, Dec 10; the hammer and the box are drawn after their pictures."""
     from urllib.parse import quote
     shapes = {
         "cog": "<circle cx='12' cy='12' r='9.4' fill='none' stroke='#000' stroke-width='4.2' stroke-dasharray='3.69 3.69'/>"
@@ -16095,11 +16095,17 @@ def _marks():
         "figure": "<circle cx='12' cy='7' r='5'/><path d='M2.5 23a9.5 9.5 0 0 1 19 0z'/>",
         "magnifier": "<circle cx='10' cy='10' r='6.6' fill='none' stroke='#000' stroke-width='4.2'/>"
                      "<path d='M14.6 14.6l6.6 6.6' stroke='#000' stroke-width='5' stroke-linecap='round'/>",
-        "hammer": "<path d='M2 3.5h12.5l7.5 3.2-7.5 3.3H2z'/><rect x='6' y='9' width='4.6' height='13.5' rx='1.6'/>",
+        # a claw hammer, its handle to the lower left (the person's picture, Dec 10)
+        "hammer": "<g transform='translate(9 13.84) scale(0.75) rotate(45) translate(-11 -16.3)'><path d='M0 1.4C5-.2 11.5-.4 "
+                  "15.2 1.4C15.8 1.7 16.2 2.3 16.7 2.3C17.2 2.3 17.3.9 18.1.9H21Q22.2.9 22.2 2.1V7.4Q22.2 8.6 21 8.6H18.4C17.5 "
+                  "8.6 17.6 6.6 16.8 6.6C16.2 6.6 16 7.9 15.4 7.9H9.4C8.6 4.6 4.6 3 0 3Z'/><path d='M10.2 9H14.8V30.6A2.3 2.3 "
+                  "0 0 1 10.2 30.6Z'/></g>",
         "wrench": "<path d='M21.3 6.4l-3.9 3.9-3.6-.1-.1-3.6 3.9-3.9a6 6 0 0 0-7.7 7.4L2.6 17.4a2.6 2.6 0 0 0 3.7 3.7l7.3-7.3"
                   "a6 6 0 0 0 7.7-7.4z'/>",
-        "repeat": "<g fill='none' stroke='#000' stroke-width='3.4'><path d='M4 11V9a3 3 0 0 1 3-3h11'/><path d='M20 13v2a3 3 0 0 1-3 3H6'/>"
-                  "</g><path d='M16 1.5l6 4.5-6 4.5z'/><path d='M8 13.5l-6 4.5 6 4.5z'/>",
+        # a box on the move, for rote work: carrying things from one place to another (the person's picture, Dec 10)
+        "box": "<path d='M15.2 2.8L23 6.7L15.2 10.6L7.4 6.7Z'/><path d='M6.8 7.9L14.4 11.7V21.4L6.8 17.6Z'/><path d='M16 11.7"
+               "L23.6 7.9V17.6L16 21.4Z'/><g stroke='#000' stroke-width='1.8' stroke-linecap='round'><path d='M1.4 9.8H4.8'/>"
+               "<path d='M.9 13.5H4.8'/><path d='M2 17.2H4.8'/></g>",
         "ring": "<circle cx='12' cy='12' r='8.5' fill='none' stroke='#000' stroke-width='5'/>",
         "hourglass": "<path d='M4 1h16v4l-5.5 7 5.5 7v4H4v-4l5.5-7L4 5z'/>"}
     def url(shape):
