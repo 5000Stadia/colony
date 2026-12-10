@@ -168,6 +168,13 @@ class Command(unittest.TestCase):
         self.assertIn(f"2 of {cores.total()} cores held", got.stdout)
         self.assertIn("a suite", got.stdout)
 
+    def test_status_reports_an_empty_pool_before_the_first_run(self):
+        where = Path(self.tmp.name) / "new-pool"
+        got = self.run_("--status", env=dict(self.env, COLONY_CORES_DIR=str(where)))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.strip(), f"0 of {cores.total()} cores held.")
+        self.assertFalse(where.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

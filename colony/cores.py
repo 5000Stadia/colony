@@ -129,7 +129,11 @@ def held(where=None, cores=None):
     """[(core, {pid, label, at})] for each core a run holds now."""
     where = Path(where or folder())
     out = []
-    for i in busy(where, range(cores or total())):
+    try:
+        locked = busy(where, range(cores or total()))
+    except FileNotFoundError:
+        return []  # Dec 10, 2026: status can be asked before the first run creates the pool.
+    for i in locked:
         try:
             out.append((i, json.loads((where / f"core{i}").read_text() or "{}")))
         except (OSError, ValueError):
