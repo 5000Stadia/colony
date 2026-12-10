@@ -127,7 +127,7 @@ def hook(stdin=None, stdout=None, console=None):
         root = board.root_of(payload.get("cwd") or ".")
         home = providers.get(console) if console else providers.of(root)
         given = home.helper_start(payload) or {}
-        tier = tiers(home).get(given.get("name"))
+        tier = tiers(home).get(given.get("name")) or home.GENERIC_HELPERS.get(given.get("name"))
         readable = given.get("prompt") is not None
         if (tier and (given.get("prompt") or not readable) and (root / ".board").is_dir()
                 and given.get("isolation") != "remote"):

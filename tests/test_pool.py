@@ -457,6 +457,12 @@ class PoolTest(unittest.TestCase):
                 hand.hook(io.StringIO(json.dumps(dict(payload, tool_input=other))), out)
             self.assertEqual(out.getvalue(), "", "a project's own helpers run as they are")
         out = io.StringIO()
+        generic = {"subagent_type": "general-purpose", "description": "Rehearse", "prompt": "Play the owner's day."}
+        with patch.object(board, "root_of", lambda path=".": self.root), patch("subprocess.Popen", MagicMock()):
+            hand.hook(io.StringIO(json.dumps(dict(payload, tool_input=generic))), out)
+        self.assertIn("ran this routine helper on Codex", json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"],
+                      "Claude Code's all-purpose helper is placed as a routine one (Dec 10)")
+        out = io.StringIO()
         hand.hook(io.StringIO("garbage"), out)
         self.assertEqual(out.getvalue(), "", "any error lets the helper start")
 

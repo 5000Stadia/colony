@@ -647,6 +647,8 @@ class Provider:
         """The name a helper tier is started by in it (None: it has no named helpers)."""
         return None
 
+    GENERIC_HELPERS = {}        # its own all-purpose helpers' names: {name: the colony tier placed in its stead}
+
     def write_helpers(self, root, tiers):
         """Keep its helper definitions at the project's tiers; returns the files changed."""
         return []
@@ -1239,6 +1241,9 @@ class ClaudeCode(Provider):
             _keep(settings, json.dumps(cfg, indent=2) + "\n" if cfg else "")
 
     HELPER_CALL = "start one by its name (the Agent tool's subagent_type)"
+    # PROVIDER: Claude Code's own all-purpose helper, placed as routine: four started so ran a project's rehearsal on
+    # Claude while its week was on course to run out and Codex had room (Dec 10)
+    GENERIC_HELPERS = {"general-purpose": "routine"}
 
     def helper_start(self, payload):
         """PROVIDER: the Agent tool's input: subagent_type, prompt, isolation, description, all readable."""
