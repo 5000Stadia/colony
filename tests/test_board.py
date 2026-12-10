@@ -7322,6 +7322,32 @@ class ReaderTest(BoardBase):
         for x in (a, b):
             self.assertIn(f"new to see: <a href='/open?n=plants&amp;f=atlas.pdf&amp;s={x['id']}&amp;viewer=1'", since, "Since lists each showing")
 
+    def test_each_showing_puts_one_colony_notice_in_chat_and_the_players_line(self):
+        from colony import opener
+        board.track(self.root)
+        (self.root / "atlas.pdf").write_bytes(b"%PDF-1.4 x")
+        for title, what, kind in (("Atlas v1", "the first cut", "a new thing"),
+                                  ("Atlas v2", "every source in", "a new version")):
+            with self.subTest(title=title):
+                run = self.cli("show", title, "--what", what, "--link", "atlas.pdf")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                entry = showcase.entries(self.root)[0]
+                rows = board.read(self.root, "line.jsonl")
+                self.assertEqual(len(rows), len(showcase.entries(self.root)))
+                row = rows[-1]
+                self.assertEqual(row["author"], "colony")
+                heading = f"plants put {kind} in its Showcase: "
+                href, _ = opener.entry_link(0, self.root, entry)
+                page = board.chat_feed("0", self.root)
+                self.assertEqual(page.count(f"data-k='{row['k']}'"), 1)
+                self.assertIn(f"{heading}<a href='{html.escape(href)}'>{title}</a> · {what}", page)
+                self.assertEqual(board.answered_line(self.root), 0, "answering an agent leaves Colony's news in the line")
+                queue = board.line([self.root])["line"]
+                self.assertEqual(len(queue), len(rows))
+                self.assertEqual(queue[-1]["b"], [[row["k"], row["at"]]])
+                [part] = board.line_text(self.root, turn=queue[-1]["t"])
+                self.assertEqual(part["text"], heading + title)
+
     def test_a_comment_where_a_file_opens_is_on_what_it_was_opened_from_and_back_keeps_their_place(self):
         from colony import opener
         board.track(self.root)
@@ -15257,6 +15283,30 @@ class FirstRunTest(BoardBase):
 class ReaderLookTest(HoursBase):
     """What is new to see, by the person's last look (P2), and colony's audit of every page, which never counts as one
     (plan §8)."""
+
+    def test_showcase_tab_is_marked_until_the_person_opens_showcase(self):
+        def marked(view):
+            page = board.render(board.registry(), 0, view)
+            return "class='tabmark'" in page.split("<div class='tabs'", 1)[1].split("</div>", 1)[0]
+
+        with self.clock(9):
+            showcase.add(self.root, "Seed list", "What we are planting")
+            self.assertTrue(marked("overview"))
+            self.assertTrue(marked("chat"), "another view does not clear the mark")
+            token = board.PERSONS_LOOK.set(False)
+            try:
+                marked("showcase")
+            finally:
+                board.PERSONS_LOOK.reset(token)
+            self.assertTrue(marked("chat"), "an audit does not clear the mark")
+            marked("showcase")
+            self.assertFalse(marked("chat"))
+            showcase.add(self.root, "Bed plan", "Where everything goes")
+            self.assertTrue(marked("chat"), "another entry in the same second is still new")
+            marked("showcase")
+        with self.clock(9, day=8):
+            self.assertFalse(marked("overview"))
+            self.assertFalse(marked("chat"), "the project baseline can roll forward without losing the Showcase look")
 
     def test_new_to_see_is_a_since_line_while_newer_than_their_last_look_never_a_standing_block(self):
         (self.root / "brief.md").write_text("# Brief\n")

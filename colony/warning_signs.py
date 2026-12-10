@@ -722,6 +722,8 @@ def friction(roots=None, since=None, now=None):
                     "told: " + short(g["told"], 110) if g.get("told") else "")
         said = set()
         for line in jsonl(r / ".board" / "line.jsonl"):
+            if line.get("author") == "colony":
+                continue
             hit = OWNED.search(line.get("text") or "")
             if hit:
                 text = " ".join(line["text"][max(0, hit.start() - 60):hit.end() + 110].split())
