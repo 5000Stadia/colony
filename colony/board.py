@@ -9,6 +9,7 @@ person's comments on past work, gates and roadmap items not yet reached). The bo
 projects it shows and when the person last caught up on each. It answers only itself.
 """
 import contextvars
+import gzip
 import hashlib
 import html
 import json
@@ -21,6 +22,7 @@ import time
 import threading
 import urllib.parse
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1812,6 +1814,17 @@ def due(g):
 
 
 def notes(root):
+    path = Path(root) / ".board" / "notes.jsonl"
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return []
+    return plain_copy(_notes_at(Path(root), (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
+
+
+@lru_cache(maxsize=64)
+def _notes_at(root, version):
+    """Fold the notes again when their log changes. Callers get their own mutable copy."""
     out = {}
     for e in read(root, "notes.jsonl"):
         if e["type"] == "note":
@@ -2952,12 +2965,12 @@ def e(text):
 STEER = {"next": "Do this next.", "later": "Leave this for later."}
 
 
-def steer_row(pid, it):
+def steer_row(pid, it, back=None):
     """Steering from the plan, one tap: do this item next, or leave it for later. Each reaches the agent as the
     person's note on the item, and waits among their notes not yet acted on until the agent has."""
     if it["state"] not in ("todo", "doing"):
         return ""
-    back = f"{project_url(pid)}&view=roadmap"
+    back = back or f"{project_url(pid)}&view=roadmap"
     form = lambda text, label: (f"<form method='post' action='/note'><input type='hidden' name='p' value='{pid}'>"
                                 f"<input type='hidden' name='back' value='{e(back)}'><input type='hidden' name='kind' value='item'>"
                                 f"<input type='hidden' name='ref' value='{e(it['id'])}'><input type='hidden' name='text' value='{e(text)}'>"
@@ -3989,18 +4002,25 @@ def css_version():
 
 
 def player_version():
-    """The player and the message box as this board has them: a page opened under another keeps its own across pages
-    (they are kept as it moves in place), so its next move by the person's hand loads the new page whole."""
-    import hashlib
-    return hashlib.sha1((PLAYER + RECIPIENT_BUTTONS).encode()).hexdigest()[:10]
+    """The persistent player and message box reload on the next manual move after a board update."""
+    return player_asset()[0]
 
 
 def player_js(nests=None):
-    """The player and the message box, for a page; `nests`: those the box's To list offers whole (nests_for_box)."""
+    """The inline form of the player, used by standalone pages and tests."""
+    return _player_js(json.dumps(nests or {}).replace("</", "<\\/"))
+
+
+def _player_js(nests):
     from . import voice
     return (PLAYER.replace("@ICONS@", json.dumps(ICONS)).replace("@SAMPLE@", json.dumps(voice.SAMPLE))
-            .replace("@NESTS@", json.dumps(nests or {}).replace("</", "<\\/"))
-            .replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS)))
+            .replace("@NESTS@", nests).replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS)))
+
+
+@lru_cache(maxsize=1)
+def player_asset():
+    source = _player_js("JSON.parse(document.currentScript.dataset.nests)").encode()
+    return hashlib.sha1(source).hexdigest()[:10], source, gzip.compress(source, compresslevel=1, mtime=0)
 
 
 RECIPIENT_BUTTONS = ("<button type='button' class='gcto' aria-expanded='false'></button>"
@@ -4140,7 +4160,8 @@ def shell(reg, pid, body, wide=False):
             f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
             f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
-            f"<script>{'' if voice_on(reg) else 'window.colonyNoVoice = true;'}{player_js(nests_for_box(reg))}</script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
+            f"<script src='/static/player.js?v={player_version()}' data-nests='{e(json.dumps(nests_for_box(reg)))}'"
+            f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
             f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{thumb_js(reg)}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script></body></html>")
 
 
@@ -4493,6 +4514,10 @@ PLAYER = """
     // External dependencies load in document order before the page's inline code (Console needs xterm and fit).
     // Inline classic scripts get their own block, so the next page can declare the same names again.
     for (const old of [...document.body.querySelectorAll('script')]) {
+      if (old.hasAttribute('data-nests') && window.colonyPlayer) {
+        window.colonyNoVoice = old.hasAttribute('data-no-voice');
+        continue;
+      }
       const s = document.createElement('script');
       [...old.attributes].forEach((a) => s.setAttribute(a.name, a.value));
       const classic = !s.type || /^(text|application)\\/javascript$/i.test(s.type);
@@ -4548,6 +4573,7 @@ PLAYER = """
 })();
 (() => {
   if (window.colonyPlayer || !window.colonyNav) return;
+  if (document.currentScript && document.currentScript.hasAttribute('data-no-voice')) window.colonyNoVoice = true;
   const O = colonyNav.keep, on = (x, t, f, o) => O.add.call(x, t, f, o), after = (f, ms) => O.st.call(window, f, ms);
   const readingFollow = window.colonyReadingFollow || {inChat: () => true};
   const get = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
@@ -6450,7 +6476,7 @@ document.addEventListener('colony-leave', () => {
   pollLeft = true; clearInterval(pollTimer); if (pollAbort) pollAbort.abort();
 }, {once: true});
 async function poll() {
-  if (pollReading || pollLeft || document.body !== pollBody) return;
+  if (document.hidden || pollReading || pollLeft || document.body !== pollBody) return;
   pollReading = true; pollAbort = new AbortController();
   try {
     const r = await fetch('/status', {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
@@ -6508,6 +6534,7 @@ async function poll() {
   finally { pollReading = false; pollAbort = null; }
 }
 pollTimer = setInterval(poll, 2500);
+document.addEventListener('visibilitychange', poll);
 // A project that stirs comes forward in the top menu then and there, as a reload would put it; where the menu has
 // changed shape (a project added, a nest formed), it waits for the next page.
 function reorder(nav) {
@@ -8998,53 +9025,26 @@ def render(reg, pid, view="overview", show_all=""):
                          "when a milestone finishes.</p></details>")
         if road["milestones"]:
             its = items(road)
-            item_title = lambda iid: lead_clause(its[iid]["text"], 90) if iid in its else iid
             branched = any(it["links"] for it in its.values())          # only what the plan says waits on what
             if branched:                   # the map only where the plan itself says what waits on what
                 out.append(f"<details class='mapbox'><summary>Map of the roadmap"
                        f"{' (it branches)' if branched else ''}</summary>{roadmap_map(road, pid, all_notes, gs, root)}</details>")
-            # The milestone cards (journey_html, R249), each with its items folded inside: what is in progress (newest
-            # first), what's to come, what's done (newest first), each with its steering, notes, decisions waiting and time.
             times = item_times(root)
-            from . import jobs as jobs_mod
-            used = jobs_mod.item_uses(root)                 # what each finished item used (R196)
-            when = lambda it: times.get(it["id"], {}).get("since", "")
             live = console.snapshot(root, lines=1)["state"].replace(" ", "-")
-
-            def inside(m):
-                doing = sorted((i for i in m["items"] if i["state"] == "doing" and not i.get("held")), key=when, reverse=True)
-                done_i = sorted((i for i in m["items"] if i["state"] == "done"), key=when, reverse=True)
-                drawn = {}
-                for it in doing + [i for i in m["items"] if i not in doing and i["state"] != "done"] + done_i:
-                    ns = by("item", it["id"])
-                    waiting = sum(1 for g in gs if g.get("item") == it["id"] and due(g))
-                    unlocks = [x for x, y in its.items() if it["id"] in y["after"]]
-                    drawn[it["id"]] = (
-                        f"<details class='item {shown(it)}'><summary><i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
-                        f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
-                        + (f" <span class='muted'>primary: {e(name_of(it['owner']))}</span>" if lead_is_shared(root) else '')
-                        + (f" <span class='muted'>after {e(', '.join(item_title(i) for i in it['links']))}</span>" if it["links"] else "")
-                        + (f" <span class='badge gate'>{waiting} waiting</span>" if waiting else "")
-                        + (f" <span class='badge'>{len(ns)} notes</span>" if ns else "")
-                        + (f" {timer(times[it['id']])}" if it["id"] in times else "")
-                        + research_badge(it)
-                        + f"</summary><div class='body'>{steer_row(pid, it)}"
-                        + (name_items(prose(it["text"]), root) if lead_clause(it['text'], 90) != it['text'] else "")
-                        + item_body(root, it, (it['desc'] or ('' if lead_clause(it['text'], 90) != it['text'] else 'No description yet.')))
-                        + (f"<p class='muted'>Unlocks: {', '.join(item_link(root, i, item_title(i)) for i in unlocks)}</p>" if unlocks else "")
-                        + (f"<p class='muted'>{e(item_dates(times[it['id']])[:1].upper() + item_dates(times[it['id']])[1:])}</p>"
-                           if item_dates(times.get(it['id'], {})) else "")
-                        + (f"<p class='muted'>{e(jobs_mod.use_line(used[it['id']]))}</p>"
-                           if it["state"] in ("verify", "done") and jobs_mod.use_line(used.get(it["id"])) else "")
-                        + thread(ns, its)
-                        + note_box(pid, "item", it["id"], "A note the agent reads when it works on this item", back=f"{project_url(root)}&view=roadmap")
-                        + f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p></div></details>")
-                return part_body(m, drawn)
+            # A large folded list is loaded when opened, with the same rendering as an inline list.
+            fragment = f"/roadmap/milestone?{project_query(root)}&id="
+            small = [m for m in road["milestones"] if len(m["items"]) <= INLINE_MILESTONE_ITEMS]
+            inside = milestone_items(root, pid, its, all_notes, gs, times) if small else None
+            def contents(m):
+                if len(m["items"]) > INLINE_MILESTONE_ITEMS:
+                    url = fragment + urllib.parse.quote(m["id"], safe="")
+                    return f" data-lazy='{e(url)}'", "<div class='panel'><p class='muted'>Opening…</p></div>"
+                return "", inside(m)
             from . import reckoning
             counted = reckoning.figures(root)
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
-            out.append(journey_html(road, times, inside, live, pid, root, card_counts(root)))
+            out.append(journey_html(road, times, contents, live, pid, root, card_counts(root)))
             out.append(f"<script>{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
@@ -9778,6 +9778,61 @@ def milestone_about(m):
             + (f"<p class='jcount'>{e(reckoning.line(count))}</p>" if count else ""))
 
 
+INLINE_MILESTONE_ITEMS = 20
+
+
+def milestone_items(root, pid, its, all_notes, gs, times):
+    """Draw the items for a milestone, with indexes shared across its rows."""
+    from . import jobs
+    used = jobs.item_uses(root)
+    shared = lead_is_shared(root)
+    back = f"{project_url(root)}&view=roadmap"
+    when = lambda it: times.get(it["id"], {}).get("since", "")
+    item_title = lambda iid: lead_clause(its[iid]["text"], 90) if iid in its else iid
+    unlocked, notes_by_item, waiting_by_item = {}, {}, {}
+    for iid, it in its.items():
+        for previous in it["after"]:
+            unlocked.setdefault(previous, []).append(iid)
+    for note in all_notes:
+        anchor = note["anchor"] or {}
+        if "item" in anchor and not anchor.get("gate"):
+            notes_by_item.setdefault(anchor["item"], []).append(note)
+    for gate in gs:
+        if (iid := gate.get("item")) and due(gate):
+            waiting_by_item[iid] = waiting_by_item.get(iid, 0) + 1
+
+    def inside(m):
+        doing = sorted((i for i in m["items"] if i["state"] == "doing" and not i.get("held")), key=when, reverse=True)
+        done_i = sorted((i for i in m["items"] if i["state"] == "done"), key=when, reverse=True)
+        drawn = {}
+        for it in doing + [i for i in m["items"] if i not in doing and i["state"] != "done"] + done_i:
+            ns = notes_by_item.get(it["id"], [])
+            waiting = waiting_by_item.get(it["id"], 0)
+            unlocks = unlocked.get(it["id"], ())
+            drawn[it["id"]] = (
+                f"<details class='item {shown(it)}'><summary><i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
+                f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
+                + (f" <span class='muted'>primary: {e(name_of(it['owner']))}</span>" if shared else '')
+                + (f" <span class='muted'>after {e(', '.join(item_title(i) for i in it['links']))}</span>" if it["links"] else "")
+                + (f" <span class='badge gate'>{waiting} waiting</span>" if waiting else "")
+                + (f" <span class='badge'>{len(ns)} notes</span>" if ns else "")
+                + (f" {timer(times[it['id']])}" if it["id"] in times else "")
+                + research_badge(it)
+                + f"</summary><div class='body'>{steer_row(pid, it, back)}"
+                + (name_items(prose(it["text"]), root) if lead_clause(it['text'], 90) != it['text'] else "")
+                + item_body(root, it, (it['desc'] or ('' if lead_clause(it['text'], 90) != it['text'] else 'No description yet.')))
+                + (f"<p class='muted'>Unlocks: {', '.join(item_link(root, i, item_title(i)) for i in unlocks)}</p>" if unlocks else "")
+                + (f"<p class='muted'>{e(item_dates(times[it['id']])[:1].upper() + item_dates(times[it['id']])[1:])}</p>"
+                   if item_dates(times.get(it['id'], {})) else "")
+                + (f"<p class='muted'>{e(jobs.use_line(used[it['id']]))}</p>"
+                   if it["state"] in ("verify", "done") and jobs.use_line(used.get(it["id"])) else "")
+                + thread(ns, its)
+                + note_box(pid, "item", it["id"], "A note the agent reads when it works on this item", back=back)
+                + f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p></div></details>")
+        return part_body(m, drawn)
+    return inside
+
+
 def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiting=None):
     """The roadmap as milestone cards (R249, the person's choice of three proposals, Dec 9): the vision and what waits
     on the person at the top; the milestone where the work is now as a large card; every other open milestone a card
@@ -9786,7 +9841,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiti
     being built as rows that open to their summary, and every item folded inside, as inside(m) draws them. waiting:
     (decisions, tries) waiting on the person, or None to leave that out."""
     ms = road["milestones"]
-    times, inside = times or {}, inside or (lambda m: "")
+    times, inside = times or {}, inside or (lambda m: ("", ""))
     done = lambda m: m["items"] and all(i["state"] == "done" for i in m["items"])
     finished, open_ = [m for m in ms if done(m)], [m for m in ms if not done(m)]
     later = lambda m: "later" in (m["id"] + " " + m["title"]).lower()
@@ -9818,10 +9873,14 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiti
     if finished:                       # the finished, folded together
         out.append(f"<details class='card ms done-group'><summary><h3>Completed</h3><span class='muted'>"
                    f"{len(finished)} milestone{'s' * (len(finished) > 1)} · {sum(len(m['items']) for m in finished)} items "
-                   f"{elapsed([times.get(i['id'], {}) for m in finished for i in m['items']], True)}</span></summary>"
-                   + "".join(f"<details id='ms-{e(m['id'])}' class='ms'><summary><h3>{e(m['id'])}{' — ' + e(m['title']) if m['title'] else ''}</h3>"
-                             f"<span class='muted'>{len(m['items'])}/{len(m['items'])} {elapsed([times.get(i['id'], {}) for i in m['items']], True)}"
-                             f"</span></summary>{inside(m)}</details>" for m in finished) + "</details>")
+                   f"{elapsed([times.get(i['id'], {}) for m in finished for i in m['items']], True)}</span></summary>")
+        for m in finished:
+            lazy, rows = inside(m)
+            out.append(f"<details id='ms-{e(m['id'])}' class='ms'{lazy}><summary><h3>{e(m['id'])}"
+                       f"{' — ' + e(m['title']) if m['title'] else ''}</h3>"
+                       f"<span class='muted'>{len(m['items'])}/{len(m['items'])} "
+                       f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span></summary>{rows}</details>")
+        out.append("</details>")
     return "".join(out)
 
 
@@ -9914,9 +9973,10 @@ def _mcard(m, big, times, inside, live, pid, root, summaries):
             + (f"<details class='mnotes'><summary>Plan notes</summary><p class='jabout'>{'<br>'.join(e(l) for l in notes)}</p></details>"
                if notes else ""))
     shown_rows = doing[:3 if big else 2]
+    lazy, rows = inside(m) if n else ("", "")
     right = ((f"<div class='mbuilding'><div class='mhead'>Building now · {len(doing)}</div>" + "".join(row(i) for i in shown_rows)
               + "</div>" if doing else "")
-             + (f"<details class='mall'><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{inside(m)}</details>"
+             + (f"<details class='mall'{lazy}><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{rows}</details>"
                 if n else "<p class='muted'>No items yet.</p>"))
     cls = "mcard" + (" big" if big else "") + (" live" if doing else "") + (" later" if later else "")
     return f"<section id='ms-{e(m['id'])}' class='{cls}'><div class='mleft'>{left}</div><div class='mright'>{right}</div></section>"
@@ -9996,19 +10056,25 @@ def roadmap_map(road, pid, all_notes, gs, root=None):
                 (x1, y1), (x2, y2) = xy(a), xy(iid)
                 x1, y1, y2 = x1 + W, y1 + H / 2, y2 + H / 2
                 edges.append(f"<path d='M{x1},{y1} C{x1 + GX / 2},{y1} {x2 - GX / 2},{y2} {x2},{y2}'/>")
+    from collections import Counter
+    from . import lead
+    query = project_query(root if root is not None else pid)
+    folder = lead.plan_root(root) / lead.DETAILS if root is not None else None
+    notes_by_item = Counter((n["anchor"] or {}).get("item") for n in all_notes)
+    gates_by_item = Counter(g.get("item") for g in gs if due(g))
     nodes = []
     for iid, it in its.items():
         x, y = xy(iid)
-        n_notes = sum(1 for n in all_notes if (n["anchor"] or {}).get("item") == iid)
-        n_gates = sum(1 for g in gs if g.get("item") == iid and due(g))
+        n_notes, n_gates = notes_by_item[iid], gates_by_item[iid]
+        desc = item_details(root, iid, folder) or it.get("desc", "")
         flags = (f"<span class='badge gate'>{n_gates} waiting</span>" if n_gates else "") + \
                 (f"<span class='badge'>{n_notes} notes</span>" if n_notes else "")
         nodes.append(
-            f"<a class='node {it['state']}' href='/item?{project_query(pid)}&id={e(iid)}' style='left:{x}px;top:{y}px;width:{W}px;height:{H}px'>"
+            f"<a class='node {it['state']}' href='/item?{query}&id={e(iid)}' style='left:{x}px;top:{y}px;width:{W}px;height:{H}px'>"
             f"<span class='nid'>{e(it['milestone'])}</span><span class='ntext'>{e(lead_clause(it['text'], 90))}</span>"
             f"{'<span class=dot></span>' if n_gates else ''}"
             f"<span class='pop'><b>{e(lead_clause(it['text'], 90))}</b><span class='st {it['state']}'>{LABEL[it['state']]}</span>"
-            f"<span>{e(short(' '.join(item_full(root, it).split()), 240) or 'No description yet.')}</span>{flags}</span></a>")
+            f"<span>{e(short(' '.join(desc.split()), 240) or 'No description yet.')}</span>{flags}</span></a>")
     legend = " · ".join(f"<b>{e(m['id'])}</b> {e(m['title'])}" for m in road["milestones"])
     return (f"<div class='card mapcard'><div class='legend'>{legend}</div><div class='mapwrap'><div class='map' "
             f"style='width:{width}px;height:{height}px'><svg width='{width}' height='{height}'>{''.join(edges)}</svg>"
@@ -11861,8 +11927,8 @@ function keepCurrent(el, url, after, select) {
   }, {once: true});
   const busy = () => { touched = Date.now(); };
   ['scroll', 'touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach((t) => el.addEventListener(t, busy, {capture: true, passive: true}));
-  const timer = setInterval(async () => {
-    if (reading || left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000) return;
+  const refresh = async () => {
+    if (document.hidden || reading || left || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000) return;
     reading = true; controller = new AbortController();
     try {
       const r = await fetch(url, {cache: 'no-store', signal: controller.signal}); if (!r.ok) return;
@@ -11880,7 +11946,9 @@ function keepCurrent(el, url, after, select) {
       if (after) after(el);
     } catch (e) {}
     finally { reading = false; controller = null; }
-  }, 4000);
+  };
+  const timer = setInterval(refresh, 4000);
+  document.addEventListener('visibilitychange', refresh);
 }
 """
 
@@ -13544,6 +13612,42 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/lab/"):                # experiments tried on the person's phone (lab.py)
             from . import lab
             return lab.get(self, url.path, q)
+        if url.path == "/static/player.js":
+            version, source, compressed = player_asset()
+            gzip_ok = any(re.fullmatch(r'gzip(?:\s*;\s*q\s*=\s*(?:1(?:\.0+)?|0\.[0-9]*[1-9][0-9]*))?',
+                                       part.strip(), re.I) for part in self.headers.get('Accept-Encoding', '').split(','))
+            body = compressed if gzip_ok else source
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Vary", "Accept-Encoding")
+            if gzip_ok:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable" if q.get("v") == [version] else "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        if url.path == "/static/board.css":
+            data = CSS.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")   # its address changes with it
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
+        if url.path.startswith('/static/'):
+            from . import media
+            asset = media.asset(url.path.removeprefix('/static/'))
+            if asset is None:
+                return self._send(404, b'not here')
+            data, kind = asset
+            self.send_response(200)
+            self.send_header('Content-Type', kind)
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cache-Control', 'public, max-age=3600')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         reg = registry()
         if url.path == '/settings/intelligence-status':
             return self._send(200, intelligence_status(reg).encode())
@@ -13573,7 +13677,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             pid = 0
         project_pages = {"/", "/item", "/open", "/pin/open", "/pin/edit", "/pins/add", "/showcase/open", "/progress/artifact",
-                         "/read-aloud.js", "/point"}
+                         "/read-aloud.js", "/point", "/roadmap/milestone"}
         if url.path in project_pages and "n" in q:
             named = q["n"][0]
             pid = next((i for i, r in enumerate(plist) if r.name == named), next(
@@ -13613,6 +13717,17 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             view = (q.get("view") or ["overview"])[0]           # switching to a project starts on its Overview
             return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0]).encode())
+        if url.path == "/roadmap/milestone":
+            if "n" not in q or not plist:
+                return self._send(404, b"No such project")
+            root = plist[pid]
+            road = roadmap(root)
+            mid = (q.get("id") or [""])[0]
+            milestone = next((m for m in road["milestones"] if m["id"] == mid), None)
+            if milestone is None:
+                return self._send(404, b"No such milestone")
+            inside = milestone_items(root, pid, items(road), notes(root), gates(root), item_times(root))
+            return self._send(200, inside(milestone).encode())
         if url.path == '/reader/return':
             from . import opener
             view = (q.get('view') or ['overview'])[0]
@@ -13867,27 +13982,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"no such project")
         if url.path == "/nest":
             return self._send(200, nest_page(reg, (q.get("n") or [""])[0], (q.get("view") or [""])[0]).encode())
-        if url.path == "/static/board.css":
-            data = CSS.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/css; charset=utf-8")
-            self.send_header("Cache-Control", "public, max-age=31536000, immutable")   # its address changes with it
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            return self.wfile.write(data)
-        if url.path.startswith('/static/'):
-            from . import media
-            asset = media.asset(url.path.removeprefix('/static/'))
-            if asset is None:
-                return self._send(404, b'not here')
-            data, kind = asset
-            self.send_response(200)
-            self.send_header('Content-Type', kind)
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Cache-Control', 'public, max-age=3600')
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            return self.wfile.write(data)
         if url.path == "/home/today":                            # the front page's opening, kept current (R200)
             return self._send(200, today_html(reg).encode())
         if url.path == "/home/feed":

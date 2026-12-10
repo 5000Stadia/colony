@@ -588,8 +588,22 @@ def _running_exe(name):
         m = re.search(r"/versions/(\d[\w.]*)$|/releases/(\d[\d.]*)-", exe)
         if m:
             return m
-        todo += subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True).stdout.split()
+        todo.extend(_child_pids(pid))
     return None
+
+
+def _child_pids(pid):
+    """Linux exposes children per thread. Walk just this process's children rather than scan all of /proc."""
+    from threading import get_native_id
+    if not Path(f"/proc/self/task/{get_native_id()}/children").exists():
+        return subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True).stdout.split()
+    children = []
+    for path in Path(f"/proc/{pid}/task").glob("*/children"):
+        try:
+            children.extend(path.read_text().split())
+        except OSError:                  # a process can exit while we look at its threads
+            continue
+    return children
 
 
 def stale(root, name=None):

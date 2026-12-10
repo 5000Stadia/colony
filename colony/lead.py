@@ -64,9 +64,12 @@ def identity(root):
     return hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16]
 
 
+def _group(root):
+    return next((g for g in _current().values() if root in g['members']), None)
+
+
 def group(root):
-    root = str(Path(root).resolve())
-    return next((board.plain_copy(g) for g in _current().values() if root in g['members']), None)
+    return board.plain_copy(_group(str(Path(root).resolve())))
 
 
 def info(root):
@@ -76,7 +79,9 @@ def info(root):
 
 
 def plan_root(root):
-    return Path(info(root)['canonical'])
+    root = Path(root).resolve()
+    group = _group(str(root))
+    return Path(group['canonical']) if group else root
 
 
 def plan_path(root):
