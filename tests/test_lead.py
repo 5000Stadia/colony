@@ -1499,6 +1499,25 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(restated['items'], ['R2', 'R3'], 'an item finished since is still in it')
         self.assertEqual(restated['definition'], 'Both work daily')
 
+    def test_approved_items_join_the_version_under_way_only_in_the_persons_words(self):
+        # a project's report, Dec 9: told to run more items at once, its lead could not, its version's items fixed
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('- [ ] R3 Reminders (after R1)\n',
+                                                 '- [ ] R3 Reminders (after R1)\n- [ ] R5 Compost\n- [ ] R6 Shed. On hold: later\n'))
+        c = progress.define(self.root, 'M1', 'Water log works', 'Each day totals', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        with self.assertRaisesRegex(ValueError, r'--words'):
+            progress.define(self.root, 'M1', 'Water log and compost', 'Both work', items=['R2', 'R5'])
+        with self.assertRaisesRegex(ValueError, r"R6 can't join"):
+            progress.define(self.root, 'M1', 'All of it', 'All work', items=['R2', 'R5', 'R6'], words='More at once.')
+        wider = progress.define(self.root, 'M1', 'Water log and compost', 'Both work', items=['R2', 'R5'],
+                                words='More at once.')
+        self.assertEqual((wider['id'], wider['items'], wider['state'], wider['definition']),
+                         (c['id'], ['R2', 'R5'], 'active', 'Both work'))
+        self.assertEqual(wider['restated'][0]['items'], ['R2'])
+        self.assertEqual(len(lead.info(self.root)['checkpoints']), 1, 'the same version, never a second')
+        self.assertIn('Work only on R2, R5.', progress.objective(self.root, self.root))
+
     def test_a_version_waiting_on_the_persons_review_is_not_restated(self):
         c = self.completed_candidate()
         progress.pause(self.root, True, by=self.root)

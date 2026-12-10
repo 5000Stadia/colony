@@ -2034,7 +2034,8 @@ def cmd_progress(a):
             c = progress.define(root, a.define, a.outcome or '', a.done or '', a.check or '',
                                 items=a.items.split(',') if a.items else None, mode=a.mode,
                                 words=a.words or '', actor=root)
-            print(('Planned checkpoint: ' if c['state'] == 'planned' else 'Restated what done means for ') + c['id'])
+            print(('Planned checkpoint: ' if c['state'] == 'planned' else 'Restated what done means for ') + c['id']
+                  + ('' if c['state'] == 'planned' else ', its items ' + ', '.join(c['items'])))
         if a.start:
             progress.start(root, a.start, actor=root, source=source)
         if a.ready:
@@ -2757,7 +2758,8 @@ def main(argv=None):
                    help="with --define, how the version is settled (approval unless named; a version restated "
                    "keeps its own)")
     p.add_argument('--words', help="with --define, the person's own words for it; for the version under way, paused, "
-                   "they restate what done means for it in place (its items stay as they are)")
+                   "they restate what done means for it in place (its items stay as they are); with --items naming "
+                   "its items and more approved ones of its milestone, paused or not, they add those to it")
     p.add_argument('--start'); p.add_argument('--ready', metavar='ARTIFACT_OR_URL'); p.add_argument('--commit'); p.add_argument('--checks')
     p.add_argument('--ask', help="with --ready, where the version waits on the person: what their Approve answers, one "
                    "sentence ending in '?' (R199)")

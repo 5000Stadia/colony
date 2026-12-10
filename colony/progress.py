@@ -60,6 +60,9 @@ def define(root, milestone, outcome, definition, check='', *, items=None, mode=N
     selected = list(items) if items else [i for i in unfinished if i not in unscheduled(root)]
     if not outcome.strip() or not definition.strip() or mode not in (None, 'approval', 'check-in'):
         raise ValueError('Name the completed form, its definition of done and approval/check-in mode.')
+    running = under_way(root)
+    if items and running and running['milestone'] == milestone and set(running['items']) < set(selected):
+        return widen(root, g, running, selected, m, outcome, definition, check, mode or running['mode'], words)
     ident = milestone + (('-' + '-'.join(selected)) if items else '')
     old = next((c for c in g['checkpoints'] if c['id'] == ident), None)
     if old and old['state'] in ('active', 'corrections'):
@@ -91,7 +94,9 @@ def restate(root, g, old, selected, finished, outcome, definition, check, mode, 
         raise ValueError(f"{old['id']} is under way. To restate what done means for it, as the person decided: pause it "
                          "(colony progress --pause), give their words with --words, and keep its items ("
                          + ', '.join(old['items']) + "). Its boundary does not move while it runs: to change that, "
-                         "present it (colony progress --ready) and plan another version.")
+                         "present it (colony progress --ready) and plan another version, or, where the person asks for "
+                         "more at once, add approved items of its milestone with --items (its own and the new) and "
+                         "their words with --words.")
     def change(g):
         value = next((c for c in g['checkpoints'] if c['id'] == old['id']), None)
         if not g.get('paused') or not value or value['state'] not in ('active', 'corrections'):
@@ -101,6 +106,32 @@ def restate(root, g, old, selected, finished, outcome, definition, check, mode, 
             words=value.get('words', ''), replaced_at=board.now()))
         value.update(outcome=outcome.strip(), definition=definition.strip(), check=check.strip(), words=words.strip(),
                      assumed=False, mode=mode)
+    g = lead.update(root, change, generation=g['generation'])
+    return next(c for c in g['checkpoints'] if c['id'] == old['id'])
+
+
+def widen(root, g, old, selected, m, outcome, definition, check, mode, words):
+    """Approved items of its milestone added to the version under way, in the person's words, paused or not: their
+    direction to take on more at once. Dec 9: a lead told to run more items side by side to use a week before its reset
+    could not, its version's items fixed until it closed. Never the agent's own choice: without their words it is
+    refused, and an item done, on hold or outside the milestone stays out. What it was is kept under `restated`."""
+    if not words.strip():
+        raise ValueError(f"Items join {old['id']} only as the person decided: give their words with --words.")
+    plan = {i['id']: i for i in m['items']}
+    added = [i for i in selected if i not in old['items']]
+    bad = [i for i in added if i not in plan or plan[i]['state'] == 'done' or plan[i].get('held')]
+    if bad:
+        raise ValueError(f"{', '.join(bad)} can't join {old['id']}: only unfinished items of {m['id']} that aren't on "
+                         "hold.")
+    def change(g):
+        value = next((c for c in g['checkpoints'] if c['id'] == old['id']), None)
+        if not value or g.get('active_checkpoint') != old['id'] or value['state'] not in ('active', 'corrections'):
+            raise ValueError('The version changed meanwhile; read it again before adding to it.')
+        value.setdefault('restated', []).append(dict(
+            outcome=value['outcome'], definition=value['definition'], check=value.get('check', ''),
+            words=value.get('words', ''), items=list(value['items']), replaced_at=board.now()))
+        value.update(items=value['items'] + [i for i in added if i not in value['items']], outcome=outcome.strip(),
+                     definition=definition.strip(), check=check.strip(), words=words.strip(), assumed=False, mode=mode)
     g = lead.update(root, change, generation=g['generation'])
     return next(c for c in g['checkpoints'] if c['id'] == old['id'])
 
