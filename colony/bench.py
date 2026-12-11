@@ -369,14 +369,25 @@ def pending():
 
 
 def lineup_changed():
-    """Models that joined the lineup since the board last looked (none the first time it looks)."""
-    p = board.home() / "bench" / "lineup.json"
+    """New arrivals and those still waiting for a scoring fetch, kept separately from the notice."""
+    path = board.home() / "bench" / "lineup.json"
     now = sorted(mid for _, mid, _, _ in lineup())
-    before = json.loads(p.read_text()) if p.exists() else None
-    if before != now:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(now))
-    return [] if before is None else [m for m in now if m not in before]
+    saved = json.loads(path.read_text()) if path.exists() else None
+    before = saved if isinstance(saved, dict) else {"models": saved, "pending": []}
+    joined = [] if before["models"] is None else sorted(set(now) - set(before["models"]))
+    pending = sorted(set(now) & (set(before["pending"]) | set(joined)))
+    after = {"models": now, "pending": pending}
+    if before != after:
+        board.save_json(path, after)
+    return joined, pending
+
+
+def lineup_fetch_attempted():
+    """The next fetch for these models follows the daily schedule, even if this request failed."""
+    path = board.home() / "bench" / "lineup.json"
+    saved = json.loads(path.read_text())
+    if isinstance(saved, dict) and saved["pending"]:
+        board.save_json(path, {**saved, "pending": []})
 
 
 # ---------------------------------------------------------------- a project's helper tiers

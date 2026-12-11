@@ -3997,31 +3997,22 @@ def _discovered():
         return {}
 
 
-def discover(force=False, run=None, calls=True, only=None):
+def discover(force=False, run=None, calls=True, only=None, *, versions=None, changed_only=False):
     """Find the models each ticked, installed provider can run and keep them. calls=False reads only what each
     program keeps on disk (the daily check: no tokens); a provider whose list isn't on disk is then left as it
-    was. Returns the providers that were looked at."""
+    was. Reuse version samples when supplied. Returns the providers that were looked at, or only those whose model
+    rows changed with changed_only=True."""
     from . import board
-    have, looked = _discovered(), []
+    readings, looked, changed = {}, [], []
     for k, p in PROVIDERS.items():
         if only and k != only:
             continue
         if not usable(p) or not supplies(p, "discover"):
             continue
-        ver = p.version() if run is None else "test"
+        ver = ("test" if run is not None else p.version() if versions is None else versions.get(k))
         catalog = {}
         if isinstance(p, Codex) and run is None:
             found, catalog = p.catalog_snapshot()
-            previous = have.get(k) or {}
-            prior = previous.get('catalog') or {}
-            import re
-            version = lambda value: tuple(map(int, re.findall(r'\d+', value or '')[:3]))
-            writer = version(catalog.get('client_version'))
-            prior_writer = version(prior.get('client_version') or previous.get('version'))
-            same_source = not prior.get('source') or prior['source'] == catalog.get('source')
-            same_identity = not prior.get('identity') or not catalog.get('identity') or prior['identity'] == catalog['identity']
-            if same_source and same_identity and writer and prior_writer and writer < prior_writer:
-                continue                 # an older still-running CLI overwrote the shared cache
             if not found:
                 continue
         elif run is None and not calls:
@@ -4030,15 +4021,38 @@ def discover(force=False, run=None, calls=True, only=None):
                 continue
         else:
             found = p.discover(run) if run else p.discover()
-        if found or k not in have:
-            have[k] = {"version": ver, "at": board.now(), "models": found}
+        readings[k] = ver, found, catalog
+
+    with board.board_lock("available-models"):
+        have = _discovered()
+        updated = {}
+        for k, (ver, found, catalog) in readings.items():
+            previous = have.get(k) or {}
             if catalog:
-                have[k]['catalog'] = catalog
-        looked.append(k)
-    path = board.home() / "bench" / "available.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(have, indent=1))
-    return looked
+                prior = previous.get('catalog') or {}
+                import re
+                version = lambda value: tuple(map(int, re.findall(r'\d+', value or '')[:3]))
+                writer = version(catalog.get('client_version'))
+                prior_writer = version(prior.get('client_version') or previous.get('version'))
+                same_source = not prior.get('source') or prior['source'] == catalog.get('source')
+                same_identity = not prior.get('identity') or not catalog.get('identity') or prior['identity'] == catalog['identity']
+                if same_source and same_identity and writer and prior_writer and writer < prior_writer:
+                    continue             # an older still-running CLI overwrote the shared cache
+            looked.append(k)
+            if not found and k in have:
+                continue
+            # JSON arrays read back as lists, even when the provider supplies tuples.
+            models = [[mid, label, list(efforts)] for mid, label, efforts in found] if found else found
+            if models != previous.get("models"):
+                changed.append(k)
+            row = {"version": ver or previous.get("version", ver), "models": models}
+            if catalog:
+                row["catalog"] = catalog
+            if row != {name: value for name, value in previous.items() if name != "at"}:
+                updated[k] = {**row, "at": board.now()}
+        if updated:
+            board.save_json(board.home() / "bench" / "available.json", {**have, **updated})
+    return changed if changed_only else looked
 
 
 def installed(provider):

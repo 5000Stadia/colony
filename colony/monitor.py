@@ -42,6 +42,8 @@ class Watcher:
         self.mail_lock = threading.Lock()
         self.settling = {}                      # a stop not yet confirmed
         self.discovered = time.time() if os.environ.get("COLONY_CONSOLE_CMD") else 0   # tests look for nothing
+        self.models_worker = None
+        self.versions = {}
         self.usage_checked = self.current_checked = self.discovered
         self.idle_since = {}
         self.drafts = {}
@@ -405,21 +407,33 @@ class Watcher:
                              f"conversation are kept; colony track {p} reopens it where it stopped.")
 
     def models(self):
-        """Once a day (and at start), with no tokens: read each program's own list of its models; while any model
-        has no Artificial Analysis data yet, ask Artificial Analysis once; keep every project's helper tiers at
-        what the data says. Between those passes, every quarter hour, each program's version is read (its own
-        --version, no tokens): a program that updated by itself or by hand runs the pass at once (R266)."""
-        if time.time() - self.discovered >= 86400:
-            self.discovered = time.time()
-            threading.Thread(target=self.models_daily, daemon=True).start()
+        """Update programs and scores daily, and check versions and native catalogs every quarter hour.
+        Only one model pass runs at a time, off the watcher thread."""
+        if self.models_worker and self.models_worker.is_alive():
             return
-        if time.time() - getattr(self, "versions_read", self.discovered) < 900:
+        now = time.time()
+        daily = now - self.discovered >= 86400
+        if not daily and now - getattr(self, "versions_read", self.discovered) < 900:
             return
-        self.versions_read = time.time()
+        if daily:
+            self.discovered = now
+        self.versions_read = now
+        self.models_worker = threading.Thread(target=self.models_daily if daily else self.models_poll, daemon=True)
+        self.models_worker.start()
+
+    def models_versions(self):
         seen = {k: p.version() for k, p in providers.PROVIDERS.items() if providers.usable(p)}
-        before, self.versions = getattr(self, "versions", None), seen
-        if before is not None and any(v and before.get(k) not in (None, v) for k, v in seen.items()):
-            threading.Thread(target=self.models_daily, daemon=True).start()
+        # Keep the last successful sample through a failed probe.
+        self.versions.update({k: v for k, v in seen.items() if v})
+        return seen
+
+    def models_poll(self):
+        before = self.versions.copy()
+        seen = self.models_versions()
+        if any(v and k in before and before[k] != v for k, v in seen.items()):
+            self.models_daily(seen)
+        else:
+            self.models_refresh(seen)
 
     def maintain(self):
         """The daily maintenance check (R210): once a night, with no model and no tokens, in a thread of its own that
@@ -475,30 +489,39 @@ class Watcher:
                 marker = hashlib.sha256((nm + '\0' + str(began) + '\0' + text).encode()).hexdigest()
                 signin.observe(providers.key(provider), problem, marker)
 
-    def models_daily(self):
-        from . import bench
+    def models_daily(self, versions=None):
         if board.registry()["settings"]["auto_update"]:
             for p in providers.PROVIDERS.values():
                 if providers.usable(p):
                     p.update()                          # installed beside the running version: consoles move over when idle
+            versions = None
+        if versions is None:
+            versions = self.models_versions()
         from . import codex_remote
         if providers.usable(providers.get("codex")) and codex_remote.check_wanted():
-            codex_remote.check_version()                # a new Codex, checked for app access with no tokens, when
-                                                        # a project's remote or the repair connection needs it
-        providers.discover(calls=False)                  # files each program keeps: nothing is called
-        joined = bench.lineup_changed()
+            codex_remote.check_version(versions.get("codex"))    # native app access, when remote or repair needs it
+        self.models_refresh(versions, full=True)
+
+    def models_refresh(self, versions, full=False):
+        from . import bench
+        changed = providers.discover(calls=False, versions=versions, changed_only=True)
+        joined, pending = bench.lineup_changed()
         # once a day, a few requests (the free API allows 100): new scores, costs, prices; and at once, at most hourly,
         # for a model that joined the lineup (R266: an update's new model scored the day it comes)
-        if bench.aa_key() and (bench.days_since_fetch() >= 0.9 or joined and bench.days_since_fetch() >= 1 / 24):
+        since = bench.days_since_fetch() if bench.aa_key() else 0
+        refresh = (full and since >= 0.9) or (pending and since >= 1 / 24)
+        if refresh:
             bench.refresh()
+            bench.lineup_fetch_attempted()
         if joined:
             scored = set(bench.fetched().get("matched") or [])
             board.notice("New to the lineup: " + ", ".join(
                 bench.name(m) + ("" if m in scored else " (no Artificial Analysis scores yet: its helper tiers wait for them)")
                 for m in joined) + ".", kind="lineup", models=joined)
-        from . import selection
-        selection.reconcile()
-        board.rewire_projects()                         # after the updates and the data: each project's files, its helpers' tiers with them
+        if full or changed or refresh or joined:
+            from . import selection
+            selection.reconcile()
+            board.rewire_projects()                     # after the updates and the data: each project's files and helpers' tiers
 
     def usage(self):
         """Every minute, with no tokens: each program's usage limits; past the threshold its projects wind down
