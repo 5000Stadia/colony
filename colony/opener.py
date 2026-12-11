@@ -110,8 +110,8 @@ def entry_link(key, root, x):
     if not x.get("link"):
         return f"{board.project_url(root)}&view=showcase#s-{x['id']}", False
     if showcase.is_url(x):
-        if re.match(r"https?://", x["link"], re.I):
-            return f"/open?{board.project_query(root)}&s={x['id']}", True
+        if re.match(r"https?://", x["link"], re.I):     # through the board, so the open counts as the person's look
+            return f"/open?{board.project_query(root)}&s={x['id']}", True   # and clears its new mark (R265)
         return address(key, x["link"]), True
     return _viewer(link(key, root, x["link"], entry=x["id"]), x['link'])
 
