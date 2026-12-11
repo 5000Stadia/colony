@@ -11415,6 +11415,49 @@ const {chromium} = require('/opt/colony-test-playwright');
                         "what was written went with the tap")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_versions_approve_on_its_card_reaches_the_board_and_the_card_goes(self):
+        # Dec 10: a version's buttons are named action, so form.action was one of them, not the address: every Approve
+        # went to /[object RadioNodeList], the board sent the Inbox back, and the same card came again
+        from colony import lead, progress, continuation
+        c = {'id': 'M1-R2', 'outcome': 'A garden that waters itself', 'check': '',
+             'candidate': {'id': 'v2-abc', 'artifact': 'https://example.com/v', 'checks': 'all passed', 'ask': 'Does it water?'}}
+        decided = []
+        ours = lambda root: Path(root).resolve() == self.root.resolve()
+        waiting = lambda root: [] if decided or not ours(root) else [dict(
+            kind='checkpoint', key='checkpoint:M1-R2:v2-abc', checkpoint=c, summary='has a completed version ready: ' + c['outcome'])]
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const posts = [];
+  page.on('request', (r) => { if (r.method() === 'POST') posts.push(new URL(r.url()).pathname); });
+  await page.goto(process.argv[1] + '/inbox');
+  const card = page.locator('.incard', {hasText: 'A garden that waters itself'});
+  await card.waitFor({timeout: 5000});
+  await page.evaluate(() => { window.samePage = true; });
+  await card.getByRole('button', {name: 'Approve version'}).tap();
+  await page.waitForFunction(() => !document.querySelector('.incard') || !document.querySelector('.incard').textContent.includes('A garden that waters itself'), null, {timeout: 5000})
+    .catch(() => { throw new Error('the card goes once approved: posted to ' + posts.join(', ')); });
+  assert(posts.length === 1 && posts[0] === '/progress/decision', 'one post, to the version decision: ' + posts.join(', '));
+  assert(await page.evaluate(() => window.samePage === true), 'in place, with no page load');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        port = self.server()
+        me = str(self.root.resolve())
+        group = dict(id='g1', canonical=me, members=[me], lead=me, generation=1, owners={}, assignments={}, checkpoints=[],
+                     goals={}, engagements={})
+        with patch.object(lead, 'group', lambda root: group if ours(root) else None), \
+                patch.object(progress, 'waiting', waiting), patch.object(progress, 'held_items', lambda root: set()), \
+                patch.object(progress, 'under_way', lambda root: None), patch.object(continuation, 'tick'), \
+                patch.object(progress, 'decide', lambda root, cand, action, **kw: decided.append((cand, action))):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(decided, [('v2-abc', 'approve')])
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_cards_share_timing_and_a_sent_card_gives_way_in_place(self):
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');

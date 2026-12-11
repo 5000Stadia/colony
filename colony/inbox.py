@@ -676,7 +676,9 @@ ANSWER = r"""
     let next;
     try {
       await saved;
-      const r = await fetch(form.action, {method: 'POST', body, headers: {'X-Colony-Inbox': 'fragment'}});
+      // the attribute, not form.action: a version's Approve and Request corrections are buttons named action, which
+      // form.action returns in its place, and every approval went to /[object RadioNodeList] (Dec 10)
+      const r = await fetch(form.getAttribute('action'), {method: 'POST', body, headers: {'X-Colony-Inbox': 'fragment'}});
       if (r.ok && r.redirected && new URL(r.url).pathname === '/inbox') {
         // Like keepCurrent, keep the container so its delegated controls still work.
         next = new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('inbox');
