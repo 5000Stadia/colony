@@ -9685,8 +9685,12 @@ def measures_html(root, brief=False):
             value = (f"<b>{measures.fmt(last['value'])}</b>{target}{' <span class=reached>✓ reached</span>' if reached else ''}"
                      + spark + (" <span class='muted'>(method changed)</span>" if m["changed"] else ""))
             if m["target"] is not None and m["target"] > 0 and last["value"] >= 0:
-                value += (f"<progress class='mtarget' aria-label='{e(m['name'])}' "
-                          f"max='{m['target']:g}' value='{min(last['value'], m['target']):g}'></progress>")
+                target_value = m["target"]
+                measured = min(last["value"], target_value)
+                motion = " class='progress-ripple'" if 0 < measured < target_value else ""
+                value += (f"<div class='mtarget' role='progressbar' aria-label='{e(m['name'])}' "
+                          f"aria-valuemin='0' aria-valuemax='{target_value:g}' aria-valuenow='{measured:g}'>"
+                          f"<i{motion} style='width:{measured / target_value:.6%}'></i></div>")
         when = ("" if not last else f" · {how} {e(local_day(last['at']))}" if brief else
                 f" · {how} at {e(last['commit'][:7])}, {e(local_day(last['at']))}")
         why = f"<div class='muted small'>{e(last['reason'])}</div>" if last and last.get("reason") else ""
@@ -10063,11 +10067,12 @@ def _plan_progress(milestones, lead):
         complete = finished == count
         later = _plan_is_later(m)
         label = e(f"{'Later' if later else m['id']} · {finished}/{count}")
+        ripple = "<span class='progress-ripple'></span>" if 0 < finished < count else ""
         segment = (
             f"<details class='mplan-segment{' later' if later else ''}{' done' if complete else ''}' "
             f"name='mplan-segment' style='flex:{count}'>"
             f"<summary aria-label='{label}'><span class='mplan-track' aria-hidden='true' "
-            f"style='--done:{finished / count:.6%}'></span></summary>"
+            f"style='--done:{finished / count:.6%}'>{ripple}</span></summary>"
             f"<span class='mplan-count' aria-hidden='true'>{label}</span></details>")
         state = "done" if complete else "now" if m is lead else "quiet"
         mark = "<span class='mplan-check' aria-hidden='true'>✓</span>" if complete else ""
@@ -10167,7 +10172,9 @@ def _mcard(m, big, times, inside, live, pid, root, summaries):
         named + (f" · {KIND_MARK[kind]}" if kind in KIND_MARK else "") if named or kind in KIND_MARK else "Later" if later else "")
     agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'></span>"
              if doing else "")
-    bar = ("<div class='mbar' aria-hidden='true'>" + "".join(f"<i class='{k}' style='flex:{len(v)}'></i>" for k, _, v in parts if v)
+    bar = ("<div class='mbar' aria-hidden='true'>" + "".join(
+        f"<i class='{k}{' progress-ripple' if k == 'done' and d < n else ''}' style='flex:{len(v)}'></i>"
+        for k, _, v in parts if v)
            + "</div><div class='mlegend'>" + "".join(f"<span><i class='{k}'></i>{len(v)} {w}</span>" for k, w, v in parts if v)
            + "</div>") if n else ""
     took_ = elapsed([times.get(i["id"], {}) for i in its], False)
@@ -10221,8 +10228,9 @@ def part_body(m, drawn):
         for name, ids in lanes.items():
             done = sum(its[i]["state"] == "done" for i in ids)
             on = next((its[i]["text"] for i in ids if under_way(i)), None)
+            motion = " class='progress-ripple'" if 0 < done < len(ids) else ""
             out += (f"<div class='lane'><b>{e(name)}</b> <span class='muted'>{done}/{len(ids)}</span>"
-                    f"<div class='lanebar'><i style='width:{round(100 * done / len(ids))}%'></i></div>"
+                    f"<div class='lanebar'><i{motion} style='width:{done / len(ids):.6%}'></i></div>"
                     + (f"<p class='muted'>On: {e(short(on, 70))}</p>" if on else "") + rows(ids) + "</div>")
         return out + "</div>"
     if kind == "findings":
@@ -15622,8 +15630,27 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
   -webkit-tap-highlight-color:transparent }
 .mplan-segment > summary::-webkit-details-marker { display:none }
 .mplan-segment > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:4px }
-.mplan-track { width:100%; height:6px; border-radius:20px;
+.mplan-track { width:100%; height:6px; border-radius:20px; overflow:hidden;
   background:linear-gradient(to right, var(--fill) var(--done), var(--track) var(--done)) }
+.mplan-track .progress-ripple { display:block; width:var(--done); height:100% }
+/* Clip the moving light to the done share. Vary both the delay and the period across neighbouring bars. */
+.progress-ripple { position:relative; overflow:hidden }
+.progress-ripple::after { content:''; position:absolute; inset:0; pointer-events:none;
+  background:linear-gradient(90deg, transparent 15%, rgb(255 255 255 / .24) 50%, transparent 85%);
+  animation:progress-ripple var(--ripple-period, 8s) linear var(--ripple-delay, -.7s) infinite }
+@keyframes progress-ripple {
+  0% { transform:translateX(-100%) }
+  45%, 100% { transform:translateX(100%) }
+}
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n + 2) { --ripple-delay:-2.2s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n + 3) { --ripple-delay:-4s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n) { --ripple-delay:-6.1s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 2) { --ripple-period:8.7s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 3) { --ripple-period:9.4s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 4) { --ripple-period:7.6s }
+:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n) { --ripple-period:8.3s }
+.mcard.big { --ripple-delay:-1.5s }
+@media (prefers-reduced-motion: reduce) { .progress-ripple::after { animation:none; content:none } }
 .mplan-count { position:absolute; z-index:1; bottom:100%; left:50%; transform:translateX(-50%); max-width:100%;
   padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);
   overflow-wrap:anywhere; pointer-events:none }
@@ -15698,7 +15725,9 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .hneeds { border-top:1px solid var(--line); margin-top:4px } .hneeds .need:first-child { border-top:0 }
 .steer { display:flex; gap:8px; margin:4px 0 8px } .steer form { margin:0 }
 .measures .measure { padding:6px 0; border-bottom:1px solid var(--line) } .measures .measure:last-child { border-bottom:0 }
-.measures .mtarget { display:block; width:min(100%, 120px); height:6px; margin:4px 0; accent-color:var(--accent) }
+.measures .mtarget { width:min(100%, 120px); height:6px; margin:4px 0; border-radius:20px;
+  background:var(--line); overflow:hidden }
+.measures .mtarget i { display:block; height:100%; background:var(--accent) }
 .measures .mname { margin-right:6px } .measures .reached { color:var(--accent); font-weight:600 } .measures .spark { letter-spacing:1px; color:var(--accent) } .flag { color:var(--flag) }
 .small { font-size:13px }
 .lanes { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin:8px 0 }
