@@ -89,8 +89,8 @@ def add(root, target, title="", why="", by="person", kind=None, group="", announ
     with board.board_lock("pins"):
         first = None
         if announce:
-            first = next((p for p in board.read(root, FILE) if p["type"] == "pin" and p["target"] == target
-                          and (p["kind"] == "url") == (kind == "url")), None)
+            matching = (p for p in pins(root) if p["target"] == target and (p["kind"] == "url") == (kind == "url"))
+            first = min(matching, key=lambda p: (not p.get("announce"), p["at"]), default=None)
             if first is None:
                 pin["announce"] = True
         board.append(root, FILE, pin)

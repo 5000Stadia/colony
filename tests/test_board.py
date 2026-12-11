@@ -7806,6 +7806,110 @@ class ReaderTest(BoardBase):
         self.assertEqual(self.fetch("/?n=plants&view=library")[0], 200)
         self.assertNotIn(mark, self.fetch(chat_url)[2])
 
+    def test_audit_chat_leaves_fresh_and_existing_milestone_baselines_alone(self):
+        board.track(self.root)
+        self.serve()
+        plan = self.root / "ROADMAP.md"
+        first = "## M1 — First\n- [ ] R1 Start\n"
+        plan.write_text(first)
+        (self.root / "report.html").write_text("<h1>Report</h1>")
+        chat = "/?n=plants&view=chat"
+        audit = {"X-Colony-Audit": "read-only"}
+        folder = Path(self.tmp.name)
+
+        def files():
+            return {p.relative_to(folder): (p.stat().st_ctime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in folder.rglob("*")}
+
+        for baselined in (False, True):
+            if baselined:
+                board.milestones_seen(self.root)
+                plan.write_text(first + "## M2 — Second\n- [ ] R2 Finish\n")
+            with self.subTest(baselined=baselined):
+                before = files()
+                for path in (chat, "/?n=plants&view=roadmap", "/open?n=plants&f=report.html", "/status?n=plants",
+                             "/settings", "/connections"):
+                    self.assertEqual(self.fetch(path, **audit)[0], 200)
+                after = files()
+                self.assertEqual({p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}, set())
+
+        self.assertIn("New in Roadmap", self.fetch(chat)[2])
+        self.assertEqual(len(board.read(self.root, "line.jsonl")), 1)
+
+    def test_unchanged_shared_plan_is_scanned_once_and_changes_are_seen(self):
+        from colony import lead
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## M1 — First\n")
+        member = self.root.parent / "member"
+        read_text = Path.read_text
+        reads = []
+
+        def count(path, *args, **kwargs):
+            if path == plan:
+                reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(lead, "plan_path", return_value=plan), patch.object(Path, "read_text", count):
+            self.assertEqual(board.milestones_seen(self.root), (self.root, []))
+            self.assertEqual(board.milestones_seen(member), (self.root, []))
+            self.assertEqual(len(reads), 1)
+            plan.write_text("## M2 — Other\n")
+            self.assertEqual(board.milestones_seen(member), (self.root, ["M2"]))
+            self.assertEqual(len(reads), 2)
+            plan.unlink()
+            self.assertEqual(board.milestones_seen(member), (self.root, []))
+
+    def test_in_place_navigation_acknowledges_library_and_showcase_documents(self):
+        from colony import opener
+        board.track(self.root)
+        self.serve()
+        (self.root / "library.md").write_text("# Library brief")
+        (self.root / "showcase.md").write_text("# Showcase brief")
+        pin = pins.add(self.root, "library.md", announce=True)
+        entry = showcase.add(self.root, "Showcase brief", "A brief", link="showcase.md")
+        chat = "/?n=plants&view=chat"
+        for view, link in (("Library", opener.pin_link(0, self.root, pin)),
+                           ("Showcase", opener.entry_link(0, self.root, entry))):
+            with self.subTest(view=view):
+                href, new_tab = link
+                self.assertFalse(new_tab)
+                fetch = {"Sec-Fetch-Dest": "empty"}
+                navigation = dict(fetch, **{"X-Colony-Navigation": "1"})
+                mark = f"New in {view}"
+                self.assertEqual(self.fetch(href, **fetch)[0], 200)
+                self.assertEqual(self.fetch(href, **navigation, **{"X-Colony-Audit": "read-only"})[0], 200)
+                self.assertIn(mark, self.fetch(chat)[2])
+                self.assertEqual(self.fetch(href, **navigation)[0], 200)
+                self.assertFalse(mark in self.fetch(chat)[2], mark)
+
+    def test_a_non_http_pin_opens_through_the_board_and_clears_its_mark(self):
+        board.track(self.root)
+        self.serve()
+        target = "ftp://example.test/garden"
+        pins.add(self.root, target, "Garden FTP", announce=True)
+        chat = "/?n=plants&view=chat"
+        page = self.fetch(chat)[2]
+        self.assertIn("New in Library", page)
+        href = html.unescape(re.search(r"<a href='([^']+)'[^>]*>Garden FTP</a>", page)[1])
+        self.assertTrue(href.startswith("/open?"), href)
+        status, headers, _ = self.fetch(href, follow=False)
+        self.assertEqual((status, headers["Location"]), (303, target))
+        self.assertNotIn("New in Library", self.fetch(chat)[2])
+
+    def test_repinning_an_archived_or_removed_target_announces_the_new_pin(self):
+        for removal in ("archive", "unpin"):
+            with self.subTest(removal=removal):
+                url = f"https://example.test/{removal}"
+                first = pins.add(self.root, url, announce=True)
+                if removal == "archive":
+                    pins.archive(self.root, first["id"])
+                else:
+                    board.append(self.root, pins.FILE, {"type": "unpin", "of": first["id"]})
+                second = pins.add(self.root, url, announce=True)
+                self.assertEqual(pins.announced(self.root, target=url, url=True), [second["id"]])
+                notices = [r["notice"]["id"] for r in board.read(self.root, "line.jsonl") if r["notice"]["target"] == url]
+                self.assertEqual(notices, [first["id"], second["id"]])
+
     def test_numbered_milestone_notice_and_mark_follow_the_watcher_and_the_roadmap_link(self):
         board.track(self.root)
         self.serve()
@@ -16101,10 +16205,10 @@ class ReaderLookTest(HoursBase):
                       "an unseen showing is still new: the audit's look was never taken for theirs")
         self.assertNotEqual(records(), before, "their own look is kept")
         seen = (board.home() / "today.json").read_bytes()
-        with self.clock(10, day=8):                                   # only straight from this machine
+        with self.clock(10, day=8):
             get("/?p=0", **audit, **{"Tailscale-User-Login": "person@example.com"})
-        self.assertNotEqual((board.home() / "today.json").read_bytes(), seen,
-                            "through Tailscale Serve, with the person's identity on it, a look is always theirs")
+        self.assertEqual((board.home() / "today.json").read_bytes(), seen,
+                         "an explicit audit stays read-only through Tailscale Serve")
 
 
 class WakeTest(BoardBase):
@@ -19506,6 +19610,39 @@ class ThumbTest(HoursBase):
         self.assertIn("const HOME = false;", self.get(port, "/read-aloud.js?n=plants")[2])
         status, kind, body = self.get(port, "/apps")
         self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_opening_a_pin_in_a_new_tab_clears_the_open_chat_marks(self):
+        port = self.server()
+        pins.add(self.root, f"http://127.0.0.1:{port}/static/board.css", "Planting calendar", announce=True)
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  try {
+    const page = await context.newPage();
+    await page.goto(process.argv[1] + '/?n=plants&view=chat');
+    const desktop = page.locator('.tabs [data-view=library] .tabmark');
+    const more = page.locator('#thumb .thumbbtn');
+    await desktop.waitFor({state: 'attached'});
+    await more.tap();
+    await page.getByRole('button', {name: 'Library, New in Library', exact: true}).waitFor();
+    await more.tap();
+    const [popup] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', {name: 'Planting calendar', exact: true}).tap()]);
+    await popup.waitForURL('**/static/board.css', {timeout: 10000});
+    await popup.close();
+    await desktop.waitFor({state: 'detached', timeout: 10000});
+    await page.waitForFunction(() => !document.querySelector('#thumb .thumbbtn').classList.contains('marked'));
+    await more.tap();
+    await page.getByRole('button', {name: 'Library', exact: true}).waitFor();
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_phone_project_views_in_the_thumb_fan_keep_marks_and_the_reading_player(self):

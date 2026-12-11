@@ -29,6 +29,8 @@ def token():
     from . import board
     path = board.secrets() / "console-token"
     if not path.exists():
+        if not board.PERSONS_LOOK.get():
+            return ""
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(secrets.token_urlsafe(24))
@@ -226,7 +228,7 @@ def session_name(root):
         return rows[value]
     slug = re.sub(r"[^A-Za-z0-9_-]", "-", root.name)[:24]
     name = f"board-{slug}-{hashlib.sha1(str(root).encode()).hexdigest()[:4]}"
-    if value:
+    if value and board.PERSONS_LOOK.get():
         with board.board_lock("console-names"):
             path = board.home() / "console-names.json"
             try:
@@ -276,6 +278,9 @@ def running(name):
                 return False
         except (OSError, ValueError):
             pass
+    from . import board
+    if not board.PERSONS_LOOK.get():
+        return False
     # from its history too: as the pane dies, tmux moves what was on the screen up into it
     shown = subprocess.run(["tmux", "capture-pane", "-p", "-S", "-200", "-t", name], capture_output=True, text=True).stdout
     words = [l.rstrip() for l in shown.splitlines() if l.strip() and not l.startswith("Pane is dead")]  # tmux's own
