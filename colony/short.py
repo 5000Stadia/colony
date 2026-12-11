@@ -12,11 +12,11 @@ rate it has run, over the room it has left. Above ON it starts; it lasts to the 
 room again (below OFF: the person reset it, or the work moved). Its note is quiet and wakes no one, and goes only to a lead whose
 console runs; a note that never reached its agent is let go when the stretch ends, and one that did is followed by a
 word that it is over. It runs in the watcher's minute with no tokens."""
-import json
 import time
 from pathlib import Path
 
 from . import board, pool, providers, usage
+from .jsonfiles import read_dict
 
 ON = 1.1            # pool.pressure at which a week runs short: it would run out a tenth before its reset
 OFF = 0.8           # pressure under which it has plainly room again, before its reset
@@ -36,18 +36,11 @@ def path():
 
 
 def load():
-    try:
-        got = json.loads(path().read_text())
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
+    return read_dict(path())
 
 
 def save(state):
-    board.home().mkdir(parents=True, exist_ok=True)
-    tmp = path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1))
-    tmp.replace(path())
+    board.save_json(path(), state, indent=1)
 
 
 def running(key, now, was=None):

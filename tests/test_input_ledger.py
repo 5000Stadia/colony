@@ -47,7 +47,7 @@ class InputLedgerTest(unittest.TestCase):
         (self.root / '.board').mkdir(parents=True)
         self.stack = ExitStack(); self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, COLONY_BOARD_HOME=str(Path(self.tmp.name) / 'board')))
-        board.save_registry({'roots': [], 'settings': {'messaging': False, 'active_hours': 'off'}})
+        board.save_registry({'roots': [], 'settings': {'messaging': False}})
         self.incarnation = 'server-start/session-created/pane-1'
         self.stack.enter_context(patch.object(console, '_input_root', return_value=str(self.root)))
         self.stack.enter_context(patch.object(console, 'attached', return_value=False))

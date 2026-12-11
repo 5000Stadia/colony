@@ -20,6 +20,7 @@ import time
 from . import context
 from .codex_rpc import Client, RPCError
 from .codex_transfer import TransferError, atomic_json, transfer
+from .jsonfiles import read_json
 
 
 class RemoteError(RuntimeError):
@@ -211,13 +212,6 @@ def label(root):
 
 def socket_for(home):
     return Path(home) / 'app-server-control' / 'app-server-control.sock'
-
-
-def read_json(path):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 def process_start(pid):

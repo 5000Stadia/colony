@@ -99,10 +99,6 @@ def state_path(root):
     return _home(root) / ".board" / "architect.json"
 
 
-def log_path(root):
-    return _home(root) / ".board" / "architect.jsonl"
-
-
 def notes_path(root, vid):
     return _home(root) / ".board" / "architect" / f"{vid}.md"
 

@@ -54,11 +54,6 @@ def _units(b):
     return out
 
 
-def _within(path, folder):
-    path, folder = str(path), str(folder).rstrip("/")
-    return path == folder or path.startswith(folder + "/")
-
-
 def _owner(unit, own, names, folders):
     """Whose a unit is: a console's scope by its session, the board's unit colony's, another by the folder its
     processes work in (the deepest project folder holding it: a project's folder can sit inside another's)."""
@@ -73,7 +68,7 @@ def _owner(unit, own, names, folders):
             cwd = os.readlink(PROC / pid / "cwd")
         except OSError:
             continue
-        held = [(len(str(f)), r) for f, r in folders if _within(cwd, f)]
+        held = [(len(str(f)), r) for f, r in folders if board.path_within(cwd, f)]
         if held:
             return ("project", max(held, key=lambda x: x[0])[1])
     return None
@@ -232,13 +227,13 @@ def _count(roots):
         net = {}
         folders = [(o, p) for o, p in owned if os.path.isdir(p)]
         for o, p in owned:
-            if any(o2 == o and q != p and _within(p, q) for o2, q in folders):
+            if any(o2 == o and q != p and board.path_within(p, q) for o2, q in folders):
                 continue                                   # inside another of its own: counted there
             inner = []
             if os.path.isdir(p):                           # another's inside it, the outermost of them
-                inner = [q for o2, q in owned if o2 != o and q != p and _within(q, p)]
+                inner = [q for o2, q in owned if o2 != o and q != p and board.path_within(q, p)]
                 tops = [q for q in inner if os.path.isdir(q)]
-                inner = [q for q in inner if not any(r != q and _within(q, r) for r in tops)]
+                inner = [q for q in inner if not any(r != q and board.path_within(q, r) for r in tops)]
             net[o] = net.get(o, 0) + max(0, sizes[p] - sum(sizes[q] for q in inner))
         atomic_json(_saved(), dict(at=time.time(), colony=net.pop("colony", 0), projects=net))
     except Exception:                                      # a folder gone mid-count: the next look counts again

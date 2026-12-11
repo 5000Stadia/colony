@@ -27,7 +27,7 @@ class RepairBoardTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         env = patch.dict(os.environ, COLONY_BOARD_HOME=str(Path(self.tmp.name) / 'board'))
         env.start(); self.addCleanup(env.stop)
-        board.save_registry({'roots': [], 'settings': {'active_hours': 'off', 'messaging': False, 'lan': False}})
+        board.save_registry({'roots': [], 'settings': {'messaging': False, 'lan': False}})
         self.current = repair_state()
         self.calls = []
         self.action_error = None

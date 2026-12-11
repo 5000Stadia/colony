@@ -21,7 +21,7 @@ class BackupTest(unittest.TestCase):
         self.addCleanup(env.stop)
         self.plants = self.base / "plants"
         self.plants.mkdir()
-        board.save_registry({"roots": [], "settings": {"messaging": False, "active_hours": "off"}})
+        board.save_registry({"roots": [], "settings": {"messaging": False}})
         taken = patch.object(migrate, "parts", return_value=[{"kind": "project", "name": "plants", "path": self.plants, "inside": None}])
         taken.start()
         self.addCleanup(taken.stop)

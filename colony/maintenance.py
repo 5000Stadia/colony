@@ -128,11 +128,6 @@ def check(now=None):
 
 
 # --- the scratch sweep
-def _within(path, folder):
-    path, folder = str(path), str(folder).rstrip("/")
-    return path == folder or path.startswith(folder + "/")
-
-
 def _done(root):
     """How many of its roadmap's items are finished."""
     try:
@@ -169,7 +164,7 @@ def _held(folders):
                 p = os.readlink(link).removesuffix(" (deleted)")
             except OSError:
                 continue
-            if p.startswith("/") and any(_within(p, f) for f in folders):
+            if p.startswith("/") and any(board.path_within(p, f) for f in folders):
                 out.add(p)
     return out
 
@@ -228,7 +223,7 @@ def _entries(folders):
             continue
         for n in names:
             p = os.path.join(f, n)
-            if not any(g != f and _within(g, p) for g in folders):
+            if not any(g != f and board.path_within(g, p) for g in folders):
                 out.append((f, p))
     return out
 
@@ -396,7 +391,7 @@ def sweep(now=None):
             continue                                  # the person's rule: idle, nothing finished, nothing left due
         fs = folders.get(r) or []
         found = [(f, p) for f, p in _entries(fs)
-                 if _untouched(p, cutoff) and not any(_within(h, p) for h in held)]
+                 if _untouched(p, cutoff) and not any(board.path_within(h, p) for h in held)]
         live, notes, said = _live(r), _notes(r), set(told.get(str(r)) or ())
         spared, due, trees, tell = {}, [], {}, []
         for f, p in found:

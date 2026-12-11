@@ -21,7 +21,7 @@ class SigninIntegrationTest(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, COLONY_BOARD_HOME=str(self.folder / 'board')))
-        board.save_registry({'roots': [], 'settings': {'active_hours': 'off', 'messaging': False,
+        board.save_registry({'roots': [], 'settings': {'messaging': False,
                                                      'auto_update': False}})
         self.claude, self.codex = providers.get('claude'), providers.get('codex')
 
@@ -225,7 +225,7 @@ class SigninIntegrationTest(unittest.TestCase):
         self.patch(console, 'session_name', side_effect=lambda root: 'fixture-' + root.name)
         self.patch(console, 'running', side_effect=lambda nm: nm in ('fixture-older', 'fixture-newer'))
         self.patch(console, 'switching', return_value=None)
-        self.patch(console, 'providers_of', return_value=self.claude)
+        self.patch(providers, 'of', return_value=self.claude)
         self.patch(console, 'running_program', return_value='claude')
         self.patch(monitor.time, 'time', return_value=now)
         self.patch(console, 'age', side_effect=lambda nm: 1000 if nm == 'fixture-older' else 5)
