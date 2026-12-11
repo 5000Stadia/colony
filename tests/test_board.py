@@ -2958,7 +2958,9 @@ class MeasureTest(BoardBase):
             page = board.measures_html(self.root, brief=True)
             full = board.measures_html(self.root)
         self.assertIn("<b>4</b> / 10", page)
-        self.assertIn("<progress class='mtarget' aria-label='waterings logged' max='10' value='4'>", page)
+        self.assertIn("<div class='mtarget' role='progressbar' aria-label='waterings logged' "
+                      "aria-valuemin='0' aria-valuemax='10' aria-valuenow='4'>"
+                      "<i class='progress-ripple' style='width:40.000000%'>", page)
         self.assertNotIn("class='spark'", page)
         self.assertNotIn("1234567", page)
         self.assertIn("counted at 1234567", full)
@@ -2987,6 +2989,10 @@ class PlanProgressTest(BoardBase):
                                     (" done", "2", "M4 · 2/2", "100.000000%"),
                                     ("", "1", "M5 · 0/1", "0.000000%"),
                                     (" later", "10", "Later · 0/10", "0.000000%")])
+        self.assertEqual(re.findall(r"<summary aria-label='([^']+)'><span class='mplan-track'[^>]*>"
+                                    r"<span class='progress-ripple'>", page), ["M2 · 10/20"])
+        self.assertEqual(re.findall(r"<div class='mbar' aria-hidden='true'><i class='([^']+)'", page),
+                         ["done progress-ripple", "todo", "todo", "todo"])
         self.assertEqual(re.findall(r"class='mplan-chip (\w+)' href='#ms-(.*?)'", page),
                          [("done", "M1"), ("now", "M2"), ("quiet", "M3"),
                           ("done", "M4"), ("quiet", "M5"), ("quiet", "M6")])
@@ -3004,6 +3010,10 @@ class PlanProgressTest(BoardBase):
 
     def test_a_plan_without_items_has_no_progress_bar(self):
         self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
+
+    def test_progress_ripples_turn_off_with_reduced_motion(self):
+        self.assertRegex(board.CSS, r"@media \(prefers-reduced-motion: reduce\)\s*\{\s*"
+                                   r"\.progress-ripple::after\s*\{[^}]*animation:none")
 
     @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
     def test_long_plans_keep_the_first_card_near_the_top(self):
