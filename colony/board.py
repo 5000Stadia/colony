@@ -10092,15 +10092,19 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
 
 def _plan_progress(milestones, lead):
     """One segment per nonempty milestone, weighted by its item count."""
+    def is_later(m):
+        return (m["title"] or m["id"]).strip().casefold() == "later"
+
+    milestones = [m for m in milestones if m["items"]]
+    milestone_count = sum(not is_later(m) for m in milestones)
+    compact = milestone_count > 5
     segments = []
-    total = done = milestone_count = complete_count = 0
+    total = done = complete_count = 0
     for m in milestones:
         count = len(m["items"])
-        if not count:
-            continue
         finished = sum(i["state"] == "done" for i in m["items"])
         complete = finished == count
-        later = (m["title"] or m["id"]).strip().casefold() == "later"
+        later = is_later(m)
         label = e(f"{'Later' if later else m['id']} · {finished}/{count}")
         segment = (
             f"<details class='mplan-segment{' later' if later else ''}{' done' if complete else ''}' "
@@ -10110,16 +10114,21 @@ def _plan_progress(milestones, lead):
             f"<span class='mplan-count' aria-hidden='true'>{label}</span></details>")
         state = "done" if complete else "now" if m is lead else "quiet"
         mark = "<span class='mplan-check' aria-hidden='true'>✓</span>" if complete else ""
-        status = "<span class='vh'>Completed</span>" if complete else "<span>now</span>" if m is lead else ""
+        status = " <span>now</span>" if state == "now" else ""
         title = f"{m['id']} {m['title']}" if m['title'] else m['id']
+        name = title
+        if compact and state != "now":
+            name = m["id"]
+            if not m["title"] and len(name) > 14:
+                name = name[:13].rstrip() + "…"
+        accessible = title + (" · Completed" if complete else " · now" if state == "now" else "")
         anchor = urllib.parse.quote(m['id'], safe="")
-        chip = (f"<a class='mplan-chip {state}' href='#ms-{anchor}'>{mark}"
-                f"<span class='mplan-name'>{e(title)}</span> {status}</a>")
+        chip = (f"<a class='mplan-chip {state}' href='#ms-{anchor}' aria-label='{e(accessible)}' title='{e(title)}'>"
+                f"{mark}<span class='mplan-name'>{e(name)}</span>{status}</a>")
         segments.append((later, segment, chip))
         total += count
         done += finished
         if not later:
-            milestone_count += 1
             complete_count += complete
     if not total:
         return ""
@@ -10127,7 +10136,8 @@ def _plan_progress(milestones, lead):
     return (f"<div class='mplan'><div>All milestones · <b>{complete_count} of {milestone_count} done</b>"
             f" · {done}/{total} items</div><div class='mplan-bar'>"
             + "".join(segment for _, segment, _ in segments)
-            + "</div><div class='mplan-chips'>" + "".join(chip for _, _, chip in segments) + "</div></div>"
+            + f"</div><div class='mplan-chips{' compact' if compact else ''}'>"
+            + "".join(chip for _, _, chip in segments) + "</div></div>"
             + """<script>
 document.currentScript.previousElementSibling.addEventListener('click', (event) => {
   const chip = event.target.closest('.mplan-chip.done');
@@ -15690,9 +15700,11 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mplan-chip.now { color:var(--accent); border-color:var(--accent) }
 .mplan-chip.now > :last-child { font-size:11px; font-weight:700 }
 .mplan-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.mplan-chips.compact .mplan-chip.now .mplan-name { max-width:32ch }
 @media (max-width:700px) {
   .mplan-chips { font-size:12px; column-gap:4px } .mplan-chip { gap:4px; padding-inline:6px }
   .mplan-name { max-width:24ch }
+  .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:19ch }
 }
 .mlegend { display:flex; flex-wrap:wrap; gap:3px 11px; color:var(--muted); font-size:12px; margin:5px 0 4px }
 .mlegend span { white-space:nowrap } .mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
