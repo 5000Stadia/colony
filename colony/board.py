@@ -285,7 +285,7 @@ def secrets(*, create=True):
     default = home().with_name(home().name + "-secrets") if "COLONY_BOARD_HOME" in os.environ and not colony_folder() else \
         Path.home() / ".config" / "colony"
     folder = Path(os.environ.get("COLONY_SECRETS_HOME", default)).expanduser()
-    if create:
+    if create and PERSONS_LOOK.get():
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         folder.chmod(0o700)
         if folder.resolve() != home().resolve():
@@ -341,9 +341,10 @@ def registry():
         # a board from before a new one answered this machine only kept the default it had then, the home network,
         # pinned once so nothing about how it is reached changes (every board saves its settings in full after this)
         old["lan"] = True
-        raw = json.loads(path.read_text())
-        raw.setdefault("settings", {})["lan"] = True
-        save_registry(raw)
+        if PERSONS_LOOK.get():
+            raw = json.loads(path.read_text())
+            raw.setdefault("settings", {})["lan"] = True
+            save_registry(raw)
     reg["settings"] = dict(DEFAULT_SETTINGS, **old)
     return reg
 
@@ -797,7 +798,7 @@ def projects(reg=None, adopt=True):
             if (sub / ".git").is_file():          # a git worktree a project made for a branch: part of it, not another
                 continue
             if sub not in out and str(sub) not in reg["hidden"]:
-                if adopt and not (sub / ".board").exists():
+                if adopt and PERSONS_LOOK.get() and not (sub / ".board").exists():
                     track(sub, register=False)
                 out.append(sub)
     return out
@@ -1007,7 +1008,7 @@ def ident(root, make=True):
             return value
     except OSError:
         pass
-    if not make or not Path(root).is_dir():
+    if not make or not PERSONS_LOOK.get() or not Path(root).is_dir():
         return None
     value = random_secrets.token_hex(6)
     path.parent.mkdir(exist_ok=True)
@@ -1323,7 +1324,7 @@ def item_times(root):
     if seen and any("dated" not in r for r in seen.values()):
         seen = dated(seen, history_times(root))      # kept before items were dated from git (R171): once
     out = moved(seen if seen is not None else history_times(root), items(roadmap(root)), time.time())
-    if out != kept:                                  # against what was kept (Nov 29: compared with the dated copy, a
+    if out != kept and PERSONS_LOOK.get():            # against what was kept (Nov 29: compared with the dated copy, a
         #                                              quiet project's dates were never kept, its history read every pass)
         with board_lock("items"):              # read afresh: another page or the watcher may have written meanwhile
             try:
@@ -2880,8 +2881,8 @@ def since(root, seen):
             "moved_at": moved_at, "opened": opened, "replies": replies, "pinned": pinned, "shown": shown, "first": not seen}
 
 
-# Whether the page being made is the person's own look. Colony's audit, reading every page from this machine to check
-# them (R126), is not: it leaves their hours and their last look at each project as they were (Handler._the_persons).
+# An explicit read-only audit can render the board without recording a visit or running maintenance.
+# Outside an audit request, the watcher and command-line tools keep their usual write behavior.
 PERSONS_LOOK = contextvars.ContextVar("persons_look", default=True)
 # What a page being made has already read, kept for that page alone (a GET; console.snapshot): one page looked at each
 # console three times over, each a run of tmux (the front page, Nov 29: 52 looks at 18 consoles, slow under load)
@@ -2942,21 +2943,28 @@ def showcase_activity(root, opened):
     return bool(ids), entry_activity(root, "showcase", ids, opened, legacy_cursor=True)
 
 
-def milestones_seen(root):
-    """Find new numbered milestones in the shared plan, keeping the first look as the baseline."""
+@lru_cache(maxsize=128)
+def _milestone_headings(path, size, mtime_ns):
+    return {match[1]: match[2] for line in path.read_text().splitlines() if (match := MILESTONE.match(line))}
+
+
+def milestones_seen(root, mark=True):
+    """Find new numbered milestones in the shared plan, keeping the first ordinary look as the baseline."""
     from . import lead
     plan_path = lead.plan_path(root)
     root = plan_path.parent
     path = home() / "milestones.json"
-    with board_lock("milestones"):
+    mark = mark and PERSONS_LOOK.get()
+    with board_lock("milestones") if mark else nullcontext():
         try:
-            plan = plan_path.read_text()
+            stat = plan_path.stat()
+            headings = _milestone_headings(plan_path, stat.st_size, stat.st_mtime_ns)
         except FileNotFoundError:
-            plan = ""
-        headings = {
-            match[1]: match[2] for line in plan.splitlines() if (match := MILESTONE.match(line))}
+            headings = {}
         every = today_records(path)
         known = every.get(str(root))
+        if not mark:
+            return root, [mid for mid in headings if (known or {}).get(mid)]
         if known is None:
             known = dict.fromkeys(headings, False)
             every[str(root)] = known
@@ -4258,33 +4266,39 @@ THUMB = """
   const contents = [views && 'Project views', 'Apps', AIM && 'Point at a thing'].filter(Boolean).join(', ');
   fan.setAttribute('aria-label', contents);
   if (views || AIM) btn.setAttribute('aria-controls', fan.id);
-  let marked = false;
+  const refresh = [];
   if (views) {
     const choices = [...views.querySelectorAll('a[data-view]')].map((link) => {
       const name = link.querySelector('.tablabel').textContent;
       const b = document.createElement('button'); b.type = 'button'; b.className = 'thumbgo';
       b.innerHTML = "<span class='thumbdot'>" + svg(paths[link.dataset.view]) + "</span><span class='thumbsay'></span>";
       const label = b.querySelector('.thumbsay');
-      label.append(...[...link.childNodes].map((node) => node.cloneNode(true)));
-      // The active view is marked separately from any badge or highlight the link carries.
-      const attention = link.matches('.new, [data-marked]');
-      const marks = [...label.children].filter((el) => !el.hidden && !el.classList.contains('tablabel'));
-      b.classList.toggle('new', attention);
-      if (link.matches('.on')) b.setAttribute('aria-current', 'page');
-      else marked ||= attention || marks.length > 0;
-      const details = marks.map((el) => el.getAttribute('aria-label') || el.title || el.textContent.trim()).filter(Boolean);
-      b.setAttribute('aria-label', [name, ...details, ...((attention || marks.length) && !details.length ? ['New activity'] : [])].join(', '));
+      const current = link.matches('.on');
+      if (current) b.setAttribute('aria-current', 'page');
       const go = () => { fanned(false); colonyNav.go(link.href); };
       b.addEventListener('click', go);
-      if (link.dataset.view === 'chat' && !link.matches('.on')) {
-        const chat = document.createElement('button'); chat.type = 'button'; chat.className = 'thumbchat';
-        chat.innerHTML = svg(paths.chat);
-        chat.append(...marks.map((el) => el.cloneNode(true)));
-        chat.classList.toggle('new', attention);
-        chat.setAttribute('aria-label', b.getAttribute('aria-label'));
+      let chat;
+      if (link.dataset.view === 'chat' && !current) {
+        chat = document.createElement('button'); chat.type = 'button'; chat.className = 'thumbchat';
         chat.addEventListener('click', go);
         t.prepend(chat);
       }
+      refresh.push(() => {
+        label.replaceChildren(...[...link.childNodes].map((node) => node.cloneNode(true)));
+        const attention = link.matches('.new, [data-marked]');
+        const marks = [...label.children].filter((el) => !el.hidden && !el.classList.contains('tablabel'));
+        const details = marks.map((el) => el.getAttribute('aria-label') || el.title || el.textContent.trim()).filter(Boolean);
+        const marked = attention || marks.length > 0;
+        b.classList.toggle('new', attention);
+        b.setAttribute('aria-label', [name, ...details, ...(marked && !details.length ? ['New activity'] : [])].join(', '));
+        if (chat) {
+          chat.innerHTML = svg(paths.chat);
+          chat.append(...marks.map((el) => el.cloneNode(true)));
+          chat.classList.toggle('new', attention);
+          chat.setAttribute('aria-label', b.getAttribute('aria-label'));
+        }
+        return !current && marked;
+      });
       return b;
     });
     fan.prepend(...choices);
@@ -4298,8 +4312,13 @@ THUMB = """
     if (!tag) { tag = document.createElement('span'); tag.className = 'pagehere'; home.prepend(tag); }
     tag.textContent = (here && here.textContent.trim()) || 'Overview';
   }
-  btn.classList.toggle('marked', marked);
-  btn.setAttribute('aria-label', (views || AIM ? 'At hand: ' : '') + contents + (marked ? '. Project views have new activity' : ''));
+  const refreshMarks = () => {
+    const marked = refresh.map((update) => update()).includes(true);
+    btn.classList.toggle('marked', marked);
+    btn.setAttribute('aria-label', (views || AIM ? 'At hand: ' : '') + contents + (marked ? '. Project views have new activity' : ''));
+  };
+  refreshMarks();
+  if (views) views.addEventListener('colony-view-marks', refreshMarks);
   const fanned = (yes) => { fan.hidden = !yes; t.classList.toggle('open', yes); btn.setAttribute('aria-expanded', String(yes)); shade.hidden = !yes && sheet.hidden; };
   // Rename: each app's name for the person's eyes alone, typed over the one its project gave (empty: the project's
   // again); Done keeps what changed (the person, Nov 20)
@@ -4514,7 +4533,8 @@ PLAYER = """
     const hit = method === 'GET' && ahead.get(url);
     if (hit && Date.now() - hit.at < 30000) { ahead.delete(url); html = hit.html; got = hit.url; }    // fetched ahead: at once
     else {
-      try { r = await fetch(url, {method, body: how.body, credentials: 'same-origin'}); } catch (e) {}
+      try { r = await fetch(url, {method, body: how.body, credentials: 'same-origin',
+        headers: method === 'GET' ? {'X-Colony-Navigation': '1'} : {}}); } catch (e) {}
       if (blocked()) { root.classList.remove('going'); return; }
       if (mine !== going) return;
       root.classList.remove('going');
@@ -6525,8 +6545,27 @@ async function poll() {
   if (document.hidden || pollReading || pollLeft || document.body !== pollBody) return;
   pollReading = true; pollAbort = new AbortController();
   try {
-    const r = await fetch('/status', {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
+    const tabs = pollBody.querySelector('.tabs[data-key]');
+    const url = tabs ? '/status?n=' + encodeURIComponent(tabs.dataset.key) : '/status';
+    const r = await fetch(url, {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
     const st = await r.json(); if (pollLeft || document.body !== pollBody) return;
+    if (tabs && st.view_marks) {
+      let changed = false;
+      for (const link of tabs.querySelectorAll('a[data-view]')) {
+        if (st.view_marks[link.dataset.view] === undefined) continue;
+        const mark = link.querySelector('.tabmark'), unread = st.view_marks[link.dataset.view];
+        if (unread === !!mark) continue;
+        changed = true;
+        if (mark) mark.remove();
+        else {
+          const dot = document.createElement('span');
+          dot.className = 'tabmark'; dot.setAttribute('role', 'img');
+          dot.setAttribute('aria-label', 'New in ' + link.querySelector('.tablabel').textContent);
+          link.append(dot);
+        }
+      }
+      if (changed) tabs.dispatchEvent(new Event('colony-view-marks'));
+    }
     const notice = document.getElementById('signin-notice');
     if (notice && st.reconnect) { notice.hidden = !st.reconnect.length;
       notice.querySelector('b').textContent = st.reconnect.join(', '); }
@@ -6987,6 +7026,8 @@ def line_since():
             return json.loads(path.read_text())["since"]
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if not PERSONS_LOOK.get():
+            break
         with board_lock("line"):
             if not path.exists():
                 save_json(path, {"since": now()})
@@ -7387,12 +7428,13 @@ def line(plist, dev="", arm=""):
     and its first words (its words are fetched when it is about to be read), and how many wait in each project. A
     device whose Auto is on and able to play says so as it looks (arm: when it was armed), and holds what lands."""
     from . import voice
-    if dev:
+    if dev and PERSONS_LOOK.get():
         if arm and iso_epoch(arm):
             _LISTEN[dev[:16]] = (iso_epoch(arm), time.time())
         else:
             _LISTEN.pop(dev[:16], None)
-    feed_all(plist, wait=False)
+    if PERSONS_LOOK.get():
+        feed_all(plist, wait=False)
     since, items, info = iso_epoch(line_since()), [], {}
     with _RECLOCK:
         got = [(str(i), root, line_rows(root), heard_state(root)) for i, root in enumerate(plist) if Path(root).exists()]
@@ -7414,7 +7456,7 @@ def line(plist, dev="", arm=""):
                     mine[r["t"]] = {"p": p, "t": r["t"], "b": [], "at": r["at"], "w": words, "e": r["e"]}
                 it = mine[r["t"]]
                 it["b"].append([k, r["at"]])
-            if same:
+            if same and PERSONS_LOOK.get():
                 # kept as left out, on record: counted afresh at each look, they came back into the line as old replies
                 # once projects left the board and their notice no longer reached three (2026-11-11: 46 parts, two weeks old)
                 append_rows(root, "heard.jsonl", [{"k": k, "how": "wide", "at": now(), "dev": "colony"} for k in same])
@@ -8075,7 +8117,7 @@ def when_choice(root=None, form="", default="now", *, card=False):
 def chat_page(key, root):
     """Chat: the conversation, kept current, and a box to send into it, as Message does into its console."""
     from . import voice
-    if voice.ready():
+    if PERSONS_LOOK.get() and voice.ready():
         threading.Thread(target=voice.warm, daemon=True).start()     # loaded before the first ▷
     return (f"<div class='chat' id='chat' data-key='{e(key)}' data-name='{e(name_of(root))}' "
             f"data-voice='{1 if voice.ready() else 0}' data-queue='{1 if queue_keys(key, root) else 0}'>{chat_feed(key, root)}</div>"
@@ -9591,6 +9633,8 @@ def page_sig(root, path):
     import hmac
     secret = secrets() / "page-secret"
     if not secret.exists():
+        if not PERSONS_LOOK.get():
+            return ""
         fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(random_secrets.token_hex(32))
@@ -12149,7 +12193,7 @@ def model_changes(pending_only=False, back=""):
     """Colony decisions are deliberately outside project questions. Answered from back, they return there."""
     from . import selection
     state = selection.read()
-    if state.get('recovery') or (not state['accepted'] and not pending_only):
+    if PERSONS_LOOK.get() and (state.get('recovery') or (not state['accepted'] and not pending_only)):
         state = selection.reconcile()
     pending = state['pending']
     if pending_only and not pending:
@@ -12842,7 +12886,8 @@ SETTINGS_FOLDS = """<script>
 
 def connections_summary():
     from . import connections
-    connections.refresh_personal()                   # their Claude connectors, looked up in the background
+    if PERSONS_LOOK.get():
+        connections.refresh_personal()               # their Claude connectors, looked up in the background
     svcs = connections.services()
     lacking = sum(bool(connections.missing(k, c)) for k, c in connections.load()["connections"].items())
     return f"{len(svcs)} service{'s' * (len(svcs) != 1)}" + (f" · {lacking} waiting for keys" if lacking else "")
@@ -12928,8 +12973,9 @@ def connections_page(reg):
     """Connections: each service once, whichever sources reach it (colony's own, the person's Claude connector), with
     its colony-wide settings: how projects reach it, its keys, what waits for the tap, and which projects differ."""
     from . import audit, connections
-    connections.refresh_personal()
-    audit.kick()                                     # any connection waiting on its audit, started apart from the page
+    if PERSONS_LOOK.get():
+        connections.refresh_personal()
+        audit.kick()                                 # any connection waiting on its audit, started apart from the page
     data, every = connections.load(), [p for p in projects(reg) if p.exists()]
     out = ["<header><h1>Connections</h1></header><p class='muted'>Outside services your projects reach. Those of your "
            "Claude and ChatGPT sign-ins (and Claude Code's plugins, Chrome) are off in every project until switched on "
@@ -13086,7 +13132,8 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
 
 def settings_page(reg):
     from . import autostart, backup, machine, selection, voice
-    selection.migrate()
+    if PERSONS_LOOK.get():
+        selection.migrate()
     reg = registry()
     rows = []
     for r in reg["roots"]:
@@ -13653,9 +13700,10 @@ class Handler(BaseHTTPRequestHandler):
         is_page = path.suffix.lower() in (".html", ".htm")
         if is_page and not at_path and not download:
             from . import opener
-            return self._redirect(opener.html_address(root, path, self.path))
+            if PERSONS_LOOK.get() or ident(root, make=False):
+                return self._redirect(opener.html_address(root, path, self.path))
         data = path.read_bytes()
-        if is_page and not download:
+        if is_page and not download and PERSONS_LOOK.get():
             data = page_with_send(key, root, path, data)
         self.send_response(200)
         self.send_header("Content-Type", pins.content_type(path.name))
@@ -13672,7 +13720,7 @@ class Handler(BaseHTTPRequestHandler):
         """An address tapped on the board. One colony serves for a project is looked at now (serving.tapped): the
         person is sent on, or waits on a page that asks again while its site starts, or reads why it cannot be opened."""
         from . import opener, serving
-        got = serving.tapped(root, url, since=float(since) if re.fullmatch(r"\d+(\.\d+)?", since or "") else None) if root else None
+        got = serving.tapped(root, url, since=float(since) if re.fullmatch(r"\d+(\.\d+)?", since or "") else None) if root and PERSONS_LOOK.get() else None
         if got is None:
             return self._redirect(opener.reach(url, self.headers.get("Host", "")))
         if got[0] == "go":
@@ -13685,7 +13733,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200 if again else 503, page.encode())
 
     def _entry_visit(self):
-        return PERSONS_LOOK.get() and self.headers.get("Sec-Fetch-Dest") in (None, "document")
+        dest = self.headers.get("Sec-Fetch-Dest")
+        return PERSONS_LOOK.get() and (dest in (None, "document")
+                                       or (dest == "empty" and self.headers.get("X-Colony-Navigation") == "1"))
 
     def _reading_file(self, root, path, showing=""):
         """A reader visit counts for the entries that open this file."""
@@ -13700,7 +13750,9 @@ class Handler(BaseHTTPRequestHandler):
         """Open an entry's address and record a visit to that entry."""
         if pin:
             url = pin["target"]
-            if self._entry_visit():
+            if any(ord(c) < 32 for c in url) or re.match(r"(?:javascript|data|vbscript|file):", url, re.I):
+                return self._send(400, b"unsupported address")
+            if self._entry_visit() and "archived" not in pin:
                 entry_activity(root, "library", pins.announced(root, target=url, url=True), True)
         else:
             url = showing["link"]
@@ -13758,15 +13810,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, opener.page(reg, key, root, path, pin_id=one("pin"), entry_id=one("s"), whole=bool(one("whole")),
                                            referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', '')).encode())
 
-    def _the_persons(self):
-        """Whether this request is the person's own look, kept as theirs (their active hours, their last look at each
-        project). Only colony's audit says otherwise (R126: reading every page and file to check them), and only straight
-        from this machine: through Tailscale Serve every request reaches the board from here too, the person's identity
-        on it, so one carrying that is always theirs."""
-        if self.headers.get("X-Colony-Audit") != "read-only" or self.client_address[0] not in ("127.0.0.1", "::1"):
-            return True
-        return any(self.headers.get(h) for h in ("Tailscale-User-Login", "X-Forwarded-For", "Forwarded"))
-
     def _nav_measure(self):
         """Temporary (out at the Nov 18 friction reading, with the phone-stop measure): what asked for each page the
         person's phone opens: the page before it, whether a link or the phone itself asked, and the browser's whole
@@ -13784,7 +13827,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        token, reads = PERSONS_LOOK.set(self._the_persons()), PAGE_READS.set({})
+        token, reads = PERSONS_LOOK.set(self.headers.get("X-Colony-Audit") != "read-only"), PAGE_READS.set({})
         try:
             return self._get()
         finally:
@@ -13798,6 +13841,9 @@ class Handler(BaseHTTPRequestHandler):
             self._nav_measure()
         url = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+        if not PERSONS_LOOK.get() and (url.path in {"/read-aloud/took", "/read-aloud/pace", "/voice", "/console/ws"}
+                                       or url.path.startswith("/lab/")):
+            return self._send(403, b"unavailable in a read-only audit")
         if url.path.startswith("/lab/"):                # experiments tried on the person's phone (lab.py)
             from . import lab
             return lab.get(self, url.path, q)
@@ -14241,6 +14287,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, f"<pre>{e(stack_sample())}</pre>".encode())
         if url.path == "/status":
             body = status_payload(reg, plist)
+            named = (q.get("n") or [""])[0]
+            root = next((p for p in plist if p.name == named), None)
+            if root is not None:
+                data = json.loads(body)
+                road_root, milestones = milestones_seen(root, mark=False)
+                data["view_marks"] = {
+                    "roadmap": entry_activity(road_root, "roadmap", milestones),
+                    "library": entry_activity(root, "library", pins.announced(root)),
+                    "showcase": showcase_activity(root, False)[1],
+                }
+                body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -14270,6 +14327,8 @@ class Handler(BaseHTTPRequestHandler):
     _card_receipts_lock = threading.Lock()
 
     def do_POST(self):
+        if self.headers.get("X-Colony-Audit") == "read-only":
+            return self._send(403, b"unavailable in a read-only audit")
         self._card_delivery = None
         if urllib.parse.urlparse(self.path).path == "/page/send":
             return self._page_send()

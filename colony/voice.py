@@ -178,10 +178,15 @@ def _setup_lock():
 
 
 def setting_up():
-    fh = _setup_lock()
-    if fh:
-        fh.close()
-    return fh is None
+    import fcntl
+    try:
+        with (folder() / "setup.lock").open("r") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
 def start_setup():
