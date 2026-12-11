@@ -4987,7 +4987,8 @@ class GlanceTest(BoardBase):
         # a model new to the lineup asks Artificial Analysis then, though a fetch ran half a day ago; not twice an hour
         for since, fetched in ((0.5, True), (0.01, False)):
             with patch("colony.providers.discover"), patch.object(providers, "usable", return_value=False), \
-                    patch.object(bench, "lineup_changed", return_value=["m-new"]), patch.object(bench, "aa_key", return_value="k"), \
+                    patch.object(bench, "lineup_changed", return_value=(["m-new"], ["m-new"])), \
+                    patch.object(bench, "lineup_fetch_attempted"), patch.object(bench, "aa_key", return_value="k"), \
                     patch.object(bench, "days_since_fetch", return_value=since), patch.object(bench, "refresh") as refresh, \
                     patch.object(bench, "fetched", return_value={"matched": []}), patch.object(bench, "name", return_value="New 7"), \
                     patch("colony.selection.reconcile"), patch.object(board, "rewire_projects"), \

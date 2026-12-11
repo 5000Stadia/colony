@@ -1,10 +1,11 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from colony import catalog_freshness, providers
+from colony import bench, board, catalog_freshness, monitor, providers
 
 
 class CatalogFreshnessTest(unittest.TestCase):
@@ -57,3 +58,121 @@ class CatalogStartupTest(BoardBase):
         self.assertIn('Identity: fixture-account',page)
         self.assertIn('Catalog predates the installed Codex version',page)
         self.assertIn('next session start',page)
+
+
+class WatcherModelsTest(BoardBase):
+    def test_a_hung_version_probe_leaves_the_watcher_free(self):
+        watcher = monitor.Watcher()
+        watcher.versions_read = 0
+        entered, released, returned, finished = (threading.Event() for _ in range(4))
+        provider = providers.get("claude")
+
+        def hung_version():
+            entered.set()
+            released.wait(5)
+            finished.set()
+            return "1.0"
+
+        def check_models():
+            watcher.models()
+            returned.set()
+
+        with patch.object(providers, "usable", side_effect=lambda p: p is provider), \
+                patch.object(provider, "version", side_effect=hung_version) as version, \
+                patch.object(providers, "discover", return_value=[]), patch.object(bench, "lineup", return_value=[]):
+            caller = threading.Thread(target=check_models)
+            caller.start()
+            try:
+                self.assertTrue(entered.wait(2), "the scheduled probe started")
+                self.assertTrue(returned.wait(1), "the watcher returned while the CLI stayed hung")
+                watcher.versions_read = 0
+                watcher.models()
+                self.assertEqual(version.call_count, 1, "ticks do not pile up more probes while it runs")
+            finally:
+                released.set()
+                caller.join(5)
+                self.assertTrue(finished.wait(2))
+                worker = getattr(watcher, "models_worker", None)
+                if worker:
+                    worker.join(5)
+
+    def test_new_model_gets_one_fetch_after_the_hourly_cooldown(self):
+        watcher = monitor.Watcher()
+        path = board.home() / "bench" / "lineup.json"
+        board.save_json(path, ["old"])   # the ledger format users already have
+        lineup = [("claude", "old", "Old", [])]
+        since = 0.5 / 24
+        with patch.object(providers, "usable", return_value=False), patch.object(providers, "discover"), \
+                patch.object(bench, "lineup", return_value=lineup), patch.object(bench, "name", side_effect=str), \
+                patch.object(bench, "aa_key", return_value="fixture"), \
+                patch.object(bench, "days_since_fetch", side_effect=lambda: since), \
+                patch.object(bench, "refresh") as refresh, patch.object(board, "notice") as notice, \
+                patch("colony.selection.reconcile"), patch.object(board, "rewire_projects"):
+            watcher.models_daily()
+            lineup.append(("claude", "new", "New", []))
+            watcher.models_daily()
+            refresh.assert_not_called()
+            notice.assert_called_once()
+            since = 2 / 24
+            monitor.Watcher().models_poll()    # the deferred fetch survives a restart and needs no new upgrade
+            refresh.assert_called_once()
+            monitor.Watcher().models_daily()
+            refresh.assert_called_once()
+            notice.assert_called_once()
+
+    def test_startup_version_is_the_baseline_for_the_first_scheduled_probe(self):
+        self._check_model_poll(catalog_changes=False)
+
+    def test_a_late_catalog_is_picked_up_without_another_binary_upgrade(self):
+        self._check_model_poll(catalog_changes=True)
+
+    def _check_model_poll(self, catalog_changes):
+        watcher = monitor.Watcher()
+        board.set_setting("auto_update", "off")
+        provider = providers.get("claude")
+        config = Path(self.tmp.name) / "claude-config"
+        folder = config / "cache" / "model-catalog"
+        folder.mkdir(parents=True)
+        path = folder / "fixture-cc.json"
+
+        def write_catalog(*models):
+            path.write_text(json.dumps({"catalog": {"config": {"models": [{"id": m} for m in models]}}}))
+
+        class InlineThread:
+            def __init__(self, target, daemon):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+            def is_alive(self):
+                return False
+
+        write_catalog("claude-old")
+        startup = 100000
+        watcher.discovered = 0
+        now, version = startup, "1.0"
+        with patch.object(monitor.threading, "Thread", InlineThread), patch.object(monitor.time, "time", side_effect=lambda: now), \
+                patch.object(providers, "usable", side_effect=lambda p: p is provider), \
+                patch.object(provider, "config_home", return_value=config), \
+                patch.object(provider, "version", side_effect=lambda: version), patch.object(bench, "aa_key", return_value=None), \
+                patch("colony.selection.reconcile") as reconcile, patch.object(board, "rewire_projects"), \
+                patch.object(board, "notice"):
+            watcher.models()
+            self.assertIn("claude-old", dict(providers.available(provider)))
+            if catalog_changes:
+                now = startup + 900
+                watcher.models()     # establish a version baseline even on the old implementation
+                now = startup + 1800
+                version = "2.0"
+                watcher.models()     # the binary changed, but its on-disk menu is still the old one
+                self.assertIn("claude-old", dict(providers.available(provider)))
+                write_catalog("claude-old", "claude-new")
+                now = startup + 2700
+                watcher.models()
+                self.assertIn("claude-new", dict(providers.available(provider)))
+            else:
+                now = startup + 900
+                version = "2.0"
+                watcher.models()
+                self.assertEqual(reconcile.call_count, 2, "the first scheduled probe detected the upgrade")
