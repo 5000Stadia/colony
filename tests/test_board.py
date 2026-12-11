@@ -2964,7 +2964,7 @@ class MeasureTest(BoardBase):
         self.assertIn("counted at 1234567", full)
 
 
-class PlanProgressTest(unittest.TestCase):
+class PlanProgressTest(BoardBase):
     def test_segments_use_their_share_of_the_plan_and_their_own_done_share(self):
         def section(heading, start, states):
             return f"## {heading}\n\n" + "".join(
@@ -2992,6 +2992,8 @@ class PlanProgressTest(unittest.TestCase):
                           ("done", "M4"), ("quiet", "M5"), ("quiet", "M6")])
         self.assertIn("aria-hidden='true'>✓</span><span class='mplan-name'>M1 Water</span>", page)
         self.assertIn("<span class='mplan-name'>M2 Plant</span> <span>now</span>", page)
+        self.assertEqual(re.findall(r"class='mplan-name'>([^<]+)", page),
+                         ["M1 Water", "M2 Plant", "M3 Mulch", "M4 Harvest", "M5 Store", "M6 Later"])
 
     def test_finished_later_counts_only_toward_items_and_plain_heading_links_are_encoded(self):
         page = board.journey_html(board._roadmap("## Later\n- [x] R2 Mulch\n"
@@ -3002,6 +3004,103 @@ class PlanProgressTest(unittest.TestCase):
 
     def test_a_plan_without_items_has_no_progress_bar(self):
         self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_long_plans_keep_the_first_card_near_the_top(self):
+        numbered = [
+            ("M1 — Set up beds and track the first planting season", "x" * 54),
+            ("M1.1 — Water each bed on its own recurring schedule", "x" * 36),
+            ("M1.2 — Record rainfall and account for it in reminders", "x" * 34),
+            ("M1.3 — Rearrange beds without losing their planting records", "x" * 28),
+            ("M1.4 — Share the watering log with the garden group", "x" * 19),
+            ("M1.5 — Collect soil readings across the whole garden", "x" * 12),
+            ("M1.6 — Move seedlings and keep their original labels", "x" * 8),
+            ("M1.7 — Follow the first harvest across multiple beds", "x" * 5),
+            ("M1.8 — Save this season's records for winter planning", "x"),
+            ("M1.9 — Compare watering schedules across different soils", "xx~" + " " * 28),
+            ("M2 — Review the water used in a full growing season", " "),
+            ("M2.1 — Plan another season with the available water", "  "),
+            ("M3 — Set up a second garden plot with the saved plan", " " * 17),
+        ]
+        later = [("Later", " " * 24)]
+        fixtures = [
+            (numbered + later, ["M1", *(f"M1.{i}" for i in range(1, 9)), "M1.9", "M2", "M2.1", "M3", "Later"]),
+            (numbered[:5] + [("Prepare the garden for its first public season", "xx")]
+             + numbered[9:11] + [("After opening: additions & maintenance", "  ")] + later,
+             ["M1", "M1.1", "M1.2", "M1.3", "M1.4", "Prepare the g…", "M1.9", "M2", "After opening…", "Later"]),
+        ]
+        projects = []
+        for sections, names in fixtures:
+            size = len(sections) - 1
+            root = self.root.with_name(f"garden-{size}")
+            root.mkdir()
+            lines, chips, item = ["# Roadmap"], [], 0
+            for (heading, states), name in zip(sections, names):
+                lines.append(f"\n## {heading}\n")
+                for state in states:
+                    item += 1
+                    lines.append(f"- [{state}] R{item} Garden task {item}")
+                title = heading.replace(" — ", " ")
+                if "~" in states:
+                    chips.append([title, title, title + " · now", "now"])
+                elif set(states) == {"x"}:
+                    chips.append([name, title, title + " · Completed", "done"])
+                else:
+                    chips.append([name, title, title, "quiet"])
+            (root / "ROADMAP.md").write_text("\n".join(lines))
+            board.track(root)
+            projects.append(dict(size=size, slug=root.name, chips=chips))
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const [base, projects, shots] = process.argv.slice(1);
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  for (const {size, slug, chips} of JSON.parse(projects)) {
+    for (const [width, height, colorScheme] of [[390, 844, 'light'], [390, 844, 'dark'],
+                                              [1280, 800, 'light'], [1280, 800, 'dark']]) {
+      const phone = width === 390;
+      const page = await browser.newPage({viewport: {width, height}, colorScheme, isMobile: phone, hasTouch: phone});
+      await page.goto(`${base}/?n=${slug}&view=roadmap`);
+      const links = page.locator('.mplan-chip');
+      const rows = await links.evaluateAll(elements => new Set(elements.map(link => link.offsetTop)).size);
+      const first = await page.locator('.mcard').first().boundingBox();
+      const label = `${size} milestones, ${width}x${height} ${colorScheme}: ${rows} chip lines, first card at ${first.y}px`;
+      console.log(label);
+      if (shots && size === 13) await page.screenshot({path: `${shots}/roadmap-${width}x${height}-${colorScheme}.png`});
+      assert(rows <= (phone ? 3 : 2), label);
+      if (phone) assert(first.y <= 400, label);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.deepEqual(await links.evaluateAll(elements => elements.map(link => [
+        link.querySelector('.mplan-name').textContent, link.title, link.getAttribute('aria-label'), link.classList[1]
+      ])), chips);
+      assert(await links.evaluateAll(elements => elements.every(link =>
+        document.getElementById(decodeURIComponent(link.hash.slice(1))))));
+      const now = page.locator('.mplan-chip.now');
+      assert.equal(await now.locator('span').last().textContent(), 'now');
+      if (phone) assert(await now.locator('.mplan-name').evaluate(name =>
+        name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis'));
+      const completed = page.getByRole('link', {name: chips[0][2], exact: true});
+      assert.equal(await completed.locator('.mplan-check').textContent(), '✓');
+      await completed.click();
+      await page.waitForFunction(() => location.hash === '#ms-M1' && document.querySelector('.done-group').open);
+      await page.close();
+    }
+  }
+  await browser.close();
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, f"http://127.0.0.1:{httpd.server_address[1]}", json.dumps(projects),
+             os.environ.get("COLONY_COMPACT_ROADMAP_SHOTS", "")], capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout, end="")
 
 
 class ProjectRoadmapLayoutTest(BoardBase):
