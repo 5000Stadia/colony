@@ -13543,8 +13543,12 @@ class Handler(BaseHTTPRequestHandler):
             return 202, b"Waiting to go in, after what you sent before it."
         going, ids = parked.carried(src, text) if top else (text, [])
         # a console still coming up is waited for: 204 only once the message has left its box
-        sent = console.paste_into(console.ensure(src, settle=SETTLE), going, answer=True, wait=CHAT_WAIT,
-                                  **({"top": True} if top else {}))
+        from . import selection
+        try:
+            box = console.ensure(src, settle=SETTLE)
+        except selection.Unavailable as err:          # its chosen model can't run here: say so, and the message stays
+            return 409, f"Not sent: {err}. Choose one in its Settings, then send this again.".encode()
+        sent = console.paste_into(box, going, answer=True, wait=CHAT_WAIT, **({"top": True} if top else {}))
         if sent:
             if ids:
                 parked.taken(src, ids, "message")

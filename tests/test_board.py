@@ -14317,6 +14317,18 @@ class TellProjectsTest(BoardBase):
         self.assertEqual(len(self.person_notes(ledger)), 1)
         self.assertIn("body.append('cc', keys)", board.PLAYER, "the message box sends who is copied")
 
+    def test_a_console_whose_model_cant_run_refuses_the_message_and_says_why(self):
+        # Dec 11: a new project pinned to a model the board couldn't resolve; the person's message died in a traceback
+        from colony import selection
+        k = self.keys()
+        self.serve()
+        with patch.object(console, "ensure", side_effect=selection.Unavailable("The chosen model or effort is unavailable for claude: x")):
+            status, page = self.post("/chat/send", p=k["Plants"], text="Begin.", cc=k["Ledger"])
+        self.assertEqual(status, 409)
+        self.assertTrue(page.startswith("Not sent: The chosen model"), "Chat shows it as it is, and the words go back to the box")
+        self.assertIn("Settings", page)
+        self.assertEqual(self.person_notes(self.roots[1]), [], "not sent: no copy goes either")
+
     def test_a_message_to_a_whole_nest_reaches_each_of_its_projects_on_the_board(self):
         # the person, 2026-11-12: the option to message an entire nest, from the same box
         from colony import nest

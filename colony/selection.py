@@ -94,8 +94,14 @@ def concrete(family, value):
         return None
     p = providers.get(family, strict=True)
     model = value['model']
-    if model not in dict(providers.available(p)):
-        return None
+    known = dict(providers.available(p))
+    if model not in known:
+        # a short name that names one model here ('opus' for claude-opus-5-5) means that model: an agent setting up a
+        # project wrote 'opus' (Dec 11), and the project's console could not start
+        named = [m for m in known if model.lower() in m.lower().split('-')]
+        if len(named) != 1:
+            return None
+        model = named[0]
     levels = providers.efforts_of(p, model)
     effort = value.get('effort')
     if levels and effort not in levels:

@@ -113,6 +113,13 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaises(selection.Unavailable):
             selection.resolve('test', 'main', {'model': 'opus'})
 
+    def test_a_short_name_that_names_one_model_resolves_to_it(self):
+        selection.reconcile()
+        self.assertEqual(selection.resolve('test', 'main', {'model': 'b'})['model'], 'b-2')
+        with patch.object(providers, 'available', lambda p: [('x-opus-1', 'x'), ('x-sonnet-1', 'x')]):
+            self.assertEqual(selection.concrete('test', {'model': 'opus'})['model'], 'x-opus-1')
+            self.assertIsNone(selection.concrete('test', {'model': 'x'}), 'a name that fits two models stays unresolved')
+
     def test_read_recovers_backup_but_never_resets_an_unreadable_ledger(self):
         selection.reconcile()
         self.picks['test:main'] = self.b
