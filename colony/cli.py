@@ -879,7 +879,7 @@ def cmd_pin(a):
     from . import board, pins
     root = board.root_of()
     try:
-        pin = pins.add(root, a.target, a.title or "", a.why or "", by="agent", group=a.group or "")
+        pin = pins.add(root, a.target, a.title or "", a.why or "", by="agent", group=a.group or "", announce=True)
     except FileNotFoundError:
         print(f"no file {a.target} in this project", file=sys.stderr)
         return 2

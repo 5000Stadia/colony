@@ -41,6 +41,12 @@ def pins(root):
     return [p for p in _all(root) if "archived" not in p]
 
 
+def announced(root, target=None, url=False):
+    """Active pins that generated a notice, optionally for a target that was opened."""
+    return [p["id"] for p in pins(root) if p.get("announce")
+            and (target is None or (p["target"] == target and (p["kind"] == "url") == url))]
+
+
 def archived(root):
     """What was put away when its part of the work was done: kept, folded, never read to the agent; newest first."""
     return sorted((p for p in _all(root) if "archived" in p), key=lambda p: p["archived"]["at"], reverse=True)
@@ -69,7 +75,7 @@ def inside(root, rel):
     return path
 
 
-def add(root, target, title="", why="", by="person", kind=None, group=""):
+def add(root, target, title="", why="", by="person", kind=None, group="", announce=False):
     """Pin a file in the project (a path relative to it), a link, or an upload already saved."""
     kind = kind or ("url" if re.match(r"^[a-z][a-z0-9+.-]*://", target, re.I) else "file")
     if kind in ("file", "upload"):
@@ -80,7 +86,17 @@ def add(root, target, title="", why="", by="person", kind=None, group=""):
     pin = {"type": "pin", "id": "p" + secrets.token_hex(4), "at": board.now(), "by": by, "kind": kind,
            "target": target, "title": (title or Path(target).name or target).strip(), "why": why.strip(),
            **({"group": group.strip()} if group.strip() else {})}
-    board.append(root, FILE, pin)
+    with board.board_lock("pins"):
+        first = None
+        if announce:
+            first = next((p for p in board.read(root, FILE) if p["type"] == "pin" and p["target"] == target
+                          and (p["kind"] == "url") == (kind == "url")), None)
+            if first is None:
+                pin["announce"] = True
+        board.append(root, FILE, pin)
+        original = first or pin
+        if announce and original.get("announce"):
+            board.library_notice(root, original)
     return pin
 
 

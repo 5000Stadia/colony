@@ -110,6 +110,8 @@ def entry_link(key, root, x):
     if not x.get("link"):
         return f"{board.project_url(root)}&view=showcase#s-{x['id']}", False
     if showcase.is_url(x):
+        if re.match(r"https?://", x["link"], re.I):
+            return f"/open?{board.project_query(root)}&s={x['id']}", True
         return address(key, x["link"]), True
     return _viewer(link(key, root, x["link"], entry=x["id"]), x['link'])
 
@@ -117,6 +119,8 @@ def entry_link(key, root, x):
 def pin_link(key, root, p):
     """Where a Library pin opens: (address, in a tab of its own); None when its file is no longer in the project."""
     if p["kind"] == "url":
+        if re.match(r"https?://", p["target"], re.I):
+            return f"/open?{board.project_query(root)}&pin={p['id']}", True
         return address(key, p["target"]), True
     return _viewer(link(key, root, p["target"], pin=p["id"]), p['target'])
 
