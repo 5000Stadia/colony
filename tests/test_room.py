@@ -65,7 +65,7 @@ class Room(unittest.TestCase):
             patcher = patch.dict(os.environ, {k: v})
             patcher.start()
             self.addCleanup(patcher.stop)
-        board.save_registry({"roots": [], "settings": {"messaging": False, "active_hours": "off"}})
+        board.save_registry({"roots": [], "settings": {"messaging": False}})
         self.fake = self.base / "bin" / "fake-program"
         self.fake.parent.mkdir()
         self.fake.write_text(f"#!{sys.executable}\n{FAKE}")

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import board
+from .jsonfiles import read_json
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 EVERY = (1, 2, 3, 4, 6, 8, 12)
@@ -86,14 +87,10 @@ def _keep(rep):
 
 
 def _state():
-    try:
-        return json.loads((folder() / "state.json").read_text())
-    except (OSError, ValueError):
-        return {}
+    return read_json(folder() / "state.json")
 
 
 def _save_state(**changes):
-    folder().mkdir(parents=True, exist_ok=True)
     board.save_json(folder() / "state.json", dict(_state(), **changes))
 
 
@@ -489,22 +486,6 @@ def gather(since=None):
 
 # --- the page
 
-
-
-
-def seen():
-    """The person opened the reports: the newest is no longer new to them."""
-    every = reports()
-    if every and board.PERSONS_LOOK.get():
-        _save_state(seen=every[-1]["id"])
-
-
-def unseen():
-    """A report the person hasn't opened yet: the menu marks its link."""
-    every = reports()
-    return bool(every) and _state().get("seen") != every[-1]["id"]
-
-
 def _group(need, cache):
     """What still waits on the person for this item, as the board groups it, or None once nothing does."""
     p = Path(need["project"])
@@ -762,7 +743,6 @@ document.getElementById('reports').addEventListener('click', async (ev) => {
 
 def page(reg):
     from .board import KEEP_CURRENT, shell
-    seen()
     sched = schedule()
     bar = ("<div class='card rbar'><form method='post' action='/reports/new'><button>New report</button></form>"
            f"<details class='rsched'><summary>Automatic: {board.e(describe(sched))}</summary>{schedule_form(sched)}</details></div>")

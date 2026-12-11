@@ -58,7 +58,7 @@ class LayoutTest(unittest.TestCase):
     def registry(self, projects):
         board.save_registry({"projects": [str(p) for p in projects], "roots": [],
                              "ids": {board.ident(p): str(p) for p in projects},
-                             "settings": {"lan": False, "messaging": False, "active_hours": "off"}})
+                             "settings": {"lan": False, "messaging": False}})
 
     def mark_layout(self):
         board.save_json(self.colony / "COLONY.json", {

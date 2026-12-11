@@ -21,7 +21,7 @@ class SetupTest(unittest.TestCase):
         env = patch.dict(os.environ, {"COLONY_BOARD_HOME": str(self.base / "home")})
         env.start()
         self.addCleanup(env.stop)
-        board.save_registry({"roots": [], "settings": {"messaging": False, "active_hours": "off", "lan": False}})
+        board.save_registry({"roots": [], "settings": {"messaging": False, "lan": False}})
         self.says = {"tailscale": dict(NONE), "starts": False, "can_start": True}
         for name, value in (("machine_says", lambda fresh=False: self.says), ("reach", lambda saved=False: False)):
             p = patch.object(board, name, side_effect=value)

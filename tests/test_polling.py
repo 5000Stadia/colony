@@ -26,7 +26,7 @@ class PollingTest(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, COLONY_BOARD_HOME=str(self.folder / 'board')))
-        board.save_registry({'roots': [], 'settings': {'active_hours': 'off', 'messaging': False}})
+        board.save_registry({'roots': [], 'settings': {'messaging': False}})
         self.root = self.folder / 'project'
         self.root.mkdir()
         self.reg = board.registry()

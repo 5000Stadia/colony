@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 from . import board, console, consult, providers, usage
+from .jsonfiles import read_dict
 
 HOUR, DAY = 3600, 86400
 WEEK = 7 * DAY
@@ -523,18 +524,11 @@ def path():
 
 
 def load():
-    try:
-        got = json.loads(path().read_text())
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
+    return read_dict(path())
 
 
 def save(state):
-    board.home().mkdir(parents=True, exist_ok=True)
-    tmp = path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1))
-    tmp.replace(path())
+    board.save_json(path(), state, indent=1)
 
 
 EARLY_WHY = "its week to be used up for the person's reset"

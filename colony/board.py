@@ -852,11 +852,6 @@ def _prune_registry_copies(copies):
 
 # ---------------------------------------------------------------- a project's files
 
-def providers_of(root):
-    from . import providers
-    return providers.of(root)
-
-
 def settle_provider():
     """If the default provider's program isn't on this machine and another's is, that one becomes the default,
     so new projects start on something that runs. What changed, in a line, or None."""
@@ -980,7 +975,7 @@ def wire(root):
     """The provider's wiring in the project's folder; private, in files its repository is told to ignore. Returns what
     the person should know about it (a plan already tracked, no repository)."""
     from . import providers
-    work, active = workdir(root), providers_of(root)
+    work, active = workdir(root), providers.of(root)
     private, text = is_private(root), protocol(root)
     if private:
         active.wire(work, text, private=True)
@@ -991,7 +986,7 @@ def wire(root):
     # still need its own instructions for its console.
     in_use = {active.instructions}
     here = work.resolve()
-    in_use.update(providers_of(p).instructions for p in projects(adopt=False)
+    in_use.update(providers.of(p).instructions for p in projects(adopt=False)
                   if p != root and workdir(p).resolve() == here)
     for provider in providers.PROVIDERS.values():
         if provider.instructions not in in_use:
@@ -1078,7 +1073,7 @@ def exclude(root):
     if found.returncode:
         return [f"{work} is not in a git repository, so there is nothing to exclude colony's files from: they stay local."]
     path, prefix = (found.stdout.splitlines() + ["", ""])[:2]
-    files = list(providers_of(root).private_files) + ([".board/"] if work == Path(root) else [])
+    files = list(providers.of(root).private_files) + ([".board/"] if work == Path(root) else [])
     said = []
     if git(work, "ls-files", "--", "ROADMAP.md").strip():
         said.append("ROADMAP.md is already tracked in this repository, so it stays in its history; whether to untrack "
@@ -1352,7 +1347,13 @@ def plain_copy(v):
     return v
 
 
-def save_json(path, value):
+def path_within(path, folder):
+    """Check the path's directory prefix without resolving it."""
+    path, folder = str(path), str(folder).rstrip("/")
+    return path == folder or path.startswith(folder + "/")
+
+
+def save_json(path, value, *, indent=None):
     """A file of the board's written whole, so no reader sees half of it, through a temporary file of this writer's
     own: the board serves pages in threads, and two writing at once never take each other's."""
     import tempfile
@@ -1360,7 +1361,7 @@ def save_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     with os.fdopen(fd, "w") as fh:
-        fh.write(json.dumps(value))
+        fh.write(json.dumps(value, indent=indent))
     os.replace(tmp, path)
 
 
@@ -1954,8 +1955,8 @@ def track(path, register=True, private=False, described=""):
     if not shared and not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", str(root)], check=True)
     if private:
-        if providers_of(root).private_files is None:
-            raise ValueError(f"{providers_of(root).label} reads its instructions only from a file the project may "
+        if providers.of(root).private_files is None:
+            raise ValueError(f"{providers.of(root).label} reads its instructions only from a file the project may "
                              "track, so colony can't keep this project private on it")
         settings = root / ".board" / "settings.json"
         settings.parent.mkdir(exist_ok=True)
@@ -1970,7 +1971,7 @@ def track(path, register=True, private=False, described=""):
         (root / "ROADMAP.md").write_text(SKELETON)
     from . import vision
     vision.observe(root)
-    join = JOIN.replace("CLAUDE.md", providers_of(root).instructions)      # the file its program reads
+    join = JOIN.replace("CLAUDE.md", providers.of(root).instructions)      # the file its program reads
     if first_track and not paired and not any(n.get('onboarding') == 'vision' for n in notes(root)):
         said = " ".join(str(described or "").split())[:2000]     # what they wrote in "What is it?" (R125)
         append(root, 'notes.jsonl', dict(type='note', id='n' + random_secrets.token_hex(4), at=now(),
@@ -3175,34 +3176,6 @@ def project_row(i, p, sub=""):
             + (f"<span class='psub'>{e(sub)}</span>" if sub else "") + "</a>")
 
 
-def project_list(plist, sub=None, fold="list"):
-    """Projects in the board's order, each nest's under its name, folding open or shut (remembered on this device,
-    open at first) when there are nests."""
-    out, heading = [], None
-    for i, p, here in arranged(plist):
-        if here != heading and here is not None:
-            if heading is not None:
-                out.append("</div></div>")
-            # the whole heading folds the group; the arrow just after its name opens the nest's page; the grip at the
-            # far right moves it (the pinned stay on top)
-            nested = here and here != PINNED
-            page = (f"<a class='nestgo' href='/nest?n={urllib.parse.quote(here)}' onclick='event.stopPropagation()' "
-                    f"aria-label='The {e(here)} nest page'>→</a>" if nested else "")
-            name = "Pinned" if here == PINNED else here + " nest" if here else "Other projects"
-            grip = ("" if here == PINNED else
-                    "<span class='grip' title='Drag to move this group' aria-label='Drag to move this group'>⠿</span>")
-            attrs = "class='nestgroup pinned'" if here == PINNED else f"class='nestgroup' data-nest='{e(here)}'"
-            out.append(f"<div {attrs} data-fold='{e(fold)}:{e('*pinned' if here == PINNED else here or '-')}' data-open='1'>"
-                       f"<h3 class='listhead' onclick='toggleFold(this.closest(\".nestgroup\"))'>"
-                       f"<span class='foldbtn' aria-hidden='true'></span><span class='nestname'>{e(name)}</span>{page}"
-                       f"<span class='headgap'></span>{grip}</h3><div class='members'>")
-        heading = here
-        out.append(project_row(i, p, sub(p) if sub and p.exists() else ""))
-    if heading is not None:
-        out.append("</div></div>")
-    return "".join(out)
-
-
 def home_project(i, p, glance, lines, needs, links):
     """A project's version in one line, with its tree, state and measures underneath."""
     from . import inbox, lead
@@ -3908,28 +3881,13 @@ def nav_groups(plist):
 
 
 def nav_order(plist):
-    """nav_groups as the poll sends it, so an open page moves its chips when a project stirs: ["p", index] for a
-    chip of its own, ["n", nest, [index, ...]] for a nest's."""
-    out = []
-    for here, members in nav_groups(plist):
-        if not here or here == PINNED:
-            out += [["p", i] for i, _ in members]
-        else:
-            out.append(["n", here, [i for i, _ in members]])
-    return out
+    """Send project chips in band order so an open page reorders them when projects stir."""
+    return [["p", i] for _, members in nav_groups(plist) for i, _ in members]
 
 
 NEEDS_PAGE = -3          # the page of everything waiting on the person: no project's
 REPORTS_PAGE = -4        # the page of status reports (R150)
 HOME_PAGE = -5           # the front page: every project and what each needs of the person
-
-
-def reports_unseen():
-    from . import reports
-    try:
-        return reports.unseen()
-    except Exception:
-        return False
 
 
 def sidebar(reg, pid):
@@ -4223,7 +4181,7 @@ def shell(reg, pid, body, wide=False):
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
             f"<script src='/static/player.js?v={player_version()}' data-nests='{e(json.dumps(nests_for_box(reg)))}'"
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
-            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{FOLDS}{GRIPS}{POLL}{thumb_js(reg)}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script></body></html>")
+            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script></body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -6389,46 +6347,7 @@ CHIPS = """
 """
 
 
-# A nest folds open or shut where it's listed, and stays as the person left it on this device; one pinned open (the nest
-# of the project being shown, in the menu) stays open, whatever was stored.
-FOLDS = """
-function toggleFold(g) {
-  g.dataset.open = g.dataset.open === '1' ? '0' : '1';
-  delete g.dataset.pin;
-  try { localStorage.setItem('fold:' + g.dataset.fold, g.dataset.open); } catch (e) {}
-  return false;
-}
-document.querySelectorAll('[data-fold]').forEach((g) => {
-  let v = null;
-  try { v = localStorage.getItem('fold:' + g.dataset.fold); } catch (e) {}
-  if (v !== null && !g.dataset.pin) g.dataset.open = v;
-});
-"""
-
-
-# The groups in a list move by their grip (finger or mouse); where they're dropped is the person's order, kept by the board.
-GRIPS = """
-document.querySelectorAll('.nestgroup .grip').forEach((h) => {
-  h.addEventListener('click', (ev) => ev.stopPropagation());
-  h.addEventListener('pointerdown', (ev) => {
-    const g = h.closest('.nestgroup'), list = g.parentNode;
-    ev.preventDefault(); ev.stopPropagation();
-    g.classList.add('dragging');
-    const move = (e) => {
-      const others = [...list.children].filter((x) => x.classList.contains('nestgroup') && !x.classList.contains('pinned') && x !== g);
-      // a group goes before the first whose heading is below the finger: a long group needn't be dragged past whole
-      const before = others.find((x) => { const r = x.querySelector('.listhead').getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
-      list.insertBefore(g, before || null);
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
-      g.classList.remove('dragging');
-      const order = [...list.children].filter((x) => x.classList.contains('nestgroup') && !x.classList.contains('pinned')).map((x) => ['n', x.dataset.nest]);
-      fetch('/nests/order', {method: 'POST', body: new URLSearchParams(order)}).catch(() => {});
-    };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
-  });
-});
+PROJECT_ACTIONS = """
 function pinProject(ev, p, on) {
   ev.preventDefault(); ev.stopPropagation();
   fetch('/project/pin', {method: 'POST', body: new URLSearchParams({p, on})}).then(() => window.colonyNav ? colonyNav.reload() : location.reload()).catch(() => {});
@@ -6666,7 +6585,7 @@ async function poll() {
 pollTimer = setInterval(poll, 2500);
 document.addEventListener('visibilitychange', poll);
 // A project that stirs comes forward in the top menu then and there, as a reload would put it; where the menu has
-// changed shape (a project added, a nest formed), it waits for the next page.
+// changed shape (a project added), it waits for the next page.
 function reorder(nav) {
   const row = document.querySelector('nav .navrow'); if (!row || !nav) return;
   if (!row.dataset.watched) {           // never under a finger: a chip doesn't move while the row is touched or scrolled
@@ -6675,17 +6594,8 @@ function reorder(nav) {
   }
   if (Date.now() - (+row.dataset.touched || 0) < 5000) return;
   const chip = (i) => { const d = document.getElementById('dot-' + i); return d && d.closest('a.proj'); };
-  const nests = [...row.querySelectorAll(':scope > .nestgroup')];
-  const els = nav.map(([k, v]) => k === 'p' ? chip(v) : nests.find((g) => g.dataset.fold === 'nav:' + v));
+  const els = nav.map(([, i]) => chip(i));
   if (els.some((x) => !x || x.parentNode !== row)) return;
-  nav.forEach(([k, v, members], n) => {
-    if (k !== 'n') return;
-    const box = els[n].querySelector('.members'), set = box && box.querySelector('.nestset');
-    const mine = (members || []).map(chip);
-    if (!box || mine.some((c) => !c || c.parentNode !== box)) return;
-    const now = [...box.children].filter((c) => mine.includes(c));
-    if (now.some((c, j) => c !== mine[j])) mine.forEach((c) => box.insertBefore(c, set));
-  });
   const now = [...row.children].filter((x) => els.includes(x));
   if (now.every((x, j) => x === els[j])) return;
   const end = row.querySelector(':scope > div.sline, :scope > .navfoot');
@@ -9991,16 +9901,6 @@ def name_items(page, root, *, links=True):
     return "".join(out)
 
 
-def milestone_about(m):
-    """A milestone's own lines (its purpose, how its arrival will be shown, its result: R245) and colony's nightly count
-    of its open items (reckoning.py, R244), above its items."""
-    from . import reckoning
-    about = "<br>".join(e(line) for line in (m.get("about") or "").splitlines())
-    count = m.get("count")
-    return ((f"<p class='jabout'>{about}</p>" if about else "")
-            + (f"<p class='jcount'>{e(reckoning.line(count))}</p>" if count else ""))
-
-
 INLINE_MILESTONE_ITEMS = 20
 
 
@@ -10601,17 +10501,6 @@ def consultation(c):
             + (f"<div class='pre'>You rejected: {e(rejected)}</div>" if rejected else "") + "</div>")
 
 
-def suggestions(name, values):
-    """A datalist: plain values, or (value, label) pairs."""
-    pair = lambda v: v if isinstance(v, tuple) else (v, "")
-    return f"<datalist id='{name}'>" + "".join(
-        f"<option value='{e(pair(v)[0])}'>{e(pair(v)[1])}</option>" for v in values) + "</datalist>"
-
-
-def default_label(value, fallback="Claude Code picks"):
-    return f"Default ({value})" if value else f"Default ({fallback})"
-
-
 PROVIDER_FIELDS = """
 (() => {
   const box = document.currentScript.previousElementSibling, data = JSON.parse(box.dataset.providers);
@@ -11014,18 +10903,6 @@ def clone(url, within, name=""):
     if r.returncode != 0:
         raise ValueError("git clone failed: " + (r.stderr.strip().splitlines() or ["no detail"])[-1])
     return dest
-
-
-def focus(root):
-    """Where a project stands, from its roadmap: the milestone in progress and what's under way, to verify
-    and next."""
-    road = roadmap(root)
-    for m in road["milestones"]:
-        open_ = [i for i in m["items"] if i["state"] != "done"]
-        if open_:
-            pick = lambda st, n=5: [f"{i['id']} {short(i['text'], 70)}" for i in open_ if i["state"] == st][:n]
-            return {"milestone": f"{m['id']} — {m['title']}" if m['title'] else m['id'], "doing": pick("doing"), "verify": pick("verify"), "next": pick("todo", 3)}
-    return {"milestone": "", "doing": [], "verify": [], "next": []}
 
 
 # Helpers and subagents as dots (R136, the person: "Would be cool to show colored dots to indicate helpers and
@@ -15555,7 +15432,7 @@ nav .bandlist[aria-expanded='true'] { background:var(--accent); color:var(--card
 .bandrows a.prow { margin:4px 0 0; border-radius:4px } .bandrows a.prow.on { outline:2px solid var(--accent); outline-offset:-2px }
 .bandhead { display:block; margin:12px 2px 2px; color:var(--muted); font-size:12px; font-weight:700; letter-spacing:.04em;
   text-transform:uppercase; text-decoration:none } .bandhead:first-child { margin-top:2px }
-.bynest .bandrows .psub { display:none } .bandall { display:block; margin:10px 2px 2px; font-size:13px }
+.bynest .bandrows .psub { display:none }
 nav .proj.on { background:var(--sunk); font-weight:600 } main { flex:1; min-width:0; max-width:1240px; padding:8px 24px 60px }
 header h1 { margin:14px 0 4px; font-size:21px } header p { margin:0 0 4px }
 h2 { font-size:14px; margin:26px 0 10px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em }
@@ -15604,26 +15481,6 @@ nav .project-label { max-width:220px; overflow:hidden; text-overflow:ellipsis; w
 nav .proj.on .rename-project { color:inherit; opacity:.8 }
 .project-title { display:flex; align-items:center; gap:4px; min-width:0; max-width:100% }
 .project-title .project-label { overflow-wrap:anywhere }
-span.nestgroup, span.nestgroup > .members { display:contents }
-/* a nest in the menu is one tinted capsule: its chip, and, open, its projects inside on slimmer chips */
-nav span.nestgroup { display:block; margin:3px 0; padding:3px; border-radius:10px; background:color-mix(in srgb, var(--accent) 15%, var(--card));
-  border:1px solid color-mix(in srgb, var(--accent) 28%, var(--card)) } nav span.nestgroup .members .proj { padding-top:3px; padding-bottom:3px }
-nav span.nestgroup .members .proj:not(.on) { background:var(--card) } .nestgroup[data-open='0'] > .members { display:none }
-.listhead { display:flex; align-items:center; gap:8px; cursor:pointer; user-select:none; min-height:44px; margin:6px 0 2px }
-.listhead .nestname { flex:none; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .listhead .headgap { flex:1 }
-.listhead .nestgo { margin-left:-6px; line-height:1; padding-bottom:3px } .grip { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px;
-  touch-action:none; cursor:grab; color:var(--muted); font-size:20px; flex:none } .nestgroup.dragging { opacity:.6 } .foldbtn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px;
-  border-radius:6px; background:var(--sunk); color:var(--ink); font-size:16px; flex:none }
-.foldbtn::before { content:'▾' } .nestgroup[data-open='0'] .foldbtn::before { content:'▸' }
-.nestgo { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; font-size:20px;
-  text-decoration:none; color:var(--accent) }
-/* a group in a list is one tinted panel, its heading at the top and its projects inside on lighter, slimmer rows */
-div.nestgroup { margin:6px 0 10px; padding:2px 6px 6px; border-radius:10px; background:color-mix(in srgb, var(--accent) 15%, var(--card));
-  border:1px solid color-mix(in srgb, var(--accent) 28%, var(--card)) } div.nestgroup:first-child { margin-top:0 }
-div.nestgroup[data-open='0'] { padding-bottom:2px } div.nestgroup > .listhead { margin:0; color:var(--ink) }
-div.nestgroup > .listhead .foldbtn { background:var(--card) }
-div.nestgroup .members a.prow { display:flex; flex-direction:column; justify-content:center; min-height:36px; padding:4px 10px;
-  background:var(--card); margin-top:4px } div.nestgroup .members .psub { margin-top:1px }
 .nestpick { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 10px }
 /* Chat, as the app shows a conversation: the person's messages in bubbles at the right, the agent's prose in full, each
    run of work folded to a line, colony's notices small; a rounded box at the bottom to send */
@@ -15647,7 +15504,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .pinmenu .regroup input { flex:1; min-width:0 } .pinmenu .regroup { display:flex; gap:6px }
 .libsearch input { width:100%; font-size:16px; padding:8px 12px; border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); margin:6px 0 10px }
 .libgroup { border-bottom:1px solid var(--line); padding:4px 0 } .libgroup > summary { cursor:pointer; padding:8px 0; font-weight:600 }
-.libgroup.d2 { margin-left:12px } .libgroup.d3 { margin-left:24px } .libitem { padding:6px 0 6px 4px }
+.libitem { padding:6px 0 6px 4px }
 .libitem code { font-size:12px; word-break:break-all }
 /* the roadmap as milestone cards (R249): the milestone where the work is large, the others in a grid */
 .roadmap-notes { margin:0 0 8px }
@@ -15724,7 +15581,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mrow p { margin:6px 0 0 16px; font-size:13px; overflow-wrap:anywhere } .mall { margin-top:6px }
 .mcards { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; align-items:start }
 .mcards .mcard { margin-bottom:0 } .mcards + details { margin-top:12px }
-.jabout, .jcount { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
+.jabout { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
 .jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--try); background:var(--try-bg) }
 .jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent); --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
@@ -15847,9 +15704,6 @@ body:has(.qeditor) .gc, body:has(.qeditor) .composer, body:has(.qeditor) .cplaye
 .qeditor .qmoves { display:flex; gap:6px; align-self:flex-end } .qeditor .qmoves button { width:34px; height:30px; padding:0;
   border-radius:8px; border:1px solid var(--line); background:var(--sunk); color:var(--ink) }
 .qeditor .qfoot { display:flex; justify-content:flex-end; gap:8px; margin-top:8px } .qeditor .qfoot button { min-height:36px; padding:4px 16px; border-radius:999px }
-.benchbtns { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 } .benchbtns button { min-height:40px; padding:6px 14px; border-radius:999px }
-table.benchres { width:100%; border-collapse:collapse; font-size:14px } table.benchres td, table.benchres th { padding:6px 4px; text-align:left;
-  border-bottom:1px solid var(--line) }
 .round { margin:0 0 8px; padding:6px 10px; border-left:3px solid var(--line); color:var(--muted) } .round p { margin:4px 0 }
 .round > summary { cursor:pointer } .round.now { border-left-color:var(--accent); color:var(--ink) }
 .chat details.need form .attach { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; margin-right:6px;
@@ -15897,7 +15751,7 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
 .chat .turnacts .ctx + .stamp { margin-left:0 } .chat .msg.you .stamp { display:block; text-align:right; margin-top:2px }
 /* The player: over every page while something is being read or waits to be taken up, above the box and the tabs */
 .cplayer { position:fixed; left:0; right:0; bottom:0; z-index:45; padding:0 10px 8px; pointer-events:none }
-.cplayer[hidden], .cppanel[hidden] { display:none }
+.cplayer[hidden] { display:none }
 .composer button.send.arm { width:auto; min-width:72px; padding:0 14px; border-radius:22px; font-size:15px; font-weight:600; background:var(--flag) }
 /* the message box over every page (R112), on the tabs, the player on it */
 .gc { position:fixed; left:0; right:0; z-index:44; padding:0 10px 6px; pointer-events:none } .gc[hidden], .gclist[hidden] { display:none }
@@ -16159,16 +16013,9 @@ body.typing .toend { top:calc(var(--kbtop, 100vh) - 124px); bottom:auto; transfo
   font-size:15px; opacity:.25; filter:grayscale(1); cursor:pointer } .pinbtn.on { opacity:1; filter:none }
 a.proj.pinchip .pname::before { content:'📌'; font-size:11px; margin-right:2px }
 .archrow { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px solid var(--line) }
-.archrow > div { min-width:0; overflow-wrap:anywhere } .archrow form { flex:none } .archline { margin:6px 0 14px } .nestset { display:none } form.nestadd { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0 }
-.nestchip .nestcount { color:var(--muted); font-weight:400 } .nestopen { cursor:pointer; padding:0 6px; font-size:16px; color:var(--accent) }
-.saidlast { display:block; margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card);
-  color:var(--ink); text-decoration:none } .saidlast .said { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
-  overflow:hidden }
+.archrow > div { min-width:0; overflow-wrap:anywhere } .archrow form { flex:none } .archline { margin:6px 0 14px } form.nestadd { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0 }
 .pwork { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--muted) }
 .psub { display:block; margin:3px 0 0 18px; color:var(--muted); font-size:13.5px }
-.listhead { margin:12px 4px 6px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em }
-.listhead:first-child { margin-top:4px } .listtop { display:flex; align-items:baseline; gap:12px }
-.listtop a { margin-left:auto; font-size:14px; text-decoration:none }
 .reply { margin-top:6px; padding-left:10px; border-left:2px solid var(--accent) } .who { font-size:12px; color:var(--muted) }
 form.add { margin:8px 0 4px 18px; display:flex; gap:8px; flex-wrap:wrap } form.add textarea { flex:1 1 100%; min-height:44px;
   font:inherit; padding:7px 9px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink); resize:vertical }
@@ -16381,8 +16228,8 @@ nav .proj.on:has(> .pname > .sdot.working:not(.behind))::after { background:var(
 .focus ul { margin:6px 0 0; padding-left:0; list-style:none } .focus li .kind { display:inline-block; min-width:52px; font-size:12px; color:var(--muted) }
 /* Needs you, project by project: its name and count, its first decisions, the rest folded, its box, then the rest */
 .ngroup + .ngroup { margin-top:16px } .nhead { display:flex; align-items:center; gap:8px; margin:4px 0 2px; font-size:15px }
-.nhead a { text-decoration:none } .nhead .badge { margin-left:0 } .titlerow .badge.stance { margin-left:0; align-self:center }
-details.more > summary, details.morepins > summary { cursor:pointer; color:var(--accent); font-size:13px; padding:8px 0;
+.nhead a { text-decoration:none } .nhead .badge { margin-left:0 }
+details.more > summary { cursor:pointer; color:var(--accent); font-size:13px; padding:8px 0;
   border-top:1px solid var(--line) }
 /* a long record folded behind its count and latest date */
 details.fold > summary { cursor:pointer } details.fold > summary h3 { display:inline; margin:0 8px 0 0 }
@@ -16437,7 +16284,7 @@ details.fold[open] > summary { margin-bottom:8px }
 .clash { display:grid; gap:12px } .clash textarea { width:100%; min-height:40vh; font:13px/1.45 ui-monospace,Menlo,monospace }
 @media (min-width:900px) { .clash { grid-template-columns:1fr 1fr } }
 .sweep > div { padding:9px 0; border-top:1px solid var(--line) } .sweep > div:first-child { border-top:0 }
-.sweep a { text-decoration:none } .sweep a:visited { color:var(--muted) } .waitline { margin:12px 0 } .waitline a { font-weight:600; text-decoration:none }
+.sweep a { text-decoration:none } .sweep a:visited { color:var(--muted) }
 .pinmore { position:relative } .pinmore summary { list-style:none; cursor:pointer; padding:0 8px; color:var(--muted) }
 .pinmore summary::-webkit-details-marker { display:none }
 .pinmenu { position:absolute; right:0; z-index:10; width:min(360px, calc(100vw - 32px)); padding:10px; border-radius:10px;
@@ -16445,7 +16292,7 @@ details.fold[open] > summary { margin-bottom:8px }
 [hidden] { display:none !important }   /* a class that sets display must never unhide what is hidden */
 .browse { display:flex; flex-direction:column; gap:4px; max-height:50vh; overflow:auto; flex:1 1 100% } .browse button { text-align:left }
 .chosen { display:flex; gap:8px; flex:1 1 100% } .chosen input { flex:1; font:inherit; padding:6px 9px; border-radius:7px; border:1px solid var(--line); background:var(--sunk); color:var(--ink) }
-.pickfile { margin:0 } .pinform input { font:inherit; padding:6px 9px; border-radius:7px; border:1px solid var(--line);
+.pinform input { font:inherit; padding:6px 9px; border-radius:7px; border:1px solid var(--line);
   background:var(--bg); color:var(--ink); flex:1 1 100% }
 form.editor { display:flex; flex-direction:column; height:calc(100dvh - 24px) } .editbar { display:flex; align-items:center; gap:12px; padding:8px 0 }
 .editbar b { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap } form.editor textarea { flex:1; width:100%;
@@ -16523,7 +16370,6 @@ svg.chart circle.other { fill:var(--muted); opacity:.45 } .chartkey i.otherkey {
 .chartall input:focus-visible + .cptoggle { outline:2px solid var(--accent); outline-offset:2px }
 .chartsw .all, .chartsw:has(.chartall input:checked) .mine { display:none } .chartsw:has(.chartall input:checked) .all { display:block }
 ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
-a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
 .timer { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap } .timer.running { color:var(--accent) } .done-group > .ms { padding:6px 0 0 12px } .item .body { padding:4px 0 6px 18px } .item .body p { margin:4px 0 }
 .legend { font-size:13px; color:var(--muted); margin-bottom:10px } .mapwrap { overflow-x:auto; padding-bottom:6px }
 .map { position:relative } .map svg { position:absolute; left:0; top:0 } .map path { fill:none; stroke:var(--line); stroke-width:2 }
@@ -16551,10 +16397,6 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   nav .pinjump:not([hidden]) { display:flex; position:absolute; left:52px; bottom:4px; z-index:2; width:34px; height:34px;
     align-items:center; justify-content:center; border-radius:50%; border:1px solid var(--line); background:var(--card);
     box-shadow:0 2px 8px rgba(0,0,0,.18); font-size:15px; padding:0; cursor:pointer }
-  nav span.nestgroup { display:inline-flex; flex:none; align-items:center; gap:4px; margin:0; padding:3px; border-radius:999px }
-  nav span.nestgroup .nestchip { background:transparent; font-weight:600 }
-  nav span.nestgroup .members .proj.nestset { display:inline-flex; background:transparent; padding:2px 10px; font-size:17px; color:var(--accent) }
-  nav span.nestgroup .members .proj { min-height:32px; padding:2px 10px; font-size:14px }
   nav .proj { flex:none; flex-direction:row; align-items:center; margin:0; padding:0 13px; min-height:42px; border:0;
     border-radius:0; background:var(--card) }
   nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot.working, nav .proj.on .sdot.asleep { --mk:var(--card) }
@@ -16613,9 +16455,9 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
 @media (pointer: coarse) {
   button, select, nav .proj, .tabs a, a.prow { min-height:44px }
   .navfoot a { min-height:44px; min-width:44px; display:inline-flex; align-items:center; justify-content:center }
-  details > summary, details.more > summary, details.morepins > summary { padding-top:12px; padding-bottom:12px }
+  details > summary, details.more > summary { padding-top:12px; padding-bottom:12px }
   .pinmore > summary { min-width:44px; min-height:44px; padding:0; display:flex; align-items:center; justify-content:center }
-  .pintitle { padding:11px 0; line-height:1.3 } a.go, a.dayline, a.showall, .pinlink a, .listtop a, .pinhead a, .nhead a, .titlerow > a {
+  .pintitle { padding:11px 0; line-height:1.3 } a.go, a.dayline, a.showall, .pinlink a, .pinhead a, .nhead a, .titlerow > a {
     display:inline-block; padding-top:12px; padding-bottom:12px } }
 /* Status reports (R150): the button and schedule above, the newest report in full, the earlier ones folded. */
 .rbar { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px 16px } .rbar form { margin:0 }
@@ -16635,7 +16477,6 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
 details.rneed > summary::-webkit-details-marker { display:none }
 .rdone { flex-basis:100%; min-width:0; max-width:100%; color:var(--muted); font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ranswer { margin-top:8px } .need.bare { border-top:0; padding:0 } .rproj { border-top:1px solid var(--line); padding:8px 0 } .rproj p { margin:4px 0 }
-.navfoot a.reportsbtn.new { color:var(--accent); font-weight:600 }
 .rtaps button.choice b { display:block } .rtaps .rpro, .rtaps .rcon, .rtaps .rstands { display:block; font-size:13px; margin-top:2px }
 .rtaps .rpro { color:var(--accent) } .rtaps .rcon { color:var(--flag) } .rtaps .rstands { color:var(--muted); font-style:italic }
 .rtaps .rwhy { display:block; font-size:13px; margin-top:4px; padding-top:4px; border-top:1px solid var(--line); color:var(--ink) }
@@ -16657,9 +16498,7 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .glance-needs { color:var(--needs) }
 .glance-try { color:var(--try) }
 .glance-held { color:var(--ink) }
-.glance-aside .glance-try { color:color-mix(in srgb, var(--try) 70%, var(--muted)) }
-.glance-aside .glance-needs { color:color-mix(in srgb, var(--needs) 70%, var(--muted)) }
-.glance-aside li span, .glance-done { color:var(--muted) }
+.glance-done { color:var(--muted) }
 details.glance-done { cursor:pointer }
 /* Long project names and waiting times can wrap while the two controls keep their place. */
 .inhead { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 8px; margin-bottom:10px; font-size:14px }

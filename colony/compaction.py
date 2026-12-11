@@ -22,6 +22,8 @@ import re
 import time
 from pathlib import Path
 
+from .jsonfiles import read_json
+
 WINDOW = 400_000            # the compaction size colony's tier helpers are written with: asks start near ARM (Nov 28:
                             # at 100k and 200k, the first ask came at 55k and 147k)
 ARM = 350_000               # below this, a compaction waits
@@ -190,11 +192,11 @@ def resume_guard(payload, home=None):
     folder = Path(parent).parent / Path(parent).stem / "subagents"
     path = folder / f"agent-{to}.jsonl"
     if not path.exists():
-        named = [m for m in folder.glob("agent-*.meta.json") if _meta(m).get("name") == to]
+        named = [m for m in folder.glob("agent-*.meta.json") if read_json(m).get("name") == to]
         if len(named) != 1:
             return None
         path = named[0].with_name(named[0].name.replace(".meta.json", ".jsonl"))
-    meta = _meta(path.with_name(path.name.replace(".jsonl", ".meta.json")))
+    meta = read_json(path.with_name(path.name.replace(".jsonl", ".meta.json")))
     if not meta.get("finished") or not path.exists():
         return None
     n = size(_entries(path))
@@ -234,13 +236,6 @@ def _turned_back(agent, home=None, now=None):
         if r.get("kind") == "resume" and r.get("agent") == agent:
             return r.get("go") is False and now - (r.get("at") or 0) < AGAIN
     return False
-
-
-def _meta(path):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 def resume_hook(console, stdin, stdout):

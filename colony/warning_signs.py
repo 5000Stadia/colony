@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import board
+from .jsonfiles import read_json
 
 VERSION = 1
 RUBRIC_VERSION = "r1"
@@ -962,10 +963,7 @@ def report():
 
 
 def state():
-    try:
-        return json.loads((folder() / "state.json").read_text())
-    except (OSError, ValueError):
-        return {}
+    return read_json(folder() / "state.json")
 
 
 def save_state(st):

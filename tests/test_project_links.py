@@ -37,7 +37,7 @@ class ProjectLinksTest(fixtures.BoardBase):
         self.rename("reading-list")
         board.track(self.root, register=False)
         board.save_registry({"roots": [str(self.root.parent)], "projects": [],
-                             "hidden": [str(board.home())], "settings": {"messaging": False, "active_hours": "off"}})
+                             "hidden": [str(board.home())], "settings": {"messaging": False}})
         self.serve()
         status, headers, _ = self.fetch("/?p=0&view=chat", follow=False)
         saved = headers["Location"]

@@ -585,7 +585,7 @@ class Watcher:
                     connections.settled(root, connect)    # its next start loads them
                 continue
             switch = console.switching(root, nm)
-            provider = console.providers_of(root)
+            provider = providers.of(root)
             connected = reconnected.get(providers.key(provider))
             age = console.age(nm) if connected else float('inf')
             refresh_signin = bool(connected and math.isfinite(age) and time.time() - age < connected)

@@ -103,7 +103,7 @@ class BoardBase(unittest.TestCase):
         os.environ["COLONY_BOARD_HOME"] = str(base / "home")
         # A test board sees no one's real project folders and, unless a test says so, posts no mail and keeps no
         # active hours, so nothing it checks turns on the hour it runs (the active-hours tests fix their clock).
-        board.save_registry({"roots": [], "settings": {"messaging": False, "active_hours": "off"}})
+        board.save_registry({"roots": [], "settings": {"messaging": False}})
         # Nor does it ever start a real agent: a console that a test starts, here or in a `colony` it runs,
         # is a stand-in, and teardown ends every session its projects left.
         self._command, console.COMMAND = console.COMMAND, "sleep 60"
@@ -13849,7 +13849,7 @@ class ComputerTest(BoardBase):
 
     def test_the_card(self):
         from colony import resources
-        board.save_registry({"roots": [str(self.root)], "settings": {"messaging": False, "active_hours": "off"}})
+        board.save_registry({"roots": [str(self.root)], "settings": {"messaging": False}})
         part = lambda whole, parts, rest, free: dict(whole=whole, parts=parts, rest=rest, free=free)
         got = dict(cpu=dict(part(1.0, [(("project", self.root), 0.25), (resources.COLONY, 0.05)], 0.1, 0.6), cores=16),
                    mem=part(16e9, [(("project", self.root), 2e9)], 4e9, 10e9),
@@ -16493,7 +16493,7 @@ class MigrateTest(BoardBase):
         subprocess.run(["git", "init", "-q", str(self.program)], check=True)
         board.save_registry({"projects": [str(self.alpha), str(self.job), str(self.helper)],
                              "roots": [str(self.program / "projects")], "hidden": [],
-                             "settings": {"messaging": False, "active_hours": "off", "lan": False}})
+                             "settings": {"messaging": False, "lan": False}})
         (home / "archived.json").write_text(json.dumps({str(self.old): {"at": "2026-10-01T00:00:00Z", "why": "done"}}))
         (home / "conversations.json").write_text(json.dumps({str(self.job): {"transcript": str(k / "stray" / "rollout-9.jsonl")}}))
         for name, fake in (("program", lambda: self.program), ("_crontab", lambda: "15 2 * * * /home/k/JOB/nightly.sh\n")):

@@ -12,6 +12,7 @@ import time
 
 from . import board, console, providers, work
 from .codex_transfer import atomic_json
+from .jsonfiles import read_json as read
 
 SOFT = .60
 TAIL_EXCHANGES = 4
@@ -45,13 +46,6 @@ FOCUS = ('Keep what the open work needs; a closed topic leaves only its conclusi
          'their exact words only where those matter, and whose idea each was; open questions stay open, never agreed. '
          'Keep the paths of files, pictures and pages still in use, and what each is for.')
 _cache = {}
-
-
-def read(path):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 def file(root, name='context.json'):

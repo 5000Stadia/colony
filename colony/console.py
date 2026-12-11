@@ -336,8 +336,8 @@ def ensure(root, name=None, settle=0):
                         ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"],
                        check=True)
         subprocess.run(["tmux", "set-option", "-t", name, "status", "off"], capture_output=True)
-        _started(name, fp, providers.key(providers_of(root)), at=began, models=models)
-        scrollable(name, providers_of(root))
+        _started(name, fp, providers.key(providers.of(root)), at=began, models=models)
+        scrollable(name, providers.of(root))
         from . import hibernate
         hibernate.clear(root)                       # started again for whatever reached it: awake (R142)
         try:
@@ -352,11 +352,6 @@ def ensure(root, name=None, settle=0):
             while time.time() < until and not died(name):
                 time.sleep(0.1)
     return name
-
-
-def providers_of(root):
-    from . import providers
-    return providers.of(root)
 
 
 def scrollable(name, prov):
@@ -495,7 +490,7 @@ def switching(root, name=None):
     name = name or session_name(root)
     if not running(name):
         return None
-    want, ran = providers.key(providers_of(root)), running_program(name)
+    want, ran = providers.key(providers.of(root)), running_program(name)
     return (want, ran) if ran and ran != want else None
 
 
@@ -506,7 +501,7 @@ def busy(root, name=None):
     name = name or session_name(root)
     # the program it runs and the one it is set to: if the reading of which runs is ever wrong, the other still
     # sees its work (a Claude console's helpers, read as Codex, were once cut off by a reload)
-    for p in dict.fromkeys(x for x in (providers.PROVIDERS.get(running_program(name)), providers_of(root)) if x):
+    for p in dict.fromkeys(x for x in (providers.PROVIDERS.get(running_program(name)), providers.of(root)) if x):
         try:
             why = p.busy(root, name)
         except Exception:
@@ -1403,12 +1398,13 @@ def recv_frame(sock):
 def bridge(sock, root, name=None):
     """Attach a terminal to the session and pass bytes both ways until either side leaves. Leaving
     detaches; the session keeps running. A sleeping project's (R142) is woken by a key pressed there, not by a look."""
+    from . import providers
     size = _asleep_until_touched(sock, root, name)
     if size is False:
         return
     name = ensure(root, name)
-    inline, up = providers_of(root).scrolls_in_tmux, False
-    scrollable(name, providers_of(root))                        # a session started before it took the mouse too
+    inline, up = providers.of(root).scrolls_in_tmux, False
+    scrollable(name, providers.of(root))                        # a session started before it took the mouse too
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"

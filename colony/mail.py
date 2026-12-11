@@ -232,19 +232,6 @@ def deliver(root, session=False, mark=True):
     return fresh, still
 
 
-def _source(message):
-    """Only registered project folders are receipt destinations, including legacy address-only messages."""
-    projects = names()
-    stored = message.get('source_root')
-    if stored:
-        candidate = Path(stored)
-        return candidate if candidate in projects else None
-    try:
-        return resolve(message['from'])
-    except KeyError:
-        return None
-
-
 @contextmanager
 def _lock(root):
     import fcntl

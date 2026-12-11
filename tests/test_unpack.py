@@ -111,7 +111,7 @@ class UnpackElsewhereTest(unittest.TestCase):
         self.repo(self.outside)
         board.save_registry({"projects": [str(self.plants), str(self.beta), str(self.outside)], "roots": [],
                              "ids": {board.ident(p): str(p) for p in (self.plants, self.beta, self.outside)},
-                             "settings": {"lan": False, "messaging": False, "active_hours": "off"}})
+                             "settings": {"lan": False, "messaging": False}})
         board.save_json(self.beta / ".board" / "settings.json", {"provider": "codex"})
         self.claude_talk(self.plants)
         self.claude_talk(self.outside)

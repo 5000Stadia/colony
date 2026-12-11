@@ -1003,7 +1003,7 @@ class RecoveryTest(unittest.TestCase):
         env = patch.dict(os.environ, COLONY_BOARD_HOME=str(base / 'board'))
         env.start()
         self.addCleanup(env.stop)
-        board.save_registry(dict(projects=[str(self.root)], roots=[], settings=dict(messaging=False, active_hours='off')))
+        board.save_registry(dict(projects=[str(self.root)], roots=[], settings=dict(messaging=False)))
         atomic_json(context.file(self.root, 'context-session.json'), dict(provider='claude', id='s1', path=str(self.transcript)))
         self.state, self.draft, self.online, self.typed = 'idle', False, True, []
         for target, name, value in ((console, 'snapshot', lambda root, lines=6, name=None: dict(state=self.state, lines=[])),
@@ -1201,7 +1201,7 @@ class RestartTest(unittest.TestCase):
         env = patch.dict(os.environ, COLONY_BOARD_HOME=str(base / 'board'), XDG_CONFIG_HOME=str(base / 'config'))
         env.start()
         self.addCleanup(env.stop)
-        board.save_registry(dict(projects=[str(r) for r in self.roots], roots=[], settings=dict(messaging=False, active_hours='off')))
+        board.save_registry(dict(projects=[str(r) for r in self.roots], roots=[], settings=dict(messaging=False)))
         self.boot, self.running, self.state, self.room = 'b1', set(), 'idle', True
         self.started, self.typed = [], []
         names = {console.session_name(r): r for r in self.roots}
@@ -1351,7 +1351,7 @@ class FrozenTest(unittest.TestCase):
         env = patch.dict(os.environ, COLONY_BOARD_HOME=str(base / 'board'))
         env.start()
         self.addCleanup(env.stop)
-        board.save_registry(dict(projects=[str(self.root)], roots=[], settings=dict(messaging=False, active_hours='off')))
+        board.save_registry(dict(projects=[str(self.root)], roots=[], settings=dict(messaging=False)))
         self.screen, self.process, self.state, self.draft = CLAUDE_WORKING.format('4m 12s'), ('41', '900'), 'working', False
         self.restarted, self.typed, self.talk = [], [], ('c1', (4096, 1))
         for target, name, value in ((console, 'screen', lambda name: self.screen),

@@ -187,6 +187,18 @@ class ReportTest(BoardBase):
             time.sleep(0.05)
         self.assertEqual(len(reports.reports()), 1)
 
+    def test_opening_reports_leaves_the_old_seen_marker_and_schedule_state_alone(self):
+        reports.start("button", writer=self.writer(self.reply([])), wait=True)
+        state = reports.folder() / "state.json"
+        saved = json.dumps({"seen": "older-report", "slot": 123, "writing": None})
+        state.write_text(saved)
+        token = board.PERSONS_LOOK.set(True)
+        try:
+            self.assertIn("The plants are growing.", reports.page(board.registry()))
+        finally:
+            board.PERSONS_LOOK.reset(token)
+        self.assertEqual(state.read_text(), saved)
+
     def test_a_schedule_counts_from_when_it_was_set_and_takes_each_slot_once(self):
         noon = at(2026, 11, 9, 12)
         with patch.object(board, "now", return_value=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(noon - 3 * 86400))):

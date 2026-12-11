@@ -419,16 +419,6 @@ def unmeasured(key, entries=None):
     return [mid for k, mid, _, _ in lineup() if k == key and mid not in have]
 
 
-def nearest_effort(key, model, target):
-    """Auto effort never means proactive delegation; equally near levels round down."""
-    from . import providers
-    supported = [e for e in providers.efforts_of(providers.get(key), model) if e != 'ultra']
-    if not supported:
-        return None
-    position = EFFORT_ORDER[target]
-    return min(supported, key=lambda e: (abs(EFFORT_ORDER.get(e, 0) - position), EFFORT_ORDER.get(e, 0)))
-
-
 def tiers_for(key, entries=None):
     entries = standings() if entries is None else entries
     return {role: choice for role in TIERS if (choice := role_pick(key, role, entries))}
@@ -440,12 +430,6 @@ def role_pick(key, role, entries=None, *, balance=None, ceiling=None, blocked=()
     if balance is None:
         balance = board.registry()['settings'].get('auto_balance', 3)
     return intelligence.pick(key, role, intelligence.pairs(entries), balance, ceiling, blocked)
-
-
-def best_effort(key, model, entries=None):
-    """A model's highest-scoring effort: what a consultant runs at (rare, short, and worth the most)."""
-    es = scored(key, entries).get(model)
-    return max(es, key=lambda e: (e["index"], -EFFORT_ORDER.get(e["effort"], 0)))["effort"] if es else None
 
 
 def effective(root):
