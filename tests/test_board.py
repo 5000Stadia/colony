@@ -19138,6 +19138,22 @@ const {chromium} = require('/opt/colony-test-playwright');
   await wide.goto(base + '/?p=0&view=roadmap');
   assert(!(await wide.locator('#thumb').isVisible()), 'phone width only');
   assert(await wide.locator('.tabs a.on').innerText() === 'Roadmap', 'desktop tabs show the current view');
+  // ⌖ as much a computer's as a phone's (Dec 10): at the tab bar's right end, and to the page's project first
+  await wide.goto(base + '/?n=ferns&view=library');
+  const tabaim = wide.locator('.tabs .tabaim');
+  assert(await tabaim.isVisible() && (await tabaim.innerText()).trim() === 'Point at a thing', 'on a computer ⌖ is in the tab bar');
+  const tb = await tabaim.boundingBox(), last = await wide.locator('.tabs a', {hasText: 'Console'}).boundingBox();
+  assert(tb.x > last.x + last.width + 40, 'at its right end: ' + JSON.stringify([tb, last]));
+  await tabaim.click();
+  await wide.locator('.hint').waitFor({timeout: 5000});
+  await wide.locator('.tabs a', {hasText: 'Roadmap'}).click();
+  await wide.locator('.box textarea').fill('a calmer tab bar');
+  assert(await wide.locator('.box .to select').inputValue() === 'ferns', 'to the page\'s project first: ' + await wide.locator('.box .to select').inputValue());
+  await wide.screenshot({path: shots + '/aim-wide.png'});
+  await wide.locator('.box button.send').click();
+  await wide.locator('.box.open').waitFor({state: 'detached', timeout: 5000}).catch(() => { throw new Error('sent on a computer: the box closes'); });
+  await wide.goto(base + '/inbox');
+  assert(await wide.locator('.tabaim').count() === 0, 'no project\'s page, no ⌖');
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -19154,6 +19170,9 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(where, "ferns", "to the project chosen")
         self.assertTrue(said.startswith(f"make it calmer\n\n⌖ Pointed at on http://127.0.0.1:{port}/?n=plants&view=chat,"), said)
         self.assertIn("textarea", said)
+        [(where, said)] = [(n, m) for n, m in typed if "a calmer tab bar" in m]
+        self.assertEqual(where, "ferns", "on a computer, to the page's project")
+        self.assertTrue(said.startswith(f"a calmer tab bar\n\n⌖ Pointed at on http://127.0.0.1:{port}/?n=ferns&view=library,"), said)
         self.assertEqual(serving.names(self.root)[8766], ("", "My shop"))
 
 

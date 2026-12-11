@@ -30,7 +30,7 @@ FILL = "#2f5d50"           # the board's own accent, for a project with no colou
 
 JS = r"""
 (() => {
-  const HOME = @HOME@;                // the board's own page: no buttons, ⌖ from its thumb button (R175)
+  const HOME = @HOME@;                // the board's own page: no buttons, ⌖ from its thumb button (R175) or tab bar
   if (window.top !== window.self || (HOME ? window.colonyAim && window.colonyAim.live() : window.__colonyRead)) return;
   if (!HOME) window.__colonyRead = true;
   const me = document.currentScript, BASE = (me ? new URL('.', me.src).href : location.origin + '/').replace(/\/$/, '');
@@ -342,9 +342,11 @@ JS = r"""
       box.innerHTML = `<div class="what"></div><textarea aria-label="What to change" placeholder="What to change, e.g. make it blue"></textarea>
         <div class="acts">${HOME ? '<label class="to">To: <select aria-label="Send to"></select><span aria-hidden="true">▾</span></label>' : ''}<button type="button" class="wider">Wider</button>
         <button type="button" class="cancel">Cancel</button><button type="button" class="send">Send</button></div>`;
+      // on a project's page, to that project first; colony's own (the board's) one choice away
+      const page = document.querySelector('.tabs[data-key]'), TO = page && PROJECTS.some(([k]) => k === page.dataset.key) ? page.dataset.key : KEY;
       const to = box.querySelector('.to select');
       if (to) PROJECTS.forEach(([k, name]) => { const o = document.createElement('option'); o.value = k; o.textContent = name;
-        o.selected = k === KEY; to.appendChild(o); });
+        o.selected = k === TO; to.appendChild(o); });
       now = what;
       shown = (s) => { box.querySelector('.what').textContent = s || 'Pointed at: ' + label(now); };
       shown();
@@ -452,7 +454,8 @@ def choices():
 def script(key, root, read=True, point=True, board_origin="", home=False):
     """The bar's script for one project: its voice, whether the board's voice can speak, its colour and name; whether
     it reads aloud and points (the person's two switches), and the board's own address, which an app's box comes from.
-    home: for the board's own pages, where ⌖ comes from the thumb button (R175) and its note goes to this project."""
+    home: for the board's own pages, where ⌖ comes from a project page's ⋯ (R175) or tab bar, and its note goes to that
+    page's project first, this one a choice away."""
     from . import voice
     return (JS.replace("@VOICE@", _js(board.voice_of(key, root)[0]))
               .replace("@KOKORO@", "true" if voice.ready() else "false")

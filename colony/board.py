@@ -379,7 +379,7 @@ SETTING_HELP = {
     "read_aloud": "the voice: play buttons and the player, on the board and on the pages projects show (off: nothing is read aloud)",
     "voice_ahead": "the voice makes the clips of the newest 30 replies waiting in Chat ahead of their playing, so playing one starts at once: at the lowest priority, on a quarter of the machine's threads, and only while the machine is less than 70% in use (off: each clip is made as it is played)",
     "dev_bar": "colony's bar over the apps projects serve while they are built, and on their pages: ⌖ to point at a thing and say what to change (off: no bar, and the apps are reached straight)",
-    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and on a phone a project page's ⋯ has ⌖ to point at a thing on the board itself",
+    "dev_mode": "where colony's own repository is a project on the board, every project tells colony where colony's shape got in its way (colony send colony --dev), and a project's pages have ⌖ to point at a thing on the board itself (on a phone in their ⋯)",
     "trust": "a new console's start-up questions (folder trust, permission mode, Remote Control, hooks) are answered so it runs as set up",
     "permissions": "what new sessions may do unasked: ask, edits, auto (all but the dangerous), all, or plan",
     "model": "main-agent model pin for this provider (blank: colony Auto)",
@@ -4222,14 +4222,14 @@ LASTPAGE = """
 # The phone's thumb button (R175, R259): the rightmost button in the row at the thumb's edge, gathering what is wanted
 # at hand: a project's views (the tab bar's, which a phone no longer shows), Apps, and in dev mode ⌖, to point at a
 # thing on the board. ⌖ is a project page's: elsewhere (the front page, the Inbox) the button opens Apps at once
-# (Dec 10). It sits where lines of text end rather than begin (at the left it hid the start of a chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
+# (Dec 10); on a computer it sits at the tab bar's right end. It sits where lines of text end rather than begin (at the left it hid the start of a chat's Needs you), above whatever floats there or on the message box's top edge, and never while a box is typed in.
 # Scrolling tucks it into a thin tab at the edge; it comes back when scrolling stops. The page frame carries it, so it
 # is made again with each page.
 THUMB = """
 (() => {
   const views = document.querySelector('.tabs[data-view]');
   const AIM = views ? @AIM@ : '';
-  document.querySelectorAll('#thumb, .thumbsheet, .thumbshade').forEach((x) => x.remove());
+  document.querySelectorAll('#thumb, .thumbsheet, .thumbshade, .tabaim').forEach((x) => x.remove());
   const svg = (inner, fill) => `<svg viewBox="0 0 24 24" width="22" height="22" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'} aria-hidden="true">${inner}</svg>`;
   const GRID = svg([5, 12, 19].map((y) => [5, 12, 19].map((x) => `<circle cx="${x}" cy="${y}" r="1.9"/>`).join('')).join(''), true);
   const AIMI = svg('<path d="M11 2h2v3.07A7 7 0 0 1 18.93 11H22v2h-3.07A7 7 0 0 1 13 18.93V22h-2v-3.07A7 7 0 0 1 5.07 13H2v-2h3.07A7 7 0 0 1 11 5.07zm1 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/>', true);
@@ -4338,6 +4338,9 @@ THUMB = """
     const s = document.createElement('script'); s.src = AIM;
     s.onload = () => { if (window.colonyAim) window.colonyAim.start(); };
     document.body.appendChild(s); };
+  // a computer has the tab bar in place of the thumb button: ⌖ at its right end, as much a computer's as a phone's (Dec 10)
+  if (AIM) { const a = document.createElement('button'); a.type = 'button'; a.className = 'tabaim';
+    a.innerHTML = AIMI + '<span>Point at a thing</span>'; a.addEventListener('click', aim); views.append(a); }
   btn.addEventListener('click', () => views || AIM ? fanned(fan.hidden) : apps());
   t.querySelectorAll('.thumbgo[data-go]').forEach((b) => b.addEventListener('click', () => b.dataset.go === 'apps' ? apps() : aim()));
   shade.addEventListener('click', shut);
@@ -6667,7 +6670,7 @@ def tabs(pid, view, root=None):
     root = root if root is not None else projects()[pid]
     shown, new = showcase_activity(root, view == "showcase")
     mark = "<span class='tabmark' role='img' aria-label='New in Showcase'></span>" if new else ""
-    return (f"<div class='tabs' data-view='{view}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
+    return (f"<div class='tabs' data-view='{view}' data-key='{e(root.name)}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
             + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap")
             + tab("library", "Library", f"{project_url(root)}&view=library")
             + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark) if shown or always_show else "")
@@ -15995,6 +15998,8 @@ ul { margin:0; padding-left:18px } li { margin:3px 0 }
 main.wide { max-width:none } header.slim { display:flex; align-items:center; gap:18px } header.slim h1 { margin:10px 0 }
 .tabs { display:flex; gap:4px; margin:6px 0 10px } .tabs a { padding:4px 12px; border-radius:7px; color:var(--muted); text-decoration:none }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
+.tabs .tabaim { display:flex; align-items:center; gap:6px; margin-left:auto; padding:4px 12px; border-radius:7px; background:none; color:var(--muted) }
+.tabs .tabaim:hover { background:var(--sunk); color:var(--ink) } .tabs .tabaim svg { width:18px; height:18px }
 .phone-view { display:none }
 .tabmark { display:inline-block; width:8px; height:8px; margin-left:4px; border-radius:50%; background:var(--flag); vertical-align:middle }
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
