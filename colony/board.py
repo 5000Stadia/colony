@@ -10067,7 +10067,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
             if any(building(m) for m in open_ if not later(m)) else
             next((m for m in open_ if not later(m) and to_come(m)), None) or next(iter(open_), None))
     summaries = _summaries(root) if root else {}
-    out = []
+    out = [_plan_progress(ms)]
     if lead is not None:
         out.append(_mcard(lead, True, times, inside, live, pid, root, summaries))
     rest = [m for m in open_ if m is not lead]
@@ -10086,6 +10086,31 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
                        f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span></summary>{rows}</details>")
         out.append("</details>")
     return "".join(out)
+
+
+def _plan_progress(milestones):
+    """One segment per nonempty milestone, weighted by its item count."""
+    segments = []
+    total = done = 0
+    for m in milestones:
+        count = len(m["items"])
+        if not count:
+            continue
+        finished = sum(i["state"] == "done" for i in m["items"])
+        later = (m["title"] or m["id"]).strip().casefold() == "later"
+        label = e(f"{'Later' if later else m['id']} · {finished}/{count}")
+        segments.append((later,
+            f"<details class='mplan-segment{' later' if later else ''}' name='mplan-segment' style='flex:{count}'>"
+            f"<summary aria-label='{label}'><span class='mplan-track' aria-hidden='true' "
+            f"style='--done:{finished / count:.6%}'></span></summary>"
+            f"<span class='mplan-count' aria-hidden='true'>{label}</span></details>"))
+        total += count
+        done += finished
+    if not total:
+        return ""
+    return (f"<div class='mplan'><div>All milestones · <b>{done}/{total} done</b></div>"
+            "<div class='mplan-bar'>" + "".join(html for _, html in sorted(segments, key=lambda part: part[0]))
+            + "</div></div>")
 
 
 def _summaries(root):
@@ -15608,6 +15633,23 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mbar .doing, .mlegend .doing { background:color-mix(in srgb, var(--accent) 45%, var(--card)) }
 .mbar .held, .mlegend .held { background:repeating-linear-gradient(135deg, var(--sunk) 0 3px, var(--muted) 3px 4px, var(--sunk) 4px 6px) }
 .mbar .todo, .mlegend .todo { background:var(--line) }
+.mplan { margin:0 0 4px; color:var(--muted); font-size:13px; line-height:18px; font-variant-numeric:tabular-nums }
+.mplan b { color:var(--ink) }
+.mplan-bar { display:flex; position:relative }
+.mplan-segment { min-width:0; --fill:var(--accent); --track:var(--line) }
+.mplan-segment.later { --fill:color-mix(in srgb, var(--accent) 45%, var(--line));
+  --track:color-mix(in srgb, var(--line) 68%, var(--card)) }
+.mplan-segment > summary { list-style:none; display:flex; align-items:center; height:24px; cursor:pointer;
+  -webkit-tap-highlight-color:transparent }
+.mplan-segment > summary::-webkit-details-marker { display:none }
+.mplan-segment > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:4px }
+.mplan-track { width:100%; height:6px; background:linear-gradient(to right, var(--fill) var(--done), var(--track) var(--done)) }
+.mplan-segment:first-child .mplan-track { border-radius:20px 0 0 20px }
+.mplan-segment:last-child .mplan-track { border-start-end-radius:20px; border-end-end-radius:20px }
+.mplan-segment + .mplan-segment .mplan-track { box-shadow:inset 1px 0 var(--card), inset 2px 0 var(--muted) }
+.mplan-count { position:absolute; z-index:1; top:100%; left:50%; transform:translateX(-50%); max-width:100%;
+  padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);
+  overflow-wrap:anywhere; pointer-events:none }
 .mlegend { display:flex; flex-wrap:wrap; gap:3px 11px; color:var(--muted); font-size:12px; margin:5px 0 4px }
 .mlegend span { white-space:nowrap } .mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
 .mactivity { margin:8px 0 4px; max-width:42rem; font-size:13px; color:var(--muted) }

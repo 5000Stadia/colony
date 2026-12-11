@@ -2964,6 +2964,30 @@ class MeasureTest(BoardBase):
         self.assertIn("counted at 1234567", full)
 
 
+class PlanProgressTest(unittest.TestCase):
+    def test_segments_use_their_share_of_the_plan_and_their_own_done_share(self):
+        def section(heading, start, states):
+            return f"## {heading}\n\n" + "".join(
+                f"- [{state}] R{i} Step {i}\n" for i, state in enumerate(states, start)
+            )
+        road = board._roadmap(section("M1 — Water", 1, "xxxxx~?   ")
+                              + section("M3 — Later", 31, " " * 10)
+                              + section("M2 — Plant", 11, "x" * 10 + " " * 10)
+                              + section("M4 — Empty", 41, ""), None)
+        page = board.journey_html(road)
+        self.assertIn("All milestones · <b>15/40 done</b>", page)
+        segments = re.findall(r"class='mplan-segment( later)?' name='mplan-segment' style='flex:(\d+)'>"
+                              r"<summary aria-label='([^']+)'>.*?style='--done:([^']+)'", page)
+        self.assertEqual(segments, [("", "10", "M1 · 5/10", "50.000000%"),
+                                    ("", "20", "M2 · 10/20", "50.000000%"),
+                                    (" later", "10", "Later · 0/10", "0.000000%")])
+        first, second, last = (int(segment[1]) for segment in segments)
+        self.assertEqual((first / (first + second + last), (first + second) / (first + second + last)), (.25, .75))
+
+    def test_a_plan_without_items_has_no_progress_bar(self):
+        self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
+
+
 class ProjectRoadmapLayoutTest(BoardBase):
     outcome = ("Watering reminders work on a busy week, with different schedules for every bed "
                "and a clear explanation when a reminder is missed.")
@@ -2980,10 +3004,14 @@ class ProjectRoadmapLayoutTest(BoardBase):
         lead.pair(self.root, helper, actor=self.root)
         plan = ("# Roadmap\n\n## Vision\n\nA garden that gets the water it needs.\n\n"
                 "## M1 — Watering on schedule\n\n"
-                + "".join(f"- [x] R{i} Watering check {i}\n" for i in range(10, 43))
+                + "".join(f"- [x] R{i} Watering check {i}\n" for i in range(10, 15))
                 + "- [~] R2 water log\n- [?] R3 reminders\n- [ ] R4 forecast (after R2)\n"
-                + "".join(f"- [ ] R{i} Bed {i}\n" for i in range(43, 62))
-                + "\n## M2 — Share the log\n\n- [x] R70 Export one bed\n- [ ] R71 export all beds\n"
+                + "- [ ] R15 Check the south bed\n- [ ] R16 Check the north bed\n"
+                + "\n## M2 — Share the log\n\n"
+                + "".join(f"- [x] R{i} Export bed {i}\n" for i in range(60, 70))
+                + "".join(f"- [ ] R{i} Export bed {i}\n" for i in range(71, 81))
+                + "\n## Later\n\n"
+                + "".join(f"- [ ] R{i} More beds {i}\n" for i in range(90, 100))
                 + "\n## Measures\n\nMeasure: Waterings logged / 10 · count: wc -l log\n")
         (self.root / "ROADMAP.md").write_text(plan)
         self.version = progress.define(self.root, "M1", self.outcome, self.definition, items=["R2", "R3"])
@@ -2997,8 +3025,8 @@ class ProjectRoadmapLayoutTest(BoardBase):
                   "at": board.now(), "commit": "123456789"}
         (folder / "values.jsonl").write_text(json.dumps(record) + "\n")
         board.save_json(reckoning._path(), {str(self.root): {"milestones": {
-            "M1": {"open": [22, 12, 4, None], "finished": 33, "added": 51},
-            "M2": {"open": [1, 1, 2, None], "finished": 1, "added": 0},
+            "M1": {"open": [22, 12, 4, None], "finished": 5, "added": 8},
+            "M2": {"open": [1, 1, 2, None], "finished": 10, "added": 0},
         }}})
         report = {"concerns": [{"kind": "friction", "text": self.warning, "cases": []}], "weeks": [],
                   "coverage": {"roadmap_commits": 5, "commits": 9}, "exposure": [], "made": board.now(),
@@ -3045,9 +3073,9 @@ class ProjectRoadmapLayoutTest(BoardBase):
     def test_two_weeks_of_activity_uses_two_proportional_bars_and_labels_zero(self):
         page = board.render(board.registry(), 0, "roadmap")
         first, second = page.split("id='ms-M1'", 1)[1].split("id='ms-M2'", 1)
-        self.assertIn("class='finished' style='width:64.71%'></i></span><b>33</b>", first)
-        self.assertIn("class='added' style='width:100.00%'></i></span><b>51</b>", first)
-        self.assertIn("class='finished' style='width:100.00%'></i></span><b>1</b>", second)
+        self.assertIn("class='finished' style='width:62.50%'></i></span><b>5</b>", first)
+        self.assertIn("class='added' style='width:100.00%'></i></span><b>8</b>", first)
+        self.assertIn("class='finished' style='width:100.00%'></i></span><b>10</b>", second)
         self.assertIn("<span>added</span><span aria-hidden='true'></span><b>0</b>", second)
         self.assertNotIn("class='mspark'", page)
         self.assertNotIn("Open items:", page)
@@ -3073,9 +3101,45 @@ const {chromium} = require('/opt/colony-test-playwright');
     const bounds = await card.boundingBox();
     const header = await page.locator('header.project').boundingBox();
     assert(bounds.y >= header.y + header.height && bounds.y < height, 'first card at ' + bounds.y);
+    const plan = page.locator('.mplan');
+    assert.equal(await plan.locator('b').textContent(), '15/40 done');
+    const bar = await plan.locator('.mplan-bar').boundingBox();
+    const tracks = await plan.locator('.mplan-track').evaluateAll(elements => elements.map(track => ({
+      left: track.getBoundingClientRect().left,
+      height: track.getBoundingClientRect().height,
+      fill: getComputedStyle(track).getPropertyValue('--done'),
+      divider: getComputedStyle(track).boxShadow !== 'none',
+    })));
+    assert.equal(tracks.length, 3);
+    assert.deepEqual(tracks.map(track => track.fill), ['50.000000%', '50.000000%', '0.000000%']);
+    assert.deepEqual(tracks.map(track => track.divider), [false, true, true]);
+    assert(tracks.every(track => track.height === 6));
+    assert(Math.abs(tracks[1].left - bar.x - bar.width * .25) < 1);
+    assert(Math.abs(tracks[2].left - bar.x - bar.width * .75) < 1);
+    await plan.evaluate(element => element.hidden = true);
+    const before = await card.boundingBox();
+    await plan.evaluate(element => element.hidden = false);
+    assert(bounds.y - before.y <= 50, 'plan bar adds ' + (bounds.y - before.y) + 'px above the card');
+    const segment = plan.locator('summary[aria-label="M2 · 10/20"]');
+    const cdp = await page.context().newCDPSession(page);
+    const {nodes} = await cdp.send("Accessibility.getFullAXTree");
+    const disclosureNames = nodes.filter(node => node.role.value.startsWith("DisclosureTriangle")).map(node => node.name.value);
+    for (const name of ["M1 · 5/10", "M2 · 10/20", "Later · 0/10"]) assert(disclosureNames.includes(name));
+    await cdp.detach();
+    if (width === 390) await segment.tap();
+    else await segment.press('Enter');
+    const count = plan.locator('details[open] .mplan-count');
+    assert(await count.isVisible());
+    assert.equal(await count.textContent(), 'M2 · 10/20');
+    if (width === 390) await segment.tap();
+    else {
+      await segment.press('Enter');
+      await segment.blur();
+    }
+    assert.equal(await count.count(), 0);
     const finished = await card.locator('.mactivity-bars .finished').boundingBox();
     const added = await card.locator('.mactivity-bars .added').boundingBox();
-    assert(Math.abs(finished.width / added.width - 33 / 51) < .002);
+    assert(Math.abs(finished.width / added.width - 5 / 8) < .002);
     assert.equal(await page.locator('#ms-M2 .mactivity-bars i').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (shots) await page.screenshot({path: shots + '/roadmap-' + width + 'x' + height + '.png'});
