@@ -7733,6 +7733,43 @@ class ReaderTest(BoardBase):
         for x in (a, b):
             self.assertIn(f"new to see: <a href='/open?n=plants&amp;f=atlas.pdf&amp;s={x['id']}&amp;viewer=1'", since, "Since lists each showing")
 
+    def test_only_unread_entries_get_one_seal_on_the_first_view(self):
+        board.track(self.root)
+        self.serve()
+        board.milestones_seen(self.root)
+        with (self.root / "ROADMAP.md").open("a") as out:
+            out.write("\n## M12 — The spring garden\n- [ ] R94 Start the seeds\n")
+        pins.add(self.root, "https://example.test/seen", "Seen pin", announce=True)
+        seen_show = showcase.add(self.root, "Seen showing", "The first planting plan.")
+        # Older boards kept a newest-seen Showcase cursor in place of the ID set.
+        board.save_json(board.home() / "today.json", {str(self.root): {"showcase": seen_show["id"]}})
+        self.assertEqual(self.fetch("/?n=plants&view=library")[0], 200)
+        pins.add(self.root, "https://example.test/unread", "Unread pin", announce=True)
+        new_show = showcase.add(self.root, "Unread showing", "The latest planting plan.")
+
+        seal = r"<svg class='newseal' [^>]*role='img' aria-label='New'>.*?</svg>"
+        pin_row = r"<div class='pin'>{mark}<div class='pinline'><a [^>]*><span class='pt'>[^<]*"
+        cases = (
+            ("roadmap", "Roadmap", rf"<section id='ms-M12'[^>]*>{seal}", r"<section id='ms-M1'[^>]*><div "),
+            ("showcase", "Showcase", rf"<div class='card show' id='s-{new_show['id']}'>{seal}",
+             rf"<div class='card show' id='s-{seen_show['id']}'><div "),
+            ("library", "Library", pin_row.format(mark=seal) + "Unread pin</span>",
+             pin_row.format(mark="") + "Seen pin</span>"),
+        )
+        for view, label, new_row, seen_row in cases:
+            with self.subTest(view=view):
+                dot = f"aria-label='New in {label}'"
+                self.assertIn(dot, self.fetch("/?n=plants&view=chat")[2])
+                status, _, page = self.fetch(f"/?n=plants&view={view}")
+                self.assertEqual(status, 200)
+                self.assertRegex(page, new_row)
+                self.assertRegex(page, seen_row)
+                self.assertEqual(len(re.findall(seal, page)), 1)
+                self.assertIn(">NEW</text>", page)
+                self.assertNotIn(dot, page)
+                self.assertNotRegex(self.fetch(f"/?n=plants&view={view}")[2], seal)
+                self.assertNotIn(dot, self.fetch("/?n=plants&view=chat")[2])
+
     def test_each_showing_puts_one_colony_notice_in_chat_and_the_players_line(self):
         from colony import opener
         board.track(self.root)
