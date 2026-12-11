@@ -9008,45 +9008,61 @@ def where_waiting(member):
 
 
 def progress_panel(root, pid):
-    """A shared plan's versions, on its Roadmap tab, only while there is one to run, review or start: the version under
-    way, what holds it now and the decisions holding it, Pause and Continue; or the planned ones, to start one."""
+    """The Overview's version controls and details (g8d61c61a)."""
     from . import lead, progress, continuation
     g = lead.group(root)
     if not g or not g['checkpoints']:
         return ''
-    hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' value='{project_url(root)}&view=roadmap'>"
+    hidden = (f"<input type='hidden' name='p' value='{pid}'>"
+              f"<input type='hidden' name='back' value='{e(project_url(root))}&amp;view=overview'>")
+
+    def control(action, label):
+        return (f"<form method='post' action='/progress/control'>{hidden}"
+                f"<button class='quiet' name='action' value='{action}'>{label}</button></form>")
+
     parts, c = [], progress.current(root)
     if c:
-        summary = f"{c['outcome']} · {c['state']}"
-        parts.append(f"<p><b>{e(c['outcome'])}</b> · {e(c['state'])}</p><p>{e(c['definition'])}</p>")
         held = version_hold(root)
+        receipt = continuation.status(root)
+        paused = g.get('paused')
+        stopped = any(receipt.get(key) for key in ('manual_stop', 'native_stop', 'error'))
+        state = ('Paused' if paused else 'Held' if held or stopped else
+                 {'review': 'In review', 'active': 'Active', 'corrections': 'Corrections'}.get(c['state'], c['state']))
+        outcome = short(c['outcome'], 90)
+        details = []
+        if outcome != c['outcome']:
+            details.append(f"<p><b>{e(c['outcome'])}</b></p>")
+        details.append(f"<p>{e(c['definition'])}</p>")
         if held:
-            parts.append(f"<p class='muted'>Held: {e(held[0])}</p>" + "".join(
+            details.append(f"<p class='muted'>Held: {e(held[0])}</p>" + "".join(
                 f"<p>Waiting on you in {where_waiting(m)}: {e(gate['question'])}</p>" for m, gate in held[1]))
-        error = continuation.status(root).get('error')
-        if error:
-            parts.append(f"<p class='muted'>{e(error)}</p>")
-        parts.append(f"<form method='post' action='/progress/control'>{hidden}"
-                     "<button class='quiet' name='action' value='pause'>Pause work</button>"
-                     "<button class='quiet' name='action' value='resume'>Continue current version</button></form>")
+        if receipt.get('error'):
+            details.append(f"<p class='muted'>{e(receipt['error'])}</p>")
+        if stopped and not paused:
+            details.append(control('pause', 'Pause'))
+        button = control('resume', 'Resume') if paused or stopped else control('pause', 'Pause')
+        parts.append("<div class='version-current'><details class='version-details'>"
+                     f"<summary><span class='version-state muted'>Version · {e(state)}</span> "
+                     f"<b>{e(outcome)}</b></summary>{''.join(details)}</details>{button}</div>")
+
     aside = [v for v in progress.reviews(root) if not c or v['id'] != c['id']]
-    for v in aside:                                     # set aside for the next version, its card as it was (Nov 27)
+    for v in aside:
         parts.append(f"<p><b>{e(v['outcome'])}</b> · waiting on your review</p>")
     if any(w['key'] in dismissed(root) for w in progress.waiting(root)):
-        # Visible even after Clear; hiding a card never grants approval.
         parts.append("<p>Version review is hidden from Needs you; it remains unapproved.</p>"
-                     f"<form method='post' action='/progress/control'>{hidden}<button class='quiet' name='action' value='show'>Show version review</button></form>")
+                     + control('show', 'Show version review'))
     planned = [v for v in g['checkpoints'] if v['state'] == 'planned']
-    if planned and not progress.under_way(root):        # one waiting on review holds none back
-        opts = ''.join(f"<option value='{e(v['id'])}'>{e(v['outcome'])}</option>" for v in planned)
-        parts.append(f"<form method='post' action='/progress/control' class='startver'>{hidden}<select name='checkpoint'>{opts}</select>"
-                     "<button name='action' value='start'>Start selected version</button></form>")
-    if not parts:
-        return ''                                       # every version accepted: nothing to run, review or start
-    if not c:
-        summary = f"{len(aside)} waiting on your review" if aside else f"{len(planned)} planned"
-    return (f"<details class='card versions'{' open' if c else ''}><summary><b>Versions</b> · {e(summary)}</summary>"
-            + "".join(parts) + "</details>")
+    if planned:
+        if progress.under_way(root):
+            choices = "<ul>" + "".join(f"<li>{e(v['outcome'])}</li>" for v in planned) + "</ul>"
+        else:
+            opts = ''.join(f"<option value='{e(v['id'])}'>{e(v['outcome'])}</option>" for v in planned)
+            choices = (f"<form method='post' action='/progress/control' class='startver'>{hidden}"
+                       f"<select aria-label='Planned version' name='checkpoint'>{opts}</select>"
+                       "<button name='action' value='start'>Start selected version</button></form>")
+        parts.append(f"<details class='planned-versions'><summary>{len(planned)} planned "
+                     f"version{'s' if len(planned) != 1 else ''}</summary>{choices}</details>")
+    return "<div class='versions'>" + "".join(parts) + "</div>" if parts else ''
 
 
 def asleep_line(root):
@@ -9118,60 +9134,39 @@ def render(reg, pid, view="overview", show_all=""):
     # the day's page opens on the day itself: the vision and the project's state are a tab away. The status says what
     # the project is at, from its roadmap, and whether anything waits on the person.
     waiting = card_counts(root)[0] if view == "overview" else 0
-    lead_status = status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting) if view == "overview" else ""
-    # the vision, the standing rules and the plan's count are the Overview's: repeated on every tab, they took 39 to 54%
-    # of a phone's first screen before the tab's own content (the sections review, 2026-10-28)
     front = view == "overview"
+    lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
+                               versions=progress_panel(root, pid)) if front else "")
     out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
                + switch_line(root) + pause_line(root, pid) + lead_status
-               + (f"{vision_box(root, pid)}{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
+               + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
+                  f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
                   + project_usage(root) if front else "") + "</header>")
     if view == "showcase":
         out.append(showcase_html(pid, root))
     elif view == "library":                 # what the project knows and has made, found where it is
         out.append(library_html(pid, root, show_all))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
-        if paused(root):
-            out.append("<p class='muted'>Project paused.</p>")
-        out.append(progress_panel(root, pid))       # a shared plan's versions, while one runs or waits to start
-        # the person's own notes the agent has not acted on yet, wherever they were left; what colony, another agent or
-        # a page left for it follows, folded and named as theirs (colony's brief for a new project, in its command
-        # syntax, sat among "your notes" on a newcomer's first look)
-        its_now = items(road)
+        its = items(road)
         unread = [n for n in all_notes if not n["addressed_at"] and not (n["anchor"] or {}).get("gate")]
         mine = [n for n in unread if n.get("author", "person") == "person"]
         others = [n for n in unread if n.get("author", "person") != "person" and not n.get("quiet")]
         row = lambda n, by="": (f"<div class='note'><span class='who'>{by}{e(where(n))} · {e(local_day(n['at']))}</span>"
-                                f"<div>{e(n['text'])}</div><div class='who'>{e(status(n, its_now))}</div></div>")
+                                f"<div>{e(n['text'])}</div><div class='who'>{e(status(n, its))}</div></div>")
         if mine:
-            out.append(f"<h2>Your notes, not yet acted on ({len(mine)})</h2><div class='card'>"
-                       + "".join(row(n) for n in mine) + "</div>")
-        if others:
-            out.append(f"<details class='card fold'><summary><h3>Left for the agent by others</h3>"
-                       f"<span class='muted'>{len(others)}</span></summary>"
-                       + "".join(row(n, f"{note_by(n)} · ") for n in others) + "</details>")
-        out.append(measures_html(root))
-        out.append(warnings_html(root))           # R146: whether the work is getting worse, folded
-        # roadmap: the list reads best; the map shows the shape, open by default only when the plan branches
+            links = []
+            for n in mine:
+                iid = (n["anchor"] or {}).get("item")
+                if iid:
+                    link = (item_link(root, iid, lead_clause(its[iid]["text"])) if iid in its else
+                            f"<a href='#removed-{e(iid)}'>Notes on removed item {e(iid)}</a>")
+                    links.append(f"<div class='note'>{link}</div>")
+                else:
+                    links.append(row(n))
+            out.append(f"<details class='roadmap-notes'><summary>{len(mine)} of your notes waiting</summary>"
+                       + "".join(links) + "</details>")
         out.append("<h2 id='roadmap'>Roadmap</h2>")
-        from . import hints
-        every, kept = hints.cached(root), hints.settled(root)
-        found = hints.open_hints(root, every)
-        done = [(k, t) for k, _, t in every if k in kept]
-        if found:                       # where the plan may have drifted from its work, read by rule: the agent's to judge
-            # (none open, none shown: "Shape hints 0" was a fold with nothing for the person in it)
-            out.append(f"<details class='card fold hints'><summary><h3>Shape hints</h3><span class='muted'>{len(found)}</span>"
-                       f"</summary><ul>{''.join(f'<li>{e(t)}</li>' for _, _, t in found)}</ul>"
-                       + (f"<p class='muted small'>Settled by the agent under the present vision:</p><ul class='muted small'>"
-                          + "".join(f"<li>{e(t)} <i>{e(kept[k]['why'])}</i></li>" for k, t in done) + "</ul>" if done else "")
-                       + "<p class='muted small'>Read from the plan and its history, by rule; the agent hears the open ones "
-                         "when a milestone finishes.</p></details>")
         if road["milestones"]:
-            its = items(road)
-            branched = any(it["links"] for it in its.values())          # only what the plan says waits on what
-            if branched:                   # the map only where the plan itself says what waits on what
-                out.append(f"<details class='mapbox'><summary>Map of the roadmap"
-                       f"{' (it branches)' if branched else ''}</summary>{roadmap_map(road, pid, all_notes, gs, root)}</details>")
             times = item_times(root)
             live = console.snapshot(root, lines=1)["state"].replace(" ", "-")
             # A large folded list is loaded when opened, with the same rendering as an inline list.
@@ -9187,14 +9182,32 @@ def render(reg, pid, view="overview", show_all=""):
             counted = reckoning.figures(root)
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
-            out.append(journey_html(road, times, contents, live, pid, root, card_counts(root)))
+            out.append(journey_html(road, times, contents, live, pid, root))
             out.append(f"<script>{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
-        gone = sorted({(n["anchor"] or {}).get("item") for n in all_notes} - set(items(road)) - {None})
+        if any(it["links"] for it in its.values()):
+            out.append("<details class='mapbox'><summary>Map of the roadmap (it branches)</summary>"
+                       + roadmap_map(road, pid, all_notes, gs, root) + "</details>")
+        from . import hints
+        every, kept = hints.cached(root), hints.settled(root)
+        found = hints.open_hints(root, every)
+        settled = [(k, t) for k, _, t in every if k in kept]
+        if found:
+            out.append(f"<details class='card fold hints'><summary><h3>Shape hints</h3><span class='muted'>{len(found)}</span>"
+                       f"</summary><ul>{''.join(f'<li>{e(t)}</li>' for _, _, t in found)}</ul>"
+                       + (f"<p class='muted small'>Settled by the agent under the present vision:</p><ul class='muted small'>"
+                          + "".join(f"<li>{e(t)} <i>{e(kept[k]['why'])}</i></li>" for k, t in settled) + "</ul>" if settled else "")
+                       + "<p class='muted small'>Read from the plan and its history, by rule; the agent hears the open ones "
+                         "when a milestone finishes.</p></details>")
+        if others:
+            out.append(f"<details class='card fold'><summary><h3>Left for the agent by others</h3>"
+                       f"<span class='muted'>{len(others)}</span></summary>"
+                       + "".join(row(n, f"{note_by(n)} · ") for n in others) + "</details>")
+        gone = sorted({(n["anchor"] or {}).get("item") for n in all_notes} - set(its) - {None})
         if gone:                        # an item renamed or dropped keeps its conversation
             out.append(f"<details class='card'><summary>Notes on items no longer on the roadmap ({', '.join(map(e, gone))})</summary>"
-                       + "".join(f"<h3>{e(g)}</h3>" + thread(by("item", g), items(road)) for g in gone) + "</details>")
+                       + "".join(f"<h3 id='removed-{e(g)}'>{e(g)}</h3>" + thread(by("item", g), its) for g in gone) + "</details>")
         # The record: what was built, what the person said to the project as a whole (with Message at the top), and
         # its mail. Each folds behind its count and latest date; opened, its newest few, the rest a click further.
         hist_n = int(git(root, "rev-list", "--count", "HEAD").strip() or 0)
@@ -9227,8 +9240,7 @@ def render(reg, pid, view="overview", show_all=""):
         # waiting on you, first: the same as this project's part of Needs you, kept current like it (what the agent
         # settles meanwhile drops out, except while being typed in). With nothing waiting, the section is out of the
         # way, and comes back by itself when something does.
-        out.append(measures_html(root))           # the numbers it steers by, as colony took them, before all else
-        out.append(warnings_html(root, notice_only=True))   # a supported concern only, never a quiet "all well"
+        out.append(warnings_html(root))
         rows = waiting_html(pid, root)
         out.append(f"<section id='waitingbox'{'' if rows else ' hidden'}><h2>Waiting on you (<span id='wcount'>{waiting}</span>)</h2>"
                    f"<div class='card' id='waiting'>{rows}</div></section>"
@@ -9656,7 +9668,7 @@ def measures_html(root, brief=False):
 def warnings_html(root, notice_only=False):
     """R146: the warning signs read from what colony records, in three parts kept apart (Outcomes, Repairs and
     corrections, Cost), folded; each concern and each counted case opens on its evidence. Never a score, never green:
-    a quiet week says too little evidence. With notice_only, only a supported concern, as one line."""
+    a quiet week says too little evidence. With notice_only, draw the card only when there is a supported concern."""
     from . import warning_signs as ws
     try:
         v = ws.view(root)
@@ -9667,12 +9679,8 @@ def warnings_html(root, notice_only=False):
                                        "<span class='muted'>not read yet</span></summary><p class='muted small'>Colony "
                                        "reads this project's records every few hours; nothing is shown until then.</p>"
                                        "</details>")
-    if notice_only:
-        if not v["concerns"]:
-            return ""
-        return ("<div class='card warnings'><span class='flag'>Warning sign:</span> "
-                + "; ".join(e(c["text"]) for c in v["concerns"])
-                + f" <a href='{project_url(root)}&view=roadmap#warnings'>the cases →</a></div>")
+    if notice_only and not v["concerns"]:
+        return ""
     day = lambda wk: e(local_day(wk + "T12:00:00Z"))
 
     def case(s):
@@ -9691,8 +9699,8 @@ def warnings_html(root, notice_only=False):
     out = []
     if v["concerns"]:
         for c in v["concerns"]:
-            out.append(f"<details class='item' open><summary><span class='flag'>Concern ({e(c['kind'])}):</span> "
-                       f"{e(c['text'])}</summary>{''.join(case(s) for s in c['cases'])}</details>")
+            out.append(f"<details class='item' open><summary>{e(c['kind'].capitalize())} cases</summary>"
+                       f"{''.join(case(s) for s in c['cases'])}</details>")
     thin = lambda r: "<span class='muted'>too little evidence</span>"
     rows = []
     for r in v["weeks"]:
@@ -9742,11 +9750,15 @@ def warnings_html(root, notice_only=False):
     out.append("<details class='item'><summary class='muted small'>What these records can't show</summary><ul class='muted small'>"
                + "".join(f"<li>{e(x)}</li>" for x in v["cannot_show"]) + "</ul></details>")
     last = v["weeks"][0] if v["weeks"] else None
-    status = (f"<span class='flag'>{len(v['concerns'])} concern{'s' if len(v['concerns']) > 1 else ''}</span>"
-              if v["concerns"] else "<span class='muted'>no warning sign</span>" if last and last["evidence"]
-              else "<span class='muted'>too little evidence</span>")
-    return (f"<details class='card fold warnings' id='warnings'><summary><h3>Warning signs</h3>{status}</summary>"
+    if v["concerns"]:
+        heading = ("<span class='flag'>Warning sign:</span> " + "; ".join(e(c["text"]) for c in v["concerns"])
+                   + " <span class='warning-cases'>the cases</span>")
+    else:
+        status = "no warning sign" if last and last["evidence"] else "too little evidence"
+        heading = f"<h3>Warning signs</h3><span class='muted'>{status}</span>"
+    return (f"<details class='card fold warnings' id='warnings'><summary>{heading}</summary>"
             + "".join(out) + "</details>")
+
 
 
 KIND_MARK = {"menu": "☰ menu", "lanes": "‖ lanes", "findings": "? findings", "sections": "▦ sections"}
@@ -9976,13 +9988,8 @@ def milestone_items(root, pid, its, all_notes, gs, times):
     return inside
 
 
-def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiting=None):
-    """The roadmap as milestone cards (R249, the person's choice of three proposals, Dec 9): the vision and what waits
-    on the person at the top; the milestone where the work is now as a large card; every other open milestone a card
-    of its own, in the plan's order; the finished ones folded together at the foot. A card: its purpose and how its
-    arrival will be shown, its items done of all, a bar split by state, the nightly open-count trend (R244), what is
-    being built as rows that open to their summary, and every item folded inside, as inside(m) draws them. waiting:
-    (decisions, tries) waiting on the person, or None to leave that out."""
+def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
+    """Draw the next delivery, the other open milestones in plan order, and the completed group."""
     ms = road["milestones"]
     times, inside = times or {}, inside or (lambda m: ("", ""))
     done = lambda m: m["items"] and all(i["state"] == "done" for i in m["items"])
@@ -9995,18 +10002,6 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, waiti
             next((m for m in open_ if not later(m) and to_come(m)), None) or next(iter(open_), None))
     summaries = _summaries(root) if root else {}
     out = []
-    vision = (road.get("vision") or road.get("goal") or "").strip()
-    first = first_sentence_of(re.sub(r"^\*\*[^*\n]{1,40}\*\*\s*", "", vision))     # past a part's label ("**The aim.**")
-    top = ((f"<div class='mvision'><div class='meyebrow'>Vision</div><p>{e(first)}</p>"
-            + (f"<details><summary>Read the whole vision</summary>{prose(vision)}</details>" if vision.strip() != first.strip() else "")
-            + "</div>") if first else "")
-    if waiting is not None:
-        d, t_ = waiting
-        go = f"{project_url(root)}#waitingbox" if root else "#"
-        top += (f"<a class='mwait' href='{e(go)}'><b>Waiting on you</b><span class='badge mneeds'>{d} decision{'s' * (d != 1)}"
-                f"</span><span class='badge mtry'>{t_} to try</span></a>")
-    if top:
-        out.append(f"<div class='mtop'>{top}</div>")
     if lead is not None:
         out.append(_mcard(lead, True, times, inside, live, pid, root, summaries))
     rest = [m for m in open_ if m is not lead]
@@ -10036,30 +10031,18 @@ def _summaries(root):
         return {}
 
 
-def _spark(open_):
-    """The open-count trend as a small line: four weeks, two, one, now, those there are."""
-    pts = [(x, v) for x, v in zip((0, 2, 3, 4), (open_[3], open_[2], open_[1], open_[0])) if v is not None]
-    if len(pts) < 2:
+def milestone_activity(count):
+    """Finished and added over two weeks on one scale (gf7d8c05b)."""
+    finished, added = count.get("finished"), count.get("added")
+    if finished is None or added is None:
         return ""
-    hi, lo = max(v for _, v in pts), min(v for _, v in pts)
-    y = lambda v: 4 + (20 - 16 * (v - lo) / (hi - lo) if hi != lo else 12)
-    line = " ".join(f"{6 + x * 22},{y(v):.1f}" for x, v in pts)
-    dots = "".join(f"<circle cx='{6 + x * 22}' cy='{y(v):.1f}' r='2.2'/>" for x, v in pts)
-    return (f"<svg class='mspark' viewBox='0 0 100 28' aria-hidden='true'><polyline points='{line}'/>{dots}</svg>")
-
-
-def _trend(count):
-    """A milestone's open count in a headline and a line: more or fewer open than two weeks back (or one)."""
-    from . import reckoning
-    o = count["open"]
-    back, words = (o[2], "two weeks") if o[2] is not None else (o[1], "a week") if o[1] is not None else (None, "")
-    head = ""
-    if back is not None:
-        n = o[0] - back
-        head = (f"{n} more open than {words} ago" if n > 0 else f"{-n} fewer open than {words} ago" if n < 0
-                else f"As many open as {words} ago")
-    return (f"<div class='mtrend'>{_spark(o)}<div>" + (f"<b>{e(head)}</b>" if head else "")
-            + f"<span class='jcount'>{e(reckoning.line(count))}</span></div></div>")
+    largest = max(finished, added, 1)
+    rows = []
+    for label, value in (("finished", finished), ("added", added)):
+        bar = f"<i class='{label}' style='width:{100 * value / largest:.2f}%'></i>" if value else ""
+        rows.append(f"<span>{label}</span><span aria-hidden='true'>{bar}</span><b>{value}</b>")
+    return ("<div class='mactivity'><div>Over two weeks</div><div class='mactivity-bars'>"
+            + "".join(rows) + "</div></div>")
 
 
 def _mcard(m, big, times, inside, live, pid, root, summaries):
@@ -10112,7 +10095,7 @@ def _mcard(m, big, times, inside, live, pid, root, summaries):
             + (f"<p class='mpurpose'>{e(purpose)}</p>" if purpose else "")
             + (f"<p class='mproof'><b>Shown by</b> · {e(shown_by)}</p>" if shown_by else "")
             + (f"<div class='mdone'><b>{d}/{n} done</b>" + (f"<span class='jtook muted'>{took_}</span>" if took_ else "") + "</div>" if n else "")
-            + bar + (_trend(m["count"]) if m.get("count") else "")
+            + bar + (milestone_activity(m["count"]) if m.get("count") else "")
             + (f"<details class='mnotes'><summary>Plan notes</summary><p class='jabout'>{'<br>'.join(e(l) for l in notes)}</p></details>"
                if notes else ""))
     shown_rows = doing[:3 if big else 2]
@@ -11010,20 +10993,20 @@ ASLEEP_SAYS = ("Asleep after a day with nothing to do. Its next message wakes it
                "sleeps, the Claude and ChatGPT apps can't reach it.")
 
 
-def status_card(pid, snap, work="", waiting=None):
+def status_card(pid, snap, work="", waiting=None, *, versions=""):
     """The project's status: working / needs you / idle / off, as its console shows it; what it is at, from its
     roadmap (never its console's spinner words); its background agents; and, given the count, when nothing waits on
     the person, that it doesn't (what does is listed just below)."""
     act = snap.get("activity") or {}
     agents = "".join(f"<div class='agent{' current' if a['current'] else ''}'><span>{'●' if a['current'] else '○'} {e(a['name'])}</span>"
                      f"<span class='muted'>{e(a['detail'])}</span></div>" for a in act.get("agents", []))
-    return (f"<a class='status' id='status-{pid}' href='{project_url(pid)}&view=console'><div class='statusline'>"
+    return (f"<div class='status' id='status-{pid}'><a class='status-console' href='{project_url(pid)}&view=console'><div class='statusline'>"
             f"<span class='sdot {dot(snap)}'></span><b>{e(snap.get('shown') or snap.get('behind') or snap['state'])}</b>"
             f"<span class='muted'>{(' · ' + e(work)) if work else ''}</span></div>"
             f"<div class='asleep muted'{'' if snap.get('shown') else ' hidden'}>{e(ASLEEP_SAYS)}</div>"
             f"<div class='agents'>{agents}</div>"
             + ("" if waiting is None else f"<div class='waits muted'{' hidden' if waiting else ''}>Nothing waits on you.</div>")
-            + "</a>")
+            + "</a>" + versions + "</div>")
 
 
 PATHLIKE = re.compile(r"(?<![\w/~.:@-])((?:[\w-][\w.-]*/)+[\w.-]*|[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,5})(?![\w/-])")
@@ -15501,12 +15484,13 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .libgroup.d2 { margin-left:12px } .libgroup.d3 { margin-left:24px } .libitem { padding:6px 0 6px 4px }
 .libitem code { font-size:12px; word-break:break-all }
 /* the roadmap as milestone cards (R249): the milestone where the work is large, the others in a grid */
-.mtop { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px; margin:6px 0 12px; align-items:start }
-.mvision { border-left:3px solid var(--accent); padding:2px 0 2px 12px } .mvision p { margin:0 0 4px; font-weight:600; line-height:1.4 }
-.mvision details summary { cursor:pointer; color:var(--muted); font-size:13px }
-a.mwait { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding:10px 12px; border:1px solid var(--line);
-  border-radius:10px; background:var(--card); color:var(--ink); text-decoration:none } a.mwait b { margin-right:auto }
-.badge.mneeds { background:var(--needs-bg); color:var(--needs) } .badge.mtry { background:var(--try-bg); color:var(--try) }
+.roadmap-notes { margin:0 0 8px }
+.roadmap-notes > summary { display:inline-block; cursor:pointer; padding:6px 10px; border-radius:20px;
+  background:var(--sunk); font-weight:600; font-size:14px; list-style:none }
+.roadmap-notes > summary::-webkit-details-marker { display:none }
+.roadmap-notes > summary::before { content:"▸"; margin-right:6px }
+.roadmap-notes[open] > summary::before { content:"▾" }
+#roadmap { margin:8px 0 }
 .meyebrow { color:var(--accent); font-size:12px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; margin-bottom:4px }
 .meyebrow .msdot { display:inline-block; vertical-align:middle; margin-right:6px }
 .mcard { display:grid; gap:10px 18px; align-content:start; min-width:0; padding:14px 16px; margin-bottom:12px;
@@ -15526,9 +15510,11 @@ a.mwait { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; padding
 .mbar .todo, .mlegend .todo { background:var(--line) }
 .mlegend { display:flex; flex-wrap:wrap; gap:3px 11px; color:var(--muted); font-size:12px; margin:5px 0 4px }
 .mlegend span { white-space:nowrap } .mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
-.mtrend { display:flex; gap:10px; align-items:center; margin:8px 0 4px; font-size:13px } .mtrend b { display:block }
-.mtrend .jcount { margin:0; display:block } .mspark { flex:none; width:90px; height:26px; color:var(--accent) }
-.mspark polyline { fill:none; stroke:currentColor; stroke-width:2 } .mspark circle { fill:currentColor }
+.mactivity { margin:8px 0 4px; max-width:42rem; font-size:13px; color:var(--muted) }
+.mactivity-bars { display:grid; grid-template-columns:auto minmax(0, 1fr) auto; align-items:center; gap:3px 8px; margin-top:3px }
+.mactivity-bars i { display:block; height:8px; border-radius:20px; background:var(--board-accent) }
+.mactivity-bars .added { background:var(--muted) }
+.mactivity-bars b { text-align:right; color:var(--ink); font-variant-numeric:tabular-nums }
 .mnotes summary, .mall > summary { cursor:pointer; color:var(--muted); font-size:13px; padding:4px 0 }
 .mhead { font-weight:600; font-size:14px; padding-bottom:4px; border-bottom:1px solid var(--line) }
 .mrow { border-bottom:1px solid var(--line); padding:6px 0 } .mrow > summary { cursor:pointer; list-style:none; font-size:14px }
@@ -16077,6 +16063,9 @@ details.setsec > .card, details.setsec > .card + h2 + .card { border:0; border-t
   background:transparent } details.setsec > h2 { margin:0; padding:14px 16px 0; border-top:1px solid var(--line) }
 details.setsec > section.card h2 { margin-top:0 }
 form.options textarea.short { min-height:44px }
+.vision-measures { display:grid; gap:8px 18px; align-items:start; margin:18px 0 }
+.vision-measures > .vision, .vision-measures > .measures { margin:0; min-width:0 }
+@media (min-width:800px) { .vision-measures:has(.measures) { grid-template-columns:1fr 1fr } }
 .vision { margin:18px 0; max-width:900px } .vision details { margin:12px 0 }
 .vision > summary { cursor:pointer; overflow:hidden; text-overflow:ellipsis } .vision[open] > summary { margin-bottom:8px }
 .vision textarea:not([hidden]) { width:100%; box-sizing:border-box; font:inherit; padding:10px; resize:vertical;
@@ -16153,8 +16142,24 @@ nav .proj.on:has(> .pname > .sdot.working:not(.behind))::after { background:var(
 .sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
 @keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--pulse, var(--flag)) 25%, transparent) } }
-a.status, a.status:visited { display:block; margin:10px 0 4px; padding:10px 14px; border-radius:10px; background:var(--card); border:1px solid var(--line);
-  color:var(--ink); text-decoration:none } .statusline { display:flex; align-items:center; gap:8px; min-width:0 }
+.status { display:block; margin:10px 0 4px; padding:10px 14px; border-radius:10px; background:var(--card); border:1px solid var(--line);
+  color:var(--ink) } .status-console, .status-console:visited { display:block; color:inherit; text-decoration:none }
+.statusline { display:flex; align-items:center; gap:8px; min-width:0 }
+.versions { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); font-size:14px }
+.version-current { display:flex; gap:10px; align-items:start }
+.version-current > form { flex:none }
+.version-details { flex:1; min-width:0; overflow-wrap:anywhere }
+.version-details > summary, .planned-versions > summary { cursor:pointer }
+.version-details > summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.version-state { margin-right:5px }
+@media (max-width:600px) {
+  .version-state { font-size:12px }
+  .version-details > summary > b { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+    overflow:hidden; white-space:normal; margin-left:14px }
+}
+.planned-versions:not(:first-child) { margin-top:8px }
+.startver { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px }
+.startver select { max-width:100% }
 .statusline .muted { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .agents { font:12.5px/1.6 ui-monospace,Menlo,monospace; margin-top:4px } .agents:empty { display:none }
 .agent { display:flex; justify-content:space-between; gap:12px; color:var(--muted) } .agent.current { color:var(--ink); font-weight:600 }
@@ -16170,9 +16175,10 @@ a.status, a.status:visited { display:block; margin:10px 0 4px; padding:10px 14px
 details.more > summary, details.morepins > summary { cursor:pointer; color:var(--accent); font-size:13px; padding:8px 0;
   border-top:1px solid var(--line) }
 /* a long record folded behind its count and latest date */
-details.fold > summary, details.versions > summary { cursor:pointer } details.fold > summary h3 { display:inline; margin:0 8px 0 0 }
-details.fold[open] > summary, details.versions[open] > summary { margin-bottom:8px }
-.startver { display:flex; gap:8px; flex-wrap:wrap; align-items:center } .pinlink { margin:12px 0 0; font-size:14px }
+details.fold > summary { cursor:pointer } details.fold > summary h3 { display:inline; margin:0 8px 0 0 }
+details.fold[open] > summary { margin-bottom:8px }
+.warning-cases { color:var(--accent); text-decoration:underline }
+.pinlink { margin:12px 0 0; font-size:14px }
 .status .waits { font-size:13px; margin-top:2px }
 .pinned { margin:10px 0 6px } .pinhead { display:flex; align-items:baseline; gap:12px } .pinhead h2 { margin:10px 0 6px }
 .show .showhead { display:flex; gap:8px; align-items:baseline } .show .showhead .who { margin-left:auto; white-space:nowrap }

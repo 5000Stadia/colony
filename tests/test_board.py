@@ -415,11 +415,11 @@ class BoardTest(BoardBase):
         kept = board.add_note(self.root, {"item": "R1"}, "use the wording from the brief", author='person')
         board.add_note(self.root, {"item": "R9"}, "an item later dropped from the plan", author='person')
         page = board.render(board.registry(), 0, "roadmap")
-        self.assertIn("Your notes, not yet acted on (2)", page)
+        self.assertIn("2 of your notes waiting", page)
         self.assertIn("Notes on items no longer on the roadmap (R9)", page)
         board.append(self.root, "notes.jsonl", {"type": "addressed", "of": kept["id"], "at": board.now(), "text": "done"})
         page = board.render(board.registry(), 0, "roadmap")
-        self.assertIn("Your notes, not yet acted on (1)", page)
+        self.assertIn("1 of your notes waiting", page)
         self.assertIn("an item later dropped from the plan", page.split("no longer on the roadmap")[1])
 
     def test_a_project_joining_with_work_of_its_own_is_asked_to_bring_its_plan_over_once(self):
@@ -586,10 +586,10 @@ class BoardTest(BoardBase):
         for m in ("M0", "M1", "M2", "M3"):
             self.assertEqual(page.count(f"id='ms-{m}'"), 1, "each milestone once")
         self.assertNotIn("jmedal", page, "the medals are gone")
-        top, done = page.index("class='mtop'"), page.index("<h3>Completed</h3>")
-        self.assertIn("A tool for my plants.", page[top:page.index("id='ms-M1'")], "the vision at the top")
-        self.assertIn("Waiting on you", page[top:page.index("id='ms-M1'")])
-        self.assertIn("1 decision</span>", page[top:page.index("id='ms-M1'")], "a decision waiting, in its colour")
+        done = page.index("<h3>Completed</h3>")
+        self.assertNotIn("class='vision'", page)
+        self.assertNotIn("id='waitingbox'", page)
+        self.assertIn("1 of your notes waiting", page[:page.index("id='ms-M1'")])
         self.assertLess(done, page.index("id='ms-M0'"), "the finished, folded together into Completed")
         self.assertNotRegex(page, r"<details id='ms-[^']*' class='[^']*' open", "the finished load folded")
         self.assertNotRegex(page, r"<details class='mall' open", "every card's items load folded")
@@ -2962,6 +2962,148 @@ class MeasureTest(BoardBase):
         self.assertNotIn("class='spark'", page)
         self.assertNotIn("1234567", page)
         self.assertIn("counted at 1234567", full)
+
+
+class ProjectRoadmapLayoutTest(BoardBase):
+    outcome = ("Watering reminders work on a busy week, with different schedules for every bed "
+               "and a clear explanation when a reminder is missed.")
+    definition = "A gardener can set schedules and see which reminders were sent."
+    warning = "Repairs rose in the last four weeks."
+
+    def setUp(self):
+        super().setUp()
+        from colony import continuation, lead, measures, progress, reckoning, warning_signs
+        board.track(self.root)
+        helper = self.root.with_name("plants-helper")
+        helper.mkdir()
+        board.track(helper)
+        lead.pair(self.root, helper, actor=self.root)
+        plan = ("# Roadmap\n\n## Vision\n\nA garden that gets the water it needs.\n\n"
+                "## M1 — Watering on schedule\n\n"
+                + "".join(f"- [x] R{i} Watering check {i}\n" for i in range(10, 43))
+                + "- [~] R2 water log\n- [?] R3 reminders\n- [ ] R4 forecast (after R2)\n"
+                + "".join(f"- [ ] R{i} Bed {i}\n" for i in range(43, 62))
+                + "\n## M2 — Share the log\n\n- [x] R70 Export one bed\n- [ ] R71 export all beds\n"
+                + "\n## Measures\n\nMeasure: Waterings logged / 10 · count: wc -l log\n")
+        (self.root / "ROADMAP.md").write_text(plan)
+        self.version = progress.define(self.root, "M1", self.outcome, self.definition, items=["R2", "R3"])
+        progress.start(self.root, self.version["id"], source=self.root)
+        progress.define(self.root, "M2", "Share the log", "Export each bed", items=["R71"])
+        board.add_note(self.root, {"item": "R2"}, "Keep the original units", author="person")
+        board.add_gate(self.root, "Daily or weekly exports?", item="R71")
+        folder = measures.folder(self.root)
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {"name": "Waterings logged", "how": "count", "what": "wc -l log", "value": 4,
+                  "at": board.now(), "commit": "123456789"}
+        (folder / "values.jsonl").write_text(json.dumps(record) + "\n")
+        board.save_json(reckoning._path(), {str(self.root): {"milestones": {
+            "M1": {"open": [22, 12, 4, None], "finished": 33, "added": 51},
+            "M2": {"open": [1, 1, 2, None], "finished": 1, "added": 0},
+        }}})
+        report = {"concerns": [{"kind": "friction", "text": self.warning, "cases": []}], "weeks": [],
+                  "coverage": {"roadmap_commits": 5, "commits": 9}, "exposure": [], "made": board.now(),
+                  "thresholds": {"min_events": 4, "min_base": 4}, "breaks": [], "cannot_show": []}
+        for mocked in (patch.object(warning_signs, "view", return_value=report),
+                       patch.object(console, "snapshot", return_value={"state": "working", "lines": [], "activity": {}}),
+                       patch.object(continuation, "tick")):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def test_the_first_milestone_follows_the_notes_chip_and_precedes_the_map_and_record(self):
+        page = board.render(board.registry(), 0, "roadmap")
+        first = page.index("id='ms-M1'")
+        self.assertLess(page.index("1 of your notes waiting"), first)
+        for marker in ("class='versions'", "class='vision'", "class='card measures'",
+                       "class='card fold warnings'", "id='waitingbox'"):
+            self.assertNotIn(marker, page)
+        landmarks = (first, page.index("<details class='mapbox'>"), page.index("id='history'"),
+                     page.index("id='messages'"))
+        self.assertEqual(sorted(landmarks), list(landmarks))
+
+    def test_overview_keeps_one_version_line_with_pause_definition_and_planned_versions(self):
+        from colony import lead, progress
+        page = board.render(board.registry(), 0)
+        self.assertIn("<span class='version-state muted'>Version · Active</span> <b>", page)
+        self.assertIn("name='action' value='pause'>Pause</button>", page)
+        self.assertEqual(page.count(self.outcome), 1, "the full outcome appears in the details")
+        self.assertEqual(page.count(self.definition), 1)
+        self.assertIn("<details class='planned-versions'><summary>1 planned version</summary>", page)
+        self.assertNotIn("Start selected version", page)
+        self.assertEqual(page.count("class='card measures'"), 1)
+        self.assertIn("class='vision-measures'><details class='vision'>", page)
+        self.assertEqual(page.count(self.warning), 1)
+        self.assertIn("id='waitingbox'", page)
+        progress.pause(self.root, True)
+        paused = board.render(board.registry(), 0)
+        self.assertIn("Version · Paused", paused)
+        self.assertIn("name='action' value='resume'>Resume</button>", paused)
+        lead.update(self.root, lambda g: g.update(active_checkpoint=None))
+        page = board.render(board.registry(), 0)
+        self.assertIn("Start selected version", page)
+        self.assertNotIn("class='version-current'", page)
+
+    def test_two_weeks_of_activity_uses_two_proportional_bars_and_labels_zero(self):
+        page = board.render(board.registry(), 0, "roadmap")
+        first, second = page.split("id='ms-M1'", 1)[1].split("id='ms-M2'", 1)
+        self.assertIn("class='finished' style='width:64.71%'></i></span><b>33</b>", first)
+        self.assertIn("class='added' style='width:100.00%'></i></span><b>51</b>", first)
+        self.assertIn("class='finished' style='width:100.00%'></i></span><b>1</b>", second)
+        self.assertIn("<span>added</span><span aria-hidden='true'></span><b>0</b>", second)
+        self.assertNotIn("class='mspark'", page)
+        self.assertNotIn("Open items:", page)
+        self.assertEqual(board.milestone_activity({"finished": None, "added": None}), "")
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_roadmap_and_overview_at_phone_and_desktop_widths(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const [base, shots] = process.argv.slice(1);
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    const page = await browser.newPage({viewport: {width, height}, isMobile: width === 390, hasTouch: width === 390});
+    await page.goto(base + '&view=roadmap');
+    const card = page.locator('.mcard').first();
+    const bounds = await card.boundingBox();
+    const header = await page.locator('header.project').boundingBox();
+    assert(bounds.y >= header.y + header.height && bounds.y < height, 'first card at ' + bounds.y);
+    const finished = await card.locator('.mactivity-bars .finished').boundingBox();
+    const added = await card.locator('.mactivity-bars .added').boundingBox();
+    assert(Math.abs(finished.width / added.width - 33 / 51) < .002);
+    assert.equal(await page.locator('#ms-M2 .mactivity-bars i').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (shots) await page.screenshot({path: shots + '/roadmap-' + width + 'x' + height + '.png'});
+    await page.goto(base + '&view=overview');
+    if (shots) await page.screenshot({path: shots + '/overview-' + width + 'x' + height + '.png'});
+    assert.equal(await page.locator('.status .version-current').count(), 1, page.url());
+    assert.equal(await page.locator('.vision-measures .measures').count(), 1,
+      'measures are beside the vision');
+    assert.equal(await page.locator('.warnings').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await page.locator('.version-details > summary').click();
+    assert(await page.getByText('A gardener can set schedules and see which reminders were sent.').isVisible());
+    await page.locator('.warnings > summary').click();
+    assert(await page.getByRole('heading', {name: 'Outcomes', exact: true}).isVisible());
+    await Promise.all([page.waitForNavigation(), page.getByRole('button', {name: 'Pause', exact: true}).click()]);
+    assert.equal(new URL(page.url()).searchParams.get('view'), 'overview');
+    assert.match(await page.locator('.version-details > summary').textContent(), /Version · Paused/);
+    await Promise.all([page.waitForNavigation(), page.getByRole('button', {name: 'Resume', exact: true}).click()]);
+    assert.match(await page.locator('.version-details > summary').textContent(), /Version · Active/);
+    await page.close();
+  }
+  await browser.close();
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, f"http://127.0.0.1:{httpd.server_address[1]}/?n=plants",
+             os.environ.get("COLONY_ROADMAP_SHOTS", "")], capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class LibraryTest(BoardBase):
@@ -5549,9 +5691,10 @@ class FirstHalfHourTest(BoardBase):
         board.add_note(self.root, {"item": "R2"}, "keep a year of it", author="person")
         board.add_note(self.root, None, "a quiet word to the agent", author="colony", quiet=True)
         page = board.render(board.registry(), 0, "roadmap")
-        mine = page.split("Your notes, not yet acted on (1)</h2>")[1].split("</div></div>")[0]
-        self.assertIn("keep a year of it", mine)
+        mine = page.split("1 of your notes waiting</summary>")[1].split("</details>")[0]
+        self.assertIn("href='/item?n=plants&id=R2'>water log", mine)
         self.assertNotIn("first piece of work", mine, "colony's brief is not the person's note")
+        self.assertIn("keep a year of it", page.split("class='mall'")[1], "the note stays on its item")
         others = page.split("<h3>Left for the agent by others</h3>")[1].split("</details>")[0]
         self.assertIn("<span class='muted'>2</span>", others, "counted, the quiet one left out")
         self.assertIn("colony · on the whole project", others)
