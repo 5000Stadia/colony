@@ -7381,7 +7381,7 @@ class ReaderTest(BoardBase):
         (self.root / "brief.md").write_text("# Brief\n")
         (self.root / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         p = pins.add(self.root, "brief.md", "The brief", by="agent")
-        pins.add(self.root, "http://localhost:5173", "The app", kind="url")
+        app = pins.add(self.root, "http://localhost:5173", "The app", kind="url")
         x = showcase.add(self.root, "The brief, shown", "the plan", "Read brief.md", link="brief.md")
         shot = showcase.add(self.root, "A shot", "a picture", link="shot.png")
         nest.join(self.root, "garden")
@@ -7399,7 +7399,7 @@ class ReaderTest(BoardBase):
         self.assertIn(f"href='/open?n=plants&amp;f=brief.md&amp;s={x['id']}'", pages["showcase"])
         self.assertIn(f"href='/open?n=plants&amp;f=brief.md&amp;s={x['id']}'", pages["since"], "a Since line, carrying its entry")
         self.assertIn(f"<img class='shot' src='/open?n=plants&amp;f=shot.png&amp;s={shot['id']}'", pages["showcase"])
-        self.assertIn("href='/open?n=plants&amp;u=http%3A%2F%2Flocalhost%3A5173' target='_blank'", pages["library"])
+        self.assertIn(f"href='/open?n=plants&amp;pin={app['id']}' target='_blank'", pages["library"])
         self.assertIn("href='/open?n=plants&f=brief.md' target='_blank' rel='noopener'>📄 the brief</a>", pages["chat"])
         self.assertIn("/open?n=plants&amp;f=brief.md", pages["nest"])
         self.serve()
@@ -7533,6 +7533,119 @@ class ReaderTest(BoardBase):
                 self.assertEqual(queue[-1]["b"], [[row["k"], row["at"]]])
                 [part] = board.line_text(self.root, turn=queue[-1]["t"])
                 self.assertEqual(part["text"], heading + title)
+
+    def test_pin_notice_is_heard_once_and_library_mark_clears_on_a_persons_look(self):
+        board.track(self.root)
+        self.serve()
+        chat_url = "/?n=plants&view=chat"
+        mark = "aria-label='New in Library'"
+        audit = {"X-Colony-Audit": "read-only"}
+
+        (self.root / "brief.md").write_text("# Garden brief")
+        for target in ("brief.md", "./brief.md"):
+            run = self.cli("pin", target, "--title", "Garden brief")
+            self.assertEqual(run.returncode, 0, run.stderr)
+        [notice] = board.read(self.root, "line.jsonl")
+        self.assertEqual(notice["author"], "colony")
+        self.assertEqual(board.answered_line(self.root), 0)
+        [queued] = board.line([self.root])["line"]
+        [part] = board.line_text(self.root, turn=queued["t"])
+        self.assertEqual(part["text"], "plants pinned something in its Library: Garden brief")
+
+        page = self.fetch(chat_url)[2]
+        self.assertIn(mark, page)
+        self.assertEqual(page.count(f"data-k='{notice['k']}'"), 1)
+        href = html.unescape(re.search(r"<a href='([^']+)'>Garden brief</a>", page)[1])
+        self.assertEqual(self.fetch(href, **audit)[0], 200)
+        self.assertEqual(self.fetch("/?n=plants&view=library", **audit)[0], 200)
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        self.assertIn("Garden brief", self.fetch(href)[2])
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+        run = self.cli("pin", "brief.md")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(board.read(self.root, "line.jsonl"), [notice])
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+        run = self.cli("pin", "https://example.test/garden", "--title", "Garden web")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        page = self.fetch(chat_url)[2]
+        self.assertIn(mark, page)
+        href = html.unescape(re.search(r"<a href='([^']+)'[^>]*>Garden web</a>", page)[1])
+        status, headers, _ = self.fetch(href, follow=False)
+        self.assertEqual((status, headers["Location"]), (303, "https://example.test/garden"))
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+        run = self.cli("pin", "https://example.test/seeds")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        self.assertEqual(self.fetch("/?n=plants&view=library")[0], 200)
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+    def test_numbered_milestone_notice_and_mark_follow_the_watcher_and_the_roadmap_link(self):
+        board.track(self.root)
+        self.serve()
+        chat_url = "/?n=plants&view=chat"
+        mark = "aria-label='New in Roadmap'"
+        plan = self.root / "ROADMAP.md"
+        watcher = monitor.Watcher()
+
+        watcher.events()
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+        self.assertEqual(board.read(self.root, "line.jsonl"), [])
+        with plan.open("a") as out:
+            out.write("\n## Later\n- [ ] R93 A new item\n")
+        watcher.events()
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+        self.assertEqual(board.read(self.root, "line.jsonl"), [])
+
+        with plan.open("a") as out:
+            out.write("\n## M12 — The spring garden · menu\n- [ ] R94 Start the seeds\n")
+        watcher.events()
+        [notice] = board.read(self.root, "line.jsonl")
+        self.assertEqual(notice["author"], "colony")
+        watcher.events()
+        self.assertEqual(board.read(self.root, "line.jsonl"), [notice])
+        [queued] = board.line([self.root])["line"]
+        [part] = board.line_text(self.root, turn=queued["t"])
+        self.assertEqual(part["text"], "plants added a Roadmap milestone: M12 — The spring garden")
+        page = self.fetch(chat_url)[2]
+        self.assertIn(mark, page)
+        href = html.unescape(re.search(r"<a href='([^']+)'>M12 — The spring garden</a>", page)[1])
+        self.assertTrue(href.endswith("#ms-M12"))
+        self.assertIn("id='ms-M12'", self.fetch(href, **{"X-Colony-Audit": "read-only"})[2])
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        self.assertIn("id='ms-M12'", self.fetch(href)[2])
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+    def test_opening_a_showing_from_chat_or_a_file_link_marks_only_the_entry_read(self):
+        from colony import opener
+        board.track(self.root)
+        self.serve()
+        (self.root / "bed.md").write_text("# Bed")
+        (self.root / "seeds.md").write_text("# Seeds")
+        cli = self.cli("show", "Bed plan", "--what", "The layout", "--link", "bed.md")
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        entry = showcase.add(self.root, "Seeds", "The supplies", link="seeds.md")
+        chat_url = "/?n=plants&view=chat"
+        mark = "aria-label='New in Showcase'"
+        page = self.fetch(chat_url)[2]
+        href = html.unescape(re.search(r"<a href='([^']+)'>Bed plan</a>", page)[1])
+        self.assertEqual(self.fetch(href, **{"X-Colony-Audit": "read-only"})[0], 200)
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        self.assertEqual(self.fetch(href)[0], 200)
+        self.assertIn(mark, self.fetch(chat_url)[2], "the other showing is still unread")
+
+        direct = opener.link(0, self.root, entry["link"])[0]
+        self.assertEqual(self.fetch(direct, **{"Sec-Fetch-Dest": "image"})[0], 200)
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        self.assertEqual(self.fetch(direct)[0], 200)
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+        entry = showcase.add(self.root, "Garden site", "The site", link="https://example.test/garden")
+        self.assertIn(mark, self.fetch(chat_url)[2])
+        status, headers, _ = self.fetch(opener.entry_link(0, self.root, entry)[0], follow=False)
+        self.assertEqual((status, headers["Location"]), (303, "https://example.test/garden"))
+        self.assertNotIn(mark, self.fetch(chat_url)[2])
 
     def test_a_comment_where_a_file_opens_is_on_what_it_was_opened_from_and_back_keeps_their_place(self):
         from colony import opener
@@ -11370,7 +11483,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         with self.clock(15):
             given = board.add_gate(self.root, "Which watering days?", link=f"pin:{log['id']}")
         card = next(inbox.card(x) for x in inbox.stack(board.registry()) if x["group"][0].get("gate", {}).get("id") == given["id"])
-        self.assertIn("href='https://plants.example/log'", card, "the Library link its agent gave")
+        self.assertIn(f"href='/open?n=plants&amp;pin={log['id']}'", card, "the Library entry its agent gave")
         self.assertIn("Open “Water log” →", card)
 
     def test_sign_offs_come_one_by_one_with_their_addresses_and_pictures_one_tap_away(self):
@@ -19173,6 +19286,11 @@ class ThumbTest(HoursBase):
     def test_phone_project_views_in_the_thumb_fan_keep_marks_and_the_reading_player(self):
         from colony import showcase
         showcase.add(self.root, "The planting plan", "The next planting dates.")
+        pinned = self.cli("pin", "https://example.test/planting", "--title", "Planting calendar")
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        board.milestones_seen(self.root)
+        with (self.root / "ROADMAP.md").open("a") as out:
+            out.write("\n## M12 — The spring garden\n- [ ] R94 Start the seeds\n")
         tabs = board.tabs
 
         def marked_tabs(*args):
@@ -19206,7 +19324,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await more.focus();
   await page.keyboard.press('Enter');
   const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
-  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try|Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
+  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try, New in Roadmap|Library, New in Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Chat', 'Chat is marked as the current view');
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
@@ -19220,7 +19338,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
   const reading = await page.evaluate(() => colonyPlayer.state().reading);
   await more.tap();
-  const road = fan.getByRole('button', {name: 'Roadmap, 2 ready to try'});
+  const road = fan.getByRole('button', {name: /^Roadmap, 2 ready to try/});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
   await road.tap();
   await page.locator('nav .proj.home .pagehere', {hasText: 'Roadmap'}).waitFor({timeout: 5000});
@@ -19241,8 +19359,13 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.locator('nav .proj.home .pagehere', {hasText: 'Roadmap'}).waitFor();
   await more.tap();
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Roadmap', 'the new view is marked');
-  await fan.getByRole('button', {name: 'Library'}).tap();
+  assert(await road.locator('.tabmark').count() === 0, 'opening the Roadmap clears its new mark');
+  await fan.getByRole('button', {name: 'Library, New in Library'}).tap();
   await page.locator('nav .proj.home .pagehere', {hasText: 'Library'}).waitFor({timeout: 5000});
+  await more.tap();
+  assert(await fan.getByRole('button', {name: 'Library', exact: true}).locator('.tabmark').count() === 0,
+    'opening the Library clears its new mark');
+  await more.tap();
   for (const [path, name] of [['/', 'Overview'], ['/inbox', 'Inbox']]) {
     await page.goto(base + path);
     assert(await page.locator('nav .proj.home .pagehere').innerText() === name, 'the top left names ' + path);

@@ -2917,22 +2917,59 @@ def page_base(root, mark=True):
     return rec["from"]
 
 
-def showcase_activity(root, opened):
-    """Whether there are showings and whether the newest is past the person's last look at this view."""
+def entry_activity(root, view, ids, opened=False, legacy_cursor=False):
+    """Whether the view has entries the person has yet to open."""
+    if not ids:
+        return False
     mark = opened and PERSONS_LOOK.get()
     path = home() / "today.json"
     with board_lock("today") if mark else nullcontext():
-        entries = showcase.entries(root)
-        if not entries:
-            return False, False
-        latest = entries[0]["id"]
         every = today_records(path)
         rec = every.get(str(root)) or {}
-        unread = rec.get("showcase") != latest
+        seen = set(rec.get(view + "_seen", []))
+        if legacy_cursor and rec.get(view) in ids:
+            seen.update(ids[ids.index(rec[view]):])
+        unread = set(ids) - seen
         if mark and unread:
-            every[str(root)] = dict(rec, showcase=latest)
+            every[str(root)] = dict(rec, **{view + "_seen": sorted(seen | set(ids))})
             save_json(path, every)
-    return True, unread and not opened
+    return bool(unread) and not mark
+
+
+def showcase_activity(root, opened):
+    ids = [x["id"] for x in showcase.entries(root)]
+    return bool(ids), entry_activity(root, "showcase", ids, opened, legacy_cursor=True)
+
+
+def milestones_seen(root):
+    """Find new numbered milestones in the shared plan, keeping the first look as the baseline."""
+    from . import lead
+    plan_path = lead.plan_path(root)
+    root = plan_path.parent
+    path = home() / "milestones.json"
+    with board_lock("milestones"):
+        try:
+            plan = plan_path.read_text()
+        except FileNotFoundError:
+            plan = ""
+        headings = {
+            match[1]: match[2] for line in plan.splitlines() if (match := MILESTONE.match(line))}
+        every = today_records(path)
+        known = every.get(str(root))
+        if known is None:
+            known = dict.fromkeys(headings, False)
+            every[str(root)] = known
+            save_json(path, every)
+        elif headings.keys() - known.keys():
+            for mid, title in headings.items():
+                if mid in known:
+                    continue
+                kind = KIND.match(title)
+                activity_notice(root, "roadmap", {"id": mid, "title": f"{mid} — {kind[1] if kind else title}"},
+                                f"{name_of(root)} added a Roadmap milestone: ")
+                known[mid] = True
+            save_json(path, every)
+    return root, [mid for mid in headings if known[mid]]
 
 
 @contextmanager
@@ -6674,11 +6711,17 @@ def tabs(pid, view, root=None):
     always_show = root is None or view == "showcase"
     root = root if root is not None else projects()[pid]
     shown, new = showcase_activity(root, view == "showcase")
-    mark = "<span class='tabmark' role='img' aria-label='New in Showcase'></span>" if new else ""
+
+    def mark(label, unread):
+        return f"<span class='tabmark' role='img' aria-label='New in {label}'></span>" if unread else ""
+
+    road_root, milestones = milestones_seen(root)
+    road = entry_activity(road_root, "roadmap", milestones, view == "roadmap")
+    library = entry_activity(root, "library", pins.announced(root), view == "library")
     return (f"<div class='tabs' data-view='{view}' data-key='{e(root.name)}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
-            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap")
-            + tab("library", "Library", f"{project_url(root)}&view=library")
-            + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark) if shown or always_show else "")
+            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap", mark("Roadmap", road))
+            + tab("library", "Library", f"{project_url(root)}&view=library", mark("Library", library))
+            + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark("Showcase", new)) if shown or always_show else "")
             + tab("chat", "Chat", f"{project_url(root)}&view=chat")
             + tab("console", "Console", f"{project_url(root)}&view=console") + "</div>")
 
@@ -7075,17 +7118,28 @@ def first_words(text, n=12):
     return " ".join(w[:n]) + ("…" if len(w) > n else "")
 
 
-def showcase_notice(root, entry, version=False):
+def activity_notice(root, view, entry, heading):
     """Put one Colony notice in the same line the player's replies use."""
     line_since()                  # the first notice must be after the line's starting point
-    kind = "a new version" if version else "a new thing"
-    heading = f"{name_of(root)} put {kind} in its Showcase: "
+    k = "notice-" + (entry["id"] if view == "showcase" else f"{view}-{entry['id']}")
+    if k in line_rows(root)["notices"]:
+        return
     title = short(entry["title"], 100)
-    k = "notice-" + entry["id"]
-    append(root, "line.jsonl", {"k": k, "t": k, "at": now(), "text": heading + title,
-                               "author": "colony", "showcase": {"id": entry["id"], "link": entry["link"],
-                                                              "heading": heading, "title": title,
-                                                              "what": short(entry["what"], 140)}})
+    notice = dict(entry, heading=heading, title=title)
+    append(root, "line.jsonl", {"k": k, "t": k, "at": now(), "text": heading + title, "author": "colony",
+                               **({"showcase": notice} if view == "showcase" else {"notice": dict(notice, view=view)})})
+
+
+def showcase_notice(root, entry, version=False):
+    kind = "a new version" if version else "a new thing"
+    activity_notice(root, "showcase", {"id": entry["id"], "title": entry["title"], "link": entry["link"],
+                                       "what": short(entry["what"], 140)},
+                    f"{name_of(root)} put {kind} in its Showcase: ")
+
+
+def library_notice(root, pin):
+    activity_notice(root, "library", {k: pin[k] for k in ("id", "title", "kind", "target")},
+                    f"{name_of(root)} pinned something in its Library: ")
 
 
 def _said(kept, row, at):
@@ -7097,7 +7151,7 @@ def _said(kept, row, at):
         kept["turns"].setdefault(row["t"], []).append(k)
         if "colony" in row:
             kept["spans"].add(row["colony"])
-        if row.get("author") == "colony" and "showcase" in row:
+        if row.get("author") == "colony" and ("showcase" in row or "notice" in row):
             kept["notices"][k] = row
 
 
@@ -7640,13 +7694,20 @@ def earlier_turns(root, s, at):
     return chat.from_turn(*hit[1], at) if hit[1] else []
 
 
-def showcase_notice_html(key, root, row):
+def activity_notice_html(key, root, row):
     from . import opener
-    x = row["showcase"]
-    href, tab = opener.entry_link(key, root, x) or opener.entry_link(key, root, dict(x, link=""))
+    x = row.get("showcase") or row["notice"]
+    view = x.get("view", "showcase")
+    if view == "showcase":
+        link = opener.entry_link(key, root, x) or opener.entry_link(key, root, dict(x, link=""))
+    elif view == "library":
+        link = opener.pin_link(key, root, x) or (f"{project_url(root)}&view=library", False)
+    else:
+        link = f"{project_url(root)}&view=roadmap#ms-{x['id']}", False
+    href, tab = link
+    detail = f" · {e(x['what'])}" if x.get("what") else ""
     return (f"<div class='say msg colony' data-k='{e(row['k'])}' data-t='{e(row['t'])}' data-at='{e(row['at'])}'>"
-            f"{e(x['heading'])}<a href='{e(href)}'{opener.NEW_TAB if tab else ''}>{e(x['title'])}</a>"
-            f" · {e(x['what'])}</div>")
+            f"{e(x['heading'])}<a href='{e(href)}'{opener.NEW_TAB if tab else ''}>{e(x['title'])}</a>{detail}</div>")
 
 
 # opened, a chat's Needs you and Ready to try close by an × at their top right too, as well as their heading and a tap outside
@@ -7686,7 +7747,7 @@ def chat_feed(key, root, shown=SHOWN, to=""):
     def notices_through(at):
         nonlocal notice
         while notice and iso_epoch(notice["at"]) <= at:
-            out.append(showcase_notice_html(key, root, notice))
+            out.append(activity_notice_html(key, root, notice))
             notice = next(pending, None)
 
     letters = mail_by_turn(root, turns)
@@ -13680,20 +13741,51 @@ class Handler(BaseHTTPRequestHandler):
                 f"<p>{e(got[1])}</p><p><a href='{e(project_url(root))}'>Back to {e(name_of(root))}</a></p>")
         return self._send(200 if again else 503, page.encode())
 
+    def _entry_visit(self):
+        return PERSONS_LOOK.get() and self.headers.get("Sec-Fetch-Dest") in (None, "document")
+
+    def _reading_file(self, root, path, showing=""):
+        """A reader visit counts for the entries that open this file."""
+        if not self._entry_visit():
+            return
+        rel = path.relative_to(root.resolve()).as_posix()
+        entry_activity(root, "library", pins.announced(root, target=rel, url=False), True)
+        matches = [x["id"] for x in showcase.entries(root) if x["link"] == rel]
+        entry_activity(root, "showcase", [showing] if showing in matches else matches[:1], True)
+
+    def _entry_address(self, root, pin=None, showing=None):
+        """Open an entry's address and record a visit to that entry."""
+        if pin:
+            url = pin["target"]
+            if self._entry_visit():
+                entry_activity(root, "library", pins.announced(root, target=url, url=True), True)
+        else:
+            url = showing["link"]
+            if self._entry_visit():
+                entry_activity(root, "showcase", [showing["id"]], True)
+        return self._address(root, url)
+
     def _open(self, reg, plist, q):
         """The opener (opener.py): a file, a folder or an address of a project, as the board shows it. A path outside
         its folder, or one not there, is not found."""
         from . import opener
         one = lambda k: (q.get(k) or [""])[0]
+        key = one("p")
+        root = plist[int(key)] if key.isdigit() and int(key) < len(plist) else None
         if one("u") and one("audio"):
             return self._send(400, b"a local readable document is needed")
         if one("u"):                                   # an address on this machine, as the device asking reaches it
             if not re.match(r"https?://", one("u"), re.I):
                 return self._send(404, b"not an address")
-            key = one("p")
-            return self._address(plist[int(key)] if key.isdigit() and int(key) < len(plist) else None, one("u"), one("w"))
-        key = one("p")                                 # anything but a project's place (an old p=steward) is no project, never 0
-        root = plist[int(key)] if key.isdigit() and int(key) < len(plist) else None
+            return self._address(root, one("u"), one("w"))
+        if root and not one("f") and (one("pin") or one("s")):
+            pin = pins.get(root, one("pin")) if one("pin") else None
+            showing = showcase.get(root, one("s")) if one("s") else None
+            if pin and pin["kind"] == "url":
+                return self._entry_address(root, pin=pin)
+            if showing and showcase.is_url(showing):
+                return self._entry_address(root, showing=showing)
+            return self._send(404, b"no such entry")
         path = pins.inside(root, one("f")) if root else None
         if not path or not path.exists():
             return self._send(404, b"the file is gone")
@@ -13714,6 +13806,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return self.wfile.write(body)
+        self._reading_file(root, path, one("s"))
         if opener.kind(path) == "raw":
             if one('viewer') == '1' and path.suffix.lower() in (*IMAGES, '.pdf'):
                 return self._send(200, opener.page(reg, key, root, path, pin_id=one('pin'), entry_id=one('s'), viewer=True,
@@ -13982,27 +14075,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
-        if url.path == "/showcase/open":              # an entry's older address: the opener takes it, the entry kept
+        if url.path == "/showcase/open":              # a showing opened by its ID, including links off the board
             from . import opener
             x = showcase.get(plist[pid], (q.get("id") or [""])[0]) if plist else None
             if not x or not x.get("link"):
                 return self._send(404, b"no such showcase entry")
-            if showcase.is_url(x):                    # a link to this machine's localhost, at its own address for a phone
-                return self._address(plist[pid], x["link"])
+            if showcase.is_url(x):
+                return self._entry_address(plist[pid], showing=x)
             return self._redirect(opener.ref(pid, x["link"], entry=x["id"]))
-        if url.path == "/pin/open":                   # a pin's older address: the opener takes it, the pin kept
+        if url.path == "/pin/open":                   # a Library entry opened by its ID
             from . import opener
             pin = pins.get(plist[pid], (q.get("id") or [""])[0]) if plist else None
             if not pin:
                 return self._send(404, b"no such pin")
             if pin["kind"] == "url":
-                return self._address(plist[pid], pin["target"])
+                return self._entry_address(plist[pid], pin=pin)
             return self._redirect(opener.ref(pid, pin["target"], pin=pin["id"]))
         if url.path == "/pin/edit":                   # Edit, at the foot of a pinned text file's reading page
             pin = pins.get(plist[pid], (q.get("id") or [""])[0]) if plist else None
             path = pins.inside(plist[pid], pin["target"]) if pin and pins.is_text(pin) else None
             if not path or not path.is_file():
                 return self._send(404, b"no such pinned text")
+            self._reading_file(plist[pid], path)
             return self._send(200, pin_editor(reg, pid, pin).encode())
         if url.path == "/sweep":                      # every pin and entry on one page, for the person's iPhone check (R126)
             from . import opener
@@ -15472,6 +15566,7 @@ div.nestgroup .members a.prow { display:flex; flex-direction:column; justify-con
   border:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere }
 .chat .msg.colony { align-self:center; max-width:92%; padding:3px 12px; border-radius:999px; background:var(--sunk);
   color:var(--muted); font-size:12.5px } .chat details.msg.colony[open] { border-radius:12px }
+.chat .say.msg.colony { background:var(--own-bg); color:var(--own) }
 .chat details.msg.colony > div { white-space:pre-wrap; padding:4px 0 6px; overflow-wrap:anywhere }
 .swatches { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:6px 0 } .swatches > span { margin-right:4px }
 .swatches label { display:inline-flex; margin:0; cursor:pointer } .swatches input { position:absolute; opacity:0; pointer-events:none }

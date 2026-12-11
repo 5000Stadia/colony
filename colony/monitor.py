@@ -66,6 +66,7 @@ class Watcher:
         for p in board.projects():
             if not p.exists():
                 continue
+            board.milestones_seen(p)         # new numbered headings, even between visits to the board
             board.item_times(p)                 # when each roadmap item reached its state: the Roadmap tab orders by it
             try:
                 from . import measures
