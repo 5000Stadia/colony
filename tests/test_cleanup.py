@@ -725,8 +725,8 @@ class ReckoningTest(Base):
         self.plan(0, 7, 6)
         self.assertEqual(self.r.count(self.root, self.now)["M1"]["open"][:3], [7, 9, 6])
         (self.root / "ROADMAP.md").write_text("# Garden\n\n## M1 — First use\n\n"
-                                              + "".join(f"- [ ] R{k} Open {k}\n" for k in range(1, 30)))
-        self.assertEqual(self.r.count(self.root, self.now), {}, "nothing under way or finished in two weeks: parked")
+                                              + "".join(f"- [ ] R{k} Open {k}\n" for k in range(1, 9)))
+        self.assertEqual(self.r.count(self.root, self.now), {}, "nothing under way, added or finished in two weeks: parked")
 
     def test_a_close_hands_a_vision_past_one_screen_its_move_once_and_a_short_one_nothing(self):
         from colony import nest

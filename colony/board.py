@@ -4307,10 +4307,10 @@ THUMB = """
   // the board's Overview is the first row of the projects list (☰), and the project's chip carries its name alone
   const home = document.querySelector('nav .proj.home');
   if (home) {
-    const here = views ? views.querySelector('a.on .tablabel') : home.matches('.on') ? null : document.querySelector('main h1');
+    const here = views?.querySelector('a.on .tablabel') || (!home.matches('.on') && document.querySelector('main h1'));
     let tag = home.querySelector('.pagehere');
     if (!tag) { tag = document.createElement('span'); tag.className = 'pagehere'; home.prepend(tag); }
-    tag.textContent = (here && here.textContent.trim()) || 'Overview';
+    tag.textContent = views?.dataset.view === 'connections' ? 'Connections' : (here && here.textContent.trim()) || 'Overview';
   }
   const refreshMarks = () => {
     const marked = refresh.map((update) => update()).includes(true);
@@ -10000,6 +10000,10 @@ def milestone_items(root, pid, its, all_notes, gs, times):
     return inside
 
 
+def _plan_is_later(m):
+    return (m["title"] or m["id"]).strip().casefold() == "later"
+
+
 def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
     """Draw the next delivery, the other open milestones in plan order, and the completed group."""
     ms = road["milestones"]
@@ -10021,8 +10025,11 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
         out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries) for m in rest)
                    + "</div>")
     if finished:                       # the finished, folded together
-        out.append(f"<details class='card ms done-group'><summary><h3>Completed</h3><span class='muted'>"
-                   f"{len(finished)} milestone{'s' * (len(finished) > 1)} · {sum(len(m['items']) for m in finished)} items "
+        milestones = sum(not _plan_is_later(m) for m in finished)
+        count = sum(len(m["items"]) for m in finished)
+        summary = f"{milestones} milestone{'s' * (milestones != 1)} · " if milestones else ""
+        out.append(f"<details id='plan-completed' class='card ms done-group'><summary><h3>Completed</h3><span class='muted'>"
+                   f"{summary}{count} item{'s' * (count != 1)} "
                    f"{elapsed([times.get(i['id'], {}) for m in finished for i in m['items']], True)}</span></summary>")
         for m in finished:
             lazy, rows = inside(m)
@@ -10036,19 +10043,17 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
 
 def _plan_progress(milestones, lead):
     """One segment per nonempty milestone, weighted by its item count."""
-    def is_later(m):
-        return (m["title"] or m["id"]).strip().casefold() == "later"
-
     milestones = [m for m in milestones if m["items"]]
-    milestone_count = sum(not is_later(m) for m in milestones)
+    milestone_count = sum(not _plan_is_later(m) for m in milestones)
     compact = milestone_count > 5
+    long_plan = len(milestones) > 40
     segments = []
     total = done = complete_count = 0
     for m in milestones:
         count = len(m["items"])
         finished = sum(i["state"] == "done" for i in m["items"])
         complete = finished == count
-        later = is_later(m)
+        later = _plan_is_later(m)
         label = e(f"{'Later' if later else m['id']} · {finished}/{count}")
         segment = (
             f"<details class='mplan-segment{' later' if later else ''}{' done' if complete else ''}' "
@@ -10069,7 +10074,7 @@ def _plan_progress(milestones, lead):
         anchor = urllib.parse.quote(m['id'], safe="")
         chip = (f"<a class='mplan-chip {state}' href='#ms-{anchor}' aria-label='{e(accessible)}' title='{e(title)}'>"
                 f"{mark}<span class='mplan-name'>{e(name)}</span>{status}</a>")
-        segments.append((later, segment, chip))
+        segments.append((later, segment, chip, complete))
         total += count
         done += finished
         if not later:
@@ -10077,11 +10082,17 @@ def _plan_progress(milestones, lead):
     if not total:
         return ""
     segments.sort(key=lambda part: part[0])
+    fold_finished = long_plan and complete_count > 1
+    chips = [chip for later, _, chip, complete in segments if not (fold_finished and complete and not later)]
+    if fold_finished:
+        chips.insert(0, "<a class='mplan-chip done' href='#plan-completed'>"
+                     "<span class='mplan-check' aria-hidden='true'>✓</span>"
+                     f"<span class='mplan-name'>{complete_count} finished</span></a>")
     return (f"<div class='mplan'><div>All milestones · <b>{complete_count} of {milestone_count} done</b>"
             f" · {done}/{total} items</div><div class='mplan-bar'>"
-            + "".join(segment for _, segment, _ in segments)
-            + f"</div><div class='mplan-chips{' compact' if compact else ''}'>"
-            + "".join(chip for _, _, chip in segments) + "</div></div>"
+            + "".join(segment for _, segment, _, _ in segments)
+            + f"</div><div class='mplan-chips{' compact' if compact else ''}{' long' if long_plan else ''}'>"
+            + "".join(chips) + "</div></div>"
             + """<script>
 document.currentScript.previousElementSibling.addEventListener('click', (event) => {
   const chip = event.target.closest('.mplan-chip.done');
@@ -15592,8 +15603,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mbar .todo, .mlegend .todo { background:var(--line) }
 .mplan { margin:0 0 8px; color:var(--muted); font-size:13px; line-height:18px; font-variant-numeric:tabular-nums }
 .mplan b { color:var(--ink) }
-.mplan-bar { display:flex; gap:3px; position:relative }
-.mplan-segment { min-width:0; --fill:color-mix(in srgb, var(--accent) 72%, var(--card));
+.mplan-bar { display:flex; flex-wrap:wrap; gap:0 3px; position:relative }
+.mplan-segment { min-width:4px; --fill:color-mix(in srgb, var(--accent) 72%, var(--card));
   --track:color-mix(in srgb, var(--line) 82%, var(--muted)) }
 .mplan-segment.done { --fill:var(--accent) }
 .mplan-segment.later { --fill:color-mix(in srgb, var(--accent) 45%, var(--line));
@@ -15609,6 +15620,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
   padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);
   overflow-wrap:anywhere; pointer-events:none }
 .mplan-chips { display:flex; flex-wrap:wrap; gap:4px 6px }
+.mplan-chips.compact { max-height:344px; overflow:auto; padding:2px }
+.mplan-chips.long { max-height:148px }
 .mplan-chip { display:inline-flex; align-items:center; gap:5px; max-width:100%; color:var(--muted);
   border:1px solid var(--line); border-radius:20px; min-height:26px; padding:0 8px; text-decoration:none }
 .mplan-chip:hover { text-decoration:underline }
@@ -15622,6 +15635,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mplan-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:32ch }
 @media (max-width:700px) {
+  .mplan-bar:has(> :nth-child(40)) { column-gap:2px }
   .mplan-chips { font-size:12px; column-gap:4px } .mplan-chip { gap:4px; padding-inline:6px }
   .mplan-name { max-width:24ch }
   .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:19ch }
@@ -15638,7 +15652,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mrow { border-bottom:1px solid var(--line); padding:6px 0 } .mrow > summary { cursor:pointer; list-style:none; font-size:14px }
 .mrow > summary::-webkit-details-marker { display:none } .mrow > summary .jd { vertical-align:middle; margin-right:6px }
 .mrow p { margin:6px 0 0 16px; font-size:13px; overflow-wrap:anywhere } .mall { margin-top:6px }
-.mcards { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; align-items:start }
+.mcards { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap:12px; align-items:start }
 .mcards .mcard { margin-bottom:0 } .mcards + details { margin-top:12px }
 .jabout { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
@@ -15683,8 +15697,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .lane { border:1px solid var(--line); border-radius:12px; padding:8px 10px } .lane p { margin:4px 0 }
 .lanebar { height:5px; border-radius:3px; background:var(--line); margin:5px 0; overflow:hidden } .lanebar i { display:block; height:100%; background:var(--accent) }
 .kindnote { margin:12px 0 2px; font-size:12px; text-transform:uppercase; letter-spacing:.05em }
-.mcard[id], details[id^='ms-'] { scroll-margin-top:12px }
-@media (max-width:700px) { .mcard[id], details[id^='ms-'] { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }   /* phones only: on a computer --navh is the sticky sidebar's full height, which would push the card off screen */
+.mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:12px }
+@media (max-width:700px) { .mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }   /* phones only: on a computer --navh is the sticky sidebar's full height, which would push the card off screen */
 details.item > summary .jd { vertical-align:middle; margin-right:4px } .ititle { font-weight:500 } .iid { font-size:12px }
 .donefold > summary { cursor:pointer } .pieces { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 }
 .piece { font-size:12px; border:1px solid var(--line); border-radius:6px; padding:2px 6px } .piece.done { background:var(--line) }
@@ -16495,7 +16509,8 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
   .tabs[data-view] { display:none }
   /* (R264) the top bar's left names the page; it is no longer the way to the Overview, which the ☰ list's first row is */
   nav .proj.home .pname { display:none } nav .proj.home { pointer-events:none }
-  .pagehere { display:inline; font-weight:700; letter-spacing:.02em }
+  .pagehere { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-weight:700; letter-spacing:.02em }
   .bandhome { display:flex; align-items:center; min-height:44px; padding:0 14px; margin-bottom:6px; border-radius:8px;
     font-weight:700; color:inherit; text-decoration:none; background:var(--sunk) }
   main { padding-bottom:78px }

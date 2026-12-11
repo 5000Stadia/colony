@@ -3002,8 +3002,81 @@ class PlanProgressTest(BoardBase):
         self.assertIn("href='#ms-Beds%20%26%20paths'", page)
         self.assertIn("id='ms-Beds &amp; paths'", page)
 
+    def test_completed_fold_counts_later_items_without_counting_a_milestone(self):
+        for state, summary in ((" ", "1 item"), ("x", "1 milestone · 2 items")):
+            with self.subTest(state=state):
+                page = board.journey_html(board._roadmap(f"## M1 — Beds\n- [{state}] R1 Water\n"
+                                                        "## M2 — Later\n- [x] R2 Mulch\n", None))
+                done = int(state == "x")
+                self.assertIn(f"All milestones · <b>{done} of 1 done</b> · {done + 1}/2 items", page)
+                fold = page.split("<h3>Completed</h3>", 1)[1]
+                self.assertIn(f"<span class='muted'>{summary} ", fold)
+                self.assertIn("id='ms-M2'", fold)
+
     def test_a_plan_without_items_has_no_progress_bar(self):
         self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_very_long_plans_keep_visible_tracks_and_the_chips_within_one_screen(self):
+        for slug, size, done in (("forty", 40, 30), ("mixed", 120, 90), ("all-open", 120, 0)):
+            root = self.root.with_name(slug)
+            root.mkdir()
+            lines = ["# Roadmap"]
+            for i in range(1, size + 1):
+                state = "x" if i <= done else "~" if i == done + 1 else " "
+                lines.append(f"\n## M{i} — Garden milestone {i}\n- [{state}] R{i} Garden task {i}")
+                if slug == "forty" and i == 1:
+                    lines.extend(f"- [x] R{j} First milestone task {j}" for j in range(200, 300))
+            (root / "ROADMAP.md").write_text("\n".join(lines))
+            board.track(root)
+        port = DailyPageTest.server(self)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 320, height: 700}, isMobile: true, hasTouch: true});
+  for (const [slug, size, chips] of [['forty', 40, 40], ['mixed', 120, 31], ['all-open', 120, 120]]) {
+    await page.goto(process.argv[1] + '/?n=' + slug + '&view=roadmap');
+    const tracks = await page.locator('.mplan-track').evaluateAll(elements => elements.map(track => {
+      const {width, left, right} = track.getBoundingClientRect();
+      return {width, left, right};
+    }));
+    assert.equal(tracks.length, size);
+    assert(tracks.every(({width, left, right}) => width >= 4 && left >= 0 && right <= 320),
+      slug + ': each track takes at least four pixels within the phone, narrowest was ' +
+      Math.min(...tracks.map(track => track.width)));
+    const first = await page.locator('.mcard').first().boundingBox();
+    assert(first.y < 700, slug + ': first milestone starts at ' + first.y);
+    assert.equal(await page.locator('.mplan-chip').count(), chips);
+    const strip = await page.locator('.mplan').boundingBox();
+    assert(strip.x >= 0 && strip.x + strip.width <= 320);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, slug);
+    if (slug === 'forty') {
+      assert.equal(new Set(await page.locator('.mplan-track').evaluateAll(elements =>
+        elements.map(track => track.getBoundingClientRect().top))).size, 1);
+      const [height, content] = await page.locator('.mplan-chips').evaluate(chips =>
+        [chips.clientHeight, chips.scrollHeight]);
+      assert.equal(height, content, '40 chips should fit above the plan, first card at ' + first.y);
+    }
+    if (slug === 'mixed') {
+      const finished = page.getByRole('link', {name: '90 finished'});
+      await finished.click();
+      await page.waitForFunction(() => document.querySelector('.done-group').open);
+      assert.equal(await page.locator('.done-group > details').count(), 90);
+    }
+    if (slug === 'all-open') {
+      await page.getByRole('link', {name: 'M120 Garden milestone 120', exact: true}).click();
+      await page.waitForFunction(() => location.hash === '#ms-M120');
+    }
+  }
+  await browser.close();
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{port}"],
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
     def test_long_plans_keep_the_first_card_near_the_top(self):
@@ -3188,6 +3261,17 @@ class ProjectRoadmapLayoutTest(BoardBase):
         page = board.render(board.registry(), 0)
         self.assertIn("Start selected version", page)
         self.assertNotIn("class='version-current'", page)
+
+    def test_a_milestone_that_only_added_an_item_shows_its_activity(self):
+        from colony import reckoning
+        before = "## M1 — Beds\n- [ ] R1 Water\n"
+        (self.root / "ROADMAP.md").write_text(before + "- [ ] R2 Mulch\n")
+        with patch.object(reckoning, "_plan_at", return_value=board._roadmap(before, None)):
+            reckoning.check()
+        page = board.render(board.registry(), 0, "roadmap")
+        card = page.split("id='ms-M1'", 1)[1].split("</section>", 1)[0]
+        self.assertIn("<span>finished</span><span aria-hidden='true'></span><b>0</b>", card)
+        self.assertIn("class='added' style='width:100.00%'></i></span><b>1</b>", card)
 
     def test_two_weeks_of_activity_uses_two_proportional_bars_and_labels_zero(self):
         page = board.render(board.registry(), 0, "roadmap")
@@ -19623,6 +19707,42 @@ class ThumbTest(HoursBase):
         self.assertIn("const HOME = false;", self.get(port, "/read-aloud.js?n=plants")[2])
         status, kind, body = self.get(port, "/apps")
         self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_phone_top_bar_keeps_long_titles_clear_and_names_project_connections(self):
+        title = "W" * 68
+        (self.root / "ROADMAP.md").write_text(f"## M1 — Beds\n- [ ] R1 {title}\n")
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 320, height: 700}, isMobile: true, hasTouch: true});
+  const base = process.argv[1];
+  const here = page.locator('nav .proj.home .pagehere');
+  await page.goto(base + '/item?n=plants&id=R1');
+  const item = await here.evaluate(label => ({
+    title: label.textContent,
+    right: label.getBoundingClientRect().right,
+    controls: document.querySelector('.navfoot').getBoundingClientRect().left,
+    ellipsis: label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'
+  }));
+  await page.goto(base + '/?n=plants&view=connections');
+  console.log(JSON.stringify({item, connections: await here.textContent()}));
+  await browser.close();
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{port}"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        got = json.loads(result.stdout)
+        with self.subTest(page="item"):
+            self.assertEqual(got["item"]["title"], title)
+            self.assertLessEqual(got["item"]["right"], got["item"]["controls"])
+            self.assertTrue(got["item"]["ellipsis"])
+        with self.subTest(page="connections"):
+            self.assertEqual(got["connections"], "Connections")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_opening_a_pin_in_a_new_tab_clears_the_open_chat_marks(self):
