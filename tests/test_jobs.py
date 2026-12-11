@@ -266,6 +266,32 @@ class JobsTest(unittest.TestCase):
 
     # ------------------------------------------------------------ the outcome, the agent's word
 
+    def test_a_handed_verdict_uses_its_record_without_generating_a_jobs_report(self):
+        job = hand.folder(self.root) / "h12345678.json"
+        job.parent.mkdir()
+        job.write_text(json.dumps(dict(id=job.stem, at=board.now(), program="codex", tier="routine",
+                                       description="Review R2", model="gpt-6.2-sol", effort="medium")))
+        with (patch.object(jobs, "_marks", side_effect=AssertionError("read roadmap history")),
+              patch.object(jobs, "_share", side_effect=AssertionError("read the usage ledger")),
+              patch.object(jobs, "_codex_helper_threads", side_effect=AssertionError("read the Codex index"))):
+            self.assertIn("corrected, found by review, for R2", jobs.say(
+                self.root, job.stem, "corrected", by="review", note="Missed a case."))
+        [word] = jobs.outcomes(self.root).values()
+        self.assertEqual((word["outcome"], word["item"], word["item_sure"], word["model"]),
+                         ("corrected", "R2", True, "gpt-6.2-sol"))
+
+    def test_a_busy_outcomes_file_fails_promptly_and_can_be_retried(self):
+        import fcntl
+        self.claude_helper("a9f8", [claude_line(T0, "user", "Review R1")], {"description": "Review R1"})
+        path = self.root / ".board" / "job-outcomes.jsonl"
+        with path.open("a") as held, patch.object(jobs, "VERDICT_LOCK_WAIT", 0.025):
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "outcomes file is busy"):
+                jobs.say(self.root, "a9f8", "redone", now=T0 + 60)
+            self.assertEqual(jobs.outcomes(self.root), {})
+        jobs.say(self.root, "a9f8", "redone", now=T0 + 60)
+        self.assertEqual(jobs.outcomes(self.root)["a9f8"]["outcome"], "redone")
+
     def test_the_agents_word_on_a_job_is_kept_and_unsaid_is_unknown(self):
         self.claude_helper("a9f8e7d6c5b4a3f2e", [claude_line(T0, "user", "Look into it"), reply(T0 + 30, "m1", [])],
                            {"agentType": "colony-chores", "description": "Look into the slow page"})
