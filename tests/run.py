@@ -9,11 +9,14 @@ It runs the same tests as `python3 -m unittest tests.test_board ...`: each modul
 (contiguous runs of its tests, split where its measured time would otherwise set the wall time), runs in its own
 process, longest first. Every test already keeps its state to itself (a temporary board home, tmux sessions named
 from that home or the process id, ports bound to 0), so processes do not meet. One line per part, the failures'
-output in full, and exit status 0 only if every part passed. Each test's time is kept in the user's cache
-(~/.cache/colony/test-times.json) to balance the next run; without it, parts are balanced by test count.
+output in full, and exit status 0 only if every part passed. Successful test times are cached separately for each
+browser and native Codex configuration to balance the next run.
 """
 import argparse
+import ast
+import fcntl
 import json
+import math
 import os
 import signal
 import subprocess
@@ -26,7 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MARK = "@@colony-run@@ "
 GUESS = 0.7            # seconds per test when a test has no recorded time
-TIMES = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "colony" / "test-times.json"
+MAX_PART = 120.0
+BROWSER_GUESS = 20.0
+NATIVE_GUESS = 30.0
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "colony"
 
 
 def modules():
@@ -74,22 +80,48 @@ def git_config():
     return path if path and path.exists() else None
 
 
-def plan(mods, times, jobs):
+def browser_tests(module):
+    """Find browser-gated cases even when the gate is open and unittest leaves no marker on the method."""
+    path = ROOT.joinpath(*module.split(".")).with_suffix(".py")
+    try:
+        source = ast.parse(path.read_bytes())
+    except (OSError, SyntaxError):
+        return set()
+    return {
+        f"{module}.{cls.name}.{case.name}"
+        for cls in source.body if isinstance(cls, ast.ClassDef)
+        for case in cls.body if isinstance(case, ast.FunctionDef)
+        if any(isinstance(node, ast.Constant) and node.value == "COLONY_BROWSER_TEST"
+               for decorator in case.decorator_list for node in ast.walk(decorator))
+    }
+
+
+def plan(mods, times, jobs, browser=False, native=False):
     """Parts to run: each module whole, or split into contiguous chunks when it is long next to the rest."""
     tests = {m: ids(m) for m in mods}
-    cost = lambda t: times.get(t, GUESS)
+    browsers = set().union(*(browser_tests(m) for m in mods)) if browser else set()
+
+    def cost(test):
+        if test in times:
+            return times[test]
+        if test in browsers:
+            return BROWSER_GUESS
+        if native and test.startswith("tests.test_codex_remote.NativeRemoteTest."):
+            return NATIVE_GUESS
+        return GUESS
+
     total = sum(cost(t) for ts in tests.values() for t in ts)
-    target = max(total / jobs / 1.5, 15.0)
+    target = min(MAX_PART, max(total / jobs / 1.5, 15.0))
     parts = []
     for m, ts in tests.items():
         if not ts:
             continue
         span = sum(cost(t) for t in ts)
-        k = max(1, min(len(ts), round(span / target + 0.49)))
+        k = max(1, min(len(ts), math.ceil(span / target)))
         if k == 1 or any(not t.startswith(m + ".") for t in ts):     # one that fails to import runs whole, to say why
             parts.append((m, [m], span))
             continue
-        share, chunks, chunk, acc = span / k, [], [], 0.0
+        share, chunks, chunk, acc = min(target, span / k), [], [], 0.0
         for t in ts:                     # a chunk closes before the test that would take it past its share
             if chunk and acc + cost(t) > share:
                 chunks.append((chunk, acc))
@@ -101,26 +133,35 @@ def plan(mods, times, jobs):
     return sorted(parts, key=lambda p: -p[2])
 
 
+def event(**fields):
+    # Tests may print to stdout without ending the line.
+    print("\n" + MARK + json.dumps(fields), flush=True)
+
+
 def worker(names):
     """Inside one process: run these tests, report the outcome and each test's time on a marked line."""
     sys.path.insert(0, str(ROOT))
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-    took = {}
 
     class Timed(unittest.TextTestResult):
         def startTest(self, test):
             self._began = time.monotonic()
+            self._passed = False
+            event(start=test.id())
             super().startTest(test)
+
+        def addSuccess(self, test):
+            super().addSuccess(test)
+            self._passed = True
 
         def stopTest(self, test):
             super().stopTest(test)
-            took[test.id()] = round(time.monotonic() - self._began, 3)
+            elapsed = round(time.monotonic() - self._began, 3) if self._passed else None
+            event(finish=test.id(), time=elapsed)
 
     result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1, resultclass=Timed).run(suite)
-    sys.stdout.flush()
-    print("\n" + MARK + json.dumps({"run": result.testsRun, "ok": result.wasSuccessful(), "failures": len(result.failures),
-                                    "errors": len(result.errors), "skipped": len(result.skipped),
-                                    "unexpected": len(result.unexpectedSuccesses), "times": took}), flush=True)
+    event(run=result.testsRun, ok=result.wasSuccessful(), failures=len(result.failures),
+          errors=len(result.errors), skipped=len(result.skipped), unexpected=len(result.unexpectedSuccesses))
     return 0 if result.wasSuccessful() else 1
 
 
@@ -138,12 +179,46 @@ def launch(part, limit):
         err += f"\n[tests/run.py] ended after {limit}s: this part did not finish"
     p = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     wall = time.monotonic() - began
-    report = None
-    for line in reversed(p.stdout.splitlines()):
-        if line.startswith(MARK):
-            report = json.loads(line[len(MARK):])
-            break
-    return label, p, report, wall
+    report, active, times, finished = None, None, {}, 0
+    for line in p.stdout.splitlines():
+        if not line.startswith(MARK):
+            continue
+        try:
+            entry = json.loads(line[len(MARK):])
+        except ValueError:                    # a kill can interrupt a write
+            continue
+        if "start" in entry:
+            active = entry["start"]
+        elif "finish" in entry:
+            active = None
+            finished += 1
+            if entry["time"] is not None:
+                times[entry["finish"]] = entry["time"]
+        elif "run" in entry:
+            report = entry
+    return label, p, report, wall, active, times, finished
+
+
+def read_times(path):
+    try:
+        times = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return times if isinstance(times, dict) else {}
+
+
+def save_times(path, seen):
+    if not seen:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            fresh = path.with_suffix(".tmp")
+            fresh.write_text(json.dumps({**read_times(path), **seen}, sort_keys=True))
+            fresh.replace(path)
+    except OSError:
+        pass
 
 
 def main(argv=None):
@@ -181,11 +256,14 @@ def main(argv=None):
         os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="colony-suite-tmux-")
     # one named but missing sent tmux to the outer server, and process-tree tests lost their fixtures (R259's notes)
     os.makedirs(os.environ["TMUX_TMPDIR"], exist_ok=True)
-    try:
-        times = json.loads(TIMES.read_text())
-    except (OSError, ValueError):
-        times = {}
-    parts = plan(args.modules or modules(), times, jobs)
+    # Use the native suite's own version gate, including versions admitted on this machine.
+    unittest.defaultTestLoader.loadTestsFromName("tests.test_codex_remote.NativeRemoteTest")
+    native_tests = sys.modules.get("tests.test_codex_remote")
+    native_case = getattr(native_tests, "NativeRemoteTest", None)
+    browser = bool(os.environ.get("COLONY_BROWSER_TEST"))
+    native = native_case is not None and not getattr(native_case, "__unittest_skip__", False)
+    path = CACHE / f"test-times-browser-{int(browser)}-native-{int(native)}.json"
+    parts = plan(args.modules or modules(), read_times(path), jobs, browser=browser, native=native)
     jobs = min(jobs, len(parts)) or 1
     print(f"{len(parts)} parts on {jobs} workers", flush=True)
     began, failed, ran, seen = time.monotonic(), [], 0, {}
@@ -195,7 +273,8 @@ def main(argv=None):
     before, done = (config.read_bytes() if config else None), []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for fut in as_completed([pool.submit(launch, p, args.timeout) for p in parts]):
-            label, p, report, wall = fut.result()
+            label, p, report, wall, active, times, finished = fut.result()
+            seen.update(times)
             done.append(label)
             if config and before is not None and config.read_bytes() != before:
                 print(f"BAD {config} changed during the run, by the time {', '.join(done)} had finished: "
@@ -204,7 +283,6 @@ def main(argv=None):
                 before = None
             if report:
                 ran += report["run"]
-                seen.update(report["times"])
                 bad = report["failures"] + report["errors"] + report["unexpected"]
                 ok = report["ok"] and p.returncode == 0
                 status = "OK" if ok else f"FAILED ({report['failures']} failures, {report['errors']} errors)"
@@ -212,7 +290,10 @@ def main(argv=None):
                 print(f"{'ok ' if ok else 'BAD'} {label:<34} {report['run']:4d} tests{skip} {wall:7.1f}s  {status}", flush=True)
             else:
                 ok, bad = False, 1
-                print(f"BAD {label:<34}    ? tests {wall:7.1f}s  FAILED (exit {p.returncode}, no report)", flush=True)
+                ran += finished
+                where = f", running {active}" if active else ""
+                print(f"BAD {label:<34} {finished:4d} tests {wall:7.1f}s  "
+                      f"FAILED (exit {p.returncode}, no report{where})", flush=True)
             if not ok or bad:
                 failed.append((label, p))
     for label, p in failed:
@@ -221,13 +302,7 @@ def main(argv=None):
         out = "\n".join(line for line in p.stdout.splitlines() if not line.startswith(MARK)).strip()
         if out:
             print(f"--- stdout ---\n{out}")
-    try:
-        TIMES.parent.mkdir(parents=True, exist_ok=True)
-        fresh = TIMES.with_name(f"{TIMES.name}.{os.getpid()}")
-        fresh.write_text(json.dumps({**times, **seen}, sort_keys=True))
-        fresh.replace(TIMES)                     # whole, even with two runs at once
-    except OSError:
-        pass
+    save_times(path, seen)
     wall = time.monotonic() - began
     print(f"\nRan {ran} tests in {wall:.1f}s on {jobs} workers: " + ("OK" if not failed else f"FAILED ({len(failed)} parts)"))
     return 1 if failed else 0

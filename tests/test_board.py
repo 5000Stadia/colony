@@ -18073,11 +18073,11 @@ class ReadingFollowTest(BoardBase):
                                   + ''.join(f'<p>Short line number {n} goes on.</p>' for n in range(1, 41))
                                   + "</section></div><div style='height:1200px'></div>")
         shots = os.environ.get('COLONY_SHOTS') or tempfile.mkdtemp()
+        result = subprocess.run(['node', str(ROOT / 'tests/reading_glow_browser.js'), base, shots], text=True,
+                                capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for scheme in ('light', 'dark'):
-            result = subprocess.run(['node', str(ROOT / 'tests/reading_glow_browser.js'), base, shots, scheme], text=True,
-                                    capture_output=True, timeout=90)
-            self.assertEqual(result.returncode, 0, scheme + ': ' + result.stdout + result.stderr)
-            self.assertIn('PASS the glow and the bottom margin', result.stdout)
+            self.assertIn('PASS the glow and the bottom margin in ' + scheme, result.stdout)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_scrolled_away_follow_lets_go_shows_it_and_one_tap_goes_back(self):
@@ -19848,10 +19848,32 @@ const {chromium} = require('/opt/colony-test-playwright');
     for (const needs of [true, false])
       for (const end of [false, true]) {
         const page = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
-        await page.goto(base + path); await page.waitForTimeout(1500);
-        if (!needs) await page.evaluate(() => document.querySelectorAll('.chat details.needs, details.needs').forEach((x) => x.remove()));
-        if (end) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
-        await page.waitForTimeout(2000);                                       // settled after its own scroll
+        const real = where === 'chat' && needs && end;
+        if (!real) await page.clock.install();
+        const observe = () => real ? page.waitForTimeout(3000) : page.clock.runFor(3000);
+        if (where === 'overview' && !needs)
+          await page.route('**/needs?p=*', route => route.fulfill({body: ''}));
+        await page.goto(base + path);
+        await page.waitForFunction(() => !!document.querySelector('#thumb')?.style.bottom);
+        if (where === 'chat')
+          await page.locator('.turnacts .ctx').last().waitFor({timeout: 8000});
+        const pending = where === 'chat' ? 'details.needs' : '#waitingbox';
+        await page.locator(pending).waitFor({state: 'attached', timeout: 8000});
+        await page.evaluate(({needs, end}) => {
+          if (!needs) {
+            document.querySelectorAll('details.needs').forEach(x => x.remove());
+            const waiting = document.getElementById('waitingbox');
+            if (waiting) waiting.hidden = true;
+          }
+          scrollTo({top: end ? document.documentElement.scrollHeight : 0, behavior: 'instant'});
+        }, {needs, end});
+        // Allow scroll and seating callbacks to run, then check the viewport reached the requested edge.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await page.waitForFunction(end => {
+          const root = document.scrollingElement;
+          return Math.abs(root.scrollTop - (end ? root.scrollHeight - root.clientHeight : 0)) <= 1
+            && !document.querySelector('#thumb').classList.contains('tucked');
+        }, end, {timeout: 8000});
         await page.evaluate(() => { window.seen = [];
           const t = document.getElementById('thumb'), root = document.documentElement;
           addEventListener('scroll', () => seen.push('scroll y=' + Math.round(scrollY) + ' h=' + root.scrollHeight), {passive: true});
@@ -19863,10 +19885,10 @@ const {chromium} = require('/opt/colony-test-playwright');
           const pill = document.querySelector('#cplayer');
           if (pill) new MutationObserver(() => seen.push('player ' + (pill.querySelector('.cppill') || {}).className + ' ' + pill.className))
             .observe(pill, {attributes: true, subtree: true, attributeFilter: ['class']}); });
-        await page.waitForTimeout(3000);
-        await page.evaluate(() => { scrollBy(0, -40);                         // a scroll the page makes, not the person's
+        await observe();
+        await page.evaluate(() => { scrollBy({top: -40, behavior: 'instant'}); // a scroll the page makes, not the person's
           for (let k = 0; k < 5; k++) dispatchEvent(new Event('scroll')); });   // and scroll events that move nothing
-        await page.waitForTimeout(3000);
+        await observe();
         const seen = (await page.evaluate(() => window.seen)).filter((x) => !x.startsWith('scroll'));
         if (seen.length) problems.push(where + (needs ? ' with Needs you' : '') + (end ? ' at its end' : ' at its top') + ': ' + JSON.stringify(seen.slice(0, 12)) + (seen.length > 12 ? ' … ' + seen.length : ''));
         await page.context().close();

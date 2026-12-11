@@ -2,7 +2,14 @@ const {chromium} = require('/opt/colony-test-playwright');
 const assert = require('node:assert/strict');
 (async () => {
   const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
-  const scheme=process.argv[4]||'light';
+  try {
+    for (const scheme of ['light', 'dark']) await checkGlow(browser, scheme);
+  } finally {
+    await browser.close();
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+async function checkGlow(browser, scheme) {
   const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:scheme});
   const base=process.argv[2], shots=process.argv[3]||'/tmp', errors=[]; page.setDefaultTimeout(7000);
   page.on('pageerror',e=>errors.push(String(e)));
@@ -26,10 +33,13 @@ const assert = require('node:assert/strict');
   await page.route('**/chat/feed?**',r=>r.fulfill({status:304,body:''}));
   await page.route('**/chat/heard',r=>r.fulfill({contentType:'application/json',body:'{}'}));
   const sentence=n=>`Short line number ${n} goes on.`;
-  const advance=async n=>page.evaluate(text=>{
+  const advance=(n, real=false)=>page.evaluate(({text, real})=>{
     const u=fixtureSaid.find(x=>x.text.includes(text)); if(!u)throw new Error('No utterance for '+text);
     u.onstart(); u.onboundary({charIndex:u.text.indexOf(text)});
-  },sentence(n));
+    if (real) return [...document.querySelectorAll('.cpglow')].filter(g =>
+      g.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === 'opacity')
+    ).map(g => g.classList.contains('on')).sort();
+  },{text:sentence(n), real});
   const look=()=>page.evaluate(()=>{
     const on=[...document.querySelectorAll('.cpglow.on')], g=on[0], r=g&&g.range;
     const lines=g?[...g.children].map(i=>i.getBoundingClientRect()):[];
@@ -42,19 +52,31 @@ const assert = require('node:assert/strict');
       faded:[...document.querySelectorAll('.cpglow:not(.on)')].map(x=>+getComputedStyle(x).opacity),
       shown:g?+getComputedStyle(g).opacity:0,blend:g?getComputedStyle(g).mixBlendMode:''};
   });
+  const settle = real => page.evaluate(async real => {
+    const animations = [...document.querySelectorAll('.cpglow')].flatMap(g => g.getAnimations());
+    if (real) await Promise.all(animations.map(animation => animation.finished));
+    else for (const animation of animations) animation.finish();
+  }, real);
   try {
     await page.goto(base+'/fixture/reading-chat');
     await page.evaluate(()=>colonyPlayer.read({key:'0',name:'plants',href:'/fixture/reading-chat',kokoro:false},[
       {t:'A',k:'long',text:[...document.querySelectorAll('[data-k=long] p')].map(p=>p.textContent).join('\n\n')}
     ]));
-    await advance(1); await page.clock.fastForward(1100); await page.waitForTimeout(500);
+    await advance(1); await page.clock.fastForward(1100); await settle(false);
     let turns=0, last=(await look()), lowest=0;
     for(let n=2;n<=40;n++){
-      await advance(n); await page.waitForTimeout(120);
-      const mid=await look();
-      assert.equal(mid.on,1,n+': one sentence glows at a time');
-      await page.waitForTimeout(500);
+      // Sample the native fade at the start, at the screenshot and at the end of the reading.
+      const real = n === 2 || n === 8 || n === 40;
+      const fading = await advance(n, real);
+      if (real) {
+        assert.deepEqual(fading, [false, true], n+': the old and new glows both transition');
+        await page.waitForTimeout(120);
+        const mid = await look();
+        assert.equal(mid.on, 1, n+': one sentence glows during the transition');
+      }
+      await settle(real);
       const g=await look();
+      assert.equal(g.on,1,n+': one sentence glows at a time');
       assert.equal(g.text,sentence(n),n+': the glow is on the sentence being heard');
       assert.equal(g.lines,1,n+': one line, one glow');
       assert(Math.abs(g.shown-(scheme==='dark'?.34:.24))<.01&&g.faded.every(x=>x<0.01),n+': faded in, see-through, the one before faded out '+JSON.stringify(g));
@@ -66,6 +88,6 @@ const assert = require('node:assert/strict');
     assert(turns>=2,'the page turned as the reading went down it: '+turns);
     assert(lowest>last.clear-60,'some sentences were read near the bottom: '+lowest);
     assert.equal(last.blend,'normal','no blend: the words show through the layer itself');
-    assert.deepEqual(errors,[]);console.log('PASS the glow and the bottom margin');
-  }catch(e){console.error('Page errors:',errors);console.error('Look:',await look());throw e;}finally{await browser.close();}
-})().catch(e=>{console.error(e);process.exitCode=1;});
+    assert.deepEqual(errors,[]);console.log('PASS the glow and the bottom margin in '+scheme);
+  }catch(e){console.error('Color scheme:',scheme,'Page errors:',errors);console.error('Look:',await look());throw e;}finally{await page.context().close();}
+}
