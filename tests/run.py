@@ -179,6 +179,8 @@ def main(argv=None):
     if not os.environ.get("TMUX_TMPDIR"):
         import tempfile
         os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="colony-suite-tmux-")
+    # one named but missing sent tmux to the outer server, and process-tree tests lost their fixtures (R259's notes)
+    os.makedirs(os.environ["TMUX_TMPDIR"], exist_ok=True)
     try:
         times = json.loads(TIMES.read_text())
     except (OSError, ValueError):

@@ -1312,8 +1312,9 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(progress.waiting(self.root), [card], 'newer work on top: its card stays as it was shown')
         self.assertIn('R2', progress.held_items(self.root))
         with patch.object(board.console, 'snapshot', return_value=dict(state='idle', lines=[])):
-            page = board.render(board.registry(), 0, 'roadmap')
-            self.assertIn('Water log works</b> · waiting on your review', page)
+            page = board.render(board.registry(), 0)      # (R262) a version is the project's state: its Overview's
+            self.assertIn('Water log works', page)
+            self.assertIn('waiting on your review', page)
             inbox = board.waiting_html(0, self.root)
             self.assertIn('Approve version', inbox)
             self.assertNotIn('Start: ', inbox, 'no planned version to start from it: one is under way')
@@ -1612,17 +1613,17 @@ class LeadTest(unittest.TestCase):
         c = progress.define(self.root, 'M1', 'Useful garden', 'Works', items=['R2'])
         mine = str(self.root.resolve())
         lead.update(self.root, lambda g: g['goals'].__setitem__(mine, {'hold': 'blocking decision'}))   # an old record
-        page = board.render(board.registry(), 0, 'roadmap')
-        self.assertIn('<b>Versions</b> · 1 planned', page, 'a version to start, on the Roadmap tab')
+        page = board.render(board.registry(), 0)          # (R262) versions are the project's state: its Overview
+        self.assertIn('<summary>1 planned version</summary>', page, 'a version to start, folded on the Overview')
         self.assertIn('Start selected version', page)
         self.assertNotIn('blocking decision', page, 'the record of a past hold is not a hold')
-        overview = board.render(board.registry(), 0)
-        self.assertNotIn('Start selected version', overview, 'not in the header of every tab')
+        road = board.render(board.registry(), 0, 'roadmap')
+        self.assertNotIn('Start selected version', road, 'the Roadmap holds the plan alone')
         self.assertIn('Switch lead', board.settings_panel(0, board.projects(board.registry())[0]), 'who leads is one of its settings')
         with patch.object(continuation, 'tick'):
             progress.start(self.root, c['id'])
             gate = board.add_gate(self.helper, 'Which soil?')      # a decision in the helper holds the shared version
-        page = board.render(board.registry(), 0, 'roadmap')
+        page = board.render(board.registry(), 0)
         self.assertIn('Held: blocking decision', page)
         self.assertIn("Waiting on you in <a href='/?n=garden-codex'>garden-codex</a>: Which soil?", page)
         waiting = board.waiting_html(0, self.root)
@@ -1630,7 +1631,7 @@ class LeadTest(unittest.TestCase):
         self.assertIn('Which soil?', waiting)
         with patch.object(continuation, 'tick'):
             board.answer_gate(self.helper, gate['id'], 'loam', tell=False)
-        self.assertNotIn('Held:', board.render(board.registry(), 0, 'roadmap'))
+        self.assertNotIn('Held:', board.render(board.registry(), 0))
         self.assertNotIn('holds this version', board.waiting_html(0, self.root))
         def accepted(g):
             g['active_checkpoint'] = None

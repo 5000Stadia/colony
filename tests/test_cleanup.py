@@ -932,7 +932,9 @@ class ArchitectTest(unittest.TestCase):
         page = board.journey_html(road)
         self.assertIn("<p class='mpurpose'>a first basket someone takes home.</p>", page)
         self.assertIn("<p class='mproof'><b>Shown by</b> · a neighbour&#x27;s basket.</p>", page)
-        self.assertIn("<b>1 more open than two weeks ago</b>", page)
+        # (R263) finished and added over two weeks, as two bars on one scale, each with its number
+        self.assertIn("<div class='mactivity'><div>Over two weeks</div>", page)
+        self.assertRegex(page, r"<span>finished</span>.*?<b>1</b><span>added</span>.*?<b>2</b>")
         wrapped = board._roadmap("## Vision\n\n**The aim.** An orchard that feeds the street. More.\n\n## M1 — First harvest\n\n"
                                  "Purpose: a first basket\nsomeone takes home.\nShown by: a neighbour's\nbasket.\nNote: kept.\n\n"
                                  "- [~] R2 Water\n", None)
@@ -940,8 +942,8 @@ class ArchitectTest(unittest.TestCase):
         self.assertIn("<p class='mpurpose'>a first basket someone takes home.</p>", drawn, "a wrapped line joins its field")
         self.assertIn("· a neighbour&#x27;s basket.</p>", drawn)
         self.assertIn("Note: kept.", drawn.split("Plan notes")[1], "another line goes to the plan notes")
-        self.assertIn("<p>An orchard that feeds the street.</p>", drawn, "the vision's lead, past a part's label")
-        self.assertIn("Open items: 2 weeks ago 1 · a week ago 1 · now 2; over two weeks 2 added, 1 finished", page)
+        self.assertNotIn("An orchard that feeds the street.", drawn, "(R262) the vision is the Overview's")
+        self.assertNotIn("Open items: 2 weeks ago", page, "the line that rose as a milestone grew is gone")
         text = self.a.brief(self.root, {"kind": "plan", "items": ["R1", "R2", "R3"], "done": [], "open": ["R2", "R3"],
                                         "first": True})
         self.assertIn("### M1 — First harvest (sequence)\nPurpose: a first basket someone takes home.\nShown by: a "
