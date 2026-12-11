@@ -2927,6 +2927,13 @@ def page_base(root, mark=True):
     return rec["from"]
 
 
+def seen_entries(record, view, ids, legacy_cursor):
+    seen = set(record.get(view + "_seen", []))
+    if legacy_cursor and record.get(view) in ids:
+        seen.update(ids[ids.index(record[view]):])
+    return seen
+
+
 def entry_activity(root, view, ids, opened=False, legacy_cursor=False):
     """Whether the view has entries the person has yet to open."""
     if not ids:
@@ -2936,9 +2943,7 @@ def entry_activity(root, view, ids, opened=False, legacy_cursor=False):
     with board_lock("today") if mark else nullcontext():
         every = today_records(path)
         rec = every.get(str(root)) or {}
-        seen = set(rec.get(view + "_seen", []))
-        if legacy_cursor and rec.get(view) in ids:
-            seen.update(ids[ids.index(rec[view]):])
+        seen = seen_entries(rec, view, ids, legacy_cursor)
         unread = set(ids) - seen
         if mark and unread:
             every[str(root)] = dict(rec, **{view + "_seen": sorted(seen | set(ids))})
@@ -9110,6 +9115,32 @@ def switch_line(root, name=None):
             f"under way there (no turn or background work, nothing typed, no one in its terminal).</p>")
 
 
+def new_seal(is_new):
+    if not is_new:
+        return ""
+    return ("<svg class='newseal' viewBox='0 0 30 30' role='img' aria-label='New'>"
+            "<polygon points='30,15 26.9,18.2 28,22.5 23.7,23.7 22.5,28 18.2,26.9 15,30 11.8,26.9 "
+            "7.5,28 6.3,23.7 2,22.5 3.1,18.2 0,15 3.1,11.8 2,7.5 6.3,6.3 7.5,2 11.8,3.1 "
+            "15,0 18.2,3.1 22.5,2 23.7,6.3 28,7.5 26.9,11.8'/>"
+            "<text x='15' y='18' text-anchor='middle'>NEW</text></svg>")
+
+
+def view_new_entries(root, view):
+    """Read the unread IDs for the seals before the view's tabs record a visit."""
+    if view == "roadmap":
+        root, ids = milestones_seen(root)
+    elif view == "library":
+        ids = pins.announced(root)
+    elif view == "showcase":
+        ids = [x["id"] for x in showcase.entries(root)]
+    else:
+        return set()
+    if not ids:
+        return set()
+    record = today_records(home() / "today.json").get(str(root)) or {}
+    return set(ids) - seen_entries(record, view, ids, legacy_cursor=view == "showcase")
+
+
 def render(reg, pid, view="overview", show_all=""):
     """A project's page: its Overview, Today, Roadmap, Showcase or Console. show_all names a record on the Roadmap tab
     (history, messages, mail) to show in full."""
@@ -9163,15 +9194,16 @@ def render(reg, pid, view="overview", show_all=""):
     front = view == "overview"
     lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
                                versions=progress_panel(root, pid)) if front else "")
+    new_entries = view_new_entries(root, view)
     out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
                + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
                   + project_usage(root) if front else "") + "</header>")
     if view == "showcase":
-        out.append(showcase_html(pid, root))
+        out.append(showcase_html(pid, root, new_entries=new_entries))
     elif view == "library":                 # what the project knows and has made, found where it is
-        out.append(library_html(pid, root, show_all))
+        out.append(library_html(pid, root, show_all, new_entries=new_entries))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
         its = items(road)
         unread = [n for n in all_notes if not n["addressed_at"] and not (n["anchor"] or {}).get("gate")]
@@ -9208,7 +9240,7 @@ def render(reg, pid, view="overview", show_all=""):
             counted = reckoning.figures(root)
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
-            out.append(journey_html(road, times, contents, live, pid, root))
+            out.append(journey_html(road, times, contents, live, pid, root, new_entries=new_entries))
             out.append(f"<script>{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
@@ -9564,7 +9596,7 @@ def queue_html(pid, root):
 W, H, GX, GY = 172, 56, 38, 16
 
 
-def library_html(pid, root, q=""):
+def library_html(pid, root, q="", *, new_entries=()):
     """The Library tab: what the person and the agent keep to refer to, under their headings, each opening through
     the opener (a document to read, with Edit at its foot; a page to run). It starts empty. Finding a file in the
     project is only a way to add one: a search, its results each with Add. A heading has no Rename of its own: in 11
@@ -9589,7 +9621,7 @@ def library_html(pid, root, q=""):
     for g in heads:
         rows = []
         for x in reversed(groups[g]):
-            row = pin_row(pid, root, x)
+            row = pin_row(pid, root, x, is_new=x["id"] in new_entries)
             move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
                     f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
                     f"<button class='quiet'>Move</button></form>")
@@ -10016,7 +10048,7 @@ def _plan_is_later(m):
     return (m["title"] or m["id"]).strip().casefold() == "later"
 
 
-def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
+def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, new_entries=()):
     """Draw the next delivery, the other open milestones in plan order, and the completed group."""
     ms = road["milestones"]
     times, inside = times or {}, inside or (lambda m: ("", ""))
@@ -10031,10 +10063,10 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
     summaries = _summaries(root) if root else {}
     out = [_plan_progress(ms, lead)]
     if lead is not None:
-        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries))
+        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries))
     rest = [m for m in open_ if m is not lead]
     if rest:
-        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries) for m in rest)
+        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries) for m in rest)
                    + "</div>")
     if finished:                       # the finished, folded together
         milestones = sum(not _plan_is_later(m) for m in finished)
@@ -10048,7 +10080,8 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None):
             out.append(f"<details id='ms-{e(m['id'])}' class='ms'{lazy}><summary><h3>{e(m['id'])}"
                        f"{' — ' + e(m['title']) if m['title'] else ''}</h3>"
                        f"<span class='muted'>{len(m['items'])}/{len(m['items'])} "
-                       f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span></summary>{rows}</details>")
+                       f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span>"
+                       f"{new_seal(m['id'] in new_entries)}</summary>{rows}</details>")
         out.append("</details>")
     return "".join(out)
 
@@ -10140,7 +10173,7 @@ def milestone_activity(count):
             + "".join(rows) + "</div></div>")
 
 
-def _mcard(m, big, times, inside, live, pid, root, summaries):
+def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False):
     """One milestone's card (journey_html)."""
     its = m["items"]
     n = len(its)
@@ -10202,7 +10235,8 @@ def _mcard(m, big, times, inside, live, pid, root, summaries):
              + (f"<details class='mall'{lazy}><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{rows}</details>"
                 if n else "<p class='muted'>No items yet.</p>"))
     cls = "mcard" + (" big" if big else "") + (" live" if doing else "") + (" later" if later else "")
-    return f"<section id='ms-{e(m['id'])}' class='{cls}'><div class='mleft'>{left}</div><div class='mright'>{right}</div></section>"
+    return (f"<section id='ms-{e(m['id'])}' class='{cls}'>{new_seal(is_new)}"
+            f"<div class='mleft'>{left}</div><div class='mright'>{right}</div></section>")
 
 
 def part_body(m, drawn):
@@ -11149,7 +11183,7 @@ def try_paths(text, path):
     return "".join(out) + e(text[at:])
 
 
-def showcase_html(pid, root):
+def showcase_html(pid, root, *, new_entries=()):
     """What the project made that's worth seeing, newest first: what it is (three lines, the rest a tap away), how to see
     or try it (its paths and addresses links), one button saying what it opens, and the person's comments, none
     required. A deliverable shown again is one card, its earlier showings folded under it with their dates, stories
@@ -11192,7 +11226,8 @@ def showcase_html(pid, root):
         before = "".join(f"<div class='showing'><div class='showhead'><b>{e(y['title'])}</b><span class='who'>{e(y.get('item') or '')} "
                          f"{e(local_day(y['at']))}</span></div>{story(y, clamp=False)}{opens(y, button=False)}{said(y)}</div>"
                          for y in x["earlier"])
-        return (f"<div class='card show' id='s-{e(x['id'])}'><div class='showhead'><b>{e(x['title'])}</b>"
+        return (f"<div class='card show' id='s-{e(x['id'])}'>{new_seal(x['id'] in new_entries)}"
+                f"<div class='showhead'><b>{e(x['title'])}</b>"
                 f"<span class='who'>{e(x.get('item') or '')} {e(local_day(x['at']))}</span></div>"
                 + story(x) + opens(x) + said(x)
                 + f"<details><summary class='muted'>Comment</summary><form class='add' method='post' action='/showcase/comment'>"
@@ -11372,7 +11407,7 @@ def nest_page(reg, name, view=""):
     return shell(reg, -2, first.replace("</h1>", "</h1>" + bar, 1))
 
 
-def pin_row(pid, root, p):
+def pin_row(pid, root, p, *, is_new=False):
     """One thing in the Library: its title over two lines, then why it is kept; a tap opens it through the opener (a
     document to read, Edit at its foot), and its ⋯ holds a comment to the agent about it and Archive. Who pinned it
     and its path are left off: "by the agent" led 56 of the 57 pins ever made, and the path, last, was always cut off
@@ -11384,7 +11419,7 @@ def pin_row(pid, root, p):
     title = (f"<a class='pintitle' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}><span class='pt'>{icon} {e(p['title'])}</span></a>"
              if got else f"<span class='pintitle gone'><span class='pt'>{icon} {e(p['title'])}</span></span>")
     why = p.get("why", "") if got else "no longer in the project"
-    return (f"<div class='pin'><div class='pinline'>{title}<details class='pinmore'><summary>⋯</summary><div class='pinmenu'>"
+    return (f"<div class='pin'>{new_seal(is_new)}<div class='pinline'>{title}<details class='pinmore'><summary>⋯</summary><div class='pinmenu'>"
             f"<form class='add' method='post' action='/pin/comment'>{hidden}"
             f"<textarea name='text' placeholder='Comment to the agent about this'></textarea><button>Send</button></form>"
             f"<form class='add regroup' method='post' action='/unpin'>{hidden}<input name='why' placeholder='Why it is done (optional)'>"
@@ -16147,6 +16182,15 @@ main.wide { max-width:none } header.slim { display:flex; align-items:center; gap
 .tabs .tabaim { display:flex; align-items:center; gap:6px; margin-left:auto; padding:4px 12px; border-radius:7px; background:none; color:var(--muted) }
 .tabs .tabaim:hover { background:var(--sunk); color:var(--ink) } .tabs .tabaim svg { width:18px; height:18px }
 .pagehere, .bandhome { display:none }
+.newseal { position:absolute; top:-9px; right:0; width:30px; height:30px; pointer-events:none;
+  transform:rotate(-10deg); fill:color-mix(in srgb, var(--ready) 58%, #143b28) }
+.newseal text { fill:#fff; font-size:8.5px; font-weight:800 }
+:is(.mcard, .show, .pin, .ms > summary):has(> .newseal) { position:relative }
+:is(.mcard, .show):has(> .newseal) { padding-top:24px }
+.pin:has(> .newseal) > .pinline, .ms > summary:has(> .newseal) { padding-right:34px }
+@media (prefers-color-scheme: dark) {
+  .newseal { fill:color-mix(in srgb, var(--ready) 42%, #143b28) }
+}
 .tabmark { display:inline-block; width:8px; height:8px; margin-left:4px; border-radius:50%; background:var(--flag); vertical-align:middle }
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
