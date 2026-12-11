@@ -23,11 +23,13 @@ progress (by the roadmap's committed marks, and its marks now), each split evenl
 """
 import bisect
 import collections
+import fcntl
 import json
 import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import board, providers
@@ -36,6 +38,8 @@ GAP = 600                               # seconds with nothing written, outside 
                                         # run waiting to be carried on)
 DAYS = 7                                # how far back `colony jobs` looks by default
 FAR = 60 * 86400                        # how far back an item's jobs, or an id, are looked for
+VERDICT_LOCK_WAIT = 1
+VERDICT_TRANSCRIPT_LIMIT = 1024 * 1024
 BUCKET = 600                            # the agent's own cost is kept by ten minutes, to split among items
 PRICED = 3                              # the prices those are kept in: a transcript kept in others is read again
                                         # (2: R203's cache rates by model; 3, Dec 10: Codex counts a replay skipped)
@@ -96,18 +100,20 @@ def _codex_homes():
     return [h for h in homes if (h / "state_5.sqlite").exists()]
 
 
-def _threads(where, args=()):
+def _threads(where, args=(), *, for_verdict=False):
     """Rows of every Codex home's thread store: (home, *columns)."""
     out = []
     for home in _codex_homes():
         try:
-            db = sqlite3.connect(f"file:{home / 'state_5.sqlite'}?mode=ro", uri=True, timeout=1)
+            db = sqlite3.connect(f"file:{home / 'state_5.sqlite'}?mode=ro", uri=True,
+                                 timeout=0 if for_verdict else 1)
             try:
                 out += [(home, *r) for r in db.execute(where, args).fetchall()]
             finally:
                 db.close()
-        except sqlite3.Error:
-            continue
+        except sqlite3.Error as err:
+            if for_verdict and (getattr(err, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("The Codex job index is busy. Retry colony job.") from err
     return out
 
 
@@ -182,12 +188,13 @@ def _count(rec, model, counts, waiting):
             v[i] += int(n or 0)
 
 
-def read_claude(path):
+def read_claude(path, *, limit=None):
     """A Claude Code helper's transcript: its tokens by model (each reply counted once), its brief, its times."""
     rec, seen, times, calls, opened = _blank(), set(), [], {}, {}
     commands, waits, after_wait = [], [], False
     with open(path, errors="replace") as fh:
-        for raw in fh:
+        lines = fh if limit is None else fh.read(limit).split("\n")[:-1]
+        for raw in lines:
             try:
                 d = json.loads(raw)
             except ValueError:
@@ -232,14 +239,15 @@ def read_claude(path):
     return rec
 
 
-def read_codex(path):
+def read_codex(path, *, limit=None):
     """A Codex transcript (rollout): its tokens by model, its brief, its times, the effort it ran at, its week as it
     began, and its own running total (to check the sum against)."""
     rec, times, opened, model, efforts, own = _blank(), [], {}, None, collections.Counter(), ""
     commands, waits, after_wait, calls, last_total = [], [], False, collections.Counter(), None
     rec["total"], rec["codex_week"] = None, None
     with open(path, errors="replace") as fh:
-        for raw in fh:
+        lines = fh if limit is None else fh.read(limit).split("\n")[:-1]
+        for raw in lines:
             try:
                 d = json.loads(raw)
             except ValueError:
@@ -328,7 +336,7 @@ def _save_cache(root, cache):
         pass
 
 
-def _read(cache, path, reader):
+def _read(cache, path, reader, *, for_verdict=False):
     """A transcript's reading, kept while the file is the same size."""
     try:
         size = path.stat().st_size
@@ -337,6 +345,8 @@ def _read(cache, path, reader):
     kept, v = cache.get(str(path)), getattr(reader, "version", 1)      # a reader that reads more is read afresh
     if kept and kept.get("size") == size and kept.get("v", 1) == v:
         return kept["rec"]
+    if for_verdict:
+        return reader(path, limit=VERDICT_TRANSCRIPT_LIMIT) if size > VERDICT_TRANSCRIPT_LIMIT else reader(path)
     rec = reader(path)
     cache[str(path)] = {"size": size, "rec": rec, **({"v": v} if v != 1 else {})}
     return rec
@@ -376,25 +386,28 @@ def _agent_effort(root, name):
         return None
 
 
-def _claude_jobs(root, roots, since, cache):
+def _claude_jobs(root, roots, since, cache, matches=None):
     from . import hand
     named, starts, out = hand.tiers(providers.get("claude")), _starts(root), []
     for folder in _claude_folders(root, roots):
         for f in folder.glob("*/subagents/agent-*.jsonl"):
+            ident = f.stem[len("agent-"):]
+            if matches and not matches(ident):
+                continue
             try:
                 if f.stat().st_mtime < since:
                     continue
             except OSError:
                 continue
             meta = _claude_meta(f)
-            rec = _read(cache, f, read_claude)
+            rec = _read(cache, f, read_claude, for_verdict=matches is not None)
             if not rec or not rec["at"]:
                 continue
             name = meta.get("agentType") or "helper"
             start = starts.get(meta.get("toolUseId")) or next(
                 (x for x in starts.values() if x.get("description") == meta.get("description")
                  and abs((board.epoch(x.get("at")) or 0) - rec["at"]) < 120), {})
-            out.append(dict(rec, id=f.stem[len("agent-"):], kind="claude", program="claude", name=name,
+            out.append(dict(rec, id=ident, kind="claude", program="claude", name=name,
                             tier=named.get(name) or start.get("tier"), description=meta.get("description") or "",
                             effort=start.get("effort") or _agent_effort(root, name),
                             model=rec.get("model") or meta.get("model"), path=str(f),
@@ -402,9 +415,9 @@ def _claude_jobs(root, roots, since, cache):
     return out
 
 
-def _handed_records(root):
+def _handed_records(root, pattern="h*.json"):
     from . import hand
-    for path in sorted(hand.folder(root).glob("h*.json")):
+    for path in sorted(hand.folder(root).glob(pattern)):
         try:
             job = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -413,14 +426,16 @@ def _handed_records(root):
             yield path, job
 
 
-def _handed_jobs(root, since, cache):
+def _handed_jobs(root, since, cache, matches=None, pattern="h*.json"):
     out = []
     for path, job in _handed_records(root):
         at = board.epoch(job.get("at"))
-        if not at or at < since:
+        if not at or at < since or (matches and not matches(job["id"])):
             continue
         on_claude = job.get("program") == "claude"
-        rollout = _handed_transcript(root, job) if on_claude else _handed_rollout(root, job, cache)
+        rollout = None
+        if not matches:
+            rollout = _handed_transcript(root, job) if on_claude else _handed_rollout(root, job, cache)
         rec = _read(cache, rollout, read_claude if on_claude else read_codex) if rollout else None
         rec = rec or dict(_blank(), at=at, ended=board.epoch(job.get("ended")) if job.get("ended") else None)
         out.append(dict(rec, id=job["id"], kind="handed", program=job.get("program") or "codex",
@@ -484,27 +499,34 @@ def _handed_rollout(root, job, cache):
     return path
 
 
-def _codex_helper_threads(since=0):
+def _codex_helper_threads(since=0, *, for_verdict=False):
     return _threads("SELECT id, rollout_path, cwd, agent_role, agent_nickname, agent_path, model, reasoning_effort, "
-                    "source FROM threads WHERE source LIKE '%\"thread_spawn\"%' AND created_at >= ?", (int(since),))
+                    "source, created_at FROM threads WHERE source LIKE '%\"thread_spawn\"%' AND created_at >= ?", (int(since),),
+                    for_verdict=for_verdict)
 
 
-def _codex_jobs(root, roots, since, cache):
+def _codex_jobs(root, roots, since, cache, matches=None):
     from . import hand
     named, out = hand.tiers(providers.get("codex")), []
-    for _, ident, rollout, cwd, role, nick, agent, model, effort, source in _codex_helper_threads(since):
+    for _, ident, rollout, cwd, role, nick, agent, model, effort, source, created in _codex_helper_threads(
+            since, for_verdict=matches is not None):
+        task = (agent or "").rsplit("/", 1)[-1]
+        if matches and not matches(ident, task):
+            continue
         if _owner(cwd or "", roots) != Path(root) or not rollout or not Path(rollout).exists():
             continue
-        rec = _read(cache, Path(rollout), read_codex)
+        rec = _read(cache, Path(rollout), read_codex, for_verdict=matches is not None)
         if not rec:
             continue
+        if matches and not rec["at"]:
+            rec = dict(rec, at=created)
         try:
             parent = json.loads(source)["subagent"]["thread_spawn"]["parent_thread_id"]
         except (ValueError, KeyError, TypeError):
             parent = None
-        what = (agent or "").rsplit("/", 1)[-1].replace("_", " ")
+        what = task.replace("_", " ")
         out.append(dict(rec, id=ident, kind="codex", program="codex", name=role or "helper", tier=named.get(role),
-                        task=(agent or "").rsplit("/", 1)[-1] or None, description=what or nick or "", effort=effort or rec.get("effort"),
+                        task=task or None, description=what or nick or "", effort=effort or rec.get("effort"),
                         model=model or rec.get("model"), path=rollout, running=False, parent_thread=parent))
     return out
 
@@ -624,7 +646,23 @@ def find(root, ident, now=None):
     """The job an id names (its whole id, or the start of it that only one job has), looked for over FAR; a helper
     Codex spawned itself, by its task name too (the newest of that name), the one id its start gives its agent."""
     now = time.time() if now is None else now
-    every = jobs(root, since=now - FAR, now=now)
+    since = now - FAR
+    if re.fullmatch(r"h[0-9a-f]+", ident):
+        exact = _handed_jobs(root, since, {}, lambda jid: jid == ident, pattern=f"{ident}.json")
+        if exact:
+            return exact[0]
+
+    def matches(jid, task=None):
+        return jid == ident or (task and task == ident.rsplit("/", 1)[-1]) or (
+            len(ident) >= 4 and jid.startswith(ident))
+
+    root, roots, cache = Path(root), _roots(), _load_cache(root)
+    if root not in roots:
+        roots.append(root)
+    candidates = (_claude_jobs(root, roots, since, cache, matches)
+                  + _handed_jobs(root, since, cache, matches)
+                  + _codex_jobs(root, roots, since, cache, matches))
+    every = sorted((j for j in candidates if j.get("at") and j["at"] >= since), key=lambda j: j["at"])
     found = [j for j in every if j["id"] == ident]
     if found:
         return found[0]
@@ -635,6 +673,59 @@ def find(root, ident, now=None):
     if len(found) == 1:
         return found[0]
     raise KeyError(f"{len(found)} jobs" if found else "no job")
+
+
+def _verdict_item(root, job, known, road):
+    given = item_of(job.get("description"), [], known)
+    if given:
+        return given, True
+    if job.get("parent_thread"):
+        said = outcomes(root)
+        parent = job["parent_thread"]
+        word = said.get(parent) or next(
+            (said.get(jid, {}) for jid, path in _load_cache(root).get("rollouts", {}).items()
+             if _thread_of({"path": path}) == parent), {})
+        if word.get("item"):
+            return word["item"], word.get("item_sure", True)
+
+    # Use the board's dated records as they stand. A verdict never rebuilds or writes item timers.
+    try:
+        times = json.loads((board.home() / "items.json").read_text()).get(str(root), {})
+    except (OSError, ValueError):
+        times = {}
+    shut = {i for i, r in times.items() if r.get("state") == "done" and (r.get("at") or 0) <= job["at"]}
+    guessed = item_of("", job.get("named"), known - shut)
+    if guessed:
+        return guessed, False
+
+    # Only one version matters when there is no description, brief, or explicit item to go by.
+    latest = board.git(root, "log", "-1", "--format=%ct", "--", "ROADMAP.md", DETAILS).strip()
+    if not latest or job["at"] > int(latest):
+        doing = _working(road)
+    else:
+        commit = board.git(root, "log", "-1", f"--before=@{int(job['at'])}", "--format=%H", "--",
+                           "ROADMAP.md", DETAILS).strip()
+        doing = _working_then(root, commit) if commit else set()
+    return (next(iter(doing)) if len(doing) == 1 else None), False
+
+
+@contextmanager
+def _verdict_file(root):
+    """Read the previous word and append its replacement under the same lock."""
+    path = _outcomes_path(root)
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a") as fh:
+        until = time.monotonic() + VERDICT_LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise ValueError("The job outcomes file is busy. Retry colony job.") from None
+                time.sleep(min(0.05, left))
+        yield fh
 
 
 def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
@@ -651,25 +742,33 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
         raise ValueError(f"--by is one of {', '.join(FINDERS)}")
     if outcome == "corrected" and not by:
         raise ValueError("a corrected job says who found what needed correcting: --by " + "|".join(FINDERS))
+    if item and not re.fullmatch(r"R\d+", item):
+        raise ValueError(f"{item} is not an item's id (R#)")
     try:
         job = find(root, ident, now)
     except KeyError as err:
         raise KeyError(f"{ident} names {err.args[0]} begun in the last {FAR // 86400} days (colony jobs lists them)")
-    before = job.get("outcome") or {}
-    if outcome is None:
-        outcome, by, why = before.get("outcome"), before.get("by"), why or before.get("why") or ""
-    known, later = set(board.items(board.roadmap(root))), ""
+    road = board.roadmap(root)
+    known, later = set(board.items(road)), ""
     if item and item not in known:      # an item whose line is still on a branch not merged yet: kept, with a word
-        if not re.fullmatch(r"R\d+", item):
-            raise ValueError(f"{item} is not an item's id (R#)")
         later = (f" {item} isn't on the roadmap here yet (its line still on a branch?): kept for it; if it's a slip, "
                  "say the job again with the right item.")
-    word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or job.get("item"),
-            "item_sure": bool(item or job["item_sure"]), "why": why.strip(), "at": board.now()}
-    if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
-        word.update(note=note or before["note"], noted_at=time.time() if note else before.get("noted_at"),
-                    model=job.get("model"), effort=job.get("effort"), program=job.get("program"), tier=job.get("tier"))
-    board.append(root, "job-outcomes.jsonl", word)
+    guessed, sure = None, False
+    if not item and not outcomes(root).get(job["id"], {}).get("item"):
+        guessed, sure = _verdict_item(root, job, known, road)
+    with _verdict_file(root) as fh:
+        before = outcomes(root).get(job["id"], {})
+        if outcome is None:
+            outcome, by, why = before.get("outcome"), before.get("by"), why or before.get("why") or ""
+        kept = before.get("item")
+        word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or kept or guessed,
+                "item_sure": bool(item or (before.get("item_sure", True) if kept else sure)),
+                "why": why.strip(), "at": board.now()}
+        if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
+            word.update(note=note or before["note"], noted_at=time.time() if note else before.get("noted_at"),
+                        **{k: job.get(k) or before.get(k) for k in ("model", "effort", "program", "tier")})
+        fh.write(json.dumps(word, ensure_ascii=False) + "\n")
+        fh.flush()
     return (f"Kept: job {job['id']} ({job.get('description') or job.get('name')}) {outcome or 'outcome unsaid'}"
             + (f", found by {by}" if by else "") + (f", for {word['item']}" if word["item"] else "")
             + (f"; the note on {job.get('model') or 'its model'} is kept with it" if note else "") + "." + later)
