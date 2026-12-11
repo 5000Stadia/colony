@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from unittest.mock import patch  # noqa: E402
+from unittest.mock import MagicMock, patch  # noqa: E402
 from colony import board, console, hours, mail, monitor, pins, providers, showcase  # noqa: E402
 from colony import tokens as _tokens  # noqa: E402
 REAL_COUNT = _tokens.update          # BoardBase stands it in; TokensTest reads its own transcripts
@@ -4599,6 +4599,35 @@ class GlanceTest(BoardBase):
             monitor.Watcher().models_daily()
         self.assertIn("model: claude-new-6", stepup.read_text(), "the tiers follow the data, with no proposal to agree")
         self.assertFalse(any("New 6" in n["text"] for n in board.notes(self.root)), "no note to each project")
+
+    def test_a_program_update_runs_the_model_pass_at_once_and_a_new_model_is_scored_then(self):
+        # R266, the person's ask (Dec 10): a version found changed between the daily passes runs the pass then
+        from colony import monitor, bench
+        w = monitor.Watcher()
+        w.discovered, w.versions_read = time.time(), 0
+        version = {"v": "1.0"}
+        provider = MagicMock(); provider.version.side_effect = lambda: version["v"]
+        ran = threading.Event()
+        with patch.dict(providers.PROVIDERS, {"claude": provider}, clear=True), patch.object(providers, "usable", return_value=True), \
+                patch.object(monitor.Watcher, "models_daily", side_effect=lambda *a: ran.set()):
+            w.models()
+            self.assertFalse(ran.wait(0.3), "the first reading only records what is installed")
+            w.models()
+            self.assertEqual(provider.version.call_count, 1, "read once a quarter hour")
+            version["v"], w.versions_read = "1.1", 0
+            w.models()
+            self.assertTrue(ran.wait(2), "an updated program runs the pass at once")
+        # a model new to the lineup asks Artificial Analysis then, though a fetch ran half a day ago; not twice an hour
+        for since, fetched in ((0.5, True), (0.01, False)):
+            with patch("colony.providers.discover"), patch.object(providers, "usable", return_value=False), \
+                    patch.object(bench, "lineup_changed", return_value=["m-new"]), patch.object(bench, "aa_key", return_value="k"), \
+                    patch.object(bench, "days_since_fetch", return_value=since), patch.object(bench, "refresh") as refresh, \
+                    patch.object(bench, "fetched", return_value={"matched": []}), patch.object(bench, "name", return_value="New 7"), \
+                    patch("colony.selection.reconcile"), patch.object(board, "rewire_projects"), \
+                    patch("colony.codex_remote.check_version"), patch.object(board, "notice") as notice:
+                monitor.Watcher().models_daily()
+            self.assertEqual(refresh.called, fetched, f"{since} days after the last fetch")
+            self.assertIn("New to the lineup: New 7 (no Artificial Analysis scores yet", notice.call_args[0][0])
 
     def test_peek_reads_back_past_the_screen(self):
         board.track(self.root)
@@ -13894,7 +13923,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForTimeout(400);
   const box = (s) => page.locator(s).boundingBox();
   let me = await box('#thumb .thumbbtn'), row = await box('#gc .gcrow'), head = await box('#gc .gchead');
-  assert(Math.abs(me.y + me.height - (row.y - 3)) <= 2 && me.x > 320 && me.x + me.width <= 390,
+  assert(Math.abs(me.y + me.height - (row.y - 7)) <= 2 && me.x > 320 && me.x + me.width <= 390,
     'on the box\'s top edge, at its right: ' + JSON.stringify([me, row]));
   assert(head.x + head.width <= 390 - 82, 'the tab, Cc and all, short of both: ' + JSON.stringify(head));
   assert(await page.locator('#toend').isHidden(), 'no ↓ at the end');
@@ -14854,7 +14883,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       const me = bounds[controls[0]], row = bounds['#gc .gcrow'], head = bounds['#gc .gchead'];
       assert(row && head && bounds['.chat details.needs.try'], name + ': composer, tab and Ready to try show');
       assert(Math.abs((await box('#gc')).b - height) <= 1, name + ': the composer reaches the bottom edge');
-      assert(me.r <= width && me.r > width - 20 && Math.abs(me.b - (row.y - 3)) <= 2, name + ': seated at the right');
+      assert(me.r <= width && me.r > width - 20 && Math.abs(me.b - (row.y - 7)) <= 2, name + ': seated at the right');
       for (const s of controls) {
         const b = bounds[s];
         assert(b && b.r - b.x === 44 && b.b - b.y === 44 && Math.abs(b.b - me.b) <= 1, name + ': ' + s + ' is a round control in the row');
@@ -19028,7 +19057,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.goto(base + '/?p=0&view=chat');
   assert(await page.locator('.thumbchat').count() === 0, 'Chat itself has no shortcut');
   assert(await page.locator('.tabs').isHidden(), 'the bottom tabs are hidden on a phone');
-  assert(await page.locator('.phone-view').count() === 0, 'Chat needs no suffix');
+  const here = page.locator('nav .proj.home .pagehere');
+  assert(await here.innerText() === 'Chat' && !(await page.locator('nav .proj.on .pname').innerText()).includes('·'), 'the page named at the top left, the chip its name alone');
   assert(await more.evaluate(b => getComputedStyle(b, '::after').content !== 'none'), 'the closed button shows a dot');
   await more.focus();
   await page.keyboard.press('Enter');
@@ -19050,7 +19080,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   const road = fan.getByRole('button', {name: 'Roadmap, 2 ready to try'});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
   await road.tap();
-  await page.locator('.phone-view', {hasText: 'Roadmap'}).waitFor({timeout: 5000});
+  await page.locator('nav .proj.home .pagehere', {hasText: 'Roadmap'}).waitFor({timeout: 5000});
   assert(new URL(page.url()).searchParams.get('view') === 'roadmap', 'the fan follows the tab URL');
   assert(await player.evaluate(el => document.getElementById('cplayer') === el), 'busy navigation keeps the same player');
   assert(await fan.isHidden() && await more.evaluate(b => b.classList.contains('marked')), 'the Chat mark lights the dot on Roadmap');
@@ -19065,13 +19095,21 @@ const {chromium} = require('/opt/colony-test-playwright');
     && colonyPlayer.state().playing && !colonyPlayer.state().paused, reading), 'the shortcut keeps playing the same part');
   await more.tap();
   await road.tap();
-  await page.locator('.phone-view', {hasText: 'Roadmap'}).waitFor();
+  await page.locator('nav .proj.home .pagehere', {hasText: 'Roadmap'}).waitFor();
   await more.tap();
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Roadmap', 'the new view is marked');
   await fan.getByRole('button', {name: 'Library'}).tap();
-  await page.locator('.phone-view', {hasText: 'Library'}).waitFor({timeout: 5000});
-  for (const path of ['/', '/inbox']) {
+  await page.locator('nav .proj.home .pagehere', {hasText: 'Library'}).waitFor({timeout: 5000});
+  for (const [path, name] of [['/', 'Overview'], ['/inbox', 'Inbox']]) {
     await page.goto(base + path);
+    assert(await page.locator('nav .proj.home .pagehere').innerText() === name, 'the top left names ' + path);
+    // the cog drawn the size of the Inbox's icons beside it (Dec 10)
+    const cog = await page.locator('.navfoot a[href="/settings"] svg').boundingBox(), ico = await page.locator('#inbox-needs .inico svg').boundingBox();
+    assert(cog && Math.abs(cog.width - ico.width) <= 1, 'the cog as large as its neighbours: ' + JSON.stringify([cog, ico]));
+    await page.locator('nav .bandlist').tap();
+    const first = page.locator('.bandpop a').first();
+    assert(await first.innerText() === 'Overview' && await first.getAttribute('href') === '/', 'the projects list opens on the Overview');
+    await page.locator('.bandshade').tap({position: {x: 20, y: 700}});
     assert(await chat.count() === 0, 'no shortcut on ' + path);
     await more.tap();
     assert(await page.locator('.thumbsheet').isVisible(), 'Apps alone on ' + path);

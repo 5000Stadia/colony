@@ -3937,7 +3937,7 @@ def sidebar(reg, pid):
     # (R200) what colony itself asks has a count of its own, the third, outlined: it doesn't make the Inbox glow
     # (R208) each of the three kinds its own icon, its count in a bubble on it
     side.append("<div class='navfoot'>" + inbox_links({"needs": total, "try": to_try, "colony": own_rows()})
-                + "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'>⚙&#xFE0E;</span></a></div>")
+                + "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'><svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='round' aria-hidden='true'><path d='M10.3 5.1L10.7 2.5L13.3 2.5L13.7 5.1L15.7 5.9L17.8 4.3L19.7 6.2L18.1 8.3L18.9 10.3L21.5 10.7L21.5 13.3L18.9 13.7L18.1 15.7L19.7 17.8L17.8 19.7L15.7 18.1L13.7 18.9L13.3 21.5L10.7 21.5L10.3 18.9L8.3 18.1L6.2 19.7L4.3 17.8L5.9 15.7L5.1 13.7L2.5 13.3L2.5 10.7L5.1 10.3L5.9 8.3L4.3 6.2L6.2 4.3L8.3 5.9z'/><circle cx='12' cy='12' r='3'/></svg></span></a></div>")
     # on a phone the front page's link is a bar of its own above the band: the list button at its left, then the projects' boxes,
     # which scroll alone; scrolled past the pinned boxes, a 📌 floats beside the button and brings them back
     return (side[0] + "<div class='band'><button type='button' class='bandlist' aria-haspopup='dialog' aria-expanded='false'"
@@ -4006,6 +4006,8 @@ def band_list(plist, pid, listed):
     sorts = "".join(f"<button type='button' data-s='{k}' aria-pressed='false'>{label}</button>"
                     for k, label in (("recent", "Recent"), ("nest", "Nest A–Z"), ("name", "Project A–Z")))
     return (f"<div class='bandshade' hidden></div><div class='bandpop' role='dialog' aria-label='All projects' hidden>"
+            # (R264) on a phone the board's Overview is reached from here: the top bar's left names the page instead
+            f"<a class='bandhome' href='/'>Overview</a>"
             f"<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
             f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}</div>")
 
@@ -4291,12 +4293,15 @@ THUMB = """
       return b;
     });
     fan.prepend(...choices);
-    const current = views.querySelector('a.on:not([data-view=chat]) .tablabel');
-    const chip = document.querySelector('nav .proj.on[data-p] .pname .project-label');
-    if (current && chip) {
-      const suffix = document.createElement('span'); suffix.className = 'phone-view';
-      suffix.textContent = ' · ' + current.textContent; chip.after(suffix);
-    }
+  }
+  // (R264) on a phone the top bar's left names where the person is: a project's view, or the board page's own heading;
+  // the board's Overview is the first row of the projects list (☰), and the project's chip carries its name alone
+  const home = document.querySelector('nav .proj.home');
+  if (home) {
+    const here = views ? views.querySelector('a.on .tablabel') : home.matches('.on') ? null : document.querySelector('main h1');
+    let tag = home.querySelector('.pagehere');
+    if (!tag) { tag = document.createElement('span'); tag.className = 'pagehere'; home.prepend(tag); }
+    tag.textContent = (here && here.textContent.trim()) || 'Overview';
   }
   btn.classList.toggle('marked', marked);
   btn.setAttribute('aria-label', (views || AIM ? 'At hand: ' : '') + contents + (marked ? '. Project views have new activity' : ''));
@@ -4364,7 +4369,7 @@ THUMB = """
     const size = parseFloat(style.getPropertyValue('--thumb-size')), step = parseFloat(style.getPropertyValue('--thumb-step'));
     const edge = innerWidth - parseFloat(style.getPropertyValue('--thumb-right')) - size - step * (views ? 2 : 1) - 8;
     let b = innerHeight - foot, moved = !seated, over = false, gap = 8;
-    if (seated) { b = at.top; gap = 3; }
+    if (seated) { b = at.top; gap = 7; }               // a little air over the box's row (Dec 10: 3px read as touching)
     const rs = seated ? [] : [...document.querySelectorAll(FLOATS)]
       .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
       .map((el) => el.getBoundingClientRect()).filter((r) => r.right > edge && r.height);
@@ -16000,7 +16005,7 @@ main.wide { max-width:none } header.slim { display:flex; align-items:center; gap
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
 .tabs .tabaim { display:flex; align-items:center; gap:6px; margin-left:auto; padding:4px 12px; border-radius:7px; background:none; color:var(--muted) }
 .tabs .tabaim:hover { background:var(--sunk); color:var(--ink) } .tabs .tabaim svg { width:18px; height:18px }
-.phone-view { display:none }
+.pagehere, .bandhome { display:none }
 .tabmark { display:inline-block; width:8px; height:8px; margin-left:4px; border-radius:50%; background:var(--flag); vertical-align:middle }
 nav .proj { flex-direction:column; align-items:stretch; gap:1px } .pname { display:flex; align-items:center; gap:6px }
 .sline { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:14px }
@@ -16120,6 +16125,13 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
 .sdot.working.behind::after { content:''; position:absolute; left:43.75%; top:18%; width:12.5%; height:32%;
   border-radius:1px; background:var(--mk); transform-origin:50% 100%; animation:tick 12s steps(12) infinite }
 .sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }
+/* ready glows (the person's picture, Dec 10: a neon disc): a bright rim, a lit centre and a soft halo, a pixel smaller
+   inside its box so the halo has room */
+.sdot.idle { --lit:color-mix(in srgb, var(--ready) 55%, #6dffa8) }
+.sdot.idle::before { -webkit-mask:none; mask:none; inset:1px; border-radius:50%;
+  background:radial-gradient(circle closest-side, color-mix(in srgb, var(--lit) 55%, #fff) 0%, var(--lit) 66%,
+    color-mix(in srgb, var(--lit) 30%, #fff) 90%, var(--lit) 100%);
+  box-shadow:0 0 2px .5px color-mix(in srgb, var(--lit) 70%, #fff), 0 0 7px 2px color-mix(in srgb, var(--lit) 55%, transparent) }
 .sdot.off { --mk:var(--off); --ic:var(--m-power) }
 .sdot.asleep { --mk:var(--accent); --ic:var(--m-moon); opacity:.75 }
 @keyframes tick { to { transform:rotate(360deg) } }
@@ -16341,7 +16353,7 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   nav .proj { flex:none; flex-direction:row; align-items:center; margin:0; padding:0 13px; min-height:42px; border:0;
     border-radius:0; background:var(--card) }
   nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot.working, nav .proj.on .sdot.asleep { --mk:var(--card) }
-  nav .proj.on .sdot.idle, nav .proj.on .sdot.off:not(.asleep), nav .proj.on .sdot.needs-you { background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
+  nav .proj.on .sdot.off:not(.asleep), nav .proj.on .sdot.needs-you { background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
   nav .sline, nav .badge.new { display:none }
   /* the front page's link is no project: a slim bar of its own across the top, the board's links at its right */
   nav .proj.home { display:flex; gap:10px; margin:0; padding:6px 14px; min-height:38px; border:0; border-radius:0;
@@ -16362,7 +16374,7 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
   .navfoot { --ring:color-mix(in srgb, var(--accent) 14%, var(--card)) } nav .proj.home.on ~ .band .navfoot { --ring:var(--accent) }
   @media (max-width: 440px) { nav .proj.home .sline { display:none } }   /* no room for its line there: its dot says it */
   .navfoot a { padding:0 8px; min-height:38px; display:inline-flex; align-items:center; justify-content:center }
-  .navfoot .long { display:none } .navfoot .short { display:inline }
+  .navfoot .long { display:none } .navfoot .short { display:inline-flex }
   nav .proj.home.on ~ .band .navfoot a { color:var(--card) }   /* on the front page its bar is the accent */
   nav { position:sticky; top:0; z-index:40 }
   nav .hair { position:static }
@@ -16375,7 +16387,11 @@ a.modelinfo { font-size:13px; text-decoration:none; white-space:nowrap }
      own height (the gesture line's, or three buttons'), all of which the box keeps clear of. */
   @supports (-webkit-touch-callout: none) { html { --board-foot:max(0px, env(safe-area-inset-bottom) - 26px) } }
   .tabs[data-view] { display:none }
-  .phone-view { display:inline; font-size:.85em }
+  /* (R264) the top bar's left names the page; it is no longer the way to the Overview, which the ☰ list's first row is */
+  nav .proj.home .pname { display:none } nav .proj.home { pointer-events:none }
+  .pagehere { display:inline; font-weight:700; letter-spacing:.02em }
+  .bandhome { display:flex; align-items:center; min-height:44px; padding:0 14px; margin-bottom:6px; border-radius:8px;
+    font-weight:700; color:inherit; text-decoration:none; background:var(--sunk) }
   main { padding-bottom:78px }
   :where(body:has(.tabs[data-view])) main { padding-bottom:calc(26px + var(--board-foot)) }
   .composer { bottom:calc(12px + var(--board-foot)) }

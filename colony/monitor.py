@@ -406,11 +406,19 @@ class Watcher:
     def models(self):
         """Once a day (and at start), with no tokens: read each program's own list of its models; while any model
         has no Artificial Analysis data yet, ask Artificial Analysis once; keep every project's helper tiers at
-        what the data says."""
-        if time.time() - self.discovered < 86400:
+        what the data says. Between those passes, every quarter hour, each program's version is read (its own
+        --version, no tokens): a program that updated by itself or by hand runs the pass at once (R266)."""
+        if time.time() - self.discovered >= 86400:
+            self.discovered = time.time()
+            threading.Thread(target=self.models_daily, daemon=True).start()
             return
-        self.discovered = time.time()
-        threading.Thread(target=self.models_daily, daemon=True).start()
+        if time.time() - getattr(self, "versions_read", self.discovered) < 900:
+            return
+        self.versions_read = time.time()
+        seen = {k: p.version() for k, p in providers.PROVIDERS.items() if providers.usable(p)}
+        before, self.versions = getattr(self, "versions", None), seen
+        if before is not None and any(v and before.get(k) not in (None, v) for k, v in seen.items()):
+            threading.Thread(target=self.models_daily, daemon=True).start()
 
     def maintain(self):
         """The daily maintenance check (R210): once a night, with no model and no tokens, in a thread of its own that
@@ -477,9 +485,16 @@ class Watcher:
             codex_remote.check_version()                # a new Codex, checked for app access with no tokens, when
                                                         # a project's remote or the repair connection needs it
         providers.discover(calls=False)                  # files each program keeps: nothing is called
-        bench.lineup_changed()
-        if bench.aa_key() and bench.days_since_fetch() >= 0.9:
-            bench.refresh()     # once a day, a few requests (the free API allows 100): new scores, costs, prices
+        joined = bench.lineup_changed()
+        # once a day, a few requests (the free API allows 100): new scores, costs, prices; and at once, at most hourly,
+        # for a model that joined the lineup (R266: an update's new model scored the day it comes)
+        if bench.aa_key() and (bench.days_since_fetch() >= 0.9 or joined and bench.days_since_fetch() >= 1 / 24):
+            bench.refresh()
+        if joined:
+            scored = set(bench.fetched().get("matched") or [])
+            board.notice("New to the lineup: " + ", ".join(
+                bench.name(m) + ("" if m in scored else " (no Artificial Analysis scores yet: its helper tiers wait for them)")
+                for m in joined) + ".", kind="lineup", models=joined)
         from . import selection
         selection.reconcile()
         board.rewire_projects()                         # after the updates and the data: each project's files, its helpers' tiers with them
