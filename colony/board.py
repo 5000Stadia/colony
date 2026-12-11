@@ -1217,7 +1217,8 @@ def predecessors_done(item, items):
     return all(items.get(previous, {}).get("state") in (None, "done", "verify") for previous in dependencies)
 
 
-def _roadmap(text, shared):
+def _roadmap(text, shared, *, order_only=False):
+    """Parse the plan, or just its milestone and item IDs for historical order comparisons."""
     from . import vision
     part = vision.section(text)
     goal = part['text'] or part['legacy']
@@ -1243,6 +1244,9 @@ def _roadmap(text, shared):
                     continue
                 current = {"id": heading, "title": "", "kind": "sequence", "items": [], "about": pending}
                 milestones.append(current)
+            if order_only:
+                current["items"].append({"id": m.group(2)})
+                continue
             # In a sequence an item builds on the one before it unless it says otherwise: `(after R2, R3)` branches.
             # In a menu, lanes, findings or sections nothing waits on anything it doesn't name, so they may run at once.
             links = re.findall(r"R\d+", m.group(4) or "")
@@ -1261,6 +1265,8 @@ def _roadmap(text, shared):
                 last['owner'] = shared['owners'].get(last['id']) or shared['lead']
             current["items"].append(last)
             prev = last["id"] if seq else None
+        elif order_only:
+            continue
         elif last is not None and line.startswith(("  ", "\t")) and line.strip():
             last["desc"] = (last["desc"] + " " + line.strip()).strip()     # indented lines describe the item
         elif not line.strip():
@@ -1273,6 +1279,8 @@ def _roadmap(text, shared):
                     current["about"] = (current["about"] + "\n" + line.strip()).strip()
                 elif heading is not None:
                     pending = (pending + "\n" + line.strip()).strip()
+    if order_only:
+        return {"milestones": milestones}
     for m in milestones:
         for it in m["items"]:
             it["held"] = it["state"] in ("todo", "doing") and bool(still_held(it["text"] + "\n" + it["desc"]))
@@ -9208,8 +9216,8 @@ def render(reg, pid, view="overview", show_all=""):
             out.append("<details class='mapbox'><summary>Map of the roadmap (it branches)</summary>"
                        + roadmap_map(road, pid, all_notes, gs, root) + "</details>")
         from . import hints
-        every, kept = hints.cached(root), hints.settled(root)
-        found = hints.open_hints(root, every)
+        every, kept = hints.cached(root), hints.settled(root, road)
+        found = [h for h in every if h[0] not in kept]
         settled = [(k, t) for k, _, t in every if k in kept]
         if found:
             out.append(f"<details class='card fold hints'><summary><h3>Shape hints</h3><span class='muted'>{len(found)}</span>"
