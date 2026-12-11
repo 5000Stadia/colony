@@ -15764,7 +15764,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .lanebar { height:5px; border-radius:3px; background:var(--line); margin:5px 0; overflow:hidden } .lanebar i { display:block; height:100%; background:var(--accent) }
 .kindnote { margin:12px 0 2px; font-size:12px; text-transform:uppercase; letter-spacing:.05em }
 .mcard[id], details[id^='ms-'] { scroll-margin-top:12px }
-@media (max-width:700px) { .mcard[id], details[id^='ms-'] { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }
+@media (max-width:700px) { .mcard[id], details[id^='ms-'] { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }   /* phones only: on a computer --navh is the sticky sidebar's full height, which would push the card off screen */
 details.item > summary .jd { vertical-align:middle; margin-right:4px } .ititle { font-weight:500 } .iid { font-size:12px }
 .donefold > summary { cursor:pointer } .pieces { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 }
 .piece { font-size:12px; border:1px solid var(--line); border-radius:6px; padding:2px 6px } .piece.done { background:var(--line) }
