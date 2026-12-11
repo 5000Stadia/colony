@@ -1,5 +1,5 @@
 """A milestone's count (R244): its open items now and one, two and four weeks back, and what was added and finished
-over the last two, for each open milestone being worked. An agent sees its plan as it stands, never its trend, so
+over the last two, for each open milestone with activity. An agent sees its plan as it stands, never its trend, so
 colony counts it: once a night, in the daily check (maintenance.py), with no model, from the plan's own history in git.
 The figures are kept for the roadmap page and the plan reading's brief (architect.py), as information for the
 reckoning at a milestone's close. Growth alone asks nothing of anyone: some milestones are long by design (the
@@ -66,7 +66,7 @@ def _same(m, past):
 
 
 def count(root, now=None, road=None):
-    """Each open milestone being worked (an item under way, or one finished in the last two weeks; Later and what comes
+    """Each open milestone with activity (an item under way, or one added or finished in the last two weeks; Later and what comes
     after the version aside): {id: {title, open: [now, 1, 2 and 4 weeks back, None where it wasn't there], added,
     finished (over the last two weeks)}}."""
     now = time.time() if now is None else now
@@ -84,7 +84,7 @@ def count(root, now=None, road=None):
         if before is not None:
             added = sum(i["id"] not in before for i in m["items"])
             finished = sum(i["state"] == "done" and before.get(i["id"]) != "done" for i in m["items"])
-        worked = finished or any(i["state"] == "doing" and not i.get("held") for i in m["items"])
+        worked = added or finished or any(i["state"] == "doing" and not i.get("held") for i in m["items"])
         if not worked:
             continue
         out[m["id"]] = {"title": m["title"], "open": opens, "added": added, "finished": finished}
