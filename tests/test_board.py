@@ -3395,6 +3395,28 @@ class LibraryTest(BoardBase):
 
 
 class HintTest(BoardBase):
+    def test_cold_roadmap_renders_reorders_without_reparsing_historical_items(self):
+        from colony import hints
+        board.track(self.root)
+        path = self.root / "ROADMAP.md"
+        heading = "## Vision\nGrow plants well.\n\n## M1 — Build\n"
+        first, second = "- [ ] R1 a\n", "- [ ] R2 b\n"
+        ordered, reversed_ = heading + first + second, heading + second + first
+        for text in (ordered, reversed_, ordered, reversed_):
+            path.write_text(text)
+            self.commit("change the order")
+        board.item_times(self.root)
+        hints._milestone_orders.cache_clear()
+        with patch.object(board, "_roadmap", wraps=board._roadmap) as parse, \
+                patch.object(board, "roadmap", wraps=board.roadmap) as roadmap:
+            page = board.render(board.registry(), 0, "roadmap")
+        self.assertIn("a sequence reordered 3 times this month.", page)
+        historical = [call.args[0] for call in parse.call_args_list if call.kwargs.get("order_only")]
+        self.assertCountEqual(historical, [ROADMAP, ordered, reversed_])
+        self.assertFalse(any(ordered in call.args[1:] for call in roadmap.call_args_list))
+        path.write_text(reversed_.replace("Build", "Build · menu"))
+        self.assertNotIn("a sequence reordered", board.render(board.registry(), 0, "roadmap"))
+
     def test_a_finished_milestone_brings_the_agent_the_plans_open_shape_hints_once_as_plain_facts(self):
         from colony import hints
         board.track(self.root)

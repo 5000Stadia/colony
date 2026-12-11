@@ -10,6 +10,7 @@ import json
 import statistics
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from . import board
@@ -25,22 +26,32 @@ def git(root, *args):
     return r.stdout if r.returncode == 0 else ""
 
 
+@lru_cache(maxsize=128)
+def _milestone_orders(text):
+    """Historical order depends only on the committed text."""
+    road = board._roadmap(text, None, order_only=True)
+    return {m["id"]: tuple(i["id"] for i in m["items"]) for m in road["milestones"]}
+
+
 def reorders(root, days=30):
     """How often each milestone's items changed order (among those present before and after) in the last month."""
     from . import lead
-    rel = str(lead.plan_path(root).relative_to(root)) if lead.plan_path(root).is_relative_to(root) else "ROADMAP.md"
+    path = lead.plan_path(root)
+    rel = str(path.relative_to(root)) if path.is_relative_to(root) else "ROADMAP.md"
     commits = git(root, "log", f"--since={days} days ago", "-n", "60", "--format=%h", "--", rel).split()
-    orders = []
-    for c in reversed(commits):
-        road = board.roadmap(root, git(root, "show", f"{c}:{rel}"))
-        orders.append({m["id"]: [i["id"] for i in m["items"]] for m in road["milestones"]})
+    before = {}
     out = {}
-    for before, after in zip(orders, orders[1:]):
+    for c in reversed(commits):
+        after = _milestone_orders(git(root, "show", f"{c}:{rel}"))
         for mid, ids in after.items():
-            was = before.get(mid, [])
-            common = [i for i in was if i in ids]
-            if common and common != [i for i in ids if i in was]:
+            was = before.get(mid)
+            if not was or was == ids:
+                continue
+            old_ids, new_ids = set(was), set(ids)
+            common = [i for i in was if i in new_ids]
+            if common and common != [i for i in ids if i in old_ids]:
                 out[mid] = out.get(mid, 0) + 1
+        before = after
     return out
 
 
@@ -51,7 +62,12 @@ def cached(root):
     """hints(), read again when the plan changes or an hour has passed."""
     from . import lead
     path = lead.plan_path(root)
-    key = (str(root), path.stat().st_mtime if path.exists() else 0, int(time.time() // 3600))
+    try:
+        stat = path.stat()
+        stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except (FileNotFoundError, NotADirectoryError):
+        stamp = None
+    key = (str(root), path, stamp, int(time.time() // 3600))
     if key not in _cache:
         _cache.clear() if len(_cache) > 64 else None
         _cache[key] = hints(root)
@@ -102,10 +118,11 @@ def _span(secs):
     return f"{secs / 60:.0f} min" if secs < 3600 else f"{secs / 3600:.0f} h"
 
 
-def vision_mark(root):
+def vision_mark(root, road=None):
     """Which vision a settled hint was settled under: when the vision changes, settled hints are open again."""
     import hashlib
-    road = board.roadmap(root)
+    if road is None:
+        road = board.roadmap(root)
     return hashlib.sha1(" ".join((road["vision"] or road["goal"] or "").split()).encode()).hexdigest()[:12]
 
 
@@ -116,9 +133,9 @@ def kept_at(root):
     return lead.plan_root(root)
 
 
-def settled(root):
+def settled(root, road=None):
     """Hints the agent settled under the present vision, each with its reasoning: {key: {"why", "at"}}."""
-    mark, out = vision_mark(root), {}
+    mark, out = vision_mark(root, road), {}
     for e in board.read(kept_at(root), "hints-kept.jsonl"):
         if e.get("vision") == mark:
             out[e["key"]] = e
