@@ -2957,12 +2957,17 @@ def showcase_activity(root, opened):
 
 
 @lru_cache(maxsize=128)
-def _milestone_headings(path, size, mtime_ns):
-    return {match[1]: match[2] for line in path.read_text().splitlines() if (match := MILESTONE.match(line))}
+def _plan_scan(path, size, mtime_ns):
+    """The plan's numbered milestone headings, and each milestone's items as (id, title, state), read once per change."""
+    text = path.read_text()
+    headings = {match[1]: match[2] for line in text.splitlines() if (match := MILESTONE.match(line))}
+    parts = tuple((m["id"], m["title"], tuple((i["id"], lead_clause(i["text"], 100), i["state"]) for i in m["items"]))
+                  for m in _roadmap(text, None)["milestones"])
+    return headings, parts
 
 
 def milestones_seen(root, mark=True):
-    """Find new numbered milestones in the shared plan, keeping the first ordinary look as the baseline."""
+    """Find new numbered milestones and new items in the shared plan, keeping the first ordinary look as the baseline."""
     from . import lead
     plan_path = lead.plan_path(root)
     root = plan_path.parent
@@ -2971,13 +2976,13 @@ def milestones_seen(root, mark=True):
     with board_lock("milestones") if mark else nullcontext():
         try:
             stat = plan_path.stat()
-            headings = _milestone_headings(plan_path, stat.st_size, stat.st_mtime_ns)
+            headings, parts = _plan_scan(plan_path, stat.st_size, stat.st_mtime_ns)
         except FileNotFoundError:
-            headings = {}
+            headings, parts = {}, ()
         every = today_records(path)
         known = every.get(str(root))
         if not mark:
-            return root, [mid for mid in headings if (known or {}).get(mid)]
+            return root, [mid for mid in headings if (known or {}).get(mid)] + items_seen(root, parts, False)
         if known is None:
             known = dict.fromkeys(headings, False)
             every[str(root)] = known
@@ -2991,7 +2996,54 @@ def milestones_seen(root, mark=True):
                                 f"{name_of(root)} added a Roadmap milestone: ")
                 known[mid] = True
             save_json(path, every)
-    return root, [mid for mid in headings if known[mid]]
+        fresh = items_seen(root, parts, True)
+    return root, [mid for mid in headings if known[mid]] + fresh
+
+
+def items_seen(root, parts, mark):
+    """New items in the plan (each new ID whose title the plan never had: a renumbered item is not new), told in one
+    Chat line for each look that finds any; and each numbered milestone whose items are now all done, told once. The
+    first look at a plan with items is the baseline. Called under milestones_seen's lock."""
+    path = home() / "plan-items.json"
+    every = today_records(path)
+    rec = every.get(str(root))
+    order = [iid for _, _, its in parts for iid, _, _ in its]
+    if not mark or not order:
+        return [iid for iid in order if (rec or {}).get("items", {}).get(iid)]
+    numbered = [(mid, title, its) for mid, title, its in parts if re.match(r"M\d", mid)]
+    finished = {mid for mid, _, its in numbered if its and all(state == "done" for _, _, state in its)}
+    still_open = sorted(mid for mid, _, _ in numbered if mid not in finished)
+    if rec is None:
+        every[str(root)] = {"items": dict.fromkeys(order, False), "open": still_open,
+                            "titles": sorted({title.casefold() for _, _, its in parts for _, title, _ in its})}
+        save_json(path, every)
+        return []
+    known, titles, added, grew = rec["items"], set(rec["titles"]), [], False
+    for mid, _, its in parts:
+        for iid, title, _ in its:
+            if iid not in known:
+                grew = True
+                known[iid] = title.casefold() not in titles
+                titles.add(title.casefold())
+                if known[iid]:
+                    added.append((mid, iid, title))
+    if added:
+        n = len(added)
+        named = added[:3]                # several titles share one line: the first three, each cut at a word
+        cut = max(20, 90 // len(named))
+        words = added[0][2] if n == 1 else " · ".join(
+            t if len(t) <= cut else t[:cut].rsplit(" ", 1)[0].rstrip(",;:") + "…" for _, _, t in named
+        ) + (f" · and {n - 3} more" if n > 3 else "")
+        activity_notice(root, "roadmap", {"id": added[0][1] + (f"+{n - 1}" if n > 1 else ""), "ms": added[0][0], "title": words},
+                        f"{name_of(root)} added {'to' if n == 1 else f'{n} items to'} its Roadmap: ")
+    for mid, title, _ in numbered:
+        if mid in finished and mid in rec["open"]:
+            activity_notice(root, "roadmap", {"id": f"{mid}-finished", "ms": mid, "title": title or mid},
+                            f"{name_of(root)} finished a milestone: ")
+    if grew or still_open != rec["open"]:
+        every[str(root)] = {"items": known, "open": still_open, "titles": sorted(titles)}
+        save_json(path, every)
+    return [iid for iid in order if known.get(iid)]
 
 
 @contextmanager
@@ -7668,7 +7720,7 @@ def activity_notice_html(key, root, row):
     elif view == "library":
         link = opener.pin_link(key, root, x) or (f"{project_url(root)}&view=library", False)
     else:
-        link = f"{project_url(root)}&view=roadmap#ms-{x['id']}", False
+        link = f"{project_url(root)}&view=roadmap#ms-{x.get('ms', x['id'])}", False
     href, tab = link
     detail = f" · {e(x['what'])}" if x.get("what") else ""
     return (f"<div class='say msg colony' data-k='{e(row['k'])}' data-t='{e(row['t'])}' data-at='{e(row['at'])}'>"
@@ -9230,10 +9282,12 @@ def render(reg, pid, view="overview", show_all=""):
             # A large folded list is loaded when opened, with the same rendering as an inline list.
             fragment = f"/roadmap/milestone?{project_query(root)}&id="
             small = [m for m in road["milestones"] if len(m["items"]) <= INLINE_MILESTONE_ITEMS]
-            inside = milestone_items(root, pid, its, all_notes, gs, times) if small else None
+            inside = milestone_items(root, pid, its, all_notes, gs, times, new_entries) if small else None
             def contents(m):
                 if len(m["items"]) > INLINE_MILESTONE_ITEMS:
                     url = fragment + urllib.parse.quote(m["id"], safe="")
+                    fresh = [i["id"] for i in m["items"] if i["id"] in new_entries]
+                    url += "&new=" + ",".join(fresh) if fresh else ""
                     return f" data-lazy='{e(url)}'", "<div class='panel'><p class='muted'>Opening…</p></div>"
                 return "", inside(m)
             from . import reckoning
@@ -9992,8 +10046,8 @@ def name_items(page, root, *, links=True):
 INLINE_MILESTONE_ITEMS = 20
 
 
-def milestone_items(root, pid, its, all_notes, gs, times):
-    """Draw the items for a milestone, with indexes shared across its rows."""
+def milestone_items(root, pid, its, all_notes, gs, times, new_entries=()):
+    """Draw the items for a milestone, with indexes shared across its rows; a new one sealed."""
     from . import jobs
     used = jobs.item_uses(root)
     shared = lead_is_shared(root)
@@ -10021,7 +10075,8 @@ def milestone_items(root, pid, its, all_notes, gs, times):
             waiting = waiting_by_item.get(it["id"], 0)
             unlocks = unlocked.get(it["id"], ())
             drawn[it["id"]] = (
-                f"<details class='item {shown(it)}'><summary><i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
+                f"<details class='item {shown(it)}'><summary>{new_seal(it['id'] in new_entries)}"
+                f"<i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
                 f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
                 + (f" <span class='muted'>primary: {e(name_of(it['owner']))}</span>" if shared else '')
                 + (f" <span class='muted'>after {e(', '.join(item_title(i) for i in it['links']))}</span>" if it["links"] else "")
@@ -10063,10 +10118,11 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
     summaries = _summaries(root) if root else {}
     out = [_plan_progress(ms, lead)]
     if lead is not None:
-        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries))
+        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries))
     rest = [m for m in open_ if m is not lead]
     if rest:
-        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries) for m in rest)
+        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries, new_entries)
+                                                for m in rest)
                    + "</div>")
     if finished:                       # the finished, folded together
         milestones = sum(not _plan_is_later(m) for m in finished)
@@ -10173,8 +10229,8 @@ def milestone_activity(count):
             + "".join(rows) + "</div></div>")
 
 
-def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False):
-    """One milestone's card (journey_html)."""
+def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=()):
+    """One milestone's card (journey_html): its list of items open where one of them is new."""
     its = m["items"]
     n = len(its)
     parts = (("done", "done", [i for i in its if i["state"] == "done"]),
@@ -10216,7 +10272,7 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False):
         words = item_words(it)
         said = roadmap_summary(root, it, summaries.get(it["id"], {})) if root else ""
         body = name_items(f"<p>{_inline(said)}</p>", root) if said and said.rstrip(".") != words else ""
-        return (f"<details class='mrow'><summary><i class='jd doing'></i><span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
+        return (f"<details class='mrow'><summary>{new_seal(it['id'] in new_entries)}<i class='jd doing'></i><span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
                 + (f" {timer(times[it['id']])}" if it["id"] in times else "") + f"</summary>{body}"
                 + (f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p>" if root else "") + "</details>")
 
@@ -10232,7 +10288,7 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False):
     lazy, rows = inside(m) if n else ("", "")
     right = ((f"<div class='mbuilding'><div class='mhead'>Building now · {len(doing)}</div>" + "".join(row(i) for i in shown_rows)
               + "</div>" if doing else "")
-             + (f"<details class='mall'{lazy}><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{rows}</details>"
+             + (f"<details class='mall'{lazy}{' open' if any(i['id'] in new_entries for i in its) else ''}><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{rows}</details>"
                 if n else "<p class='muted'>No items yet.</p>"))
     cls = "mcard" + (" big" if big else "") + (" live" if doing else "") + (" later" if later else "")
     return (f"<section id='ms-{e(m['id'])}' class='{cls}'>{new_seal(is_new)}"
@@ -10353,6 +10409,9 @@ def render_item(reg, pid, iid):
     it = its.get(iid)
     if not it:
         return shell(reg, pid, f"<p class='muted'>{e(iid)} is not on the roadmap.</p>")
+    road_root, fresh = milestones_seen(root, mark=False)
+    if iid in fresh:                                  # opened, a new item is seen, as loading the Roadmap sees it
+        entry_activity(road_root, "roadmap", [iid], opened=True)
     unlocks = [i for i, x in its.items() if iid in x["after"]]
     link = lambda i: item_link(root, i, lead_clause(its[i]["text"], 90)) if i in its else e(i)
     title = lead_clause(it["text"], 90)
@@ -14019,7 +14078,8 @@ class Handler(BaseHTTPRequestHandler):
             milestone = next((m for m in road["milestones"] if m["id"] == mid), None)
             if milestone is None:
                 return self._send(404, b"No such milestone")
-            inside = milestone_items(root, pid, items(road), notes(root), gates(root), item_times(root))
+            sealed = set((q.get("new") or [""])[0].split(","))      # the page's new items, read as it was loaded
+            inside = milestone_items(root, pid, items(road), notes(root), gates(root), item_times(root), sealed)
             return self._send(200, inside(milestone).encode())
         if url.path == '/reader/return':
             from . import opener
@@ -16167,9 +16227,10 @@ main.wide { max-width:none } header.slim { display:flex; align-items:center; gap
 .newseal { position:absolute; top:-9px; right:0; width:30px; height:30px; pointer-events:none;
   transform:rotate(-10deg); fill:color-mix(in srgb, var(--ready) 58%, #143b28) }
 .newseal text { fill:#fff; font-size:8.5px; font-weight:800 }
-:is(.mcard, .show, .pin, .ms > summary):has(> .newseal) { position:relative }
+:is(.mcard, .show, .pin, .ms > summary, .item > summary, .mrow > summary):has(> .newseal) { position:relative }
 :is(.mcard, .show):has(> .newseal) { padding-top:24px }
-.pin:has(> .newseal) > .pinline, .ms > summary:has(> .newseal) { padding-right:34px }
+.pin:has(> .newseal) > .pinline, :is(.ms, .item, .mrow) > summary:has(> .newseal) { padding-right:34px }
+:is(.item, .mrow) > summary > .newseal { top:50%; margin-top:-15px }
 @media (prefers-color-scheme: dark) {
   .newseal { fill:color-mix(in srgb, var(--ready) 42%, #143b28) }
 }
