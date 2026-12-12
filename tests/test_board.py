@@ -1488,6 +1488,25 @@ const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
         self.assertNotIn("id='exit'", page, "project navigation stays available: no Exit")
 
 
+    def test_the_console_attaches_without_the_boards_own_tmux_so_tmux_never_refuses_it_as_nested(self):
+        # The board runs in a tmux pane: its $TMUX made tmux refuse every attach whose new terminal took the name an
+        # exited pane still held, and each retry took the same name (Dec 12).
+        bin_dir = self.root / "fakebin"
+        bin_dir.mkdir()
+        seen = self.root / "attach-env"
+        (bin_dir / "tmux").write_text(f"#!/bin/sh\necho \"TMUX=${{TMUX-unset}} PANE=${{TMUX_PANE-unset}} $*\" > {seen}\n")
+        (bin_dir / "tmux").chmod(0o755)
+        here, there = socket.socketpair()
+        self.addCleanup(here.close)
+        with patch.dict(os.environ, TMUX="/tmp/tmux-1000/default,1,2", TMUX_PANE="%2",
+                        PATH=f"{bin_dir}:{os.environ['PATH']}"), \
+                patch.object(console, "_asleep_until_touched", return_value=None), \
+                patch.object(console, "ensure", return_value="board-plants-test"), \
+                patch.object(console, "scrollable"):
+            console.bridge(there, self.root)
+        there.close()
+        self.assertEqual(seen.read_text().strip(), "TMUX=unset PANE=unset attach-session -t board-plants-test")
+
     def test_a_cli_drawing_inline_scrolls_by_swipe_in_tmux_and_any_key_or_the_arrow_returns_to_the_live_screen(self):
         board.track(self.root)
         console.COMMAND = "seq 1 400; cat"

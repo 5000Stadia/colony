@@ -1414,6 +1414,10 @@ def bridge(sock, root, name=None):
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"
+        # The board runs in a tmux pane; with its $TMUX, tmux refuses the attach as nested whenever this new terminal
+        # takes the name an exited pane still holds, and every retry takes the same name (consoles looped, Dec 12).
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
         os.execvp("tmux", ["tmux", "attach-session", "-t", name])
     if isinstance(size, list) and len(size) == 2:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", int(size[1]), int(size[0]), 0, 0))
