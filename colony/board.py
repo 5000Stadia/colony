@@ -939,7 +939,8 @@ def rewire_mates(root):
 
 
 def renamed(root):
-    """After a rename, the instructions of an agent sharing its folder and of those beside it say the new name now."""
+    """After a rename, the instructions of an agent sharing its folder and of those beside it say the new name now.
+    Its callers (the page's rename, `colony rename`) call it: project_names.rename stays a pure name operation."""
     if folder_mates(root):
         wire(root)
         rewire_mates(root)
@@ -3046,7 +3047,7 @@ def milestones_seen(root, mark=True):
                     continue
                 kind = KIND.match(title)
                 activity_notice(root, "roadmap", {"id": mid, "title": f"{mid} — {kind[1] if kind else title}"},
-                                f"{name_of(root)} added a Roadmap milestone: ")
+                                "I added a Roadmap milestone: ")
                 known[mid] = True
             save_json(path, every)
         fresh = items_seen(root, parts, True)
@@ -3088,11 +3089,11 @@ def items_seen(root, parts, mark):
             t if len(t) <= cut else t[:cut].rsplit(" ", 1)[0].rstrip(",;:") + "…" for _, _, t in named
         ) + (f" · and {n - 3} more" if n > 3 else "")
         activity_notice(root, "roadmap", {"id": added[0][1] + (f"+{n - 1}" if n > 1 else ""), "ms": added[0][0], "title": words},
-                        f"{name_of(root)} added {'to' if n == 1 else f'{n} items to'} its Roadmap: ")
+                        f"I added {'to' if n == 1 else f'{n} items to'} the Roadmap: ")
     for mid, title, _ in numbered:
         if mid in finished and mid in rec["open"]:
             activity_notice(root, "roadmap", {"id": f"{mid}-finished", "ms": mid, "title": title or mid},
-                            f"{name_of(root)} finished a milestone: ")
+                            "I finished a milestone: ")
     if grew or still_open != rec["open"]:
         every[str(root)] = {"items": known, "open": still_open, "titles": sorted(titles)}
         save_json(path, every)
@@ -7200,15 +7201,15 @@ def activity_notice(root, view, entry, heading):
 
 
 def showcase_notice(root, entry, version=False):
-    kind = "a new version" if version else "a new thing"
+    kind = "a new version" if version else "something new"     # the project speaking, as in its Chat and read aloud
     activity_notice(root, "showcase", {"id": entry["id"], "title": entry["title"], "link": entry["link"],
                                        "what": short(entry["what"], 140)},
-                    f"{name_of(root)} put {kind} in its Showcase: ")
+                    f"I put {kind} in the Showcase: ")
 
 
 def library_notice(root, pin):
     activity_notice(root, "library", {k: pin[k] for k in ("id", "title", "kind", "target")},
-                    f"{name_of(root)} pinned something in its Library: ")
+                    "I pinned something in the Library: ")
 
 
 def _said(kept, row, at):
@@ -10207,19 +10208,22 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
 
 def _plan_progress(milestones, lead):
     """One segment per nonempty milestone, weighted by its item count."""
-    milestones = [m for m in milestones if m["items"]]
+    milestones = sorted((m for m in milestones if m["items"]), key=_plan_is_later)   # drawn order: Later at the end
     milestone_count = sum(not _plan_is_later(m) for m in milestones)
     compact = milestone_count > 5
     long_plan = len(milestones) > 40
     segments = []
     total = done = complete_count = 0
+    whole = sum(len(m["items"]) for m in milestones)
     for m in milestones:
         count = len(m["items"])
         finished = sum(i["state"] == "done" for i in m["items"])
         complete = finished == count
         later = _plan_is_later(m)
         label = e(f"{'Later' if later else m['id']} · {finished}/{count}")
-        ripple = "<span class='progress-ripple'></span>" if 0 < finished < count else ""
+        # each light starts as late as its stretch starts along the plan, so one wave runs left to right
+        ripple = (f"<span class='progress-ripple' style='--ripple-at:{total / whole * 1.6:.2f}s'></span>"
+                  if 0 < finished < count else "")
         segment = (
             f"<details class='mplan-segment{' later' if later else ''}{' done' if complete else ''}' "
             f"name='mplan-segment' style='flex:{count}'>"
@@ -10246,7 +10250,6 @@ def _plan_progress(milestones, lead):
             complete_count += complete
     if not total:
         return ""
-    segments.sort(key=lambda part: part[0])
     fold_finished = long_plan and complete_count > 1
     chips = [chip for later, _, chip, complete in segments if not (fold_finished and complete and not later)]
     if fold_finished:
@@ -15792,23 +15795,17 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mplan-track { width:100%; height:6px; border-radius:20px; overflow:hidden;
   background:linear-gradient(to right, var(--fill) var(--done), var(--track) var(--done)) }
 .mplan-track .progress-ripple { display:block; width:var(--done); height:100% }
-/* Clip the moving light to the done share. Vary both the delay and the period across neighbouring bars. */
-.progress-ripple { position:relative; overflow:hidden }
-.progress-ripple::after { content:''; position:absolute; inset:0; pointer-events:none;
-  background:linear-gradient(90deg, transparent 15%, rgb(255 255 255 / .24) 50%, transparent 85%);
-  animation:progress-ripple var(--ripple-period, 8s) linear var(--ripple-delay, -.7s) infinite }
+/* A light runs over the done share of a bar still filling: bright enough to see on a phone in either scheme, one
+   rhythm on every bar with a short rest, and along the plan's bar a wave from left to right (R268). */
+.progress-ripple { position:relative; overflow:hidden; --glow:rgb(255 255 255 / .55) }
+@media (prefers-color-scheme: dark) { .progress-ripple { --glow:rgb(255 255 255 / .75) } }
+.progress-ripple::after { content:''; position:absolute; inset:0; pointer-events:none; transform:translateX(-100%);
+  background:linear-gradient(90deg, transparent 25%, var(--glow) 50%, transparent 75%);
+  animation:progress-ripple 3.2s linear var(--ripple-at, 0s) infinite }
 @keyframes progress-ripple {
   0% { transform:translateX(-100%) }
-  45%, 100% { transform:translateX(100%) }
+  75%, 100% { transform:translateX(100%) }
 }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n + 2) { --ripple-delay:-2.2s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n + 3) { --ripple-delay:-4s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(4n) { --ripple-delay:-6.1s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 2) { --ripple-period:8.7s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 3) { --ripple-period:9.4s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n + 4) { --ripple-period:7.6s }
-:is(.mplan-segment, .mcard, .lane, .measure):nth-of-type(5n) { --ripple-period:8.3s }
-.mcard.big { --ripple-delay:-1.5s }
 @media (prefers-reduced-motion: reduce) { .progress-ripple::after { animation:none; content:none } }
 .mplan-count { position:absolute; z-index:1; bottom:100%; left:50%; transform:translateX(-50%); max-width:100%;
   padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);

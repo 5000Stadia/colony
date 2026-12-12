@@ -2994,7 +2994,8 @@ class PlanProgressTest(BoardBase):
                                     ("", "1", "M5 · 0/1", "0.000000%"),
                                     (" later", "10", "Later · 0/10", "0.000000%")])
         self.assertEqual(re.findall(r"<summary aria-label='([^']+)'><span class='mplan-track'[^>]*>"
-                                    r"<span class='progress-ripple'>", page), ["M2 · 10/20"])
+                                    r"<span class='progress-ripple' style='--ripple-at:([^']+)'>", page),
+                         [("M2 · 10/20", "0.36s")])          # starts as far along the wave as M2 along the plan, 10 of 45
         self.assertEqual(re.findall(r"<div class='mbar' aria-hidden='true'><i class='([^']+)'", page),
                          ["done progress-ripple", "todo", "todo", "todo"])
         self.assertEqual(re.findall(r"class='mplan-chip (\w+)' href='#ms-(.*?)'", page),
@@ -7970,7 +7971,7 @@ class ReaderTest(BoardBase):
         from colony import opener
         board.track(self.root)
         (self.root / "atlas.pdf").write_bytes(b"%PDF-1.4 x")
-        for title, what, kind in (("Atlas v1", "the first cut", "a new thing"),
+        for title, what, kind in (("Atlas v1", "the first cut", "something new"),
                                   ("Atlas v2", "every source in", "a new version")):
             with self.subTest(title=title):
                 run = self.cli("show", title, "--what", what, "--link", "atlas.pdf")
@@ -7980,7 +7981,7 @@ class ReaderTest(BoardBase):
                 self.assertEqual(len(rows), len(showcase.entries(self.root)))
                 row = rows[-1]
                 self.assertEqual(row["author"], "colony")
-                heading = f"plants put {kind} in its Showcase: "
+                heading = f"I put {kind} in the Showcase: "
                 href, _ = opener.entry_link(0, self.root, entry)
                 page = board.chat_feed("0", self.root)
                 self.assertEqual(page.count(f"data-k='{row['k']}'"), 1)
@@ -8008,7 +8009,7 @@ class ReaderTest(BoardBase):
         self.assertEqual(board.answered_line(self.root), 0)
         [queued] = board.line([self.root])["line"]
         [part] = board.line_text(self.root, turn=queued["t"])
-        self.assertEqual(part["text"], "plants pinned something in its Library: Garden brief")
+        self.assertEqual(part["text"], "I pinned something in the Library: Garden brief")
 
         page = self.fetch(chat_url)[2]
         self.assertIn(mark, page)
@@ -8068,7 +8069,7 @@ class ReaderTest(BoardBase):
 
         self.assertIn("New in Roadmap", self.fetch(chat)[2])
         self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")],
-                         ["plants added a Roadmap milestone: M2 — Second", "plants added to its Roadmap: Finish"])
+                         ["I added a Roadmap milestone: M2 — Second", "I added to the Roadmap: Finish"])
 
     def test_unchanged_shared_plan_is_scanned_once_and_changes_are_seen(self):
         from colony import lead
@@ -8160,7 +8161,7 @@ class ReaderTest(BoardBase):
         watcher.events()
         # an unnumbered heading is no milestone: only its new item is told
         [item] = board.read(self.root, "line.jsonl")
-        self.assertEqual(item["text"], "plants added to its Roadmap: A new item")
+        self.assertEqual(item["text"], "I added to the Roadmap: A new item")
         self.assertIn("#ms-Later", self.fetch(chat_url)[2])
         self.fetch("/?n=plants&view=roadmap")
         self.assertNotIn(mark, self.fetch(chat_url)[2])
@@ -8174,7 +8175,7 @@ class ReaderTest(BoardBase):
         self.assertEqual(len(board.read(self.root, "line.jsonl")), 3)
         queued = next(r for r in board.line([self.root])["line"] if r["t"] == notice["t"])
         [part] = board.line_text(self.root, turn=queued["t"])
-        self.assertEqual(part["text"], "plants added a Roadmap milestone: M12 — The spring garden")
+        self.assertEqual(part["text"], "I added a Roadmap milestone: M12 — The spring garden")
         page = self.fetch(chat_url)[2]
         self.assertIn(mark, page)
         href = html.unescape(re.search(r"<a href='([^']+)'>M12 — The spring garden</a>", page)[1])
@@ -8204,7 +8205,7 @@ class ReaderTest(BoardBase):
                          "a read-only look posts nothing and changes nothing")
 
         page = self.fetch(chat)[2]
-        self.assertEqual(texts(), ["plants added to its Roadmap: Sow the tomatoes"], "its words, not its number")
+        self.assertEqual(texts(), ["I added to the Roadmap: Sow the tomatoes"], "its words, not its number")
         href = html.unescape(re.search(r"<a href='([^']+)'>Sow the tomatoes</a>", page)[1])
         self.assertTrue(href.endswith("view=roadmap#ms-M2"), href)
         self.assertIn("aria-label='New in Roadmap'", page)
@@ -8217,7 +8218,7 @@ class ReaderTest(BoardBase):
 
         plan.write_text(plan.read_text() + "- [ ] R5 Label the rows\n- [ ] R6 Net the brassicas\n- [ ] R7 Thin the carrots\n")
         self.fetch(chat)
-        self.assertEqual(texts()[1:], ["plants added 3 items to its Roadmap: Label the rows · Net the brassicas · Thin the carrots"],
+        self.assertEqual(texts()[1:], ["I added 3 items to the Roadmap: Label the rows · Net the brassicas · Thin the carrots"],
                          "three found at one look: one line")
         self.fetch("/item?n=plants&id=R6")
         page = self.fetch(road)[2]
@@ -8235,7 +8236,7 @@ class ReaderTest(BoardBase):
         plan.write_text(plan.read_text().replace("[~] R3", "[x] R3"))
         for _ in range(2):
             self.fetch(chat)
-        self.assertEqual(texts()[2:], ["plants finished a milestone: Beds"], "finished once")
+        self.assertEqual(texts()[2:], ["I finished a milestone: Beds"], "finished once")
         page = self.fetch(chat)[2]
         self.assertTrue(html.unescape(re.search(r"<a href='([^']+)'>Beds</a>", page)[1]).endswith("#ms-M1"))
         self.assertNotRegex(self.fetch(road)[2], seal, "a finished milestone carries no seal")
@@ -8263,7 +8264,7 @@ class ReaderTest(BoardBase):
             plan.write_text(plan.read_text() + "".join(f"- [ ] R{i} Step {i}\n" for i in range(2, 7)))
             board.milestones_seen(self.root)
         self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")],
-                         ["plants added 5 items to its Roadmap: Step 2 · Step 3 · Step 4 · and 2 more"])
+                         ["I added 5 items to the Roadmap: Step 2 · Step 3 · Step 4 · and 2 more"])
 
     def test_a_shared_plans_new_item_is_told_once_at_its_home(self):
         from colony import lead
@@ -8277,7 +8278,7 @@ class ReaderTest(BoardBase):
             plan.write_text(plan.read_text() + "- [ ] R2 Finish\n")
             self.assertEqual(board.milestones_seen(member), (self.root, ["R2"]))
             self.assertEqual(board.milestones_seen(self.root), (self.root, ["R2"]))
-        self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")], ["plants added to its Roadmap: Finish"])
+        self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")], ["I added to the Roadmap: Finish"])
         self.assertFalse((member / ".board" / "line.jsonl").exists())
 
     def test_opening_a_showing_from_chat_or_a_file_link_marks_only_the_entry_read(self):
