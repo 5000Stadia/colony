@@ -7881,7 +7881,11 @@ class ReaderTest(BoardBase):
                 self.assertEqual(status, 200)
                 self.assertRegex(page, new_row)
                 self.assertRegex(page, seen_row)
-                self.assertEqual(len(re.findall(seal, page)), 1)
+                # the new milestone's new item is sealed too, in its list, which opens to show it
+                self.assertEqual(len(re.findall(seal, page)), 2 if view == "roadmap" else 1)
+                if view == "roadmap":
+                    self.assertRegex(page, rf"<details class='mall' open><summary>Its one item</summary>.*?"
+                                           rf"<summary>{seal}<i class='jd [^>]*></i> <span class='ititle'>Start the seeds")
                 self.assertIn(">NEW</text>", page)
                 self.assertNotIn(dot, page)
                 self.assertNotRegex(self.fetch(f"/?n=plants&view={view}")[2], seal)
@@ -7988,7 +7992,8 @@ class ReaderTest(BoardBase):
                 self.assertEqual({p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}, set())
 
         self.assertIn("New in Roadmap", self.fetch(chat)[2])
-        self.assertEqual(len(board.read(self.root, "line.jsonl")), 1)
+        self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")],
+                         ["plants added a Roadmap milestone: M2 — Second", "plants added to its Roadmap: Finish"])
 
     def test_unchanged_shared_plan_is_scanned_once_and_changes_are_seen(self):
         from colony import lead
@@ -8078,17 +8083,21 @@ class ReaderTest(BoardBase):
         with plan.open("a") as out:
             out.write("\n## Later\n- [ ] R93 A new item\n")
         watcher.events()
+        # an unnumbered heading is no milestone: only its new item is told
+        [item] = board.read(self.root, "line.jsonl")
+        self.assertEqual(item["text"], "plants added to its Roadmap: A new item")
+        self.assertIn("#ms-Later", self.fetch(chat_url)[2])
+        self.fetch("/?n=plants&view=roadmap")
         self.assertNotIn(mark, self.fetch(chat_url)[2])
-        self.assertEqual(board.read(self.root, "line.jsonl"), [])
 
         with plan.open("a") as out:
             out.write("\n## M12 — The spring garden · menu\n- [ ] R94 Start the seeds\n")
         watcher.events()
-        [notice] = board.read(self.root, "line.jsonl")
+        [_, notice, _] = board.read(self.root, "line.jsonl")
         self.assertEqual(notice["author"], "colony")
         watcher.events()
-        self.assertEqual(board.read(self.root, "line.jsonl"), [notice])
-        [queued] = board.line([self.root])["line"]
+        self.assertEqual(len(board.read(self.root, "line.jsonl")), 3)
+        queued = next(r for r in board.line([self.root])["line"] if r["t"] == notice["t"])
         [part] = board.line_text(self.root, turn=queued["t"])
         self.assertEqual(part["text"], "plants added a Roadmap milestone: M12 — The spring garden")
         page = self.fetch(chat_url)[2]
@@ -8099,6 +8108,91 @@ class ReaderTest(BoardBase):
         self.assertIn(mark, self.fetch(chat_url)[2])
         self.assertIn("id='ms-M12'", self.fetch(href)[2])
         self.assertNotIn(mark, self.fetch(chat_url)[2])
+
+    def test_new_items_and_finished_milestones_post_one_line_each_and_new_items_are_sealed(self):
+        board.track(self.root)
+        self.serve()
+        chat, road, audit = "/?n=plants&view=chat", "/?n=plants&view=roadmap", {"X-Colony-Audit": "read-only"}
+        seal = r"<svg class='newseal' [^>]*>.*?</svg>"
+        plan = self.root / "ROADMAP.md"
+        texts = lambda: [r["text"] for r in board.read(self.root, "line.jsonl")]
+        plan.write_text("## M1 — Beds\n- [x] R1 Dig the beds\n- [ ] R2 Water the beds\n\n## M2 — Seeds\n- [ ] R3 Buy seeds\n")
+        self.assertEqual(self.fetch(chat)[0], 200)
+        self.assertEqual(texts(), [], "the first look is the baseline")
+
+        plan.write_text(plan.read_text() + "- [ ] R4 Sow the tomatoes: indoors, in March\n")
+        folder = Path(self.tmp.name)
+        before = {q: q.read_bytes() for q in folder.rglob("*") if q.is_file()}
+        for path in (chat, road, "/?n=plants&view=overview", "/status?n=plants", "/item?n=plants&id=R4"):
+            self.assertEqual(self.fetch(path, **audit)[0], 200)
+        self.assertEqual({q: q.read_bytes() for q in folder.rglob("*") if q.is_file()}, before,
+                         "a read-only look posts nothing and changes nothing")
+
+        page = self.fetch(chat)[2]
+        self.assertEqual(texts(), ["plants added to its Roadmap: Sow the tomatoes"], "its words, not its number")
+        href = html.unescape(re.search(r"<a href='([^']+)'>Sow the tomatoes</a>", page)[1])
+        self.assertTrue(href.endswith("view=roadmap#ms-M2"), href)
+        self.assertIn("aria-label='New in Roadmap'", page)
+        page = self.fetch(href)[2]
+        self.assertEqual(len(re.findall(seal, page)), 1)
+        self.assertRegex(page, rf"<section id='ms-M2'[^>]*><div .*?<details class='mall' open>.*?<summary>{seal}"
+                               rf"<i class='jd [^>]*></i> <span class='ititle'>Sow the tomatoes")
+        self.assertNotRegex(self.fetch(road)[2], seal, "loading the Roadmap clears the seal")
+        self.assertNotIn("aria-label='New in Roadmap'", self.fetch(chat)[2])
+
+        plan.write_text(plan.read_text() + "- [ ] R5 Label the rows\n- [ ] R6 Net the brassicas\n- [ ] R7 Thin the carrots\n")
+        self.fetch(chat)
+        self.assertEqual(texts()[1:], ["plants added 3 items to its Roadmap: Label the rows · Net the brassicas · Thin the carrots"],
+                         "three found at one look: one line")
+        self.fetch("/item?n=plants&id=R6")
+        page = self.fetch(road)[2]
+        self.assertEqual(len(re.findall(seal, page)), 2, "an opened item is seen")
+        self.assertNotRegex(page, rf"{seal}<i class='jd [^>]*></i> <span class='ititle'>Net the brassicas")
+
+        # renumbered, moved to another milestone, marked done, started, or edited: no line, no seal
+        plan.write_text("## M1 — Beds\n- [x] R1 Dig the beds\n- [x] R2 Water the beds\n- [~] R3 Buy seeds, organic\n\n"
+                        "## M2 — Seeds\n- [ ] R40 Sow the tomatoes\n- [ ] R5 Label the rows\n- [ ] R6 Net the brassicas\n"
+                        "- [ ] R7 Thin the carrots\n")
+        self.fetch(chat)
+        self.assertEqual(len(texts()), 2)
+        self.assertNotRegex(self.fetch(road)[2], seal)
+
+        plan.write_text(plan.read_text().replace("[~] R3", "[x] R3"))
+        for _ in range(2):
+            self.fetch(chat)
+        self.assertEqual(texts()[2:], ["plants finished a milestone: Beds"], "finished once")
+        page = self.fetch(chat)[2]
+        self.assertTrue(html.unescape(re.search(r"<a href='([^']+)'>Beds</a>", page)[1]).endswith("#ms-M1"))
+        self.assertNotRegex(self.fetch(road)[2], seal, "a finished milestone carries no seal")
+
+    def test_a_long_milestones_list_loaded_when_opened_seals_its_new_item(self):
+        board.track(self.root)
+        self.serve()
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## M1 — Long\n" + "".join(f"- [ ] R{i} Step {i}\n" for i in range(1, 22)))
+        self.fetch("/?n=plants&view=chat")
+        plan.write_text(plan.read_text() + "- [ ] R22 The new step\n")
+        page = self.fetch("/?n=plants&view=roadmap")[2]
+        lazy = html.unescape(re.search(r"<details class='mall' data-lazy='([^']+)' open>", page)[1])
+        self.assertTrue(lazy.endswith("&new=R22"), lazy)
+        part = self.fetch(lazy)[2]
+        self.assertEqual(len(re.findall(r"<svg class='newseal'", part)), 1)
+        self.assertRegex(part, r"<summary><svg class='newseal'.*?</svg><i class='jd [^>]*></i> <span class='ititle'>The new step")
+
+    def test_a_shared_plans_new_item_is_told_once_at_its_home(self):
+        from colony import lead
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## M1 — First\n- [ ] R1 Start\n")
+        member = self.root.parent / "member"
+        member.mkdir()
+        with patch.object(lead, "plan_path", return_value=plan):
+            self.assertEqual(board.milestones_seen(self.root), (self.root, []))
+            self.assertEqual(board.milestones_seen(member), (self.root, []))
+            plan.write_text(plan.read_text() + "- [ ] R2 Finish\n")
+            self.assertEqual(board.milestones_seen(member), (self.root, ["R2"]))
+            self.assertEqual(board.milestones_seen(self.root), (self.root, ["R2"]))
+        self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")], ["plants added to its Roadmap: Finish"])
+        self.assertFalse((member / ".board" / "line.jsonl").exists())
 
     def test_opening_a_showing_from_chat_or_a_file_link_marks_only_the_entry_read(self):
         from colony import opener
