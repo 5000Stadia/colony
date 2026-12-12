@@ -2030,6 +2030,13 @@ class ChatTest(BoardBase):
         self.assertIn(f"<a class='prow' href='{board.project_url(kiln)}' style='--pc:{light};--pcd:{dark}'>",
                       board.project_row(plist.index(kiln), kiln))
         self.assertIn(f"<a class='prow' href='{board.project_url(self.root)}'>", board.project_row(plist.index(self.root), self.root))
+        # each helper's mark moves by its kind, a quiet one's not at all, and none where motion is turned down (Dec 12)
+        for kind, motion in (("routine", "hdtap"), ("chores", "hdwrite"), ("stepup", "hdsearch"), ("rote", "hdcarry"),
+                             ("other", "hdturn")):
+            self.assertRegex(board.CSS, r"\.hd\." + kind + r"::after \{[^}]*animation:" + motion + " ")
+            self.assertIn("@keyframes " + motion + " ", board.CSS)
+        self.assertRegex(board.CSS, r"\.hd\.quiet::after \{[^}]*animation:none \}")
+        self.assertIn("@media (prefers-reduced-motion: reduce) { .hd::after { animation:none !important } }", board.CSS)
         # helpers: a dot each, by tier; quiet once their tokens stand still a quarter hour; past six, +N
         board._HELPER_SEEN.clear()
         snap = lambda mins, toks: {"state": "idle", "helpers": [

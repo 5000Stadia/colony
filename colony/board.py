@@ -16619,19 +16619,34 @@ nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) 
 .hdots { display:inline-flex; align-items:center; gap:7px; margin-left:3px; flex:none } .hdots:empty { display:none }
 .hd { display:inline-block; position:relative; width:11px; height:11px; flex:none; vertical-align:middle }
 .hd::before, .hd::after { content:''; position:absolute; -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
-.hd::before { inset:0; --ic:var(--m-figure); background:var(--muted); animation:hdpulse 1.6s ease-in-out infinite }
+.hd::before { inset:0; --ic:var(--m-figure); background:var(--muted) }
 .hd::after { right:-5px; top:-3px; width:7px; height:7px; background:var(--ink) }
 .hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-pencil) }
 .hd.rote::after { --ic:var(--m-box) } .hd.other::after { --ic:var(--m-ring) }
-.hd.quiet::before { animation:none; opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px }
+/* each at its work (the person's idea, Dec 12): the mark over a helper moves as its sign does, a little, the figure
+   still: the hammer taps, the pencil writes, the magnifier searches, the box is carried, the ring turns; a helper gone
+   quiet doesn't move at all. Neighbours are put out of step, so a row of them doesn't move as one. */
+.hd.routine::after { transform-origin:20% 85%; animation:hdtap 1.3s ease-in infinite }
+.hd.chores::after { transform-origin:85% 85%; animation:hdwrite .9s ease-in-out infinite alternate }
+.hd.stepup::after { animation:hdsearch 2.4s linear infinite }
+.hd.rote::after { animation:hdcarry 1.1s ease-in-out infinite }
+.hd.other::after { animation:hdturn 2.4s ease-in-out infinite }
+.hd:nth-child(2n)::after { animation-delay:-.45s } .hd:nth-child(3n)::after { animation-delay:-.8s }
+@keyframes hdtap { 0%, 55%, 100% { transform:none } 75% { transform:rotate(-30deg) } 90% { transform:rotate(6deg) } }
+@keyframes hdwrite { from { transform:translateX(-.8px) rotate(-6deg) } to { transform:translateX(.8px) rotate(6deg) } }
+@keyframes hdsearch { 0%, 100% { transform:translate(1px, 0) } 25% { transform:translate(0, 1px) }
+  50% { transform:translate(-1px, 0) } 75% { transform:translate(0, -1px) } }
+@keyframes hdcarry { 0%, 100% { transform:translate(-.6px, 0) } 40% { transform:translate(.6px, -1.4px) } 70% { transform:translate(.9px, 0) } }
+@keyframes hdturn { 50% { transform:scale(.7) } }
+.hd.quiet::before { opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px; animation:none }
 nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
 .hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { margin:0 6px 0 8px }
-.hdlegend .hd::before, .hdlegend .sdot, .hdlegend .sdot.needs-you, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
+.hdlegend .hd::before, .hdlegend .hd::after, .hdlegend .sdot, .hdlegend .sdot.needs-you, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
 .hdlegend .hd:first-child { margin-left:2px } .hdlegend .sdot { margin:0 3px 0 8px } .hdlegend + .hdlegend { margin-top:2px }
 nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
-@keyframes hdpulse { 50% { opacity:.4 } } @media (prefers-reduced-motion: reduce) { .hd::before { animation:none } }
+@media (prefers-reduced-motion: reduce) { .hd::after { animation:none !important } }
 nav .proj:has(> .pname > .sdot.working:not(.behind)) { position:relative; overflow:hidden }
 nav .proj:has(> .pname > .sdot.working:not(.behind))::after { content:''; position:absolute; left:0; bottom:0; width:38%; height:3px;
   background:var(--accent); animation:boxrun 1.5s ease-in-out infinite }
