@@ -4723,11 +4723,17 @@ PLAYER = """
     if (st && nst) st.textContent = nst.textContent;
     const css = document.head.querySelector('link[rel=stylesheet]'), ncss = doc.head.querySelector('link[rel=stylesheet]');
     if (css && ncss && css.getAttribute('href') !== ncss.getAttribute('href')) css.setAttribute('href', ncss.getAttribute('href'));
+    // The player and the message box stay in the page as it changes around them, and so do the marks they keep on it:
+    // taken out and put back, the box lost its focus and the phone its keyboard mid-word with no blur said, and the box,
+    // still riding where the keyboard had been, lay under the player until a reload (the person's screenshot, Dec 12)
+    const marks = ['gcon', 'gctyping'].filter((c) => document.body.classList.contains(c));
     [...document.body.attributes].forEach((a) => document.body.removeAttribute(a.name));
     [...doc.body.attributes].forEach((a) => document.body.setAttribute(a.name, a.value));
-    const kept = ['cplayer', 'gc'].map((x) => document.getElementById(x)).filter(Boolean);    // the player, the message box
-    document.body.replaceChildren(...[...doc.body.childNodes].map((n) => document.adoptNode(n)));
-    kept.forEach((x) => document.body.appendChild(x));
+    document.body.classList.add(...marks);
+    const kept = ['cplayer', 'gc', 'cpprobe'].map((x) => document.getElementById(x)).filter((x) => x && x.parentNode === document.body);
+    [...document.body.childNodes].forEach((n) => { if (!kept.includes(n)) n.remove(); });
+    const fresh = [...doc.body.childNodes].map((n) => document.adoptNode(n));
+    if (kept.length) kept[0].before(...fresh); else document.body.append(...fresh);
     window.dispatchEvent(new CustomEvent('colony-view', {detail: {follow: !!how.automatic}}));   // by the reading, or by the person's hand
     window.colonyFrom = from;
     readingFollow.programmatic(() => scrollTo(0, how.y || 0));
@@ -6079,7 +6085,7 @@ PLAYER = """
   // Placed from the foot of the part of the page that is visible (an iPhone measures that part apart from the page,
   // and left the box off it when the two parted: the person's screenshot, Oct 27): the message box on the tabs, the
   // player on the box, or on the chat's own box where the message box isn't shown.
-  const probe = document.createElement('div'); probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden';
+  const probe = document.createElement('div'); probe.id = 'cpprobe'; probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden';
   document.body.appendChild(probe);
   // As the page is (no keyboard, not zoomed), each is held at a set height from the foot (bottom:), steady while a phone's
   // toolbar comes and goes: a frame's odd measure (the person: "Periodic flash for one frame brings floating message
@@ -6400,7 +6406,7 @@ PLAYER = """
       const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Not a reply');
       x.addEventListener('click', () => { reTo = null; reDraw(); gta.focus(); }); gre.append(n, x); }
     placed(); };
-  let gcTyping = false, ridef = 0;
+  let gcTyping = false, ridef = 0, gcInputAt = 0;
   const draft = {to: null, cc: []};
   try { const was = JSON.parse(sessionStorage.getItem('gc') || 'null'); if (was) { draft.to = was.to; gta.value = was.text || ''; draft.cc = Array.isArray(was.cc) ? was.cc : []; } } catch (e) {}
   const keepDraft = () => { try { sessionStorage.setItem('gc', JSON.stringify({...draft, text: gta.value})); } catch (e) {} };
@@ -6424,9 +6430,26 @@ PLAYER = """
   on(gta, 'input', () => { const words = !!gta.value.trim();
     if (words && !draft.to) draft.to = address.target();     // the first word ties them to where they are going
     if (!words && draft.to && !draft.to.chosen) draft.to = null;
-    grow(); keepDraft(); placed(); });
+    gcInputAt = Date.now(); grow(); keepDraft(); placed(); });
+  // The keyboard gone mid-message (words in the box, typed in the last few seconds, not sent, not for the To list or a
+  // control of the box's own): the board's log says what took it, read from the phone's own numbers next time
+  let gcLost = 0, gcViewAt = 0;
+  on(window, 'colony-view', () => { gcViewAt = Date.now(); });
+  const tagOf = (el) => !el || !el.tagName ? '' : el.tagName.toLowerCase() + (el.id ? '#' + el.id : '')
+    + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 3).join('.') : '');
+  const lost = (how, to) => { if (gcLost > 7 || !gta.value.trim() || Date.now() - gcInputAt > 8000) return;
+    after(() => { if (document.activeElement === gta || !gc.querySelector('.gclist').hidden || (to && gc.contains(to))) return;
+      gcLost += 1; const v = window.visualViewport, root = document.documentElement;
+      fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'gc-lost', how, to: tagOf(to || document.activeElement),
+        connected: gta.isConnected, hidden: document.hidden ? 'hidden' : 'shown', sinceInput: Date.now() - gcInputAt,
+        sinceView: gcViewAt ? Date.now() - gcViewAt : null, shown: !gc.hidden, elsewhere: root.classList.contains('boxelsewhere'),
+        inner: innerHeight, vvh: v && Math.round(v.height), path: location.pathname + location.search})})}).catch(() => {}); }, 60); };
+  // its typing ends with a blur, or where the box is found without its focus and no blur was said (taken out of the
+  // page, hidden): left riding where the keyboard had been, it lay under the player (the person's screenshot, Dec 12)
+  const typed = (how, to) => { gcTyping = false; document.body.classList.remove('gctyping'); cancelAnimationFrame(ridef); lost(how, to); placed(); };
   // typing on a phone, the box rides the keyboard: placed where the visible part of the page ends, the player out of the way
-  const ride = () => { if (!gcTyping) return; const v = window.visualViewport;
+  const ride = () => { if (!gcTyping) return; if (document.activeElement !== gta) return typed('unseen', null);
+    const v = window.visualViewport;
     if (v) { const h = gc.offsetHeight, low = v.offsetTop, high = v.offsetTop + Math.max(0, v.height - h);
       gc.style.bottom = 'auto'; gc.style.top = Math.round(Math.min(high, Math.max(low, v.offsetTop + v.height - h))) + 'px'; }
     ridef = requestAnimationFrame(ride); };
@@ -6438,7 +6461,7 @@ PLAYER = """
       nav: ((performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {}).type || ''})})}).catch(() => {}); };
   on(gta, 'focus', () => { gcTyping = true; address.close(); document.body.classList.add('gctyping'); cancelAnimationFrame(ridef); ride();
     after(() => gmeasure('typing'), 1200); });
-  on(gta, 'blur', () => { gcTyping = false; document.body.classList.remove('gctyping'); cancelAnimationFrame(ridef); placed(); });
+  on(gta, 'blur', (ev) => typed('blur', ev.relatedTarget));
   on(gc.querySelector('.gcsend'), 'pointerdown', (ev) => ev.preventDefault());      // the box keeps its focus until it sends
   // a phone still drops the keyboard as the finger lifts, the box moves, and the tap lands where ↑ was: it sends on the
   // lift instead, as Chat's own box does (the person, 2026-10-28: "a singular tap retracts the keyboard and does not send")

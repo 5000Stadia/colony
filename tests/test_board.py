@@ -13063,6 +13063,67 @@ const {chromium} = require('/opt/colony-test-playwright');
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_page_changed_under_the_box_leaves_it_typing_and_never_under_the_player(self):
+        # the person (Dec 12, a screenshot): typing, the keyboard went, and the box lay under the player until a reload.
+        # The page had changed in place under them (a project's page passing on to its last view is no move of the
+        # reading, so it did not wait), the box was taken out and put back, and no blur was said.
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true});
+  const base = process.argv[1];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const said = [];
+  await context.route('**/chat/measure', async (route) => {
+    try { said.push(JSON.parse(new URLSearchParams(route.request().postData() || '').get('m'))); } catch (e) {}
+    route.fulfill({status: 204, body: ''}); });
+  await context.addInitScript(() => { localStorage.setItem('follow', 'true'); localStorage.setItem('aloud', '1'); });
+  const page = await context.newPage();
+  await page.goto(base + '/?p=0&view=chat');
+  const box = page.locator('#gc textarea');
+  await box.waitFor({state: 'visible', timeout: 5000});
+  await box.tap();
+  await page.keyboard.type('Frost');
+  // a change of page that is no move of the reading (here as the person's), landing while they write
+  await page.evaluate(() => { window.colonyPlayer.busy = () => true; });
+  await page.evaluate((u) => window.colonyNav.replace(u), base + '/inbox');
+  await page.waitForFunction(() => location.pathname === '/inbox', null, {timeout: 10000});
+  await page.waitForTimeout(300);
+  const there = await page.evaluate(() => ({focus: document.activeElement === document.querySelector('#gc textarea'),
+    text: document.querySelector('#gc textarea').value, typing: document.body.classList.contains('gctyping'),
+    on: document.body.classList.contains('gcon')}));
+  assert(there.focus && there.text === 'Frost' && there.typing && there.on, 'the box kept its focus, words and marks: ' + JSON.stringify(there));
+  await page.keyboard.type(' tonight');
+  assert(await box.inputValue() === 'Frost tonight', 'and goes on taking words');
+  // let go: the box is where a tap reaches it, not under the player
+  const reach = () => page.evaluate(() => { const t = document.querySelector('#gc textarea'), r = t.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {reached: at === t || (at && document.getElementById('gc').contains(at)), at: at && (at.id || at.className), typing: document.body.classList.contains('gctyping')}; });
+  await page.evaluate(() => document.querySelector('#gc textarea').blur());
+  await page.waitForTimeout(300);
+  let r = await reach();
+  assert(r.reached && !r.typing, 'let go, the box is in reach: ' + JSON.stringify(r));
+  // focus taken with no blur said (as a phone does for a box taken out of the page): the box puts itself right
+  await box.tap(); await page.keyboard.type('!');
+  await page.evaluate(() => { const gc = document.getElementById('gc'), t = gc.querySelector('textarea');
+    t.addEventListener('blur', (ev) => ev.stopImmediatePropagation(), {capture: true, once: true});
+    t.blur(); });
+  await page.waitForTimeout(300);
+  r = await reach();
+  assert(r.reached && !r.typing, 'focus gone unsaid, the box is in reach again: ' + JSON.stringify(r));
+  const lost = said.filter((m) => m && m.when === 'gc-lost');
+  assert(lost.length >= 1 && lost.every((m) => m.connected === true), 'the keyboard lost mid-message is in the board log: ' + JSON.stringify(lost));
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class PageSpeedTest(HoursBase):
     server = DailyPageTest.server
