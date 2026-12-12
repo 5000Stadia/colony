@@ -133,6 +133,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 - **Project names:** use the pencil beside a name to change it. Its agent is told to carry the name through
   the project and handle folder names and references where practical, keeping access and history working.
   Agents can rename their own project with `colony rename "New name"`; those changes are recorded as theirs.
+  A project can also have second names (its Settings, or `colony rename --also NAME`): mail sent to one reaches it,
+  `colony projects` and its page show it beside the name, and its agent's instructions say it answers to it.
 - **Repair access:** Settings → Agent programs → Colony repair access can keep one native Codex connection
   for the installation, independently of project cards and ordinary project consoles. Enable it,
   then pair once in ChatGPT using the fresh code shown on that page. Its detached host survives board stops

@@ -36,15 +36,19 @@ def address(root):
 
 def resolve(name):
     """The project an address names: its folder's address first, else the one project the person named so (a second
-    agent called Onyx, an original renamed Amber whose folder keeps its old name)."""
+    agent called Onyx, an original renamed Amber whose folder keeps its old name), else the one they also call so,
+    in any case (R273)."""
     every = names()
     for p, n in every.items():
         if n == name:
             return p
-    from .project_names import name_of
+    from .project_names import known_as, name_of
     named = [p for p in every if name_of(p) == name]
     if len(named) == 1:
         return named[0]
+    called = known_as(name, every)
+    if len(called) == 1:
+        return called[0]
     raise KeyError(name)
 
 

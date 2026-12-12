@@ -883,12 +883,12 @@ def sharing(path, name, chosen, role='helper'):
     and works in that folder. Its instructions go in the file its provider reads, so it runs on a provider that
     reads a different file from each project already working there."""
     from . import providers
-    from .project_names import validate
+    from .project_names import holder, validate
     work = Path(path).expanduser().resolve()
     if not work.is_dir():
         raise ValueError(f"no folder {path}")
     name = validate(name)
-    if any(name.casefold() in (p.name.casefold(), name_of(p).casefold()) for p in projects()):
+    if holder(name) is not None:
         raise ValueError(f"A project named {name} is already on the board: give this agent another name")
     # The person's name is its name; its folder in colony's home is that name as a folder can carry it.
     folder, count = folder_name(name) or "agent", 1
@@ -943,6 +943,14 @@ def renamed(root):
     if folder_mates(root):
         wire(root)
         rewire_mates(root)
+
+
+def also_line(root):
+    """The second names the person calls this project by (R273), so its agent answers to them; none without one."""
+    from .project_names import also
+    aka = also(root)
+    return (f"\nThe person also calls you {_and(f'**{n}**' for n in aka)}: mail sent to "
+            f"{'that name' if len(aka) == 1 else 'those names'} reaches you.\n") if aka else ""
 
 
 def mates_line(root):
@@ -1152,9 +1160,10 @@ PROTOCOL_HEAD = "## This project is part of a colony\n"
 
 
 def _protocol(root):
-    """The protocol, with the line naming the other agents in this folder at its head, where there are any."""
+    """The protocol, with the line naming the other agents in this folder at its head, where there are any, and the
+    one naming what else the person calls it."""
     root = Path(root)
-    return _protocol_body(root).replace(PROTOCOL_HEAD, PROTOCOL_HEAD + mates_line(root), 1)
+    return _protocol_body(root).replace(PROTOCOL_HEAD, PROTOCOL_HEAD + mates_line(root) + also_line(root), 1)
 
 
 def _protocol_body(root):
@@ -3283,6 +3292,22 @@ def rename_pencil(root):
             "onclick='return renameProject(event, this)' "
             "onkeydown=\"if (event.key === 'Enter' || event.key === ' ') return renameProject(event, this)\">"
             "<span aria-hidden='true'>✎</span></span>")
+
+
+def also_called(root, settings=False):
+    """The second names the person calls a project (R273), a tap changing them: beside its name on its page once it has
+    one, and always in its Settings (offered beside the name with none set, it pushed Settings to a second line on a
+    phone)."""
+    from .project_names import also
+    aka = ", ".join(also(root))
+    if not aka and not settings:
+        return ""
+    tap = (f"<span class='also-called' role='button' tabindex='0' data-project-path='{e(str(root))}' data-also='{e(aka)}' "
+           "title='Second names: mail to one reaches this project' onclick='return alsoCalled(event, this)' "
+           "onkeydown=\"if (event.key === 'Enter' || event.key === ' ') return alsoCalled(event, this)\">"
+           + (e(aka) if settings and aka else f"also {e(aka)}" if aka else "add one") + "</span>")
+    return (f"<p class='muted alsoline'>Also called: {tap} · mail to a second name reaches this project</p>"
+            if settings else tap)
 
 
 def project_row(i, p, sub=""):
@@ -6505,6 +6530,20 @@ function renameProject(ev, button) {
     .finally(() => { delete button.dataset.saving; });
   return false;
 }
+function alsoCalled(ev, button) {
+  ev.preventDefault(); ev.stopPropagation();
+  if (button.dataset.saving) return false;
+  const also = prompt('Also called: a second name for this project (commas between several; blank for none)', button.dataset.also);
+  if (also === null || also.trim() === button.dataset.also) return false;
+  button.dataset.saving = '1';
+  fetch('/project/also', {method: 'POST', body: new URLSearchParams({project: button.dataset.projectPath, also})})
+    .then(async (r) => {
+      if (!r.ok) { alert(await r.text()); return; }
+      if (window.colonyNav) colonyNav.reload(); else location.reload();
+    }).catch(() => alert('The second name could not be saved. Try again.'))
+    .finally(() => { delete button.dataset.saving; });
+  return false;
+}
 """
 
 
@@ -9310,7 +9349,7 @@ def render(reg, pid, view="overview", show_all=""):
     lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
                                versions=progress_panel(root, pid)) if front else "")
     new_entries = view_new_entries(root, view)
-    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
+    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
@@ -10810,7 +10849,7 @@ def settings_panel(pid, root):
     merged, own = project_settings(root)
     return (f"{project_settings_form(pid, own, root=root)}"
                 f"<p class='muted'>Provider, model, effort and remote access apply when its console next starts; helper tiers at once.</p>"
-                f"<p class='muted'>Folder: <code>{e(workdir(root))}</code></p>{remote_line(root)}<p><a href='{project_url(root)}&view=connections'>Connections →</a></p>{lead_form(root, pid)}<hr>{nest_form(pid, root)}<hr>"
+                f"{also_called(root, settings=True)}<p class='muted'>Folder: <code>{e(workdir(root))}</code></p>{remote_line(root)}<p><a href='{project_url(root)}&view=connections'>Connections →</a></p>{lead_form(root, pid)}<hr>{nest_form(pid, root)}<hr>"
                 + ("" if paused(root) else
                    f"<p class='muted'>Pause stops colony setting its agent going (at work, it lands that turn first) and "
                    f"takes its decisions and questions off Needs you, keeping them all; Resume puts them back.</p>"
@@ -11006,7 +11045,8 @@ def folder_browser(reg, current, purpose):
 
 def second_agent_name(original, family):
     """The name a second agent in the original's folder is offered: the original's and its program's, made unique."""
-    taken = {n.casefold() for p in projects() for n in (p.name, name_of(p))}
+    from .project_names import also
+    taken = {n.casefold() for p in projects() for n in (p.name, name_of(p), *also(p))}
     name, count = f"{name_of(original)}-{family}", 2
     while name.casefold() in taken:
         name, count = f"{name_of(original)}-{family}-{count}", count + 1
@@ -14119,6 +14159,10 @@ class Handler(BaseHTTPRequestHandler):
             pid = next((i for i, r in enumerate(plist) if r.name == named), next(
                 (i for i, r in enumerate(plist) if name_of(r) == named), None))
             if pid is None:
+                from .project_names import known_as
+                called = known_as(named, plist)
+                pid = plist.index(called[0]) if len(called) == 1 else None
+            if pid is None:
                 return self._send(404, b"No such project")
             q["p"] = [str(pid)]                         # existing handlers and form posts still use the current key
         elif url.path == "/" and "p" in q:
@@ -14650,6 +14694,19 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if rename(root, form.get('name', '')):
                     renamed(root)
+            except ValueError as err:
+                return self._send(400, str(err).encode())
+            return self._send(200, b'Saved')
+        if path == '/project/also':
+            from .project_names import set_also
+            root = next((p for p in projects(reg) if str(p) == form.get('project')), None)
+            if root is None or not root.is_dir():
+                return self._send(404, b'This project is no longer on the board.')
+            if len(values.get('project', [])) != 1 or len(values.get('also', [])) != 1:
+                return self._send(400, b'Give one project its second names.')
+            try:
+                if set_also(root, [n for n in form.get('also', '').split(',') if n.strip()]):
+                    wire(root)                          # its instructions say what else the person calls it
             except ValueError as err:
                 return self._send(400, str(err).encode())
             return self._send(200, b'Saved')
@@ -15724,6 +15781,11 @@ nav .project-label { max-width:220px; overflow:hidden; text-overflow:ellipsis; w
 .rename-project:hover, .rename-project:focus-visible { background:var(--sunk); color:var(--accent) }
 .rename-project:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
 nav .proj.on .rename-project { color:inherit; opacity:.8 }
+.also-called { flex:none; align-self:center; padding:4px 6px; border-radius:7px; color:var(--muted); font-size:13px;
+  font-weight:normal; white-space:nowrap; cursor:pointer }
+.alsoline .also-called { margin:-4px -6px; color:var(--accent); font-size:inherit; white-space:normal }
+.also-called:hover, .also-called:focus-visible { background:var(--sunk); color:var(--accent) }
+.also-called:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
 .project-title { display:flex; align-items:center; gap:4px; min-width:0; max-width:100% }
 .project-title .project-label { overflow-wrap:anywhere }
 .nestpick { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 10px }

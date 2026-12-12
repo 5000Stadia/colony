@@ -25,6 +25,71 @@ def name_of(root):
         return root.name
 
 
+def also(root):
+    """The other names the person calls a project (R273): each finds it as its own name does, and changes no folder,
+    address or history."""
+    try:
+        got = json.loads((Path(root) / '.board' / 'name.json').read_text()).get('also')
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [n for n in got if isinstance(n, str) and n.strip()] if isinstance(got, list) else []
+
+
+def known_as(name, roots):
+    """The projects among roots the person also calls name, ignoring case."""
+    want = name.casefold()
+    return [p for p in roots if want in {n.casefold() for n in also(p)}]
+
+
+def holder(name, but=None):
+    """The project already found by this name, ignoring case: by its folder, its address, its name or a second name."""
+    from . import mail
+    want = name.casefold()
+    for p, address in mail.names().items():
+        if (but is None or Path(p).resolve() != Path(but).resolve()) and want in {
+                n.casefold() for n in (p.name, address, name_of(p), *also(p))}:
+            return p
+    return None
+
+
+def set_also(root, names):
+    """The project's second names, as a whole; each new one valid, and no other project's by any name. True if they
+    changed."""
+    import fcntl
+    from .codex_transfer import atomic_json
+    root = Path(root)
+    had, kept = {n.casefold() for n in also(root)}, []
+    for value in names:
+        value = validate(value)
+        if ',' in value:
+            raise ValueError('Give each second name without a comma.')
+        if value.casefold() in {n.casefold() for n in kept}:
+            continue
+        who = None if value.casefold() in had else holder(value, but=root)
+        if who is not None:
+            raise ValueError(f'{name_of(who)} already goes by {value}: choose another second name.')
+        kept.append(value)
+    folder = root / '.board'
+    folder.mkdir(exist_ok=True)
+    with (folder / 'name.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            saved = json.loads((folder / 'name.json').read_text())
+        except (FileNotFoundError, ValueError):
+            saved = {}
+        saved = saved if isinstance(saved, dict) else {}
+        if saved.get('also', []) == kept:
+            return False
+        saved.pop('also', None)
+        if kept:
+            saved['also'] = kept
+        if saved:
+            atomic_json(folder / 'name.json', saved)
+        else:
+            (folder / 'name.json').unlink(missing_ok=True)
+        return True
+
+
 def guidance(root):
     """The same practical follow-through for a person's rename or the agent's own."""
     from . import lead
@@ -76,6 +141,8 @@ def rename(root, value, *, changed_by='person', why=''):
         if before == value:
             return False
         record = dict(name=value, previous_name=before, changed_by=changed_by, changed_at=board.now())
+        if isinstance(saved, dict) and saved.get('also'):
+            record['also'] = saved['also']                 # a rename keeps the second names
         if why.strip():
             record['why'] = why.strip()
         if changed_by == 'person':
