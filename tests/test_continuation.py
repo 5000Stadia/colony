@@ -294,6 +294,18 @@ class ContinuationTest(unittest.TestCase):
         self.assertEqual(self.client.setters()[-1]['status'], 'active')
         self.assertEqual(self.client.goals[self.tid]['objective'], self.objective())
 
+    def test_a_pause_set_while_goal_control_is_down_shows_as_the_hold_not_the_resume_before_it(self):
+        # Dec 12, a project's report: resume, then pause with its reason, with no goal control; the report still said
+        # explicit resume
+        self.socket.unlink()
+        resumed = continuation.resume(self.root)
+        self.assertIn('Native goal control is unavailable', resumed['error'])
+        progress.pause(self.root, True, by=self.root, why='waiting on a rename fix')
+        held = continuation.tick(self.root)
+        self.assertEqual(held['hold'], 'paused by lead: waiting on a rename fix')
+        self.assertEqual(continuation.status(self.root)['hold'], 'paused by lead: waiting on a rename fix')
+        self.assertEqual(self.client.calls, [])
+
     def test_explicit_resume_never_adopts_foreign_goal(self):
         self.client.goals[self.tid] = dict(objective='Personal', status='paused', createdAt=44)
         result = continuation.resume(self.root)

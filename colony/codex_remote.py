@@ -52,8 +52,13 @@ def checked():
 
 # Run with the new version admitted for the run, so the native checks don't skip it, leaving out the conversation
 # transfer: it refuses a schema it hasn't seen, by design, and keeps that conversation local, so it never blocks.
-CHECK = ("import sys, unittest; from colony import codex_remote as r; r.TESTED_VERSIONS += (sys.argv[1],); "
-         "from tests import test_codex_remote as t; "
+# Colony's own tree failing to load (Dec 11: a check ran while board.py was mid-merge) exits LOADING, and is not
+# recorded against the Codex: a failure kept is never rerun, and it held every Codex console local.
+LOADING = 3
+CHECK = ("import sys, unittest, traceback\n"
+         "try:\n from colony import codex_remote as r; from tests import test_codex_remote as t\n"
+         "except BaseException:\n traceback.print_exc(); sys.exit(3)\n"
+         "r.TESTED_VERSIONS += (sys.argv[1],); "
          "cases = unittest.defaultTestLoader.loadTestsFromTestCase(t.NativeRemoteTest); "
          "suite = unittest.TestSuite(c for c in cases if 'transfer' not in c.id()); "
          "result = unittest.TextTestRunner(verbosity=0).run(suite); "
@@ -84,8 +89,8 @@ def check_version(version=None):
         _record_check('check', process.pid)
         try:
             out, err = process.communicate(timeout=1800)
-            if process.returncode < 0:
-                return None                 # stopped (colony stop --still): checked again once colony runs
+            if process.returncode < 0 or process.returncode == LOADING:
+                return None                 # stopped (colony stop --still), or colony itself didn't load: checked again
             passed, detail = process.returncode == 0, (err or out)[-600:]
         except subprocess.TimeoutExpired:
             _stop_tree(process.pid, process_start(process.pid))

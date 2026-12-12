@@ -3228,7 +3228,12 @@ class Codex(Provider):
         from .codex_rpc import Client
         socket = codex_remote.socket_for(codex_remote.home_for(root))
         if not socket.exists():
-            raise FileNotFoundError("Native goal control is unavailable; bounded continuation is not active.")
+            # Dec 12, a project's report: the bare message left its agent guessing; it now says what keeps it local
+            from . import board
+            why = codex_remote.remote_problem(root, board.project_settings(root)[0])
+            raise FileNotFoundError("Native goal control is unavailable; bounded continuation is not active"
+                                    + (f": {why}" if why else " (its console is not running on app access)")
+                                    + ". The hold shown is still what holds the project.")
         return Client(socket, timeout=timeout)
 
     def history_text(self, root, limit=200_000):

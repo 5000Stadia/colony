@@ -459,6 +459,8 @@ def tick(root, *, forced_hold=None, force=False):
     s = context.session(root)
     if not s or s['provider'] != providers.key(provider):
         value = dict(receipt, native_stopped=False, error='The authoritative Codex conversation is unavailable.')
+        if reason:
+            value['hold'] = reason
         save(root, value, g['generation'])
         return value
     if not force and not forced_hold and _quiet(root, g, receipt, s['id'], desired, reason):
@@ -474,6 +476,10 @@ def tick(root, *, forced_hold=None, force=False):
             return reconcile(root, client, s['id'], forced_hold=forced_hold)
     except (RPCError, OSError, ValueError, KeyError) as error:
         value = dict(status(root), native_stopped=False, error=str(error))
+        if reason:
+            # Dec 12, a project's report: its own pause, set while goal control was down, showed as the explicit resume
+            # before it. What holds the project is recorded whether or not the native goal could be reached.
+            value['hold'] = reason
         try:
             save(root, value, g['generation'])
         except ValueError:

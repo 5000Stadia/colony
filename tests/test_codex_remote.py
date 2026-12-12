@@ -599,6 +599,27 @@ class ConsoleConfigTest(unittest.TestCase):
             with patch.object(codex, 'version', return_value='codex-cli 9.9.2'):
                 self.assertIn('failed colony', remote.remote_problem(Path(folder) / 'p', {'remote': True}))
 
+    def test_a_check_that_fails_on_colonys_own_load_is_not_kept_against_the_codex_and_runs_again(self):
+        # Dec 11: a check ran while colony's tree was mid-merge; its failure was kept, and every Codex console ran local
+        runs = []
+
+        class Run:
+            def __init__(self, cmd, **kw):
+                runs.append(cmd[-1])
+                self.pid, self.returncode = os.getpid(), remote.LOADING if len(runs) == 1 else 0
+
+            def communicate(self, timeout=None):
+                return '', 'SyntaxError: invalid syntax'
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, COLONY_BOARD_HOME=folder), \
+                patch.object(remote.subprocess, 'Popen', Run):
+            self.assertIsNone(remote.check_version('codex-cli 9.9.3'))
+            self.assertNotIn('9.9.3', remote.checked(), 'not recorded: the Codex was never checked')
+            self.assertTrue(remote.needs_check('codex-cli 9.9.3'))
+            self.assertTrue(remote.check_version('codex-cli 9.9.3')['passed'])
+            self.assertEqual(runs, ['9.9.3', '9.9.3'])
+        self.assertIn('sys.exit(3)', remote.CHECK)
+        self.assertEqual(remote.LOADING, 3)
+
     def test_the_doctor_hears_when_a_project_set_for_app_access_cant_have_it(self):
         from colony import providers
         codex = providers.get('codex')
