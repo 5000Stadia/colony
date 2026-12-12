@@ -212,9 +212,11 @@ AWAY = {"overview": "Overview", "roadmap": "Roadmap", "library": "Library", "sho
         "console": "Console"}
 
 
-def return_ref(root, view='overview', fragment=''):
-    """A reader exit names its registered project, never its temporary place in a list."""
-    return ('/reader/return?' + urllib.parse.urlencode({'project': str(Path(root).resolve()), 'view': view})
+def return_ref(root, view='overview', fragment='', lib=''):
+    """A reader exit names its registered project, never its temporary place in a list; and the Library's view it
+    was opened from (R272: the tab opens on its newest, so the way back from under headings says so)."""
+    return ('/reader/return?' + urllib.parse.urlencode({'project': str(Path(root).resolve()), 'view': view,
+                                                         **({'lib': lib} if lib else {})})
             + ('#' + urllib.parse.quote(fragment, safe='-') if fragment else ''))
 
 
@@ -233,7 +235,11 @@ def came_from(referer, key, root, pin=None, entry=None, host=''):
     if entry:
         return return_ref(root, 'showcase', 's-' + entry['id']), "Showcase", False
     if pin:
-        return return_ref(root, 'library'), "Library", False
+        try:
+            lib = 'headings' if urllib.parse.parse_qs(urllib.parse.urlsplit(referer or '').query).get('lib') == ['headings'] else ''
+        except ValueError:
+            lib = ''
+        return return_ref(root, 'library', lib=lib), "Library", False
     try:
         u = urllib.parse.urlsplit(referer or '')
         q = urllib.parse.parse_qs(u.query)
