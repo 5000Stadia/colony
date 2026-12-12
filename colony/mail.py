@@ -35,10 +35,27 @@ def address(root):
 
 
 def resolve(name):
-    for p, n in names().items():
+    """The project an address names: its folder's address first, else the one project the person named so (a second
+    agent called Onyx, an original renamed Amber whose folder keeps its old name)."""
+    every = names()
+    for p, n in every.items():
         if n == name:
             return p
+    from .project_names import name_of
+    named = [p for p in every if name_of(p) == name]
+    if len(named) == 1:
+        return named[0]
     raise KeyError(name)
+
+
+def send_name(root):
+    """The name `colony send` reaches a project by: its own name where that alone reaches it, else its address."""
+    from .project_names import name_of
+    called = name_of(root)
+    try:
+        return called if resolve(called) == Path(root) else address(root)
+    except KeyError:
+        return address(root)
 
 
 def reader(root):

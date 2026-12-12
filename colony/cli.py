@@ -81,7 +81,7 @@ def cmd_track(a):
             root = board.sharing(a.path, a.name, chosen, role=a.role)
         except (ValueError, KeyError) as err:
             raise SystemExit(f"colony: {err}")
-        print(f"{root.name} is on the board, working in {board.workdir(root)}. Open it with: colony board")
+        print(f"{board.name_of(root)} is on the board, working in {board.workdir(root)}. Open it with: colony board")
         return 0
     if chosen:
         try:
@@ -1546,6 +1546,7 @@ def cmd_rename(a):
         return 2
     print(f"{'Renamed to' if changed else 'Already named'} {project_names.name_of(root)}.")
     if changed:
+        board.renamed(root)                         # the agents beside it in its folder are told the new name
         print(project_names.guidance(root))
     return 0
 
@@ -1932,7 +1933,8 @@ def cmd_send(a):
              "only if a small model reading it finds it needs them" if m.get("quiet") else
             "it reaches them even mid-turn" if m.get("urgent") else
             "it reaches them when their current turn ends, and starts a turn if they are idle or asleep")
-    print(f"queued {m['id']} to {m['to']}" + (f" (who leads {a.to} now)" if m['to'] != a.to else "") + f": {when}" + (" (answer expected via colony reply)" if m["ask"] else "")
+    named = mail.address(mail.resolve(a.to))         # the same project, called by the name the person gave it
+    print(f"queued {m['id']} to {m['to']}" + (f" (who leads {a.to} now)" if m['to'] != named else "") + f": {when}" + (" (answer expected via colony reply)" if m["ask"] else "")
           + (" (kept as asking, as you set it, though its words say no reply is needed; if nothing in it needs an"
              " answer, send such mail without --ask)" if m["ask"] and mail.says_no_reply(m["text"]) else "")
           + (" (dev report)" if m.get("dev") else ""))
