@@ -139,7 +139,8 @@ steer all of them from one board, and the projects can write to each other.
   that question: then it waits for them on the board. If they ask you something first, answer it.
 - To check back on something later, `colony wake`, never a sleeping process or cron. Each wake re-reads your whole
   conversation, so wake on what you wait for, not a clock: a background command's notice, a helper finishing, a loop
-  inside one command until it's true; on Codex, one long sleep or wait_agent, which end when news comes.
+  inside one command until it's true (on a pid or a file: `pgrep -f` finds the loop itself); on Codex, one long sleep
+  or wait_agent, which end when news comes.
 - A delete through a variable is written `rm -rf "${OUT:?}"/*`: if the variable were ever empty, it stops
   instead of deleting from `/`, so no safety check has to stop you.
 
