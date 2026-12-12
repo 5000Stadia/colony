@@ -4848,6 +4848,8 @@ PLAYER = """
   const id = (x) => x.p + '|' + x.t;
   // the line as this page has it: the board's, less what this page marked since
   const visible = () => L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x.p, k)))})).filter((x) => x.b.length);
+  // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
+  const inAuto = (x) => !(L.out || []).includes(String(x.p));
   // What is being read is one reply, known by its project and turn, never by its place in a list that shifts (a reading
   // kept by place stood still as replies landed: the person's phone, 68 times, 2026-10-28). N: that reply, its parts'
   // words and how far it got; S: the session it is in, what Play or a row asked for and what Auto took up as it landed;
@@ -4960,7 +4962,7 @@ PLAYER = """
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
     if (!aloud() || !armed) return;
-    const fresh = visible().filter((x) => x.b.some(([, at]) => Date.parse(at) >= armed));
+    const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));
     if (!fresh.length) return;
     S = S || session();
     const added = [];
@@ -5699,9 +5701,10 @@ PLAYER = """
     + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpsum' hidden>Summarize</button>"
     + "<button type='button' class='cpclear'>Clear</button></div><p class='cpsumsay' role='status' hidden></p>"
     + "<div class='cpundo' hidden><span></span><button type='button' class='cpundobtn'>Undo</button></div>"
-    + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span>Reads new replies as they land, from every project</span></span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads new replies as they land, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
+    + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
     + "<button type='button' class='cplink cpsetopen'>Voice, speed, mode<span>›</span></button>"
     + "<button type='button' class='cplink cpheardopen'>History<span>›</span></button></div>"
     + "<div class='cpset' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Reads as</div>"
@@ -5710,6 +5713,9 @@ PLAYER = """
     + "<div class='cpvoice' hidden><label class='cpline'>Voice of <select class='cpwhom'></select></label>"
     + "<label class='cpline'>Voice <select class='cpkvoice'></select></label>"
     + "<label class='cpline'>Names said in <select class='cpherald'></select></label></div></div>"
+    + "<div class='cpwhich' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Projects in Auto</div>"
+    + "<p>Auto reads new replies from the projects ticked. One left out keeps its replies in the line under its own name, to play from there.</p>"
+    + "<ul class='cpprojs'></ul></div>"
     + "<div class='cpheard' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>History</div><p>Every project's replies played, read or skipped, by when each was said. Tap one to hear from there to the newest.</p><ol class='cprows cpheardrows'></ol></div></div>";
   const $ = (s) => bar.querySelector(s), pill = $('.cppill'), sheet = $('.cpsheet'), shade = $('.cpshade'), rows = $('.cpmain .cprows');
   const MODESAY = {both: 'Read aloud', audio: 'Read aloud', text: 'No sound: each reply is shown, and ⏭ goes on'};
@@ -5721,12 +5727,12 @@ PLAYER = """
   const day = (at) => { const d = new Date(at); if (isNaN(d)) return '';
     const clock = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
     return (Date.now() - d < 6 * 86400e3 ? d.toLocaleDateString([], {weekday: 'short'}) : d.toLocaleDateString([], {month: 'short', day: 'numeric'})) + ' ' + clock; };
-  // the chips filter what the line shows and what Play plays, never what Auto reads: Auto is every project's
+  // the chips filter what the line shows and what Play plays, never what Auto reads: Auto is every project's it reads
   let chipName = get('linechip') || '';
   const SUMMED = 3;                 // Summarize shows where this many wait in what the sheet shows (R255)
   let summing = null;               // a summary being written: {n}, or {n, failed} for a while after one failed
   const chipOf = (xs) => { const p = Object.keys(L.projects).find((k) => L.projects[k].name === chipName); return p && xs.some((x) => x.p === p) ? p : ''; };
-  const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs; };
+  const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };
   // the line starts empty when it goes live: said plainly, in its first days
   const begun = () => { const t = Date.parse(L.since); return t && Date.now() - t < 3 * 86400e3 ? ' The line began ' + when(L.since) + ': replies from before then count as heard.' : ''; };
   const row = (x, info) => { const li = document.createElement('li'); li.dataset.id = id(x);
@@ -5782,23 +5788,30 @@ PLAYER = """
         }));
       }
     }
-    const xs = visible(), p = chipOf(xs), shown = p ? xs.filter((x) => x.p === p) : xs, counts = {};
+    const xs = visible(), p = chipOf(xs), mine = xs.filter(inAuto), shown = p ? xs.filter((x) => x.p === p) : mine, counts = {};
     xs.forEach((x) => { counts[x.p] = (counts[x.p] || 0) + 1; });
-    const key = [p, N && N.id, xs.map((x) => id(x) + ':' + x.b.length).join(','), L.since].join('|');
+    const key = [p, N && N.id, xs.map((x) => id(x) + ':' + x.b.length).join(','), L.since, (L.out || []).join()].join('|');
     if (key !== drawnSheet) { drawnSheet = key;
       const chip = (k, label) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.p = k; b.textContent = label;
         if (k === p) b.className = 'on'; return b; };
-      $('.cpchips').replaceChildren(chip('', 'All · ' + xs.length), ...Object.keys(counts).map((k) => chip(k, ((L.projects[k] || {}).name || k) + ' · ' + counts[k])));
+      // All is the projects Auto reads; one it leaves out keeps its own chip, after them and marked so (R275)
+      const ks = Object.keys(counts), outs = ks.filter((k) => !inAuto({p: k}));
+      $('.cpchips').replaceChildren(chip('', 'All · ' + mine.length), ...ks.filter((k) => inAuto({p: k})).concat(outs).map((k) => {
+        const b = chip(k, ((L.projects[k] || {}).name || k) + ' · ' + counts[k]);
+        if (outs.includes(k)) { b.classList.add('cpout'); b.title = 'Not in Auto'; } return b; }));
       rows.replaceChildren(...shown.map((x, i) => { const li = binned(row(x, L.projects[x.p]), !i); if (N && N.id === id(x)) li.className = 'now'; return li; }));
       paintChoices();
-      $('.cpempty').hidden = !!xs.length; rows.hidden = $('.cpacts').hidden = $('.cpchips').hidden = !xs.length;
-      $('.cpempty').textContent = xs.length ? '' : 'Nothing waiting.' + begun();
+      $('.cpempty').hidden = !!shown.length; rows.hidden = $('.cpacts').hidden = !shown.length; $('.cpchips').hidden = !xs.length;
+      $('.cpempty').textContent = shown.length ? '' : xs.length ? 'Nothing waiting from the projects in Auto.' : 'Nothing waiting.' + begun();
       // beside Summarize, Play has half its room: the chip above says whose they are (the person, Dec 10: the two halves)
       const half = shown.length >= SUMMED || !!summing, label = document.createElement('span');
       label.textContent = p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + shown.length : (p ? 'Play ' : 'Play all ') + shown.length;
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
     }
     $('.cpauto').checked = aloud();
+    const names = L.names || {}, all = Object.keys(names).length, left = (L.out || []).filter((k) => k in names).length;
+    $('.cpautofrom').textContent = 'Reads new replies as they land, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
+    $('.cpwhichn').textContent = left ? (all - left) + ' of ' + all : 'All';
     // Summarize (R255): where three or more wait in what the sheet shows; while one is written, how it goes
     const sum = $('.cpsum'), many = shownLine().length >= SUMMED;
     sum.hidden = !many && !summing; sum.disabled = !!summing && !summing.failed;
@@ -5817,7 +5830,7 @@ PLAYER = """
     return comesAfter(ahead.length + visible().filter((x) => S.want.has(id(x)) && !S.begun.has(id(x))).length); };
   const draw = () => {
     bar.hidden = false;
-    const n = visible().length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;
+    const n = visible().filter(inAuto).length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;
     document.documentElement.classList.toggle('autoon', live);              // Auto on and able: its ring
     document.documentElement.classList.toggle('cpgo', !!N && playing && !paused);      // sounding now
     bar.classList.toggle('cpidle', !N); document.body.classList.toggle('cpon', !!N);
@@ -5852,7 +5865,7 @@ PLAYER = """
       const hb = $('.cphold'); if (hb.dataset.on !== st) { hb.dataset.on = st; hb.innerHTML = PICON[st]; hb.setAttribute('aria-label', st === 'play' ? 'Play' : 'Pause'); }
     }
     setState(); drawSheet(); placed(); };
-  const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = true;
+  const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = $('.cpwhich').hidden = true;
     choosing = ''; drawnSheet = ''; draw(); look(); };
   const shutSheet = () => { sheet.hidden = shade.hidden = true; choosing = ''; };
   on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
@@ -5881,7 +5894,28 @@ PLAYER = """
   on($('.cpauto'), 'change', () => setAloud($('.cpauto').checked));
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
   on($('.cpheardopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpheard').hidden = false; heardList(); });
-  bar.querySelectorAll('.cpback').forEach((b) => on(b, 'click', () => { $('.cpset').hidden = $('.cpheard').hidden = true; $('.cpmain').hidden = false;
+  on($('.cpwhichopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpwhich').hidden = false; whichList(); });
+  // Projects in Auto (R275): every project on the board, by name, ticked where Auto reads it; a tick is the board's at
+  // once, for every device. What Auto took up from one left out goes back to wait; what Play or a row asked for plays.
+  function whichList() {
+    const names = L.names || {}, out = L.out || [];
+    const ks = Object.keys(names).sort((a, b) => names[a].localeCompare(names[b], undefined, {sensitivity: 'base'}));
+    $('.cpprojs').replaceChildren(...ks.map((k) => { const li = document.createElement('li'), lab = document.createElement('label');
+      const box = document.createElement('input'), dot = document.createElement('span'), nm = document.createElement('span'), c = (L.colors || {})[k];
+      box.type = 'checkbox'; box.dataset.p = k; box.checked = !out.includes(k);
+      dot.className = 'cpdot'; if (c) { dot.style.setProperty('--pc', c[0]); dot.style.setProperty('--pcd', c[1]); }
+      nm.textContent = names[k]; lab.append(box, dot, nm); li.append(lab); return li; }));
+  }
+  const setOut = (k, inn) => { L.out = (L.out || []).filter((x) => x !== k).concat(inn ? [] : [k]); drawnSheet = ''; draw(); };
+  on($('.cpprojs'), 'change', async (ev) => { const b = ev.target.closest('input[data-p]'); if (!b) return;
+    const k = b.dataset.p, inn = b.checked;
+    if (!inn && S) [...S.auto.keys()].forEach((i) => { if (i.split('|')[0] === k && !S.play.has(i) && !(N && N.id === i)) { S.want.delete(i); S.auto.delete(i); } });
+    setOut(k, inn);
+    const r = await fetch('/chat/auto', {method: 'POST', body: new URLSearchParams({p: k, on: inn ? '1' : '0'})}).catch(() => null);
+    const got = r && r.ok ? await r.json().catch(() => null) : null;
+    if (got && Array.isArray(got.out)) { L.out = got.out; drawnSheet = ''; draw(); look(); }
+    else { b.checked = !inn; setOut(k, !inn); } });
+  bar.querySelectorAll('.cpback').forEach((b) => on(b, 'click', () => { $('.cpset').hidden = $('.cpheard').hidden = $('.cpwhich').hidden = true; $('.cpmain').hidden = false;
     drawnSheet = ''; draw(); }));
   on($('.cpseg'), 'click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
     const was = following(); P.setMode(b.dataset.m); if (was !== following()) put('follow', was);   // sound or none: follow stays as it was
@@ -7625,15 +7659,19 @@ def line(plist, dev="", arm=""):
     # each project's own colour, light and dark (the board's green where it chose none), for the name of the one heard:
     # every project's, since a document or a reply heard before comes from one with nothing waiting
     colors = {p: PALETTE.get(colour(root)) or PALETTE["green"] for p, root, _, _ in got}
+    # every project by name, for the player's choice of those Auto reads (R275), and those it leaves out
+    out = set(_voices()["out"])
     return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "colors": colors,
+            "names": {p: name_of(root) for p, root, _, _ in got},
+            "out": [p for p, root, _, _ in got if str(Path(root).resolve()) in out],
             "pace": reading_pace(), "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
 
 
 def mark_line(plist, how, keys, dev="", view=""):
     """Parts of the line marked heard, skipped, seen or cleared ({project: [keys]}), in their projects' records; a
     Clear's rows carry its id, for Undo. Seen never takes what a device reading by itself will read: a part landed
-    after its Auto was armed, while it still looks in. A part already out of the line isn't marked again, though one
-    a Clear took is, so undoing the Clear leaves it heard."""
+    after its Auto was armed, while it still looks in, from a project Auto reads (R275). A part already out of the line
+    isn't marked again, though one a Clear took is, so undoing the Clear leaves it heard."""
     if how not in MARKS:
         raise ValueError(how)
     clear, t, at = (random_secrets.token_hex(4) if how == "cleared" else None), time.time(), now()
@@ -7644,14 +7682,14 @@ def mark_line(plist, how, keys, dev="", view=""):
             root = plist[int(p)]
         except (ValueError, IndexError, TypeError):
             continue
-        rows = []
+        rows, read = [], how == "seen" and held and auto_reads(root)
         with _RECLOCK:
             rec, hs = line_rows(root), heard_state(root)
             for k in dict.fromkeys(ks if isinstance(ks, list) else []):
                 r = rec["rows"].get(k)
                 if not r or (_gone(hs, k) if clear else k in hs["marks"]):
                     continue                     # not a part of the line (before it began, a question's), or out already
-                if how == "seen" and any(r["e"] >= a for a in held):
+                if read and any(r["e"] >= a for a in held):
                     out["refused"].setdefault(p, []).append(k)
                     continue
                 rows.append({"k": k, "how": how, "at": at, "dev": str(dev)[:16], "view": str(view)[:24],
@@ -8153,7 +8191,20 @@ def _voices():
         v = {}
     from . import voice
     return {"voice": v.get("voice") or voice.DEFAULT, "pins": v.get("pins") or {},
-            **({"pace": v["pace"]} if v.get("pace") in PACES else {})}
+            **({"pace": v["pace"]} if v.get("pace") in PACES else {}),
+            "out": [x for x in v.get("out") or [] if isinstance(x, str)]}
+
+
+def auto_reads(root, on=None):
+    """Whether Auto reads this project's new replies as they land (R275, the person's ask, Dec 11): ticked in the player,
+    one choice for every device. One left out keeps its replies waiting in the line under its own name, apart from All,
+    and a new project starts in, as the board keeps those left out. With on, set it."""
+    v, me = _voices(), str(Path(root).resolve())
+    if on is not None:
+        v["out"] = [x for x in v["out"] if x != me] + ([] if on else [me])
+        home().mkdir(parents=True, exist_ok=True)
+        (home() / "voice.json").write_text(json.dumps(v, indent=1))
+    return me not in v["out"]
 
 
 PACES = (1, 1.25, 1.5, 1.75)          # the reading speeds the player offers (each plays a quarter faster than it says)
@@ -15157,6 +15208,16 @@ class Handler(BaseHTTPRequestHandler):
             except (StopIteration, ValueError):
                 pass                                   # decided already, or not a choice it offers
             return self._redirect("/needs-you")        # where lessons wait on the person
+        if path == "/chat/auto":                         # a project ticked in or out of what Auto reads (R275)
+            plist = projects(registry())
+            try:
+                root = plist[int(values.get("p", [""])[0])]
+            except (ValueError, IndexError):
+                return self._send(404, b"no such project")
+            auto_reads(root, values.get("on", [""])[0] == "1")
+            out = set(_voices()["out"])
+            return self._send(200, json.dumps({"out": [str(i) for i, r in enumerate(plist)
+                                                       if str(Path(r).resolve()) in out]}).encode())
         if path == "/chat/pace":                         # the player's speed, chosen on one of the person's devices
             try:
                 return self._send(200, json.dumps({"pace": reading_pace(float(values.get("r", [""])[0]))}).encode())
@@ -16270,6 +16331,16 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
 .cpseg button.on { background:var(--card); color:var(--ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.15) }
 .cpmodesay { margin:6px 2px 10px; font-size:13px; color:var(--muted) } .cpset .cpline { margin:10px 0 }
 .cpheard .cprows { max-height:60dvh }
+/* Projects in Auto (R275): a tick per project, in its colour; one left out keeps its chip in the line, outlined */
+.cpwhich p { margin:0 2px 8px; font-size:13px; color:var(--muted) }
+.cplink .cpwhichn { font-size:14px }
+.cpprojs { list-style:none; margin:0; padding:0; max-height:55dvh; overflow-y:auto }
+.cpprojs label { display:flex; align-items:center; gap:12px; min-height:46px; border-bottom:1px solid var(--line); font-size:15px; cursor:pointer }
+.cpprojs input { flex:none; width:20px; height:20px; margin:0; accent-color:var(--accent) }
+.cpdot { flex:none; width:10px; height:10px; border-radius:50%; background:var(--pc, var(--accent)) }
+@media (prefers-color-scheme: dark) { .cpdot { background:var(--pcd, var(--accent)) } }
+.cpchips button.cpout { background:transparent; box-shadow:inset 0 0 0 1px var(--line) }
+.cpchips button.cpout.on { background:var(--accent); box-shadow:none }
 /* the sentence being heard, in Audio + text: a soft glow in the page's colour, light or dark (the chat's shine) */
 /* see-through by itself: the layer's own opacity, never a blend (Safari on the iPhone drew a blend's colour solid over
    the words, Nov 19); its lines are drawn whole within it, so where two glows meet they are no stronger */

@@ -15655,6 +15655,42 @@ class LineTest(BoardBase):
         self.line(dev="phone", arm=self.at(10, 5))
         self.assertEqual(self.mark("heard", {"0": self.keys(self.line())}, dev="phone")["refused"], {})
 
+    def test_a_project_left_out_of_auto_waits_under_its_name_for_every_device_and_its_seen_is_never_held(self):
+        """R275, the person's ask, Dec 11: the projects Auto reads are ticked in the player. The board keeps the ones left
+        out, for every device and past a speed or a voice chosen; a new project starts in; and a left-out project's
+        replies are seen when its chat is read, since no device's Auto will read them."""
+        shop = self.project("shop")
+        p = {Path(r).name: str(i) for i, r in enumerate(board.projects(board.registry()))}
+        me = p[self.root.name]
+        got = self.line()
+        self.assertEqual(got["out"], [])
+        self.assertEqual(got["names"], {me: board.name_of(self.root), p["shop"]: board.name_of(shop)}, "every project, waiting or not")
+        port = self.serve()
+        def tick(k, on):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/chat/auto", data=f"p={k}&on={on}".encode(), method="POST",
+                                         headers={"Origin": f"http://127.0.0.1:{port}"})
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())["out"]
+        self.assertEqual(tick(p["shop"], 0), [p["shop"]])
+        self.assertEqual((board.auto_reads(shop), board.auto_reads(self.root)), (False, True))
+        board.reading_pace(1.5)
+        board.choose_voice(p["shop"], shop, "bf_emma")
+        self.assertEqual(self.line()["out"], [p["shop"]], "a speed or a voice chosen keeps it")
+        # the phone's Auto is on from 10:05: what lands after in a project it reads is its own; the shop's is not
+        self.line(dev="phone", arm=self.at(10, 5))
+        self.talk(self.root, ("you", self.at(10, 0), "go"), ("say", self.at(10, 6), "Fern is planted."))
+        self.talk(shop, ("you", self.at(10, 0), "go"), ("say", self.at(10, 6), "Open till six."))
+        got = self.line(dev="phone", arm=self.at(10, 5))
+        mine, theirs = self.keys(got, me), self.keys(got, p["shop"])
+        self.assertTrue(mine and theirs)
+        self.assertEqual(got["projects"][p["shop"]]["n"], 1, "it waits in the line under its own name")
+        seen = self.mark("seen", {me: mine, p["shop"]: theirs})
+        self.assertEqual((seen["marked"], seen["refused"]), ({p["shop"]: theirs}, {me: mine}))
+        self.assertEqual(tick(p["shop"], 1), [], "ticked back in")
+        self.assertTrue(board.auto_reads(shop))
+        self.project("cafe")
+        self.assertEqual(self.line()["out"], [], "a new project starts in")
+
     def test_arrival_is_judged_by_each_parts_own_time_not_its_turns(self):
         # a turn begun at 10:00 whose second part came at 10:20: Auto armed at 10:10 reads that part, as it landed after
         self.talk(self.root, ("you", self.at(10, 0), "long job"), ("say", self.at(10, 1), "Starting.\nThe build is the long part."),
@@ -15859,6 +15895,68 @@ const {chromium} = require('/opt/colony-test-playwright');
         port = self.serve()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_projects_in_auto_are_ticked_in_the_sheet_and_one_left_out_waits_under_its_own_chip(self):
+        """R275: Projects in Auto, a row under Auto, opens a tick per project; one left out leaves All, Play all and the
+        pill's count, and keeps its replies under its own chip, outlined; the choice is the board's, there on a reload."""
+        from colony import voice
+        shop = self.project("shop")
+        self.talk(self.root, ("you", self.at(10, 0), "a"), ("say", self.at(10, 1), "Fern is planted."))
+        self.talk(shop, ("you", self.at(10, 0), "b"), ("say", self.at(10, 2), "Open till six."),
+                  ("you", self.at(10, 3), "c"), ("say", self.at(10, 4), "Sundays off."))
+        patcher = patch.object(voice, "ready", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        js = board.player_js()
+        self.assertIn("const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));", js,
+                      "Auto takes up what lands only from the projects it reads")
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true})).newPage();
+  const base = process.argv[1], shots = process.argv[2], assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const chips = () => page.evaluate(() => [...document.querySelectorAll('.cpchips button')].map((b) => b.textContent + (b.classList.contains('cpout') ? ' (out)' : '')));
+  await page.goto(base + '/');
+  await page.locator('.cppill').waitFor({state: 'visible', timeout: 10000});
+  await page.waitForFunction(() => /3/.test(document.querySelector('.cppill').textContent), null, {timeout: 10000});
+  await page.locator('.cppill').tap();
+  await page.locator('.cpwhichopen').waitFor({state: 'visible', timeout: 5000});
+  assert(/All/.test(await page.locator('.cpwhichn').textContent()), 'every project to start');
+  assert(/from every project/.test(await page.locator('.cpautofrom').textContent()), 'Auto says whose it reads');
+  await page.locator('.cpwhichopen').tap();
+  await page.locator('.cpprojs input[type=checkbox]').first().waitFor({state: 'visible', timeout: 5000});
+  const ticks = await page.evaluate(() => [...document.querySelectorAll('.cpprojs label')].map((l) => [l.textContent, l.querySelector('input').checked]));
+  assert(ticks.length === 2 && ticks.every(([, on]) => on), 'a tick per project, all in: ' + JSON.stringify(ticks));
+  if (shots) await page.screenshot({path: shots + '/which.png'});
+  await page.locator('.cpprojs label', {hasText: 'shop'}).tap();
+  await page.waitForFunction(() => /1/.test(document.querySelector('.cppill').textContent), null, {timeout: 5000});
+  await page.locator('.cpwhich .cpback').tap();
+  let now = await chips();
+  assert(now.length === 3 && now[0] === 'All · 1' && now[2] === 'shop · 2 (out)', 'All is the projects in Auto, the shop apart: ' + now);
+  assert(/Play all 1/.test(await page.locator('.cpplay').textContent()), 'Play all plays those');
+  assert(/1 of 2/.test(await page.locator('.cpwhichn').textContent()) && /from 1 of 2 projects/.test(await page.locator('.cpautofrom').textContent()), 'how many it reads');
+  if (shots) await page.screenshot({path: shots + '/line.png'});
+  await page.locator('.cpchips button.cpout').tap();
+  await page.waitForFunction(() => document.querySelectorAll('.cpmain .cprows li').length === 2, null, {timeout: 5000});
+  assert(/Play shop · 2/.test(await page.locator('.cpplay').textContent()), 'its replies wait under its name, to play from there');
+  await page.reload();
+  await page.locator('.cppill').waitFor({state: 'visible', timeout: 10000});
+  await page.waitForFunction(() => /1/.test(document.querySelector('.cppill').textContent), null, {timeout: 10000});
+  await page.locator('.cppill').tap();
+  await page.locator('.cpchips button').first().waitFor({state: 'visible', timeout: 5000});
+  now = await chips();
+  assert(now.some((c) => c === 'shop · 2 (out)'), 'the board keeps it: ' + now);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        port = self.serve()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get('COLONY_TEST_SHOTS', '')],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(board.auto_reads(shop))
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_the_pill_at_rest_the_more_button_and_the_way_down_share_the_composer_row_apart(self):
@@ -16155,9 +16253,10 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertIn("const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';", js)
         self.assertIn(".cppill.on { border-color:var(--accent)", css)
         self.assertIn("on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });", js)
-        # Auto is one switch, every project's: a chip filters the rows and Play, and arrivals are judged by their own time
-        self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs; };", js)
-        self.assertIn("const fresh = visible().filter((x) => x.b.some(([, at]) => Date.parse(at) >= armed));", js)
+        # Auto is one switch, for the projects ticked in it (R275): a chip filters the rows and Play, and arrivals are
+        # judged by their own time
+        self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };", js)
+        self.assertIn("const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));", js)
         self.assertNotIn("chipOf", js.split("function arrivals()")[1].split("\n  }\n")[0], "a chip never narrows Auto")
         # Clear and a row's bin (R212) are one clearing of a set of rows: all shown, the first at once, one, or it and those
         # before it as shown; the bin is the line's alone (History's rows and a document's sections have none)
