@@ -235,7 +235,9 @@ def hold(root, member):
     if not remaining:
         return 'waiting for integration/deployment and review evidence'
     if all(item['held'] for item in remaining):
-        return 'roadmap work is on hold'
+        said = '; '.join(f"{item['id']}: {board.short(line, 90)}" for item in remaining
+                         if (line := board.hold_line(item['text'] + '\n' + item['desc'], board.item_details(root, item['id']))))
+        return 'roadmap work is on hold' + (f' ({said})' if said else '')
     for item in remaining:
         if item['held'] or not board.predecessors_done(item, items):
             continue

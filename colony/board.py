@@ -74,21 +74,34 @@ def still_held(words):
 # product's own state ("**On hold and finished work leave the Calendar.**", "(On hold from anywhere, …)") or
 # another item's hold ("Bookflow's R243, on hold until …", "(R6, on hold)") are no status of this item. Read as
 # one, they held seven open items across four projects, and one lead could not add its item to its version (Dec 10).
+# A date after a comma is a status's too ("**Off hold, 12 Dec.**": a lead's release read as no status, Dec 12); a
+# comma before anything else is not ("On hold, finished work and drafts leave the list").
 _MARK = r"(parked|on hold|off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)"
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DATED = r",\s*(?:\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\s+\d{1,2}\b|\d{4}-\d\d-\d\d)"
 _DETAIL_STATUS = re.compile(
-    r"(?:^[ \t#>*_-]*|[.;:—–]\s*)" + _MARK + r"(?=[*_]*(?:\s*[:.;—–(]|[ \t]*$|\s+(?:until|till|since|by|again|for|"
+    r"(?:^[ \t#>*_-]*|[.;:—–]\s*)" + _MARK + r"(?=[*_]*(?:\s*[:.;—–(]|" + _DATED + r"|[ \t]*$|\s+(?:until|till|since|by|again|for|"
     r"behind|pending|while|after|awaiting|waiting)\b))"
     r"|\b(?:this|the) (?:roadmap item|item|checkpoint|version) (?:is |was )?" + _MARK + r"\b", re.I | re.M)
 
 
 def item_held(words, details):
+    return bool(hold_line(words, details))
+
+
+def hold_line(words, details):
+    """The line that holds an item, or "" where nothing does: its plan line's last hold, else its details file's last
+    status, where that is a hold. Said where work waits on it, so a release written in words colony doesn't read is
+    seen as unread (a lead, Dec 12, found its item still held and had to look up the pattern)."""
     # A release in the item brief can be older than a hold in the live plan.
-    if still_held(words):
-        return True
-    state = False
-    for marker in _DETAIL_STATUS.finditer(details):
-        state = (marker[1] or marker[2]).lower() in ("parked", "on hold")
-    return state
+    held, text = still_held(words), words
+    if not held:
+        marks = list(_DETAIL_STATUS.finditer(details))
+        if not marks or (marks[-1][1] or marks[-1][2]).lower() not in ("parked", "on hold"):
+            return ""
+        held, text = marks[-1], details
+    start, end = text.rfind("\n", 0, held.start()) + 1, text.find("\n", held.start())
+    return text[start:end if end >= 0 else None].strip(" \t#>*_-") or held[0]
 
 
 def shown(it):

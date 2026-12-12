@@ -14255,6 +14255,12 @@ class FrontPageTest(BoardBase):
         self.assertEqual(board.at_work(self.root, titles=True), "Water supply +1")
         details.write_text("## On hold: waiting for parts\nThe pressure test is off hold.\n")
         self.assertEqual(board.on_now(self.root)[0][0], ("Checkpoint on hold", "Water supply"))
+        # a project's report, Dec 12: the hold is named with its line, and a release dated after a comma lifts it
+        self.assertEqual(progress.hold(self.root, self.root), "roadmap work is on hold (R2: On hold: waiting for parts)")
+        details.write_text("## On hold: waiting for parts\n\n**Off hold, 12 Dec.**\n")
+        self.assertIsNone(progress.hold(self.root, self.root))
+        details.write_text("## On hold: waiting for parts\nOff hold, step 3 is next.\n")
+        self.assertIsNotNone(progress.hold(self.root, self.root), "a comma before anything but a date is no status")
         details.write_text("## On hold: waiting for parts\nOff hold: parts arrived\n")
         self.assertIsNone(progress.hold(self.root, self.root))
         progress.pause(self.root, True, by=self.root, why="Waiting on delivery")
