@@ -2018,6 +2018,10 @@ class ChatTest(BoardBase):
             dots = board.helper_dots(self.root, snap(21, 12))
         self.assertEqual([d["quiet"] for d in dots[:2]], [False, True], "the one whose tokens stood still is quiet")
         self.assertTrue(dots[1]["title"].endswith("quiet a while"))
+        # a helper colony handed to the other program has its dot too: no screen lists it, its job does
+        handed = board.helper_dots(self.root, {"state": "idle", "helpers": [],
+                                               "handed": [{"what": "Adversarial review", "program": "Codex", "tier": "step-up"}]})
+        self.assertEqual([(d["tier"], d["title"]) for d in handed], [("stepup", "Adversarial review · on Codex")])
         many = board.helper_html(0, [{"name": "h", "tier": "rote", "quiet": False, "title": "h"}] * 8)
         self.assertEqual(many.count("<i class='hd rote'"), 6)
         self.assertIn("<b class='hdmore'>+2</b>", many)

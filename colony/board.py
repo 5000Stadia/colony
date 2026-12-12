@@ -11196,6 +11196,9 @@ def helper_dots(root, snap):
         quiet = clock - row[2] >= HELPER_QUIET
         out.append({"name": h["name"], "tier": helper_tier(h["name"]), "quiet": quiet,
                     "title": " · ".join(filter(None, (h["name"], h.get("what"), stats, "quiet a while" if quiet else "")))})
+    for j in snap.get("handed") or []:                 # handed to another program: no screen lists them, their job does
+        out.append({"name": j["what"], "tier": helper_tier(j.get("tier") or ""), "quiet": False,
+                    "title": " · ".join(filter(None, (j["what"], f"on {j['program']}")))})
     for key, rows in list(_HELPER_SEEN.items()):        # those gone an hour are forgotten
         rows[:] = [r for r in rows if clock - r[3] < 3600]
         if not rows:
@@ -11213,7 +11216,7 @@ def helper_html(i, dots):
 
 # the key under the list of all projects: what each mark means (R251, the person couldn't tell), then the helpers'
 HELPER_LEGEND = ("<p class='hdlegend'>Marks: <span class='sdot working'></span> working <span class='sdot working behind'></span> "
-                 "waiting on its helpers <span class='sdot needs-you'></span> needs you <span class='sdot idle'></span> ready "
+                 "only helpers or commands at work <span class='sdot needs-you'></span> needs you <span class='sdot idle'></span> ready "
                  "<span class='sdot off'></span> off <span class='sdot off asleep'></span> asleep</p>"
                  "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up, diagnosing "
                  "<i class='hd routine'></i> routine, building <i class='hd chores'></i> chores, small edits <i class='hd rote'></i> rote, mechanical "
