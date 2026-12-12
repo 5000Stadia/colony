@@ -3029,9 +3029,11 @@ def items_seen(root, parts, mark):
                     added.append((mid, iid, title))
     if added:
         n = len(added)
-        cut = max(20, 90 // n)           # several titles share one line: each cut at a word
+        named = added[:3]                # several titles share one line: the first three, each cut at a word
+        cut = max(20, 90 // len(named))
         words = added[0][2] if n == 1 else " · ".join(
-            t if len(t) <= cut else t[:cut].rsplit(" ", 1)[0].rstrip(",;:") + "…" for _, _, t in added)
+            t if len(t) <= cut else t[:cut].rsplit(" ", 1)[0].rstrip(",;:") + "…" for _, _, t in named
+        ) + (f" · and {n - 3} more" if n > 3 else "")
         activity_notice(root, "roadmap", {"id": added[0][1] + (f"+{n - 1}" if n > 1 else ""), "ms": added[0][0], "title": words},
                         f"{name_of(root)} added {'to' if n == 1 else f'{n} items to'} its Roadmap: ")
     for mid, title, _ in numbered:

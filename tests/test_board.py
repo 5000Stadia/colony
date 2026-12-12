@@ -8179,6 +8179,17 @@ class ReaderTest(BoardBase):
         self.assertEqual(len(re.findall(r"<svg class='newseal'", part)), 1)
         self.assertRegex(part, r"<summary><svg class='newseal'.*?</svg><i class='jd [^>]*></i> <span class='ititle'>The new step")
 
+    def test_many_new_items_at_one_look_name_the_first_three(self):
+        from colony import lead
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## M1 — First\n- [ ] R1 Start\n")
+        with patch.object(lead, "plan_path", return_value=plan):
+            board.milestones_seen(self.root)
+            plan.write_text(plan.read_text() + "".join(f"- [ ] R{i} Step {i}\n" for i in range(2, 7)))
+            board.milestones_seen(self.root)
+        self.assertEqual([r["text"] for r in board.read(self.root, "line.jsonl")],
+                         ["plants added 5 items to its Roadmap: Step 2 · Step 3 · Step 4 · and 2 more"])
+
     def test_a_shared_plans_new_item_is_told_once_at_its_home(self):
         from colony import lead
         plan = self.root / "ROADMAP.md"
