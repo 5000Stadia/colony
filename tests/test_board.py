@@ -18409,6 +18409,142 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class SecondNameTest(BoardBase):
+    """R273: a second name the person calls a project reaches it wherever a name does, and changes nothing else."""
+    def setUp(self):
+        super().setUp()
+        board.set_setting("messaging", "on")
+        board.track(self.root)
+        self.shop = Path(self.tmp.name) / "shop"
+        self.shop.mkdir()
+        board.track(self.shop)
+
+    def run_in(self, cwd, *args):
+        return subprocess.run([sys.executable, "-m", "colony", *args], cwd=cwd, capture_output=True, text=True,
+                              env=dict(os.environ, PYTHONPATH=str(ROOT)))
+
+    def post(self, base, at, **form):
+        return urllib.request.urlopen(urllib.request.Request(base + at, data=urllib.parse.urlencode(form).encode(),
+                                                             headers={'Origin': base}))
+
+    def test_its_agent_adds_one_it_reaches_the_project_and_comes_off(self):
+        from colony import project_names
+        from colony.cli import _project
+        address, session = mail.address(self.root), console.session_name(self.root)
+        r = self.cli("rename", "--also", "  Rook ")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("plants is also called Rook", r.stdout)
+        self.assertEqual(project_names.also(self.root), ["Rook"])
+        self.assertEqual((board.name_of(self.root), mail.address(self.root), console.session_name(self.root)),
+                         ("plants", address, session), "no name, address or console changes")
+        self.assertEqual(board.notes(self.root), [], "the agent's own change tells it nothing")
+        self.assertIn("The person also calls you **Rook**: mail sent to that name reaches you.",
+                      (self.root / "CLAUDE.md").read_text(), "its instructions say so at once")
+        self.assertNotIn("also calls you", (self.shop / "CLAUDE.md").read_text())
+        self.assertIn("plants, also Rook", self.cli("projects").stdout)
+        # Found by it, in any case, wherever a name finds a project: mail, peek, tell and the board's page links.
+        self.assertEqual((mail.resolve("Rook"), mail.resolve("rOOK"), _project("ROOK")), (self.root,) * 3)
+        r = self.run_in(self.shop, "send", "ROOK", "Which beds first?")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("queued", r.stdout)
+        self.assertNotIn("who leads", r.stdout)
+        [m] = mail.inbox(self.root)
+        self.assertEqual((m["from"], m["to"], m["text"]), ("shop", "plants", "Which beds first?"))
+        self.assertEqual(self.run_in(self.shop, "tell", "rook", "The east beds.").returncode, 0)
+        self.assertEqual(board.notes(self.root)[-1]["text"], "The east beds.")
+        # A rename keeps it, by the agent or the person; and it comes off, in any case.
+        self.assertEqual(self.cli("rename", "Garden keeper").returncode, 0)
+        project_names.rename(self.root, "Garden")
+        self.assertEqual(project_names.also(self.root), ["Rook"])
+        self.assertIn("Garden, also Rook", self.cli("projects").stdout)
+        r = self.cli("rename", "--not", "rook")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Garden has no second name", r.stdout)
+        self.assertEqual(project_names.also(self.root), [])
+        self.assertNotIn("also calls you", (self.root / "CLAUDE.md").read_text())
+        self.assertNotIn("also Rook", self.cli("projects").stdout)
+        with self.assertRaises(KeyError):
+            mail.resolve("Rook")
+        r = self.run_in(self.shop, "send", "Rook", "Still there?")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no project named Rook", r.stderr)
+        self.assertIn("Not also called Rook", self.cli("rename", "--not", "Rook").stdout)
+        self.assertNotEqual(self.cli("rename").returncode, 0, "a name or a second name to change")
+
+    def test_a_name_another_project_goes_by_is_refused_saying_which(self):
+        from colony import project_names
+        project_names.rename(self.shop, "Workshop")
+        project_names.set_also(self.shop, ["Jay"])
+        for taken in ("workshop", "SHOP", "jay"):
+            with self.subTest(taken=taken):
+                r = self.cli("rename", "--also", taken)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(f"Workshop already goes by {taken}", r.stderr)
+        for bad in ("", "   ", "x" * 121, "a\nb", "Rook, Jay"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                project_names.set_also(self.root, [bad])
+        self.assertNotEqual(self.cli("rename", "", "--also", "Rook").returncode, 0)
+        self.assertEqual(project_names.also(self.root), [], "a bad name changes nothing")
+        self.assertFalse((self.root / ".board/name.json").exists())
+        project_names.set_also(self.root, ["Rook", "rook"])
+        self.assertEqual(project_names.also(self.root), ["Rook"], "once, ignoring case")
+        project_names.rename(self.shop, "Rook")          # the person's rename isn't refused; a name comes first
+        self.assertEqual(mail.resolve("Rook"), self.shop)
+        self.assertTrue(project_names.set_also(self.root, ["Rook", "Wren", "Rook-codex"]), "a name it keeps isn't refused")
+        # Nor can a new agent take another project's second name, given or offered.
+        self.assertEqual(board.second_agent_name(self.shop, "codex"), "Rook-codex-2")
+        with self.assertRaisesRegex(ValueError, "A project named wren is already on the board"):
+            board.sharing(self.shop, "wren", {"provider": "codex"})
+
+    def test_the_person_sets_them_beside_the_name_on_its_page(self):
+        from colony import project_names
+        server = ThreadingHTTPServer(('127.0.0.1', 0), board.Handler)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        pid = board.projects().index(self.root)
+        self.assertNotIn("also-called", board.render(board.registry(), pid), "beside the name only once it has one")
+        self.assertIn(f"data-project-path='{self.root}' data-also=''", board.settings_panel(pid, self.root))
+        self.assertIn("Also called: <span", board.settings_panel(pid, self.root))
+        self.assertIn(">add one</span> · mail to a second name", board.settings_panel(pid, self.root))
+        self.assertEqual(self.post(base, '/project/also', project=str(self.root), also=' Rook ,Wren, ').status, 200)
+        self.assertEqual(project_names.also(self.root), ["Rook", "Wren"])
+        self.assertEqual(board.name_of(self.root), "plants")
+        self.assertEqual(board.notes(self.root), [])
+        self.assertIn(">also Rook, Wren</span></h1>", board.render(board.registry(), pid))
+        self.assertIn("data-also='Rook, Wren' ", board.settings_panel(pid, self.root))
+        self.assertNotIn("also-called", board.home_page(board.registry()), "on the project's own page")
+        self.assertIn("The person also calls you **Rook** and **Wren**: mail sent to those names reaches you.",
+                      (self.root / "CLAUDE.md").read_text())
+        self.assertEqual(mail.resolve("wren"), self.root)
+        self.assertIn("plants, also Rook, Wren", self.cli("projects").stdout)
+        self.assertIn(f"data-project-path='{self.root}' data-also='Rook, Wren'",
+                      urllib.request.urlopen(base + '/?n=Rook').read().decode(), "its page by a second name")
+        self.post(base, '/project/rename', project=str(self.root), name='Garden')
+        self.assertEqual(project_names.also(self.root), ["Rook", "Wren"], "a rename keeps them")
+        for form, code in [(dict(project=str(self.root), also='shop'), 400),
+                           (dict(project=str(self.root), also='Rook, a\x00b'), 400),
+                           (dict(project=str(self.root)), 400),
+                           (dict(project=str(self.root.parent), also='Jay'), 404)]:
+            with self.subTest(form=form), self.assertRaises(urllib.error.HTTPError) as error:
+                self.post(base, '/project/also', **form)
+            self.assertEqual(error.exception.code, code)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post(base, '/project/also', project=str(self.shop), also='rook')
+        self.assertIn(b"Garden already goes by rook", error.exception.read())
+        foreign = urllib.request.Request(base + '/project/also', headers={'Origin': 'https://elsewhere.example'},
+                                         data=urllib.parse.urlencode(dict(project=str(self.root), also='')).encode())
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(foreign)
+        self.assertEqual(error.exception.code, 403)
+        self.assertEqual(project_names.also(self.root), ["Rook", "Wren"])
+        self.assertEqual(self.post(base, '/project/also', project=str(self.root), also='').status, 200)
+        self.assertEqual(project_names.also(self.root), [], "blank takes them all off")
+        self.assertEqual(board.name_of(self.root), "Garden")
+        self.assertNotIn("also calls you", (self.root / "CLAUDE.md").read_text())
+
+
 class ProjectRenameRetryTest(unittest.TestCase):
     def setUp(self):
         from colony import project_names

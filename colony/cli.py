@@ -1539,15 +1539,37 @@ def cmd_rename(a):
     if root not in known or not root.is_dir() or not (root / '.board').is_dir():
         print('colony rename: run from your registered project or its board console.', file=sys.stderr)
         return 2
+    if a.name is None and not (a.also or a.drop):
+        print('colony rename: give the new name, or --also NAME or --not NAME for a second name.', file=sys.stderr)
+        return 2
     try:
-        changed = project_names.rename(root, a.name, changed_by='agent', why=a.why)
+        if a.name is not None:
+            project_names.validate(a.name)          # a bad name changes nothing, its second names included
+        if a.also or a.drop:
+            aka = project_names.also(root)
+            if a.drop:
+                gone = [n for n in aka if n.casefold() != a.drop.strip().casefold()]
+                if len(gone) == len(aka):
+                    print(f'Not also called {a.drop.strip()}.')
+                aka = gone
+            if a.also and a.also.strip().casefold() not in {n.casefold() for n in aka}:
+                aka.append(a.also)
+            if project_names.set_also(root, aka):
+                board.wire(root)                    # its instructions say what else the person calls it
+        if a.name is not None:
+            changed = project_names.rename(root, a.name, changed_by='agent', why=a.why)
     except ValueError as err:
         print(f'colony rename: {err}', file=sys.stderr)
         return 2
-    print(f"{'Renamed to' if changed else 'Already named'} {project_names.name_of(root)}.")
-    if changed:
-        board.renamed(root)                         # the agents beside it in its folder are told the new name
-        print(project_names.guidance(root))
+    if a.name is not None:
+        print(f"{'Renamed to' if changed else 'Already named'} {project_names.name_of(root)}.")
+        if changed:
+            board.renamed(root)                     # the agents beside it in its folder are told the new name
+            print(project_names.guidance(root))
+    if a.also or a.drop:
+        aka = project_names.also(root)
+        print(f"{project_names.name_of(root)} is also called {', '.join(aka)}: each reaches it as its name does."
+              if aka else f"{project_names.name_of(root)} has no second name.")
     return 0
 
 
@@ -1762,6 +1784,7 @@ def cmd_noted(a):
 
 def _project(name):
     from . import board
+    from .project_names import known_as
     projects = board.projects()
     for p in projects:
         if p.name == name:
@@ -1771,17 +1794,20 @@ def _project(name):
         return named[0]
     if named:
         raise SystemExit(f"more than one project named {name}; use its address from `colony projects`")
+    called = known_as(name, projects)
+    if len(called) == 1:
+        return called[0]
     raise SystemExit(f"no project named {name} on the board; `colony projects` lists them")
 
 
 def cmd_projects(a):
-    from . import board, console, mail
+    from . import board, console, mail, project_names
     for p in board.projects():
         snap = console.snapshot(p, lines=1) if p.exists() else {"state": "missing", "lines": []}
         waiting, tries = board.card_counts(p) if p.exists() else (0, 0)
         goal = ' '.join(board.roadmap(p)["goal"].split()) if p.exists() else ""
-        label = board.name_of(p)
-        name = f" · {label}" if label != p.name else ""
+        label, aka = board.name_of(p), project_names.also(p)
+        name = (f" · {label}" if label != p.name or aka else "") + (f", also {', '.join(aka)}" if aka else "")
         print(f"{mail.address(p):22} {snap['state']:10} {(str(waiting) + ' waiting on you' if waiting else '') + (' · ' if waiting and tries else '') + (f'{tries} to try' if tries else ''):16} {goal[:90]}{name}")
     return 0
 
@@ -2545,8 +2571,11 @@ def main(argv=None):
     p.add_argument("--since", help="a date, as 2026-11-01 (two weeks back unless said)")
     p.set_defaults(fn=cmd_friction)
     sub.add_parser("whoami").set_defaults(fn=cmd_whoami)
-    p = sub.add_parser('rename', help="change this project's own name on the board")
-    p.add_argument('name'); p.add_argument('--why', default=''); p.set_defaults(fn=cmd_rename)
+    p = sub.add_parser('rename', help="change this project's own name on the board, or a second name it goes by")
+    p.add_argument('name', nargs='?'); p.add_argument('--why', default='')
+    p.add_argument('--also', metavar='NAME', help="add a second name the person calls it: mail to it reaches this project")
+    p.add_argument('--not', dest='drop', metavar='NAME', help="take a second name off")
+    p.set_defaults(fn=cmd_rename)
 
     p = sub.add_parser("pair", help="a ChatGPT pairing code for a Codex project (--check CODE confirms it)")
     p.add_argument("name", nargs="?"); p.add_argument("--check", metavar="CODE"); p.set_defaults(fn=cmd_pair)

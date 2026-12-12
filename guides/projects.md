@@ -11,4 +11,5 @@ that something of a nestmate's still waits.
 
 To change your own project's name: `colony rename "New name"` (`--why "reason"` optional). Carry the name through its
 identity and documentation, and its folder when practical, keeping Colony access, paths and old mail addresses
-working.
+working. A second name the person calls it by: `colony rename --also NAME` (`--not NAME` takes one off); mail to it
+reaches the project, and nothing else changes.
