@@ -2297,11 +2297,16 @@ def cmd_pause(a):
     from . import board
     root = _project(a.name) if a.name else board.root_of()
     name = board.name_of(root)
+    # run from a console (an agent or its helper), it's that project's agent acting, not the person
+    agent = (board.name_of(Path(os.environ["COLONY_PROJECT"])) if os.environ.get("COLONY_PROJECT") else name) \
+        if os.environ.get("COLONY_CONSOLE") else None
     if a.off:
         print(f"{name} is resumed: what it holds is back on the person's list, and colony reaches its agent again"
-              if board.resume_project(root) == "resumed" else f"{name} isn't paused")
+              + (" (its notice says your agent lifted the pause, not the person" + (", and why)" if a.why else ")")
+                 if agent and agent != name else "")
+              if board.resume_project(root, agent=agent, why=a.why or "") == "resumed" else f"{name} isn't paused")
         return 0
-    if board.pause_project(root) == "already":
+    if board.pause_project(root, agent=agent, why=a.why or "") == "already":
         print(f"{name} is already paused (colony pause {a.name or ''} --off resumes it)".replace("  ", " "))
         return 0
     row = board.paused(root)
@@ -2880,6 +2885,7 @@ def main(argv=None):
     p.set_defaults(fn=cmd_reboot)
     p = sub.add_parser("pause", help="pause a project: it lands its work, colony sends it nothing, and what it waits on leaves the person's list until resumed")
     p.add_argument("name", nargs="?"); p.add_argument("--off", action="store_true", help="resume it: what it holds comes back, then its agent")
+    p.add_argument("--why", help="what it's for: an agent's resume tells the project's agent this, and that the person didn't resume it")
     p.set_defaults(fn=cmd_pause)
     p = sub.add_parser("close", help="close a project safely: it lands its work, then comes off the board (files and conversation kept)")
     p.add_argument("name"); p.add_argument("--cancel", action="store_true", help="keep it on the board after all")

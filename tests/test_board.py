@@ -11538,6 +11538,38 @@ class PauseTest(HoursBase):
         [note] = [n for n in board.notes(self.root) if n.get("kind") == "resume"]
         self.assertEqual(note["text"], "The person resumed this project: carry on where you stopped.")
 
+    def test_an_agents_pause_and_resume_say_it_was_that_agent_and_why_not_the_person(self):
+        # a dev report, Dec 12: another project's agent lifted a pause and the notice said the person had resumed it
+        import io
+        from contextlib import redirect_stdout
+        from colony import cli
+        console.snapshot = lambda root, lines=6, name=None: {"state": "working", "lines": []}
+        other = self.root.parent / "kiln"
+        clean = {k: v for k, v in os.environ.items() if k not in ("COLONY_PROJECT", "COLONY_CONSOLE")}
+        def run(*args, **env):
+            out = io.StringIO()
+            with patch.dict(os.environ, dict(clean, **env), clear=True), redirect_stdout(out):
+                cli.main(["pause", "plants", *args])
+            return out.getvalue()
+        run(COLONY_PROJECT=str(self.root), COLONY_CONSOLE="board-plants-0000")
+        self.assertEqual((board.paused(self.root)["by"], board.paused(self.root)["agent"]), ("agent", "plants"),
+                         "its own agent pausing it is not the person")
+        self.assertIn("<b>Paused</b> by plants's agent since", board.render(board.registry(), 0))
+        said = run("--off", "--why", "finish only the check that was killed, then stop",
+                   COLONY_PROJECT=str(other), COLONY_CONSOLE="board-kiln-0000")
+        self.assertIn("not the person", said)
+        [note] = [n for n in board.notes(self.root) if n.get("kind") == "resume"]
+        self.assertEqual(note["text"], "(Colony, not the person:) kiln's agent lifted this project's pause, saying: finish "
+                         "only the check that was killed, then stop. The person did not resume it: do what that asks of "
+                         "you, and hold the rest of what you stopped.")
+        self.assertNotIn("The person resumed", note["text"])
+        run()                                                          # the person, from a terminal of theirs
+        self.assertEqual(board.paused(self.root)["by"], "person")
+        self.assertNotIn("agent", board.paused(self.root))
+        run("--off")
+        notes = [n["text"] for n in board.notes(self.root) if n.get("kind") == "resume"]
+        self.assertEqual(notes[-1], "The person resumed this project: carry on where you stopped.")
+
     def test_colony_types_nothing_of_its_own_into_a_paused_console_and_the_person_still_can(self):
         from colony import mail
         real, name = self.saved[1], console.session_name(self.root)

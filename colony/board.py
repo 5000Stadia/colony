@@ -2205,9 +2205,10 @@ def _save_paused(rows):
     tmp.replace(path)
 
 
-def pause_project(root, by="person"):
+def pause_project(root, by="person", agent=None, why=""):
     """Pause it: an agent at work is told once to land what's in flight, then colony leaves its console alone and holds
-    what it waits on off the person's list. "paused", or "already"."""
+    what it waits on off the person's list. agent: the project whose agent ran it, with why (an agent's pause is not
+    the person's). "paused", or "already"."""
     root = Path(root)
     with _pause_lock():
         rows = paused_projects()
@@ -2215,15 +2216,18 @@ def pause_project(root, by="person"):
             return "already"
         working = console.snapshot(root, lines=1)["state"] == "working"
         told = working and console.type_into(console.session_name(root), PAUSE_LINE)
-        rows[str(root)] = {"at": now(), "by": by, "working": working, "told": bool(told)}
+        rows[str(root)] = {"at": now(), "by": "agent" if agent else by, "working": working, "told": bool(told)}
+        if agent:
+            rows[str(root)].update(agent=agent, why=(why or "").strip())
         _save_paused(rows)
     return "paused"
 
 
-def resume_project(root):
+def resume_project(root, agent=None, why=""):
     """Resume it: what waited comes back to the person's list as new (a skipped default stands a whole day from now, not
-    from before the pause), then colony reaches its agent again; one at work when paused is told to carry on.
-    "resumed", or "not paused"."""
+    from before the pause), then colony reaches its agent again; one at work when paused is told to carry on. agent: the
+    project whose agent lifted it, with why: its notice says so, and that the person didn't (a dev report, Dec 12: an
+    agent's resume read as the person's, which could restart work they had stopped). "resumed", or "not paused"."""
     root = Path(root)
     with _pause_lock():
         rows = paused_projects()
@@ -2237,7 +2241,12 @@ def resume_project(root):
                     append(root, "gates.jsonl", {"type": "held", "of": g["id"], "at": until, "until": until})
         rows.pop(str(root), None)
         _save_paused(rows)
-    if row.get("working"):
+    if row.get("working") and agent:
+        add_note(root, None, f"(Colony, not the person:) {agent}'s agent lifted this project's pause"
+                 + (f", saying: {why.strip()}" if (why or "").strip() else ", giving no reason")
+                 + ". The person did not resume it: do what that asks of you, and hold the rest of what you stopped.",
+                 author="colony", kind="resume")
+    elif row.get("working"):
         add_note(root, None, "The person resumed this project: carry on where you stopped.", author="colony", kind="resume")
     return "resumed"
 
@@ -2255,7 +2264,8 @@ def pause_line(root, pid):
     n = len(moments_of(waiting_items(root, paused_too=True)))
     held = (f"its {n} item{'s' * (n != 1)} for you {'are' if n != 1 else 'is'} off Needs you until you resume"
             if n else "anything it asks waits off Needs you until you resume")
-    return (f"<div class='card paused'><p><b>Paused</b> since {e(paused_since(row['at']))}. Colony sends its agent nothing, and "
+    who = (f" by {e(row['agent'])}'s agent" + (f" ({e(row['why'])})" if row.get("why") else "")) if row.get("agent") else ""
+    return (f"<div class='card paused'><p><b>Paused</b>{who} since {e(paused_since(row['at']))}. Colony sends its agent nothing, and "
             f"{held}. Your own messages in Chat still reach it.</p><form method='post' action='/project/pause'>"
             f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='off' value='1'>"
             f"<button>Resume</button></form></div>")
