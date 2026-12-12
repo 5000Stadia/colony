@@ -619,6 +619,8 @@ class ConsoleConfigTest(unittest.TestCase):
             self.assertEqual(runs, ['9.9.3', '9.9.3'])
         self.assertIn('sys.exit(3)', remote.CHECK)
         self.assertEqual(remote.LOADING, 3)
+        # the native checks skip unless the version is admitted when they load (Dec 12: loaded first, all 9 skipped)
+        self.assertLess(remote.CHECK.index('TESTED_VERSIONS +='), remote.CHECK.index('test_codex_remote'))
 
     def test_the_doctor_hears_when_a_project_set_for_app_access_cant_have_it(self):
         from colony import providers

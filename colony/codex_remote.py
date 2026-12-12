@@ -55,10 +55,11 @@ def checked():
 # Colony's own tree failing to load (Dec 11: a check ran while board.py was mid-merge) exits LOADING, and is not
 # recorded against the Codex: a failure kept is never rerun, and it held every Codex console local.
 LOADING = 3
+# The version is admitted before the tests load: their skip is decided as they load.
 CHECK = ("import sys, unittest, traceback\n"
-         "try:\n from colony import codex_remote as r; from tests import test_codex_remote as t\n"
+         "try:\n from colony import codex_remote as r; r.TESTED_VERSIONS += (sys.argv[1],); "
+         "from tests import test_codex_remote as t\n"
          "except BaseException:\n traceback.print_exc(); sys.exit(3)\n"
-         "r.TESTED_VERSIONS += (sys.argv[1],); "
          "cases = unittest.defaultTestLoader.loadTestsFromTestCase(t.NativeRemoteTest); "
          "suite = unittest.TestSuite(c for c in cases if 'transfer' not in c.id()); "
          "result = unittest.TextTestRunner(verbosity=0).run(suite); "
