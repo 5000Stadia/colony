@@ -4557,7 +4557,12 @@ class GlanceTest(BoardBase):
         board.wire(self.root)
         self.assertEqual((self.root / "AGENTS.md").read_text(), agents, "the Codex agent owns this file")
         self.assertFalse((twin / "ROADMAP.md").exists())
-        self.assertNotIn("plants-codex", (self.root / "CLAUDE.md").read_text(), "the folder's own agent reads its own")
+        claude_md = (self.root / "CLAUDE.md").read_text()
+        self.assertNotIn("you are **plants-codex**", claude_md, "the folder's own agent reads its own")
+        self.assertIn("you are **plants** (Claude Code). Also working here: **plants-codex** (Codex), whom "
+                      "`colony send plants-codex` reaches", claude_md, "and is told who works beside it (R271)")
+        self.assertIn("you are **plants-codex** (Codex). Also working here: **plants** (Claude Code), whom "
+                      "`colony send plants` reaches", agents)
         self.assertNotEqual(console.session_name(twin), console.session_name(self.root))
         # A command in its console acts as it; the same command in a plain shell in the folder acts as plants.
         as_twin = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True, text=True,
@@ -4577,6 +4582,72 @@ class GlanceTest(BoardBase):
                               capture_output=True, text=True).stdout.strip()
         self.assertEqual(Path(here).resolve(), self.root.resolve(), "its console works in the shared folder")
         console.stop(twin)
+
+    def test_a_second_agent_takes_the_name_typed_and_each_names_the_other(self):
+        # R271: the person opens one project on two programs and calls them Amber and Onyx
+        from colony import project_names
+        board.track(self.root)
+        board.set_setting("messaging", "on")
+        elsewhere = Path(self.tmp.name) / "herbs"
+        elsewhere.mkdir()
+        board.track(elsewhere)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{httpd.server_address[1]}"
+        post = lambda at="/add", **form: urllib.request.urlopen(urllib.request.Request(url + at, data=urllib.parse.urlencode(form).encode()))
+        try:
+            post("/project/rename", project=str(self.root), name="Amber")        # the original, named on the board
+            self.assertEqual(board.name_of(self.root), "Amber")
+            page = post(path=str(self.root), provider="codex").read().decode()
+            self.assertIn("name='name' value='Amber-codex'", page, "today's automatic name, ready to change")
+            self.assertIn("Working beside Amber (Claude Code)", page)
+            for taken in ("Amber", "herbs", "amber"):
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    post(path=str(self.root), provider="codex", role="helper", name=taken)
+                said = refused.exception.read().decode()
+                self.assertEqual(refused.exception.code, 409)
+                self.assertIn(f"A project named {taken} is already on the board", said)
+                self.assertIn(f"name='name' value='{taken}'", said, "the form again, as typed")
+            self.assertEqual(len(board.projects()), 2, "nothing made for a refused name")
+            post(path=str(self.root), provider="codex", role="helper", name="Onyx")
+            onyx = board.home() / "agents" / "Onyx"
+            self.assertEqual(board.name_of(onyx), "Onyx")
+            self.assertEqual(board.workdir(onyx), self.root.resolve())
+            self.assertEqual(board.project_settings(onyx)[0]["provider"], "codex")
+            # Each agent's instructions name the other, its program, and the name that reaches it.
+            self.assertIn("you are **Amber** (Claude Code). Also working here: **Onyx** (Codex), whom `colony send Onyx` "
+                          "reaches", (self.root / "CLAUDE.md").read_text())
+            self.assertIn("you are **Onyx** (Codex). Also working here: **Amber** (Claude Code), whom `colony send Amber` "
+                          "reaches", (self.root / "AGENTS.md").read_text())
+            self.assertNotIn("Also working here", (elsewhere / "CLAUDE.md").read_text(), "an agent alone is told of no one")
+            post("/project/rename", project=str(onyx), name="Onyx Two")
+            self.assertIn("**Onyx Two** (Codex), whom `colony send 'Onyx Two'` reaches", (self.root / "CLAUDE.md").read_text(),
+                          "a rename reaches the other agent's instructions at once")
+            self.assertIn("you are **Onyx Two** (Codex)", (self.root / "AGENTS.md").read_text(), "and its own")
+            post("/project/rename", project=str(onyx), name="Onyx")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        # The board shows each beside the other, the name a link to its page; nothing on a project alone.
+        plist = board.projects()
+        amber_page = board.render(board.registry(), plist.index(self.root))
+        onyx_page = board.render(board.registry(), plist.index(onyx))
+        self.assertIn(f"<p class='muted beside'>Claude Code · with <a href='{board.project_url(onyx)}'>Onyx</a> (Codex)</p>",
+                      amber_page)
+        self.assertIn(f"<p class='muted beside'>Codex · with <a href='{board.project_url(self.root)}'>Amber</a> (Claude Code)</p>",
+                      onyx_page)
+        self.assertNotIn("class='muted beside'", board.render(board.registry(), plist.index(elsewhere)))
+        # Mail by the names the person gave: Amber's folder is still plants.
+        self.assertEqual((mail.resolve("Amber"), mail.resolve("Onyx")), (self.root, onyx))
+        as_onyx = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
+                                            text=True, env=dict(os.environ, PYTHONPATH=str(ROOT), COLONY_PROJECT=str(onyx)))
+        r = as_onyx("send", "Amber", "Which beds first?")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("who leads", r.stdout, "Amber is plants, not another agent leading it")
+        [m] = mail.inbox(self.root)
+        self.assertEqual((m["from"], m["to"], m["text"]), ("Onyx", "plants", "Which beds first?"))
+        mail.send("Onyx", "The east beds.")
+        self.assertEqual([x["text"] for x in mail.inbox(onyx)], ["The east beds."])
 
     def test_codex_wiring_preserves_hooks_and_repairs_incomplete_wiring(self):
         codex = providers.get("codex")

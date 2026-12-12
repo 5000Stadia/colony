@@ -882,12 +882,19 @@ def sharing(path, name, chosen, role='helper'):
     and works in that folder. Its instructions go in the file its provider reads, so it runs on a provider that
     reads a different file from each project already working there."""
     from . import providers
+    from .project_names import validate
     work = Path(path).expanduser().resolve()
     if not work.is_dir():
         raise ValueError(f"no folder {path}")
-    root = agents_home() / name
-    if any(p.name == name for p in projects()):
-        raise ValueError(f"a project named {name} is already on the board")
+    name = validate(name)
+    if any(name.casefold() in (p.name.casefold(), name_of(p).casefold()) for p in projects()):
+        raise ValueError(f"A project named {name} is already on the board: give this agent another name")
+    # The person's name is its name; its folder in colony's home is that name as a folder can carry it.
+    folder, count = folder_name(name) or "agent", 1
+    while (agents_home() / folder).exists() or any(p.name.casefold() == folder.casefold() for p in projects()):
+        count += 1
+        folder = f"{folder_name(name) or 'agent'}-{count}"
+    root = agents_home() / folder
     mine = providers.get(chosen.get("provider") or registry()["settings"]["provider"])
     for p in projects():
         if workdir(p).resolve() == work and providers.of(p).instructions == mine.instructions:
@@ -897,6 +904,9 @@ def sharing(path, name, chosen, role='helper'):
     project_settings(root, chosen)
     settings = root / ".board" / "settings.json"
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), workdir=str(work)), indent=2) + "\n")
+    if name != folder:
+        from .codex_transfer import atomic_json
+        atomic_json(root / ".board" / "name.json", dict(name=name, changed_by="person", changed_at=now()))
     original = next((p for p in projects() if workdir(p).resolve() == work), None)
     if original:
         if role not in ('helper', 'lead'):
@@ -908,7 +918,43 @@ def sharing(path, name, chosen, role='helper'):
         lead.pair(original, root)
         if role == 'lead':
             lead.switch(original, root, words='Add this agent as the project lead.')
-    return track(root)
+    root = track(root)
+    rewire_mates(root)
+    return root
+
+
+def folder_mates(root):
+    """The other agents working in the same folder as this one: the folder's own project and any second agents."""
+    here = workdir(root).resolve()
+    return [p for p in projects(adopt=False) if p.resolve() != Path(root).resolve() and workdir(p).resolve() == here]
+
+
+def rewire_mates(root):
+    """The instructions of every other agent in this one's folder, rewritten: each names the others (R271), so a new
+    agent there, or one renamed, reaches them now rather than at the next daily rewiring."""
+    for p in folder_mates(root):
+        if p.is_dir():
+            wire(p)
+
+
+def renamed(root):
+    """After a rename, the instructions of an agent sharing its folder and of those beside it say the new name now."""
+    if folder_mates(root):
+        wire(root)
+        rewire_mates(root)
+
+
+def mates_line(root):
+    """One line naming each other agent in this folder, its program and how to write to it (R271); none alone."""
+    import shlex
+    from . import mail
+    mates = folder_mates(root)
+    if not mates:
+        return ""
+    others = "; ".join(f"**{name_of(p)}** ({providers.of(p).label}), whom "
+                       f"`colony send {shlex.quote(mail.send_name(p))}` reaches" for p in mates)
+    return (f"\nIn this folder you are **{name_of(root)}** ({providers.of(root).label}). Also working here: "
+            f"{others}.\n")
 
 
 def protocol(root):
@@ -1101,8 +1147,16 @@ def exclude(root):
     return said
 
 
+PROTOCOL_HEAD = "## This project is part of a colony\n"
+
+
 def _protocol(root):
+    """The protocol, with the line naming the other agents in this folder at its head, where there are any."""
     root = Path(root)
+    return _protocol_body(root).replace(PROTOCOL_HEAD, PROTOCOL_HEAD + mates_line(root), 1)
+
+
+def _protocol_body(root):
     from . import lead
     shared = lead.group(root)
     if shared and len(shared['members']) > 1:
@@ -1118,14 +1172,12 @@ def _protocol(root):
     work = workdir(root)
     if work == root:
         return PROTOCOL
-    owner = next((p.name for p in projects() if p != root and workdir(p).resolve() == work.resolve()), None)
-    whose = f"**{owner}**, whose project it is" if owner else "the project that owns it"
-    head = "## This project is part of a colony\n"
+    owner = next((p for p in projects() if p != root and p.resolve() == work.resolve()), None)
+    whose = f"**{name_of(owner)}**, whose project it is" if owner else "the project that owns it"
     scoped_protocol = PROTOCOL.replace("at the top of `ROADMAP.md`", f"at the top of `{root / 'ROADMAP.md'}`")
-    return scoped_protocol.replace(head, head + (
-        f"\nYou are **{root.name}**, a second agent working in this folder beside {whose}. Its files, its\n"
-        f"ROADMAP.md and its plan are theirs: change them only as they ask"
-        + (f", and work with them through `colony send {owner}` and `colony reply`" if owner else "") + ".\n"
+    # Who else works here, and how to write to them, is the line naming them just above this one (R271).
+    return scoped_protocol.replace(PROTOCOL_HEAD, PROTOCOL_HEAD + (
+        f"\nThis folder's files, its ROADMAP.md and its plan belong to {whose}: change them only as they ask.\n"
     ), 1).replace("The plan is `ROADMAP.md`", f"Your own plan is `{root / 'ROADMAP.md'}`")
 
 
@@ -9104,6 +9156,16 @@ def asleep_line(root):
     return f"<p class='muted asleep'>{e(hibernate.line(row))}</p>" if row and not console.live(root) else ""
 
 
+def beside_line(root):
+    """On an agent sharing its folder, its program and who works beside it (R271): one muted line, each name a link
+    to that agent's page. Nothing on an agent alone in its folder."""
+    mates = folder_mates(root)
+    if not mates:
+        return ""
+    return (f"<p class='muted beside'>{e(providers.of(root).label)} · with " + ", ".join(
+        f"<a href='{project_url(p)}'>{e(name_of(p))}</a> ({e(providers.of(p).label)})" for p in mates) + "</p>")
+
+
 def switch_line(root, name=None):
     """While a console runs another program than the one now set for it, said where the person looks: a switch still
     waiting for its safe moment doesn't read as one that didn't take."""
@@ -9196,7 +9258,7 @@ def render(reg, pid, view="overview", show_all=""):
                                versions=progress_panel(root, pid)) if front else "")
     new_entries = view_new_entries(root, view)
     out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
-               + switch_line(root) + pause_line(root, pid) + lead_status
+               + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
                   + project_usage(root) if front else "") + "</header>")
@@ -10882,13 +10944,31 @@ def folder_browser(reg, current, purpose):
     return shell(reg, -2, "".join(out) + "</div>")
 
 
-def duplicate_agent_page(reg, original, chosen):
+def second_agent_name(original, family):
+    """The name a second agent in the original's folder is offered: the original's and its program's, made unique."""
+    taken = {n.casefold() for p in projects() for n in (p.name, name_of(p))}
+    name, count = f"{name_of(original)}-{family}", 2
+    while name.casefold() in taken:
+        name, count = f"{name_of(original)}-{family}-{count}", count + 1
+    return name
+
+
+def duplicate_agent_page(reg, original, chosen, name=None, error=""):
+    """The second agent for a folder that has one: its name (R271: the person may call it what they like), and whether
+    it helps or leads."""
+    family = chosen.get('provider') or reg['settings']['provider']
+    name = second_agent_name(original, family) if name is None else name
     hidden = f"<input type='hidden' name='path' value='{e(workdir(original))}'>" + ''.join(
         f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in chosen.items())
     return shell(reg, -2, f"<h1>{e(name_of(original))} already has an agent</h1>"
+                 + (f"<div class='card gate'>{e(error)}</div>" if error else "") +
                  "<p>Add this agent as a helper for assigned items, or switch the project lead to it. Both use the same Vision and roadmap.</p>"
-                 f"<form method='post' action='/add'>{hidden}<button name='role' value='helper'>Add helper</button>"
-                 "<button class='quiet' name='role' value='lead'>Switch lead</button></form>")
+                 f"<form method='post' action='/add' class='options'>{hidden}"
+                 f"<label>Its name <input name='name' value='{e(name)}' required maxlength='120' autocomplete='off'></label>"
+                 f"<p class='muted'>Working beside {e(name_of(original))} ({e(providers.of(original).label)}) in the same folder; "
+                 "each is told the other's name.</p>"
+                 "<div><button name='role' value='helper'>Add helper</button> "
+                 "<button class='quiet' name='role' value='lead'>Switch lead</button></div></form>")
 
 
 # Where the board adds an existing folder: a public or shared repository keeps colony's files out of its history.
@@ -14522,7 +14602,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(values.get('project', [])) != 1 or len(values.get('name', [])) != 1:
                 return self._send(400, b'Give one project one name.')
             try:
-                rename(root, form.get('name', ''))
+                if rename(root, form.get('name', '')):
+                    renamed(root)
             except ValueError as err:
                 return self._send(400, str(err).encode())
             return self._send(200, b'Saved')
@@ -14863,15 +14944,12 @@ class Handler(BaseHTTPRequestHandler):
                 if original and (providers.of(original) is not providers.get(family) or form.get('role')):
                     if form.get('role') not in ('lead', 'helper'):
                         return self._send(200, duplicate_agent_page(reg, original, chosen).encode())
-                    name = original.name + '-' + family
-                    count = 2
-                    while any(p.name == name for p in projects()):
-                        name = original.name + '-' + family + '-' + str(count)
-                        count += 1
+                    typed = form.get('name')
+                    name = second_agent_name(original, family) if typed is None or not typed.strip() else typed
                     try:
                         root = sharing(folder, name, chosen, role=form['role'])
-                    except ValueError as err:
-                        return self._send(409, str(err).encode())
+                    except ValueError as err:          # a name taken or unusable: the form again, as typed, saying why
+                        return self._send(409, duplicate_agent_page(reg, original, chosen, name, str(err)).encode())
                     target = project_url(root)
                 else:
                     if chosen:
