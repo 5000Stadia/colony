@@ -46,7 +46,7 @@ def _sources(roots, owners):
             path = jobs._handed_transcript(root, job) if program == "claude" else jobs._handed_rollout(root, job, cache)
             if path:
                 files[path] = Source(root, path, program, job.get("tier") or "other", job.get("effort"), job.get("model"))
-    for home, _, rollout, cwd, role, _, _, model, effort, _ in jobs._codex_helper_threads():
+    for home, _, rollout, cwd, role, _, _, model, effort, *_ in jobs._codex_helper_threads():   # more columns may follow
         root = homes.get(home) or jobs._owner(cwd or "", owners)
         if root in roots and rollout:
             path = Path(rollout)

@@ -655,6 +655,25 @@ class MeteredTurnsTest(unittest.TestCase):
             (11, "b", {("claude-opus-5-5", "high"): [24, 30, 14, 20]}),
         ])
 
+    def test_codex_helpers_read_from_the_thread_store_as_its_query_returns_them(self):
+        home, work = self.root / "codex-home", self.root / "work"
+        home.mkdir(); work.mkdir()
+        rollout = self.root / "helper.jsonl"
+        rollout.write_text("")
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, agent_role TEXT, agent_nickname TEXT, "
+                       "agent_path TEXT, model TEXT, reasoning_effort TEXT, source TEXT, created_at INTEGER)")
+            db.execute("INSERT INTO threads VALUES ('t1', ?, ?, 'colony-rote', 'Ada', 'a/b/task', 'gpt-x', 'low', "
+                       "'{\"subagent\":{\"thread_spawn\":{}}}', 100)", (str(rollout), str(work)))
+        db.close()
+        with patch.dict(os.environ, COLONY_BOARD_HOME=str(self.root / "board-home")), \
+                patch.object(jobs, "_codex_homes", return_value=[home]), \
+                patch.object(jobs, "_lead_files", return_value=[]), patch.object(jobs, "_claude_folders", return_value=[]), \
+                patch.object(jobs, "_handed_records", return_value=[]), \
+                patch.object(hand, "tiers", return_value={"colony-rote": "rote"}):
+            sources = list(balance_usage._sources([work], [work]))
+        self.assertEqual(sources, [balance_usage.Source(work, rollout, "codex", "rote", "low", "gpt-x")])
+
     def test_sample_takes_the_latest_100_across_tiers_without_recounting_copied_turns(self):
         sources = []
         for offset, role in enumerate(("main", "routine", "rote")):
