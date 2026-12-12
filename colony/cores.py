@@ -6,8 +6,9 @@ files until CMD exits, however it exits. There is no persistent service.
 Long runs leave RESERVE cores to short ones (a check that holds up a merge). Short runs that need more than
 the reserve take turns with long runs. Long runs keep the cores they gather while waiting for the rest. A short
 run takes all its cores at once or none, so the two kinds never each hold part of what the other waits for.
-A run inside a run (COLONY_CPUS already set) has its parent's cores and
-goes straight on. Where the pool can't be reached, the command runs anyway: the pool must never stop a test.
+Once it has its cores, a run waits while the machine has less than FLOOR of memory free (R278): the pool doesn't
+count memory, but a run started on a machine already short is the first the kernel may kill. A run inside a run
+(COLONY_CPUS already set) has its parent's cores and goes straight on. Where the pool can't be reached, the command runs anyway: the pool must never stop a test.
 """
 import argparse
 import fcntl
@@ -20,6 +21,8 @@ from pathlib import Path
 
 RESERVE = 2          # cores long runs leave to short ones
 POLL = 2.0           # seconds between looks while waiting
+FLOOR = 4 << 30      # bytes of memory free before a run starts (R278)
+MEM_PATIENCE = 15 * 60   # seconds a run waits for memory before it starts anyway
 
 
 def folder():
@@ -141,6 +144,62 @@ def held(where=None, cores=None):
     return out
 
 
+def free():
+    """The machine's available memory in bytes (Linux's MemAvailable), or None where it can't be read."""
+    try:
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def holders(top=3):
+    """[(name, bytes)]: what holds the most memory now, by project (the COLONY_PROJECT its processes run for) or, for
+    processes outside any project, by command."""
+    out = {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/status") as fh:
+                rss = next((int(line.split()[1]) * 1024 for line in fh if line.startswith("VmRSS:")), 0)
+            if not rss:
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                env = dict(v.split(b"=", 1) for v in fh.read().split(b"\0") if b"=" in v)
+            project = env.get(b"COLONY_PROJECT", b"").decode(errors="replace")
+            with open(f"/proc/{pid}/comm") as fh:
+                name = os.path.basename(project) if project else fh.read().strip()
+        except (OSError, ValueError):
+            continue
+        out[name] = out.get(name, 0) + rss
+    return sorted(out.items(), key=lambda x: -x[1])[:top]
+
+
+def wait_for_memory(say, floor=FLOOR, patience=MEM_PATIENCE, look=free, poll=POLL):
+    """Wait while the machine has less than floor bytes free, saying so once with what holds the most; True once there
+    is room, False if patience ran out first (the run then starts anyway: the pool must never stop a test)."""
+    # Dec 12, 2026: another project's 27 GB probe left 3 GB of 39 free beside a release run.
+    # The kernel killed runs for memory, and a test killed that way reads as a failure.
+    start, told = time.monotonic(), False
+    while True:
+        got = look()
+        if got is None or got >= floor:
+            return True
+        if time.monotonic() - start >= patience:
+            say(f"memory stayed short for {patience / 60:.0f} min ({got / 2**30:.1f} GB free); starting anyway")
+            return False
+        if not told:
+            big = ", ".join(f"{n} {b / 2**30:.1f} GB" for n, b in holders())
+            say(f"waiting for memory: {got / 2**30:.1f} GB free, and a run starts with {floor / 2**30:.0f} GB"
+                + (f"; holding the most: {big}" if big else ""))
+            told = True
+        time.sleep(poll)
+
+
 def _log(where, row):
     """Each run's wait, for the reading of whether the pool pays (R239)."""
     try:
@@ -207,6 +266,7 @@ def main(argv):
         except OSError as err:
             say(f"the pool can't be reached ({err}); running without it")
             files = []
+        wait_for_memory(say)
         waited = time.monotonic() - start
         if waited >= 60:
             say(f"took {len(files)} {'core' if len(files) == 1 else 'cores'} after {waited / 60:.0f} min")

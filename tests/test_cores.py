@@ -103,6 +103,39 @@ class Pool(unittest.TestCase):
         self.assertIn('"project"', row, "whose run it was, for the week's reading of core-hours queued")
 
 
+class Memory(unittest.TestCase):
+    """A run waits to start while the machine is short of memory (R278)."""
+
+    def test_a_run_waits_while_memory_is_short_and_says_what_holds_it_once(self):
+        said, readings = [], iter([1 << 30, 2 << 30, 3 << 30, 5 << 30])
+        with patch.object(cores, "holders", return_value=[("Probe", 27 << 30)]):
+            got = cores.wait_for_memory(said.append, floor=4 << 30, patience=60, look=lambda: next(readings), poll=0)
+        self.assertTrue(got)
+        self.assertEqual(len(said), 1)
+        self.assertIn("1.0 GB free", said[0])
+        self.assertIn("Probe 27.0 GB", said[0])
+
+    def test_a_run_with_room_starts_at_once_and_says_nothing(self):
+        said = []
+        self.assertTrue(cores.wait_for_memory(said.append, floor=4 << 30, look=lambda: 8 << 30, poll=0))
+        self.assertEqual(said, [])
+
+    def test_memory_short_too_long_or_unreadable_still_lets_the_run_start(self):
+        said = []
+        with patch.object(cores, "holders", return_value=[]):
+            self.assertFalse(cores.wait_for_memory(said.append, floor=4 << 30, patience=0.05, look=lambda: 1 << 30,
+                                                   poll=0.01))
+        self.assertIn("starting anyway", said[-1])
+        self.assertTrue(cores.wait_for_memory(said.append, look=lambda: None, poll=0))
+
+    def test_holders_names_projects_by_the_project_their_processes_run_for(self):
+        p = subprocess.Popen(["sleep", "30"], env=dict(os.environ, COLONY_PROJECT="/x/SomeProject"))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(0.1)
+        self.assertIn("SomeProject", dict(cores.holders(top=10_000)))
+
+
 class Command(unittest.TestCase):
     """colony run itself: it becomes its command, which holds the cores until it exits."""
 
