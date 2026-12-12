@@ -399,6 +399,11 @@ class TurboTest(TurboBase):
         turbo.tick(self.now + 2 * HOUR)
         self.assertEqual(len(self.turbo_notes()), 2, "holding: no new work woken")
         self.assertTrue(turbo.load()["claude"]["on"], "but turbo stays on: what runs, runs")
+        self.patch(turbo, "rate", lambda key, now: 0.2)                       # the hold works: its recent rate falls
+        self.read_at(self.now + 4 * HOUR, used=94)
+        turbo.tick(self.now + 4 * HOUR)
+        self.assertTrue(turbo.load()["claude"]["hold"], "once on course to run out, it holds to the reset")
+        self.assertEqual(len(self.turbo_notes()), 2, "still no new work woken")
         self.patch(turbo, "rate", lambda key, now: 1)
         self.read_at(self.resets + 60, used=99)
         self.assertEqual(turbo.tick(self.resets + 60), [("claude", "off")])
@@ -1025,6 +1030,27 @@ class StrongerModelsTest(TurboBase):
                          "it goes back to its usual model and helpers at its next idle reload")
         console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
         self.assertIsNone(console.stale(self.root))
+
+    def test_a_week_on_course_to_run_out_drops_them_for_the_rest_of_its_last_stretch(self):
+        # Dec 10: a boosted routine pick outscored Codex's usual one, so the pool kept helpers on a Claude week running out
+        self.resets = self.now + 10 * HOUR
+        self.read_at(self.now, used=90)
+        self.patch(turbo, "rate", lambda key, now: 0.5)                       # on course for 95%
+        turbo.tick(self.now)
+        self.assertNotEqual(self.seats()["routine"], self.base["routine"], "its last stretch with room: stronger")
+        console._started(self.name, console.fingerprint(self.root))           # the watcher's idle reload
+        self.patch(turbo, "rate", lambda key, now: 10)                        # it would run out hours early
+        self.read_at(self.now + HOUR, used=93)
+        turbo.tick(self.now + HOUR)
+        self.assertEqual(self.seats(), self.base, "Auto's own picks: helpers at once")
+        self.assertIn(f"model: {self.base['routine']['model']}", self.routine_file())
+        self.assertEqual(console.stale(self.root), "its settings or helper tiers changed", "its agent by the idle reload")
+        console._started(self.name, console.fingerprint(self.root))
+        self.patch(turbo, "rate", lambda key, now: 0.2)                       # the hold works: its recent rate falls
+        self.read_at(self.now + 2 * HOUR, used=93)
+        turbo.tick(self.now + 2 * HOUR)
+        self.assertEqual(self.seats(), self.base, "not again this episode")
+        self.assertIsNone(console.stale(self.root), "no reload back and forth")
 
     def test_a_model_with_its_own_week_stays_with_the_top_roles_even_in_turbo(self):
         # Nov 21 let Fable into main agents in turbo's spare stretches; Nov 20-24 it ran out in 3.8 days, 93% to them

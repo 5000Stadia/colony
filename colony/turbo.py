@@ -86,7 +86,8 @@ def pace(reading, now, on=False, per_hour=None, began=None):
 
     In its last stretch (its final day), with its recent rate per hour, it is judged instead by what it is on course
     to use by the reset: turbo turns on where that leaves more than the margin unused, and stays on to the reset; it
-    holds (wakes no new work) while the week would run out more than 15 minutes before the reset."""
+    holds (wakes no new work) while the week would run out more than 15 minutes before the reset. Once held, it holds
+    to the reset, and its stronger models go back (tick, visit): its recent rate falls as the hold works."""
     w = ((reading or {}).get("windows") or {}).get("weekly") or {}
     used, resets = w.get("used"), w.get("resets_at")
     out = dict(on=False, used=used, expected=None, resets_at=resets, stretch=False, hold=False)
@@ -576,6 +577,10 @@ def tick(now=None):
         if not rec.get("on"):
             rec = dict(since=now, episode=secrets.token_hex(4), projects={})
             done.append((key, "on"))
+        elif rec.get("hold") and rec.get("resets_at") == p.get("resets_at"):
+            # Dec 10, 2026: a hold lifted as the week's recent rate dipped, but its stronger helpers kept burning.
+            # Claude ran out 14 hours early, so once on course to run out, the hold lasts to the reset.
+            p = dict(p, hold=True)
         state[key] = rec = dict(rec, **p, at=now)
         rec.setdefault("projects", {})
         projects = turned(roots, key, now)
@@ -637,10 +642,14 @@ def visit(state, rec, root, key, now, paused, cross=False):
     gone = [r for r, v in (mine.get("boost") or {}).items() if not selection.opened(r, v["model"])]
     if gone:    # a model's own week ran out of room: back to the usual model, for the rest of the episode
         release(state, [root], lambda: [mine["boost"].pop(r) for r in gone])
+    if mine.get("boost") and rec.get("hold"):
+        # Dec 10, 2026: a boosted routine pick outscored Codex's usual pick, so the pool kept helpers on Claude.
+        # A week on course to run out drops its stronger models for the rest of the episode.
+        release(state, [root], lambda: mine.update(boost={}))
     want = {} if str(root) in paused else wanted(root, opts)
     if cross:
         want.pop("models", None)
-    boost = want.get("models") and "boost" not in mine
+    boost = want.get("models") and "boost" not in mine and not rec.get("hold")
     wake = ((want.get("deeper") or want.get("research"))
             and due(mine.get("noted"), now, now if rec.get("early") else rec["resets_at"])
             and not said_nothing(root) and not rec.get("hold"))
