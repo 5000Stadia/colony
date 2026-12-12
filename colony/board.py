@@ -9257,9 +9257,9 @@ def view_new_entries(root, view):
     return set(ids) - seen_entries(record, view, ids, legacy_cursor=view == "showcase")
 
 
-def render(reg, pid, view="overview", show_all=""):
+def render(reg, pid, view="overview", show_all="", lib=""):
     """A project's page: its Overview, Today, Roadmap, Showcase or Console. show_all names a record on the Roadmap tab
-    (history, messages, mail) to show in full."""
+    (history, messages, mail) to show in full; lib, the Library's view (headings, or its newest first)."""
     plist = projects(reg)
     out = []
     if not plist:
@@ -9319,7 +9319,7 @@ def render(reg, pid, view="overview", show_all=""):
     if view == "showcase":
         out.append(showcase_html(pid, root, new_entries=new_entries))
     elif view == "library":                 # what the project knows and has made, found where it is
-        out.append(library_html(pid, root, show_all, new_entries=new_entries))
+        out.append(library_html(pid, root, show_all, new_entries=new_entries, lib=lib))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
         its = items(road)
         unread = [n for n in all_notes if not n["addressed_at"] and not (n["anchor"] or {}).get("gate")]
@@ -9714,21 +9714,32 @@ def queue_html(pid, root):
 W, H, GX, GY = 172, 56, 38, 16
 
 
-def library_html(pid, root, q="", *, new_entries=()):
-    """The Library tab: what the person and the agent keep to refer to, under their headings, each opening through
-    the opener (a document to read, with Edit at its foot; a page to run). It starts empty. Finding a file in the
-    project is only a way to add one: a search, its results each with Add. A heading has no Rename of its own: in 11
-    projects none was ever renamed or moved, and `colony regroup --rename` still renames one."""
+def library_html(pid, root, q="", *, new_entries=(), lib=""):
+    """The Library tab: what the person and the agent keep to refer to, each opening through the opener (a document
+    to read, with Edit at its foot; a page to run). It opens on one list, newest first, each naming its heading, so
+    what just came (sealed NEW) is where the eye lands; under their headings is a tap away (lib=headings) once there
+    are two (R272). It starts empty. Finding a file in the project is only a way to add one: a search, its results
+    each with Add. A heading has no Rename of its own: in 11 projects none was ever renamed or moved, and
+    `colony regroup --rename` still renames one."""
     from . import library, opener
-    hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' value='{project_url(root)}&view=library'>"
+    kept = sorted(pins.pins(root), key=lambda x: x["at"])
     groups = {}
-    for x in sorted(pins.pins(root), key=lambda x: x["at"]):
+    for x in kept:
         groups.setdefault(x.get("group") or "", []).append(x)
+    by_heading = lib == "headings" and len(groups) > 1     # under one heading alone, it would be the same list
+    here = f"{project_url(root)}&view=library"
+    hidden = (f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' "
+              f"value='{here}{'&amp;lib=headings' if by_heading else ''}'>")
     heads = [g for g in groups if g] + [""] * ("" in groups)
     known = "".join(f"<option value='{e(g)}'>" for g in heads if g)
     out = [f"<div class='pinhead'><h2>Library</h2><a href='/pins/add?{project_query(root)}'>+ Add</a></div>"
-           "<p class='muted viewabout'>What you and the agent keep coming back to, under headings. Work shown for your "
-           "reaction is in the Showcase.</p>"]
+           "<p class='muted viewabout'>What you and the agent keep coming back to. Work shown for your reaction is in the "
+           "Showcase.</p>"]
+    if len(groups) > 1:
+        current = " aria-current='true'"
+        out.append("<div class='bandsort libsort' role='group' aria-label='Order the Library'>" + "".join(
+            f"<a href='{here}{k}'{current if on else ''}>{label}</a>"
+            for k, label, on in (("", "Newest", not by_heading), ("&amp;lib=headings", "By heading", by_heading))) + "</div>")
     from . import serving
     live = serving.served(root)
     if live:                            # the link board (R170): its live addresses, kept by colony, none to keep by hand
@@ -9736,16 +9747,18 @@ def library_html(pid, root, q="", *, new_entries=()):
             f"<div class='pin'><div class='pinline'><a class='pintitle' href='{e(opener.address(pid, url))}'{opener.NEW_TAB}>"
             f"{e(re.sub(r'^https://', '', url).rstrip('/'))}</a></div><div class='who'>what this project serves, kept by colony"
             "; started when tapped if it isn't answering</div></div>" for url, _ in live) + "</details>")
-    for g in heads:
-        rows = []
-        for x in reversed(groups[g]):
-            row = pin_row(pid, root, x, is_new=x["id"] in new_entries)
-            move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
-                    f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
-                    f"<button class='quiet'>Move</button></form>")
-            rows.append(row.replace("<div class='pinmenu'>", "<div class='pinmenu'>" + move, 1))
-        out.append(f"<details class='libgroup d1' open><summary>{e(g or 'Not under a heading')} <span class='muted'>{len(rows)}</span>"
-                   f"</summary>{''.join(rows)}</details>")
+    def row(x):
+        move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
+                f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
+                f"<button class='quiet'>Move</button></form>")
+        return pin_row(pid, root, x, is_new=x["id"] in new_entries, heading=not by_heading).replace(
+            "<div class='pinmenu'>", "<div class='pinmenu'>" + move, 1)
+    if by_heading:
+        for g in heads:
+            out.append(f"<details class='libgroup d1' open><summary>{e(g or 'Not under a heading')} <span class='muted'>{len(groups[g])}</span>"
+                       f"</summary>{''.join(row(x) for x in reversed(groups[g]))}</details>")
+    elif kept:
+        out.append(f"<div class='libgroup libnewest'>{''.join(row(x) for x in reversed(kept))}</div>")
     if not groups and not live:
         out.append("<div class='card muted'>Empty, and ready for what you'll both keep returning to: a world's places and people, "
                    "a set of policies, research you build on, a page you work on together. Add one, or the agent will when "
@@ -9780,7 +9793,9 @@ def library_html(pid, root, q="", *, new_entries=()):
                     break
     out.append(f"<details class='libgroup d1'{' open' if q else ''}><summary>Add a file from the project</summary>"
                f"<form class='libsearch' method='get' action='/'><input type='hidden' name='p' value='{pid}'>"
-               f"<input type='hidden' name='view' value='library'><input type='search' name='all' value='{e(q)}' "
+               f"<input type='hidden' name='view' value='library'>"
+               + ("<input type='hidden' name='lib' value='headings'>" if by_heading else "")
+               + f"<input type='search' name='all' value='{e(q)}' "
                f"placeholder='Find a file by its name or title'></form>"
                + ("".join(hits) or ("<p class='muted'>No file matches.</p>" if q else "")) + "</details>")
     return "".join(out)
@@ -11553,24 +11568,27 @@ def nest_page(reg, name, view=""):
     return shell(reg, -2, first.replace("</h1>", "</h1>" + bar, 1))
 
 
-def pin_row(pid, root, p, *, is_new=False):
+def pin_row(pid, root, p, *, is_new=False, heading=False):
     """One thing in the Library: its title over two lines, then why it is kept; a tap opens it through the opener (a
     document to read, Edit at its foot), and its ⋯ holds a comment to the agent about it and Archive. Who pinned it
     and its path are left off: "by the agent" led 56 of the 57 pins ever made, and the path, last, was always cut off
-    (the sections review). One whose file has left the project says so, with nothing to tap that leads nowhere."""
+    (the sections review). One whose file has left the project says so, with nothing to tap that leads nowhere.
+    heading: in a list not under headings, the one it is kept under leads that line, small."""
     from . import opener
     icon = {"url": "🔗", "upload": "📎"}.get(p["kind"], "📄")
     got = opener.pin_link(pid, root, p)
     hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='id' value='{e(p['id'])}'>"
     title = (f"<a class='pintitle' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}><span class='pt'>{icon} {e(p['title'])}</span></a>"
              if got else f"<span class='pintitle gone'><span class='pt'>{icon} {e(p['title'])}</span></span>")
-    why = p.get("why", "") if got else "no longer in the project"
+    why = e(p.get("why", "") if got else "no longer in the project")
+    if heading and p.get("group"):
+        why = f"<span class='pingroup'>{e(p['group'])}</span>" + (f" {why}" if why else "")
     return (f"<div class='pin'>{new_seal(is_new)}<div class='pinline'>{title}<details class='pinmore'><summary>⋯</summary><div class='pinmenu'>"
             f"<form class='add' method='post' action='/pin/comment'>{hidden}"
             f"<textarea name='text' placeholder='Comment to the agent about this'></textarea><button>Send</button></form>"
             f"<form class='add regroup' method='post' action='/unpin'>{hidden}<input name='why' placeholder='Why it is done (optional)'>"
             f"<button class='quiet'>Archive</button></form></div></details></div>"
-            + (f"<div class='who'>{e(why)}</div>" if why else "") + "</div>")
+            + (f"<div class='who'>{why}</div>" if why else "") + "</div>")
 
 
 def pinned_section(pid, root):
@@ -14155,7 +14173,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, home_page(reg, (q.get("told") or [""])[0][:300]).encode())
         if url.path == "/":
             view = (q.get("view") or ["overview"])[0]           # switching to a project starts on its Overview
-            return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0]).encode())
+            return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0], (q.get("lib") or [""])[0]).encode())
         if url.path == "/roadmap/milestone":
             if "n" not in q or not plist:
                 return self._send(404, b"No such project")
@@ -14177,7 +14195,7 @@ class Handler(BaseHTTPRequestHandler):
             current = next((i for i, root in enumerate(plist) if str(root.resolve()) == project), None)
             if current is None:
                 return self._send(404, b"Project no longer on the board. <a href='/'>Overview</a>")
-            return self._send(200, render(reg, current, view).encode())
+            return self._send(200, render(reg, current, view, lib=(q.get('lib') or [''])[0]).encode())
         if url.path == "/add":
             if (q.get("for") or ["project"])[0] == "project":
                 return self._send(200, add_project_page(reg, (q.get("tab") or ["new"])[0], (q.get("error") or [""])[0]).encode())
@@ -15674,9 +15692,15 @@ nav .bandlist[aria-expanded='true'] { background:var(--accent); color:var(--card
   max-height:calc(100dvh - var(--bandtop, 56px) - 20px); overflow-y:auto; overscroll-behavior:contain; padding:10px;
   border:1px solid var(--line); border-radius:6px; background:var(--card); box-shadow:0 10px 30px rgba(0,0,0,.22); white-space:normal }
 .bandsort { display:flex; margin:0 0 8px; border:1px solid var(--line); border-radius:4px; overflow:hidden }
-.bandsort button { flex:1; min-height:36px; margin:0; padding:6px 4px; border:0; border-right:1px solid var(--line); border-radius:0;
+.bandsort :is(button, a) { flex:1; min-height:36px; margin:0; padding:6px 4px; border:0; border-right:1px solid var(--line); border-radius:0;
   background:transparent; color:var(--muted); font:inherit; font-size:13px; cursor:pointer }
-.bandsort button:last-child { border-right:0 } .bandsort button[aria-pressed='true'] { background:var(--accent); color:var(--card); font-weight:600 }
+.bandsort :is(button, a):last-child { border-right:0 }
+.bandsort :is(button[aria-pressed='true'], a[aria-current]) { background:var(--accent); color:var(--card); font-weight:600 }
+/* the Library's order (R272): the band's sort, as links, as wide as its words need */
+.libsort { width:fit-content; max-width:100% } .libsort a { display:flex; align-items:center; justify-content:center; padding:6px 16px;
+  text-decoration:none; white-space:nowrap }
+.libnewest > .pin:first-child { border-top:0 }
+.pingroup { display:inline-block; margin-right:4px; padding:0 6px; border-radius:4px; background:var(--sunk); font-size:11px; line-height:17px }
 .bandrows a.prow { margin:4px 0 0; border-radius:4px } .bandrows a.prow.on { outline:2px solid var(--accent); outline-offset:-2px }
 .bandhead { display:block; margin:12px 2px 2px; color:var(--muted); font-size:12px; font-weight:700; letter-spacing:.04em;
   text-transform:uppercase; text-decoration:none } .bandhead:first-child { margin-top:2px }

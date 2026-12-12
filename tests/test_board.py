@@ -3450,7 +3450,8 @@ class LibraryTest(BoardBase):
         from colony import pins
         x = pins.add(self.root, "world/places.md", "Places", "the map every chapter is checked against", by="agent", group="World")
         pins.add(self.root, "picks.html", "Pick a layout")
-        page = board.render(board.registry(), 0, "library")
+        heads = lambda: board.render(board.registry(), 0, "library", lib="headings")
+        page = heads()
         self.assertIn("<summary>World <span class='muted'>1</span>", page)
         # a row is its title (over two lines on a phone) and why it is kept: "by the agent" led 56 of the 57 pins ever
         # made, and the path, last, was always cut off (the sections review)
@@ -3461,7 +3462,7 @@ class LibraryTest(BoardBase):
         self.assertNotIn("Rename", board.library_html(0, self.root), "a heading is renamed with colony regroup --rename, no fold of its own")
         self.assertIn("<summary>Not under a heading <span class='muted'>1</span>", page)
         pins.regroup(self.root, x["id"], "Places")
-        self.assertIn("<summary>Places <span class='muted'>1</span>", board.render(board.registry(), 0, "library"), "either of them moves it")
+        self.assertIn("<summary>Places <span class='muted'>1</span>", heads(), "either of them moves it")
         self.assertIn("<h2>Library</h2>", board.render(board.registry(), 0, "overview"), "its newest few lead the Overview")
         pins.archive(self.root, x["id"], "the valley chapters are done", by="agent")
         page = board.render(board.registry(), 0, "library")
@@ -3471,7 +3472,7 @@ class LibraryTest(BoardBase):
         self.assertIn("the valley chapters are done", page)
         self.assertNotIn("Places", "".join(n["text"] for n in board.notes(self.root)), "the agent is told nothing of what it archived")
         pins.restore(self.root, x["id"])
-        self.assertIn("<summary>Places", board.render(board.registry(), 0, "library"))
+        self.assertIn("<summary>Places", heads())
         served = board.page_with_send(0, self.root, self.root / "picks.html", (self.root / "picks.html").read_bytes()).decode()
         self.assertIn("window.colony={send:", served, "a page can send back what the person did on it")
         from http.server import ThreadingHTTPServer
@@ -3491,6 +3492,70 @@ class LibraryTest(BoardBase):
         with self.assertRaises(urllib.error.HTTPError) as no:
             post(url.replace("picks.html", "LIBRARY.md"), b"x")
         self.assertEqual(no.exception.code, 403, "another file can't borrow this page's address")
+
+    def test_the_library_opens_on_its_newest_first_each_naming_its_heading_and_under_headings_a_tap_away(self):
+        board.track(self.root)
+        (self.root / "soil.md").write_text("# Soil\n")
+        for lib in ("", "headings"):
+            empty = board.library_html(0, self.root, lib=lib)
+            self.assertIn("Empty, and ready", empty, "an empty Library says so in either view")
+            self.assertNotIn("libsort", empty, "nothing to order: no switch")
+        stamps = iter(f"2026-12-0{d}T09:00:00Z" for d in range(1, 10))
+        with patch.object(board, "now", side_effect=lambda: next(stamps)):
+            places = pins.add(self.root, "https://example.test/places", "Places", "the map", group="World")
+            soil = pins.add(self.root, "soil.md", "Soil tests", "pH for each bed", group="Research")
+            seeds = pins.add(self.root, "https://example.test/seeds", "Seed suppliers")
+            people = pins.add(self.root, "https://example.test/people", "People", "who lives where", group="World")
+        rows = lambda page: re.findall(r"<div class='pin'>.*?(?=<div class='pin'>|</div></div>(?:<details|<datalist))", page)
+        titles = lambda page: re.findall(r"<span class='pt'>\S+ ([^<]+)</span>", page)
+        sealed = {people["id"]}
+
+        page = board.library_html(0, self.root, new_entries=sealed)
+        self.assertEqual(titles(page), ["People", "Seed suppliers", "Soil tests", "Places"], "one list, newest first across headings")
+        self.assertNotIn("<summary>World", page)
+        self.assertIn("<div class='who'><span class='pingroup'>World</span> who lives where</div>", page, "each names its heading, small")
+        self.assertIn("<div class='who'><span class='pingroup'>Research</span> pH for each bed</div>", page)
+        [seed_row] = [r for r in rows(page) if "Seed suppliers" in r]
+        self.assertNotIn("pingroup", seed_row, "one under no heading names none")
+        self.assertIn("<a href='/?n=plants&view=library' aria-current='true'>Newest</a>", page)
+        switch = re.search(r"<a href='([^']+)'>By heading</a>", page)[1]
+        self.assertEqual(html.unescape(switch), "/?n=plants&view=library&lib=headings")
+        self.assertEqual(len(re.findall(r"<svg class='newseal'", page)), 1)
+        self.assertIn("<svg class='newseal'", rows(page)[0], "the new one is sealed, on top")
+        self.assertIn("action='/pin/group'", rows(page)[0], "each keeps its Move to a heading")
+
+        heads = board.library_html(0, self.root, new_entries=sealed, lib="headings")
+        self.assertIn("<summary>World <span class='muted'>2</span>", heads)
+        self.assertIn("<summary>Not under a heading <span class='muted'>1</span>", heads)
+        self.assertEqual(titles(heads), ["People", "Places", "Soil tests", "Seed suppliers"], "the present view, unchanged")
+        self.assertNotIn("pingroup", heads, "under its heading, a row needn't name it")
+        self.assertIn("aria-current='true'>By heading</a>", heads)
+        self.assertEqual(len(re.findall(r"<svg class='newseal'", heads)), 1)
+        self.assertRegex(heads, r"<summary>World .*?</summary><div class='pin'><svg class='newseal'[^>]*>.*?</svg><div class='pinline'>"
+                                r"<a [^>]*><span class='pt'>\S+ People</span>")
+        self.assertIn("name='back' value='/?n=plants&view=library&amp;lib=headings'", heads, "a Move comes back to this view")
+        self.assertIn("<input type='hidden' name='lib' value='headings'>", heads, "and so does a search for a file to add")
+        self.assertNotIn("lib=headings'", page.replace(switch, ""), "from the newest, back to the newest")
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        get = lambda path, **h: urllib.request.urlopen(urllib.request.Request(base + path, headers=h)).read().decode()
+        self.assertIn("libnewest", get("/?n=plants&view=library"), "the tab opens on the newest")
+        self.assertIn("<summary>World <span class='muted'>2</span>", get(html.unescape(switch)), "the switch gives the headings")
+        from colony import opener
+        reader = get(opener.pin_link(0, self.root, soil)[0], Referer=base + html.unescape(switch))
+        back = html.unescape(re.search(r"class='back' href='([^']+)'", reader)[1])
+        self.assertIn("<summary>World", get(back), "a document read from under headings goes back there")
+
+        for x in (soil, seeds):
+            pins.archive(self.root, x["id"])
+        alone = board.library_html(0, self.root, lib="headings")
+        self.assertNotIn("libsort", alone, "under one heading alone, both views are the same list: no switch")
+        self.assertNotIn("<summary>World", alone)
+        self.assertEqual(titles(alone), ["People", "Places"])
 
 
 class HintTest(BoardBase):
