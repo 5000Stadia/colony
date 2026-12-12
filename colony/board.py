@@ -9767,8 +9767,8 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
         groups.setdefault(x.get("group") or "", []).append(x)
     by_heading = lib == "headings" and len(groups) > 1     # under one heading alone, it would be the same list
     here = f"{project_url(root)}&view=library"
-    hidden = (f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' "
-              f"value='{here}{'&amp;lib=headings' if by_heading else ''}'>")
+    back = f"{here}{'&amp;lib=headings' if by_heading else ''}"
+    hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' value='{back}'>"
     heads = [g for g in groups if g] + [""] * ("" in groups)
     known = "".join(f"<option value='{e(g)}'>" for g in heads if g)
     out = [f"<div class='pinhead'><h2>Library</h2><a href='/pins/add?{project_query(root)}'>+ Add</a></div>"
@@ -9790,7 +9790,7 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
         move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
                 f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
                 f"<button class='quiet'>Move</button></form>")
-        return pin_row(pid, root, x, is_new=x["id"] in new_entries, heading=not by_heading).replace(
+        return pin_row(pid, root, x, is_new=x["id"] in new_entries, heading=not by_heading, back=back).replace(
             "<div class='pinmenu'>", "<div class='pinmenu'>" + move, 1)
     if by_heading:
         for g in heads:
@@ -11608,16 +11608,18 @@ def nest_page(reg, name, view=""):
     return shell(reg, -2, first.replace("</h1>", "</h1>" + bar, 1))
 
 
-def pin_row(pid, root, p, *, is_new=False, heading=False):
+def pin_row(pid, root, p, *, is_new=False, heading=False, back=""):
     """One thing in the Library: its title over two lines, then why it is kept; a tap opens it through the opener (a
     document to read, Edit at its foot), and its ⋯ holds a comment to the agent about it and Archive. Who pinned it
     and its path are left off: "by the agent" led 56 of the 57 pins ever made, and the path, last, was always cut off
     (the sections review). One whose file has left the project says so, with nothing to tap that leads nowhere.
-    heading: in a list not under headings, the one it is kept under leads that line, small."""
+    heading: in a list not under headings, the one it is kept under leads that line, small. back: the page its Comment
+    and Archive return to (the project's Overview unless said)."""
     from . import opener
     icon = {"url": "🔗", "upload": "📎"}.get(p["kind"], "📄")
     got = opener.pin_link(pid, root, p)
-    hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='id' value='{e(p['id'])}'>"
+    hidden = (f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='id' value='{e(p['id'])}'>"
+              + (f"<input type='hidden' name='back' value='{back}'>" if back else ""))
     title = (f"<a class='pintitle' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}><span class='pt'>{icon} {e(p['title'])}</span></a>"
              if got else f"<span class='pintitle gone'><span class='pt'>{icon} {e(p['title'])}</span></span>")
     why = e(p.get("why", "") if got else "no longer in the project")

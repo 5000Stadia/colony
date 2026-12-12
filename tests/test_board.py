@@ -3536,6 +3536,10 @@ class LibraryTest(BoardBase):
         self.assertIn("name='back' value='/?n=plants&view=library&amp;lib=headings'", heads, "a Move comes back to this view")
         self.assertIn("<input type='hidden' name='lib' value='headings'>", heads, "and so does a search for a file to add")
         self.assertNotIn("lib=headings'", page.replace(switch, ""), "from the newest, back to the newest")
+        archive = re.search(r"<form class='add regroup' method='post' action='/unpin'>(.*?)</form>", heads).group(1)
+        self.assertIn("name='back' value='/?n=plants&view=library&amp;lib=headings'", archive, "an Archive stays in the Library")
+        self.assertIn("name='back' value='/?n=plants&view=library'", re.search(
+            r"action='/pin/comment'>(.*?)</form>", page).group(1), "and so does a comment, in the newest")
 
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
