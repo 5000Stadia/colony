@@ -12624,6 +12624,79 @@ const {chromium} = require('/opt/colony-test-playwright');
         [comment] = [n for n in notes if 'replied on "Weekly?"' in n["text"]]
         self.assertIn("How long would that take?", comment["text"])
 
+    def question_and_two_tries(self):
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2 water log", "- [?] R2 water log")
+                                              .replace("- [ ] R3 reminders", "- [?] R3 reminders"))
+        with self.clock(9):
+            board.mark_ready(self.root, "R2", "The water log is built.")
+            board.mark_ready(self.root, "R3", "The reminder queue is built.")
+        with self.clock(10):
+            board.record_ask(self.root, "turn-1", "Built both.\n\nWhich pot comes first?", explicit=True,
+                             question="Which pot comes first?")
+
+    def test_a_card_of_a_question_and_tries_says_how_many_it_holds(self):
+        # the person, Dec 12: six Approves in one card, with a question, read as one card coming back again and again
+        from colony import inbox
+        self.question_and_two_tries()
+        [entry] = inbox.stack(board.registry())
+        self.assertEqual(inbox.holds(entry["group"]), "a question and 2 ready for your OK")
+        self.assertEqual(inbox.holds(entry["group"][:2]), "a question and one ready for your OK")
+        self.assertEqual(inbox.holds(entry["group"][:1]), "a question")
+        self.assertIn("a question and 2 ready for your OK · waiting", inbox.card(entry))
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_card_of_several_answers_checks_each_in_place_and_stays_until_its_last(self):
+        # the person, Dec 12: each Approve covered the whole card with a check, then the same card came back, one part
+        # fewer; they asked that a card with several answers say so and stay
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, reducedMotion: 'reduce'});
+  const base = process.argv[1], shots = process.argv[2];
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const shot = (name) => shots && page.screenshot({path: shots + '/' + name + '.png', fullPage: true});
+  const card = page.locator('.incard'), tries = card.locator('.ready');
+  const answered = (n, text, left) => page.waitForFunction(([n, text, left]) => {
+    const said = [...document.querySelectorAll('.incard .inpartsaid')];
+    return said.length === n && said[n - 1].textContent.includes(text)
+      && document.querySelector('.incard .inleft').textContent === ` · ${n} answered, ${left} left`;
+  }, [n, text, left], {timeout: 5000});
+  await page.goto(base + '/inbox');
+  await page.evaluate(() => { window.cardDocument = document; });
+  assert((await card.locator('.inmeta').textContent()).includes('a question and 2 ready for your OK'), 'the card says what it holds');
+  assert(await tries.count() === 2, 'both tries in the card');
+  await shot('several-before');
+  await tries.nth(0).locator('form.verdict button:not(.quiet)').click();
+  await answered(1, 'Approved', 2);
+  assert(!(await card.evaluate((el) => el.classList.contains('inanswered'))), 'the card is not covered');
+  assert(await tries.nth(0).locator('form').count() === 0 && await tries.nth(1).locator('form.verdict').count() === 1,
+         'the approved try shows its check where its buttons were; the other keeps its own');
+  await shot('several-one-approved');
+  await card.locator('form.add textarea').fill('The basil pot.');
+  await card.locator('.sendwith button').click();
+  await answered(2, 'Sent to its console', 1);
+  assert(await card.locator('.sendwith').count() === 0, 'its Send goes with the box it sent');
+  await tries.nth(1).locator('form.verdict input[name=text]').fill('Too loud');
+  await tries.nth(1).locator('form.verdict button.quiet').click();
+  await page.waitForFunction(() => (document.querySelector('#inbox').textContent || '').includes('Nothing needs you.'), null, {timeout: 5000});
+  assert(await page.evaluate(() => document === window.cardDocument), 'the same document: no reload');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.question_and_two_tries()
+        port = self.server()
+        with patch.object(board.console, 'ensure', return_value='plants'), \
+                patch.object(board.console, 'paste_into', return_value=True) as pasted:
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_TEST_ARTIFACTS", "")],
+                                    capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        notes = board.notes(self.root)
+        self.assertEqual([(n["anchor"]["item"], n["kind"], n.get("words", "")) for n in notes if n.get("kind") in ("approved", "not-yet")],
+                         [("R2", "approved", ""), ("R3", "not-yet", "Too loud")])
+        self.assertEqual(board.asks(self.root), [], 'the question was answered')
+        self.assertEqual(pasted.call_args.args[1], 'The basil pot.')
+
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_touch_screen_no_box_is_small_enough_for_the_phone_to_zoom_in_on(self):
         # the person's phone zoomed in as they typed (a box at 15px) and stayed zoomed, so they pinched out by hand

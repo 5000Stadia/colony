@@ -16975,6 +16975,11 @@ details.glance-done { cursor:pointer }
 .incard.inanswered .incheckwrap { visibility:visible }
 .incheck { position:sticky; top:calc((100vh + var(--navh, 0px)) / 2 - 40px); bottom:calc((100vh - var(--navh, 0px)) / 2 - 40px);
   color:var(--board-accent); font-size:80px; line-height:1 }
+/* a card of several answers keeps its place: each answered part shows its own check, and dims behind it */
+.incard .inpartsaid { margin:10px 0 4px; font-weight:600; color:var(--board-accent) }
+.incard .inpartsaid .incheck { position:static; font-size:24px; vertical-align:-3px; margin-right:2px }
+.incard .ready.inpartdone > :not(.inpartsaid) { opacity:.55 }
+.incard .inpartsending form, .incard form.inpartsending { opacity:.6; pointer-events:none }
 .inhead .inproj { font-weight:700; font-size:16px; text-decoration:none } .due { font-weight:600 } .due.near { color:var(--flag) }
 p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a { display:block; overflow-wrap:anywhere }
 /* the reply's + sits at the left, round and quiet, and Send at the right: both pushed right, the + floated mid-row */

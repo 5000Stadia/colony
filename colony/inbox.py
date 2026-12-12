@@ -395,6 +395,16 @@ def play_button(x):
             f"data-say='{e(spoken(x))}' aria-label='Read this aloud'>{board.ICONS['play']}</button>")
 
 
+def holds(group):
+    """What a card holds, as its heading says it: a card with a question and the tries put beside it says so, and how
+    many, since each is answered in its own place (the person, Dec 12: six Approves in one card read as one)."""
+    tries = sum(w["kind"] == "verify" for w in group)
+    if len(group) == 1 or not tries:
+        return KIND.get(group[0]["kind"], group[0]["kind"])
+    ready = ("one" if tries == 1 else str(tries)) + " ready for your OK"
+    return ("a question and " + ready) if tries < len(group) else ready
+
+
 def card(x, back="/inbox", *, settings=None):
     """One entry as the person meets it: whose it is, how long it has waited, its deadline, everything to judge it by,
     its answers, then the two ways to put it off."""
@@ -408,8 +418,8 @@ def card(x, back="/inbox", *, settings=None):
                f"{'Was due' if now > x['by'] else 'Due'} {e(day(x['by']))}</span>")
     head = (f"<div class='inhead'><a class='inproj' href='{board.project_url(p)}'>{e(board.name_of(p))}</a>"
             f"<div class='incontrols'>{board.moment_clock(group, settings)}{play_button(x)}</div>"
-            f"<div class='inmeta'><span class='muted'>{e(KIND.get(w['kind'], w['kind']))} · waiting "
-            f"{e(waited(x['since'], now))}</span>{due}</div></div>")
+            f"<div class='inmeta'><span class='muted'>{e(holds(group))} · waiting "
+            f"{e(waited(x['since'], now))}{"<span class='inleft'></span>" if len(group) > 1 else ''}</span>{due}</div></div>")
     item = w["gate"].get("item") if w["kind"] == "gate" else w["item"]["id"] if w["kind"] == "verify" else None
     extra = ""
     if item:
@@ -653,9 +663,33 @@ PICK = """
 ANSWER = r"""
 (() => {
   const stack = document.getElementById('inbox');
+  // A card holding several answers (a question and the tries put beside it) is answered part by part: each answer is
+  // checked in its own place, and the card stays until its last (the person, Dec 12: a check over the whole card, then
+  // the same card back with one part fewer, six times over, was disorienting).
+  const PARTS = '.ready, form[action="/reply"]';
+  const said = (form, button) => (form.getAttribute('action') === '/reply' ? 'Sent to its console'
+    : button?.name === 'verdict' && button.value === 'not-yet' ? 'Sent back' : 'Approved')
+    + ((form.querySelector('[name=text]')?.value || '').trim() ? ', with your note' : '');
+  const answered = (card, part, form, button) => {
+    const mark = document.createElement('p'); mark.className = 'inpartsaid'; mark.setAttribute('role', 'status');
+    const tick = document.createElement('span'); tick.className = 'incheck'; tick.textContent = '✓';
+    mark.append(tick, ' ' + said(form, button));
+    part.classList.remove('inpartsending'); part.classList.add('inpartdone');
+    if (form.id) card.querySelector(`button[form="${CSS.escape(form.id)}"]`)?.closest('.sendwith')?.remove();
+    form.replaceWith(mark);
+    const done = card.querySelectorAll('.inpartsaid').length, left = card.querySelectorAll('.ready:not(.inpartdone), form[action="/reply"]').length;
+    const count = card.querySelector('.inleft'); if (count) count.textContent = ` · ${done} answered, ${left} left`;
+  };
   window.colonyInboxAnswer = async (card, form, button, note, saved) => {
-    if (card.classList.contains('inanswered')) return;
-    card.classList.add('inanswered');
+    const open = [...card.querySelectorAll(PARTS)].filter((x) => !x.classList.contains('inpartdone'));
+    const part = open.length > 1 ? open.find((x) => x === form || x.contains(form)) : null;
+    if (part) {
+      if (part.classList.contains('inpartsending')) return;
+      part.classList.add('inpartsending');
+    } else {
+      if (card.classList.contains('inanswered')) return;
+      card.classList.add('inanswered');
+    }
 
     const hidden = (name, value) => {
       const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value;
@@ -673,18 +707,20 @@ ANSWER = r"""
     const multipart = [...data.values()].some((x) => x instanceof File && x.name);
     const body = multipart ? data : new URLSearchParams([...data].filter(([, value]) => typeof value === 'string'));
 
-    let next;
+    let next, ok = false;
     try {
       await saved;
       // the attribute, not form.action: a version's Approve and Request corrections are buttons named action, which
       // form.action returns in its place, and every approval went to /[object RadioNodeList] (Dec 10)
       const r = await fetch(form.getAttribute('action'), {method: 'POST', body, headers: {'X-Colony-Inbox': 'fragment'}});
-      if (r.ok && r.redirected && new URL(r.url).pathname === '/inbox') {
+      ok = r.ok;
+      if (!part && r.ok && r.redirected && new URL(r.url).pathname === '/inbox') {
         // Like keepCurrent, keep the container so its delegated controls still work.
         next = new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('inbox');
       }
     } catch (e) {}
     if (!stack.isConnected) return;
+    if (part && ok) return answered(card, part, form, button);
     if (!next) {
       HTMLFormElement.prototype.submit.call(form);
       return;
