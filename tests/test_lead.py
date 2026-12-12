@@ -1578,6 +1578,23 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(wider['restated'][0]['items'], ['R2'])
         self.assertEqual(len(lead.info(self.root)['checkpoints']), 1, 'the same version, never a second')
         self.assertIn('Work only on R2, R5.', progress.objective(self.root, self.root))
+        # a project's report, Dec 12: --items and --words without --define printed the report and changed nothing
+        path.write_text(path.read_text().replace('- [ ] R5 Compost\n', '- [ ] R5 Compost\n- [ ] R8 Rain barrel\n'))
+        with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+              redirect_stdout(io.StringIO()) as out):
+            with self.assertRaises(SystemExit) as refused:
+                cli.main(['progress', '--items', 'R2,R5,R8', '--words', 'The barrel too.'])
+        self.assertEqual(out.getvalue(), '', 'refused before any report')
+        self.assertIn('--items, --words go with --define, so nothing changed', str(refused.exception))
+        self.assertIn('colony progress --define M1 --items R2,R5,R8 --words', str(refused.exception))
+        self.assertEqual(progress.current(self.root)['items'], ['R2', 'R5'])
+        with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(cli.main(['progress', '--define', 'M1', '--items', 'R2,R5,R8', '--words', 'The barrel too.']), 0)
+        barrel = progress.current(self.root)
+        self.assertEqual((barrel['items'], barrel['outcome'], barrel['definition'], barrel['words']),
+                         (['R2', 'R5', 'R8'], 'Water log and compost', 'Both work', 'The barrel too.'),
+                         'items added keep what done means unless it is restated')
 
     def test_a_version_waiting_on_the_persons_review_is_not_restated(self):
         c = self.completed_candidate()

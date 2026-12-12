@@ -2059,6 +2059,16 @@ def cmd_progress(a):
         if a.deployed and not a.ready:
             raise ValueError('--deployed goes with --ready (colony progress --ready URL --commit C --deployed); '
                              'the deployment itself is recorded with colony lead --deployed')
+        stray = [f for f, v in (('--items', a.items), ('--words', a.words), ('--outcome', a.outcome), ('--done', a.done),
+                                ('--check', a.check), ('--mode', a.mode)) if v]
+        if stray and not a.define:
+            # a lead adding an item to its version gave --items and --words alone, and was shown the report unchanged
+            running = progress.under_way(root)
+            how = (f"to add approved items (unfinished, not on hold, of {running['milestone']}) to {running['id']}: "
+                   f"colony progress --define {running['milestone']} --items {a.items or ','.join(running['items']) + ',NEW'} "
+                   "--words \"the person's words\" (its own items and the new; what done means stays unless you "
+                   "restate it with --outcome and --done)") if running else 'colony progress --define MILESTONE --outcome ... --done ...'
+            raise ValueError(f"{', '.join(stray)} go{'es' if len(stray) == 1 else ''} with --define, so nothing changed; " + how)
         if a.define:
             c = progress.define(root, a.define, a.outcome or '', a.done or '', a.check or '',
                                 items=a.items.split(',') if a.items else None, mode=a.mode,
@@ -2794,15 +2804,19 @@ def main(argv=None):
     p.add_argument('--integrate', metavar='TEST_COMMAND'); p.add_argument('--deploy', metavar='COMMAND'); p.add_argument('--push', action='store_true')
     p.set_defaults(fn=cmd_item)
     p = sub.add_parser('progress', help="a completed version: the person's review where an item in it is theirs to try")
-    p.add_argument('--define', metavar='MILESTONE'); p.add_argument('--outcome'); p.add_argument('--done'); p.add_argument('--items')
+    p.add_argument('--define', metavar='MILESTONE'); p.add_argument('--outcome'); p.add_argument('--done')
+    p.add_argument('--items', help="with --define, the version's items (R1,R2); naming the items of the version under way "
+                   "and more of its milestone, with --words, adds those: approved means unfinished, in that milestone "
+                   "and not on hold")
     p.add_argument('--check', help="with --define, what the person does to look at it, in plain words (open it, try one "
                    "thing): their card shows it as For you to look at. Not your own tests: those go in --checks")
     p.add_argument('--mode', choices=('approval', 'check-in'),
                    help="with --define, how the version is settled (approval unless named; a version restated "
                    "keeps its own)")
-    p.add_argument('--words', help="with --define, the person's own words for it; for the version under way, paused, "
-                   "they restate what done means for it in place (its items stay as they are); with --items naming "
-                   "its items and more approved ones of its milestone, paused or not, they add those to it")
+    p.add_argument('--words', help="with --define, the person's own words for it; with --define naming the milestone of "
+                   "the version under way, paused, they restate what done means for it in place (its items stay as they "
+                   "are); with --items naming its items and more approved ones of its milestone, paused or not, they add "
+                   "those to it, what done means staying unless --outcome and --done restate it")
     p.add_argument('--start'); p.add_argument('--ready', metavar='ARTIFACT_OR_URL'); p.add_argument('--commit'); p.add_argument('--checks')
     p.add_argument('--ask', help="with --ready, where the version waits on the person: what their Approve answers, one "
                    "sentence ending in '?' (R199)")

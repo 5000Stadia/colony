@@ -59,11 +59,16 @@ def define(root, milestone, outcome, definition, check='', *, items=None, mode=N
         raise ValueError('Only an M-numbered milestone supplies its items by default; name them with --items.')
     unfinished = [i['id'] for i in m['items'] if i['state'] != 'done']
     selected = list(items) if items else [i for i in unfinished if i not in unscheduled(root)]
-    if not outcome.strip() or not definition.strip() or mode not in (None, 'approval', 'check-in'):
-        raise ValueError('Name the completed form, its definition of done and approval/check-in mode.')
     running = under_way(root)
     if items and running and running['milestone'] == milestone and set(running['items']) < set(selected):
+        # items added keep what done means for it unless restated: a lead adding one found it had to restate both
+        outcome, definition = outcome.strip() or running['outcome'], definition.strip() or running['definition']
+        check = check.strip() or running.get('check', '')
+        if mode not in (None, 'approval', 'check-in'):
+            raise ValueError('Name the completed form, its definition of done and approval/check-in mode.')
         return widen(root, g, running, selected, m, outcome, definition, check, mode or running['mode'], words)
+    if not outcome.strip() or not definition.strip() or mode not in (None, 'approval', 'check-in'):
+        raise ValueError('Name the completed form, its definition of done and approval/check-in mode.')
     ident = milestone + (('-' + '-'.join(selected)) if items else '')
     old = next((c for c in g['checkpoints'] if c['id'] == ident), None)
     if old and old['state'] in ('active', 'corrections'):
