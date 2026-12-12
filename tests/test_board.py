@@ -8005,6 +8005,24 @@ class ReaderTest(BoardBase):
         self.assertIn(">Open the artifact on claude.ai</a>", page)
         self.assertNotIn("Open it →", page)
 
+    def test_a_board_address_of_the_projects_file_is_shown_as_that_file(self):
+        board.track(self.root)
+        (self.root / "research").mkdir()
+        (self.root / "research" / "report.html").write_text("<p>findings</p>")
+        pin = pins.add(self.root, "research/report.html", "The report")
+        by_pin = self.cli("show", "Report", "--what", "the findings", "--link", f"/pin/open?n=plants&id={pin['id']}")
+        self.assertEqual(by_pin.returncode, 0, by_pin.stderr)
+        by_file = self.cli("show", "Report", "--what", "the findings, again", "--link", "/open?n=plants&f=research/report.html")
+        self.assertEqual(by_file.returncode, 0, by_file.stderr)
+        self.assertEqual([x["link"] for x in showcase.entries(self.root)], ["research/report.html"] * 2,
+                         "kept as the file it opens, so a later showing folds onto the same card")
+        other = self.cli("show", "Theirs", "--what", "x", "--link", "/open?n=elsewhere&f=research/report.html")
+        self.assertEqual(other.returncode, 2)
+        self.assertIn("elsewhere's file on the board", other.stderr)
+        gone = self.cli("show", "Gone", "--what", "x", "--link", "/pin/open?n=plants&id=p00000000")
+        self.assertEqual(gone.returncode, 2)
+        self.assertIn("no file /pin/open?n=plants&id=p00000000", gone.stderr)
+
     def test_a_link_shown_again_is_one_card_its_earlier_showings_kept_under_it(self):
         board.track(self.root)
         (self.root / "atlas.pdf").write_bytes(b"%PDF-1.4 x")

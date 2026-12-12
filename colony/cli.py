@@ -2776,7 +2776,7 @@ def main(argv=None):
     sub.add_parser("pins", help="what is pinned for the person").set_defaults(fn=cmd_pins)
     p = sub.add_parser("show", help="put a deliverable worth seeing in the project's showcase")
     p.add_argument("title"); p.add_argument("--what", required=True, help="what it is, plainly")
-    p.add_argument("--try", dest="try_", help="how to see or try it"); p.add_argument("--link", help="a URL or a file in the project")
+    p.add_argument("--try", dest="try_", help="how to see or try it"); p.add_argument("--link", help="a URL, a file in the project, or its board address")
     p.add_argument("--item", help="the roadmap item it comes from"); p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser("backup", help="the nightly copy of colony: where it stands (the folder: colony settings backup DIR)")

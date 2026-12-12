@@ -66,11 +66,35 @@ def earlier(root, entry):
     return []
 
 
+def from_board(root, link):
+    """What a board address of this project's (/open?n=..&f=.., /pin/open?n=..&id=..) opens: its file in the project,
+    or the pin's URL; None if `link` isn't one. An agent passes the address it reads on the board (Scry, Dec 12)."""
+    import urllib.parse
+    u = urllib.parse.urlsplit(link)
+    if u.scheme or u.netloc or u.path not in ("/open", "/pin/open"):
+        return None
+    q = urllib.parse.parse_qs(u.query)
+    name, root = (q.get("n") or [""])[0], Path(root)
+    if name not in (root.name, root.resolve().name):
+        raise ValueError(f"{link} opens {name or 'no project'}'s file on the board: show it from that project, or give a "
+                         "file in this one.")
+    if u.path == "/open":
+        return (q.get("f") or [""])[0]
+    pin = pins.get(root, (q.get("id") or [""])[0])
+    return pin["target"] if pin else ""
+
+
 def add(root, title, what, try_="", link="", item=None):
-    """A deliverable for the person to see. `link` is a URL or a file in the project (kept as its path in it)."""
+    """A deliverable for the person to see. `link` is a URL, a file in the project (kept as its path in it), or the
+    board's address of one."""
     title, what, link = title.strip(), what.strip(), (link or "").strip()
     if not title or not what:
         raise ValueError("An entry needs its title and what it is.")
+    opens = from_board(root, link) if link else None
+    if opens is not None:
+        if not opens:
+            raise FileNotFoundError(link)
+        link = opens
     if link and not re.match(r"^[a-z][a-z0-9+.-]*://", link, re.I):
         path = pins.inside(root, link)
         if not path or not path.is_file():
