@@ -794,6 +794,20 @@ class ShortTest(TurboBase):
         self.assertTrue(end.get("quiet"))
         self.assertIn("Claude Code's week has turned over: your own turns on it are no longer short", end["text"])
 
+    def test_in_its_last_day_it_lasts_to_the_reset_though_its_recent_pace_leaves_room(self):
+        # Dec 11: in the last day pressure follows the last three hours, which the leads' handing out lowers
+        self.week["claude"] = (84, self.now + 10 * HOUR)
+        self.short.tick(self.now)
+        self.weight["claude"] = 0.01
+        self.assertEqual(self.short.tick(self.now + HOUR), [], "its own effect doesn't end it")
+        self.assertEqual(self.short.tick(self.now + 9 * HOUR), [])
+        self.assertEqual(self.short.tick(self.now + 10 * HOUR + 60), [("claude", "over")], "the reset does")
+        self.week["claude"] = (12, self.now + 6 * DAY)
+        self.weight["claude"] = 1.9
+        self.short.tick(self.now + 11 * HOUR)
+        self.weight["claude"] = 0.7
+        self.assertEqual(self.short.tick(self.now + 12 * HOUR), [("claude", "over")], "before its last day, room ends it")
+
     def test_a_week_turned_over_starts_afresh_however_close(self):
         self.short.tick(self.now)
         self.week["claude"] = (40, self.now + 5 * DAY)
