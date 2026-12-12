@@ -38,6 +38,18 @@ SETTLE = 30                         # seconds a paused run has to stop its turn 
 GO_ON = ("Colony paused you mid-task at your program's usage limit, and the limit has since reset. Carry on with your "
          "task where you stopped: what you did before is kept, but a command that was running when you paused was "
          "cut off, so run it again if you still need it. Your final message is still your report to the agent.")
+LINGER = 60                         # a command running this long when its run ends was one the run had waited on
+TICK = 1                            # how often the commands a run is inside are looked at for their end
+GRACE = 2                           # a command gone this close to its run's end went with it (a report takes longer)
+CARRY = 2                           # how many times one run is carried on past such an end
+OUTLAST = 2 * 3600                  # the longest colony waits for what lives on of it, before it carries the run on
+LEFT_RUNNING = ("Your run ended while a command you started was still running: `{command}` ({minutes} min in). "
+                "Ending a run can end the commands it started, so its result never reached you. Colony waited for "
+                "whatever of it lived on, and carried you on in your conversation. Look whether it finished (its "
+                "output, where you sent it); if it didn't, run it again and wait for it in long steps (minutes, not "
+                "seconds) until it ends. Then finish your task as your brief asks. If you meant to leave it behind (a "
+                "server you no longer needed), say so. Your final message is still your report to the agent, and "
+                "replaces the one before: give it in full.")
 WRAP_UP = (f"Colony stopped you: your run passed its {LONGEST // 3600}-hour limit. What you did is kept, but a command "
            "that was running was cut off. Start nothing more: give your final report to the agent now, as your task "
            "asks, saying plainly what is done and checked, what was still running or waiting when you were stopped, "
@@ -522,11 +534,41 @@ def run(root, ident, popen=None, resume=False):
         began, limit = time.monotonic(), LONGEST
         watch = job["tier"] != "step-up" and p.hand_changed("") is not None
         looked, quiet, seen = began, 0.0, start_at
+        running, scanned, carried = [], began, job.get("carried", 0)
         while True:
             try:
-                proc.wait(timeout=STEP)
-                break
+                proc.wait(timeout=TICK if any(c["gone"] is None for c in running) else STEP)
+                # Dec 12, a project's report: a helper twice ended its run while its own test run still waited for
+                # cores, its work unchecked and uncommitted, though its brief said to commit first; its program ended
+                # the run with it. One that ends inside a command it had run a while is carried on, at most CARRY
+                # times, once what lives on of the command has ended (that wait costs no tokens).
+                at = time.monotonic()
+                inside = [c for c in running if c["age"] >= LINGER and (c["gone"] is None or at - c["gone"] <= GRACE)
+                        ] if not late and not proc.returncode else []
+                session = (inside and carried < CARRY and not word.exists() and not hold_word.exists()
+                           and (job.get("session") or p.hand_session(_since(progress, start_at))))
+                again = session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer,
+                                                          perms, session)
+                if not again:
+                    break
+                if not outlast(inside, min(began + limit, time.monotonic() + OUTLAST), word, hold_word):
+                    if word.exists():
+                        stopped = error = f"you stopped it ({word.read_text().strip()})"
+                    elif hold_word.exists():
+                        paused = hold_word.read_text().strip() or "its program reached its usage limit"
+                    break
+                if time.monotonic() - began > limit:
+                    break                               # its time ran out meanwhile: the report it gave stands
+                carried += 1
+                job["carried"] = carried
+                path.write_text(json.dumps(job))
+                proc, running = launch(again, LEFT_RUNNING.format(command=inside[0]["command"],
+                                                                  minutes=max(1, round(inside[0]["age"] / 60)))), []
+                continue
             except subprocess.TimeoutExpired:
+                scan = not late and time.monotonic() - scanned >= QUIET_LOOK
+                running = [] if late else watched(running, proc.pid, scan)
+                scanned = time.monotonic() if scan else scanned
                 if word.exists():
                     stopped = f"you stopped it ({word.read_text().strip()})"
                 elif hold_word.exists():
@@ -559,7 +601,7 @@ def run(root, ident, popen=None, resume=False):
                     fresh, seen = _lines(progress, seen)
                     if p.hand_changed(fresh):
                         quiet = 0.0
-                    elif not in_command(proc.pid):
+                    elif not any(c["gone"] is None for c in running):
                         quiet += at - looked
                     looked = at
                     if quiet >= QUIET:
@@ -620,6 +662,8 @@ def run(root, ident, popen=None, resume=False):
     if report:
         text = (f"{what}, which colony ran on {label} ({job['model']}) as job {ident}, "
                 + (f"was stopped: {error}" if stopped else "has finished" + (f", though {error}" if error else ""))
+                + (f" (colony carried it on {'once' if job['carried'] == 1 else str(job['carried']) + ' times'} after "
+                   "it ended inside a command it had started)" if job.get("carried") else "")
                 + f". Its report:\n\n{report}{kept}\n\nOnce you have weighed it: colony job {ident} "
                 "accepted|corrected|redone.")
     else:
@@ -639,16 +683,82 @@ def run(root, ident, popen=None, resume=False):
     return job
 
 
-def in_command(pid):
-    """Whether a run is inside a command it started (a test, a wait for a test slot): a shell under its program. The
-    program's own long-lived helpers (an MCP server, a host) are no shell."""
-    for kid in descendants(pid):
+def _stat(pid):
+    """(name, start, state, parent) of a process, or None once it is gone."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+        rest = text.rsplit(")", 1)[1].split()
+        return text[text.index("(") + 1:text.rindex(")")], int(rest[19]), rest[0], int(rest[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _lives(pid, start):
+    """Whether a process is still the one that started at start, and not ended (a zombie waits only to be reaped)."""
+    got = _stat(pid)
+    return bool(got) and got[1] == start and got[2] not in ("Z", "X")
+
+
+def commands(pid):
+    """The commands a run is inside now: each shell under its program that no shell started (a test it ran, a wait
+    for a test slot; the program's own long-lived helpers, an MCP server or a host, are no shell), with its command
+    line, how long it has run (seconds), and every process under it by start: [{pid, command, age, tree: {pid:
+    start}}], the longest running first."""
+    kids, info = {}, {}
+    for stat in Path("/proc").glob("[0-9]*"):
+        n = int(stat.name)
+        got = _stat(n)
+        if got:
+            info[n] = got
+            kids.setdefault(got[3], []).append(n)
+    try:
+        tick, up = os.sysconf("SC_CLK_TCK"), float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError):
+        return []
+    out, todo = [], list(kids.get(pid, []))
+    while todo:
+        kid = todo.pop()
+        if kid not in info:
+            continue
+        if info[kid][0] not in SHELLS:
+            todo.extend(kids.get(kid, []))
+            continue
+        tree, under = {}, [kid]
+        while under:
+            n = under.pop()
+            if n in info:
+                tree[n] = info[n][1]
+                under.extend(kids.get(n, []))
         try:
-            if Path(f"/proc/{kid}/comm").read_text().strip() in SHELLS:
-                return True
+            line = Path(f"/proc/{kid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
-            pass
-    return False
+            line = info[kid][0]
+        out.append(dict(pid=kid, command=line if len(line) <= 200 else line[:200] + " ...",
+                        age=up - info[kid][1] / tick, tree=tree))
+    return sorted(out, key=lambda c: -c["age"])
+
+
+def watched(running, pid, scan):
+    """The commands a run is inside, kept up: each marked with when it was first seen gone (gone, monotonic), and
+    dropped GRACE after; scan: read every process for new ones too (too slow for each tick). One that ends during
+    that read is marked gone by it, not lost."""
+    fresh = {c["pid"]: dict(c, gone=None) for c in commands(pid)} if scan else {}
+    now = time.monotonic()
+    for c in running:
+        if c["gone"] is None and c["pid"] not in fresh and (scan or not _lives(c["pid"], c["tree"][c["pid"]])):
+            c["gone"] = now
+    return [c for c in running if c["pid"] not in fresh and (c["gone"] is None or now - c["gone"] <= GRACE)
+            ] + list(fresh.values())
+
+
+def outlast(left, until, *words):
+    """Wait, at no cost, for what lives on of the commands a run ended inside (a test run in a process group of its own
+    can outlive its program's end), up to until (monotonic): False if a word to stop or pause the run came first."""
+    while time.monotonic() < until and any(_lives(n, start) for c in left for n, start in c["tree"].items()):
+        if any(w.exists() for w in words):
+            return False
+        time.sleep(STEP)
+    return not any(w.exists() for w in words)
 
 
 def _lines(path, offset):

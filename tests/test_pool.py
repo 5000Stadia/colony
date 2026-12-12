@@ -489,6 +489,73 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(note["kind"], "helper")
         self.assertIn("Built it; tests pass.", note["text"])
 
+    def test_a_run_that_ends_inside_its_own_command_is_carried_on_once_what_lives_on_of_it_has_ended(self):
+        # a project's report, Dec 12: a chores helper twice ended its run while its own test run still waited for
+        # cores, its work unchecked and uncommitted; its program ended the queued run with it
+        import sys
+        choice = dict(program="codex", model="m", effort="high", why="placed there")
+        script = (
+            "import os, signal, subprocess, sys, time\n"
+            "out, mark, mode = sys.argv[1:4]\n"
+            "resumed = 'resume' in sys.argv\n"
+            "print('session id: s1', flush=True)\n"
+            "if resumed:\n"
+            "    open(mark + '.seen', 'a').write(str(os.path.exists(mark)) + ' ' + sys.stdin.read().split(':')[0] + '\\n')\n"
+            "    if mode == 'leave':\n"
+            "        open(out, 'w').write('Done: the suite passed; committed.'); sys.exit(0)\n"
+            "if mode in ('leave', 'always'):\n"
+            "    # a suite in the program's own terminal, part of it in a process group of its own (a time limit's)\n"
+            "    sh = subprocess.Popen(['sh', '-c', f'setsid sh -c \"sleep 1.5; touch {mark}\" & sleep 60; true'],\n"
+            "                          process_group=0)\n"
+            "    time.sleep(1.2)\n"
+            "    os.killpg(sh.pid, signal.SIGKILL); sh.wait()     # its program ends its terminals as it ends\n"
+            "elif mode == 'waited':\n"
+            "    subprocess.run(['sh', '-c', 'sleep 1.2; true']); time.sleep(1.5)   # its report, written after\n"
+            "open(out, 'w').write('Not ready: the suite is still running.')\n")
+        mark = self.root / "suite.done"
+
+        def fake(mode):
+            run = lambda out, resume=False: [sys.executable, "-c", script, str(out), str(mark), mode,
+                                             *(["resume"] if resume else [])]
+            return MagicMock(label="Codex", hand_env=lambda: {}, hand_changed=lambda said: False,
+                             hand_command=lambda m, e, cwd, out, perms: run(out),
+                             hand_resume_command=lambda m, e, cwd, out, perms, session: run(out, True),
+                             hand_session=lambda said: "s1" if "session id: s1" in (said or "") else None)
+
+        def ran(mode):
+            for f in (mark, Path(f"{mark}.seen")):
+                f.unlink(missing_ok=True)
+            job = hand.start(self.root, "chores", choice, {"prompt": "Fix it; commit before you hand in."},
+                             str(self.root), popen=MagicMock())
+            with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})), \
+                    patch.object(providers, "get", lambda key: fake(mode)), patch.object(hand, "STEP", 0.1), \
+                    patch.object(hand, "QUIET_LOOK", 0.1), patch.object(hand, "LINGER", 0.5), \
+                    patch.object(hand, "TICK", 0.05), patch.object(hand, "GRACE", 0.5):
+                done = hand.run(self.root, job["id"])
+            seen = Path(f"{mark}.seen")
+            return done, board.notes(self.root)[-1]["text"], seen.read_text().splitlines() if seen.exists() else []
+
+        done, note, resumed = ran("leave")
+        self.assertEqual(resumed, ["True Your run ended while a command you started was still running"],
+                         "carried on once, in its conversation, only after the part that lived on had ended")
+        self.assertEqual((done["state"], done["carried"]), ("done", 1))
+        self.assertIn("(colony carried it on once after it ended inside a command it had started)", note)
+        self.assertIn("Done: the suite passed; committed.", note, "the report it gave once carried on")
+        self.assertNotIn("Not ready", note)
+
+        done, note, resumed = ran("always")
+        self.assertEqual(len(resumed), hand.CARRY, "carried on at most CARRY times")
+        self.assertEqual(done["carried"], hand.CARRY)
+        self.assertIn("Not ready: the suite is still running.", note, "then its report goes to the agent as it is")
+
+        for mode in ("waited", "none"):
+            done, note, resumed = ran(mode)
+            self.assertEqual(resumed, [], f"{mode}: a run whose commands ended before it did is not carried on")
+            self.assertNotIn("carried", done)
+        lines = hand.LEFT_RUNNING.format(command="sh -c x", minutes=3)
+        self.assertIn("long steps (minutes, not seconds)", lines)
+        self.assertIn("replaces the one before", lines)
+
     def test_the_agent_can_stop_a_handed_run_and_everything_it_started_ends_with_it(self):
         # a project's report, 2026-11-23: a handed build it had already merged ran on into a long suite that held
         # the machine's browser ports, with no way to stop it; and a run stopped at its time limit left its child
@@ -743,7 +810,8 @@ class PoolTest(unittest.TestCase):
 
         with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})), \
                 patch.object(hand, "STEP", 0.01), patch.object(hand, "QUIET_LOOK", 0.01), \
-                patch.object(hand, "QUIET", 0.08), patch.object(hand, "in_command", lambda pid: busy), \
+                patch.object(hand, "QUIET", 0.08), patch.object(hand, "commands", lambda pid: [dict(pid=pid, command="a test", age=1, tree={pid: 0})] if busy else []), \
+                patch.object(hand, "_lives", lambda pid, start: busy), \
                 patch.object(hand.os, "kill", lambda pid, sig: self.fail("a quiet run is not interrupted")):
             done = hand.run(self.root, job["id"], popen=Run)
         self.assertEqual(done["state"], "done")
