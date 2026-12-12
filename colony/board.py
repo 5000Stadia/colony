@@ -3319,7 +3319,9 @@ def project_row(i, p, sub=""):
     waiting = card_counts(p, snap)[0] if p.exists() else 0
     st = snap.get("shown") or snap.get("behind") or snap["state"]
     pinned = str(p.resolve()) in pinned_projects()
-    return (f"<a class='prow' href='{project_url(p)}'><span class='prowline'>"
+    tint = PALETTE.get(colour(p)) if p.exists() else None        # its colour, for its ready light
+    tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
+    return (f"<a class='prow' href='{project_url(p)}'{tint}><span class='prowline'>"
             f"<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
             f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
             f"<span class='badge gate pbadge' data-p='{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
@@ -16584,7 +16586,8 @@ textarea.direction { width:100%; min-height:60vh; font:inherit; font-size:14px; 
 /* in the bar, a project's mark is in its own colour, whichever project's page is open */
 nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark) { nav .proj[style] .sdot { --accent:var(--pcd) } }
 /* the marks, as the person picked them meaning by meaning (R251): each state its own shape, and colour only where it is
-   a status (green ready, red off, purple needs you); the rest in the project's own colour. MARKS draws each shape. */
+   a status (red off, purple needs you; ready green, or lit in the project's own colour where it chose one, R276); the
+   rest in the project's own colour. MARKS draws each shape. */
 .sdot.working, .sdot.idle, .sdot.off, .sdot.needs-you, .sdot.asleep { width:12px; height:12px; border:0; border-radius:50%;
   position:relative; display:inline-block; vertical-align:middle; background:none }
 .sdot.working::before, .sdot.idle::before, .sdot.off::before, .sdot.needs-you::before, .sdot.asleep::before { content:'';
@@ -16601,6 +16604,12 @@ nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark
   background:radial-gradient(circle closest-side, color-mix(in srgb, var(--lit) 75%, #fff) 0%, var(--lit) 70%,
     color-mix(in srgb, var(--lit) 55%, #fff) 92%, var(--lit) 100%);
   box-shadow:0 0 2px .5px color-mix(in srgb, var(--lit) 40%, transparent), 0 0 6px 1.5px color-mix(in srgb, var(--lit) 30%, transparent) }
+/* in the project's own colour where its box or row carries one (R276, the person's ask, Dec 12): a light tone of it,
+   lit the same way; the board's green where it chose none; on its own box, filled with that colour, one that stands out */
+.proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 50%, var(--pc)) }
+@media (prefers-color-scheme: dark) { .proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:var(--pcd) } }
+nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) }
+@media (prefers-color-scheme: dark) { nav .proj[style].on .sdot.idle { --lit:var(--pc) } }
 .sdot.off { --mk:var(--off); --ic:var(--m-power) }
 .sdot.asleep { --mk:var(--accent); --ic:var(--m-moon); opacity:.75 }
 @keyframes tick { to { transform:rotate(360deg) } }

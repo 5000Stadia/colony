@@ -2022,6 +2022,14 @@ class ChatTest(BoardBase):
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
         self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
         self.assertIn("nav .proj:has(> .pname > .sdot.working:not(.behind))::after", board.CSS, "mid-turn: a stripe runs along the box")
+        # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
+        # board's green where it chose none
+        self.assertIn(".proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:", board.CSS)
+        board.project_settings(kiln, {"color": "plum"})
+        light, dark = board.PALETTE["plum"]
+        self.assertIn(f"<a class='prow' href='{board.project_url(kiln)}' style='--pc:{light};--pcd:{dark}'>",
+                      board.project_row(plist.index(kiln), kiln))
+        self.assertIn(f"<a class='prow' href='{board.project_url(self.root)}'>", board.project_row(plist.index(self.root), self.root))
         # helpers: a dot each, by tier; quiet once their tokens stand still a quarter hour; past six, +N
         board._HELPER_SEEN.clear()
         snap = lambda mins, toks: {"state": "idle", "helpers": [
