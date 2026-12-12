@@ -277,19 +277,30 @@ def log_weeks(now=None):
     return new
 
 
-def week_at(key, when):
-    """A program's week as it stood at a time: (percent used, when it resets), from the last line before it; a week
-    already past its reset then reads as unused. (None, None) where the record doesn't reach back that far."""
+def weeks_log():
+    """The weeks' record, read: [{p, at, used, resets_at}], oldest first; None where there is none."""
     try:
         lines = (folder() / "weeks.jsonl").read_text().splitlines()
     except OSError:
-        return None, None
-    best = None
+        return None
+    out = []
     for raw in lines:
         try:
-            x = json.loads(raw)
+            out.append(json.loads(raw))
         except ValueError:
             continue
+    return out
+
+
+def week_at(key, when, log=False):
+    """A program's week as it stood at a time: (percent used, when it resets), from the last line before it; a week
+    already past its reset then reads as unused. (None, None) where the record doesn't reach back that far. log: the
+    record as weeks_log read it, for a caller asking of many times at once."""
+    log = weeks_log() if log is False else log
+    if log is None:
+        return None, None
+    best = None
+    for x in log:
         if x.get("p") == key and x.get("at", 0) <= when:
             best = x
     if not best or when - best["at"] > 7 * 86400:

@@ -26,6 +26,7 @@ import collections
 import fcntl
 import json
 import re
+import os
 import sqlite3
 import threading
 import time
@@ -547,14 +548,18 @@ def jobs(root, since=None, now=None):
         roots.append(root)
     found = _claude_jobs(root, roots, since, cache) + _handed_jobs(root, since, cache) + _codex_jobs(root, roots, since, cache)
     alive = {str(p) for p in [Path(j["path"]) for j in found]}
-    cache = {k: v for k, v in cache.items() if k in alive or k in ("rollouts", "lead", "roadmap") or Path(k).exists()}
+    # only a gone transcript's reading is dropped: a section of colony's own (the roadmap's marks, the commits' names)
+    # dropped here was read again from all of the plan's commits on every look, 70s of 100 for one item (a dev report,
+    # Dec 12)
+    cache = {k: v for k, v in cache.items() if k in alive or not os.path.isabs(k) or Path(k).exists()}
     _save_cache(root, cache)
     said, known = outcomes(root), set(board.items(board.roadmap(root)))
     times = board.item_times(root) or {}
     marks = _marks(root, cache)
     _save_cache(root, cache)
     by_thread = {t: j for j in found if (t := _thread_of(j))}
-    out = []
+    from . import usage
+    out, held, log = [], {}, usage.weeks_log()
     for j in sorted(found, key=lambda j: j.get("at") or 0):
         if not j.get("at") or j["at"] < since:
             continue
@@ -572,8 +577,8 @@ def jobs(root, since=None, now=None):
                           bool(given or (parent or {}).get("item_sure")))
         j["outcome"] = word
         j["dollars"], j["waiting_dollars"] = price(j["program"], j["tokens"]), price(j["program"], j["waiting_tokens"])
-        j["share"] = _share(j["program"], j["dollars"], now)
-        j["weeks"] = weeks_at(j["at"], j)
+        j["share"] = _share(j["program"], j["dollars"], now, held)
+        j["weeks"] = weeks_at(j["at"], j, log)
         out.append(j)
     return out
 
@@ -599,22 +604,26 @@ def price(program, tokens):
     return sum(ledger.price(program, model, counts) for model, counts in (tokens or {}).items())
 
 
-def _share(program, dollars, now):
-    """A job's share of its program's week, as a fraction (None without an estimate of what a week holds)."""
+def _share(program, dollars, now, held=None):
+    """A job's share of its program's week, as a fraction (None without an estimate of what a week holds). held: what
+    each program's week holds, kept across one look's jobs (read once a job, it was a fifth of a slow look)."""
+    held = {} if held is None else held
     try:
         from . import pool
-        held = pool.holds(program, now)
-        return dollars / held if held else None
+        if program not in held:
+            held[program] = pool.holds(program, now)
+        return dollars / held[program] if held[program] else None
     except Exception:
         return None
 
 
-def weeks_at(at, job=None):
-    """Each program's week, in percent used, as a job began: {program: percent or None}."""
+def weeks_at(at, job=None, log=False):
+    """Each program's week, in percent used, as a job began: {program: percent or None}. log: the weeks' record, read
+    once for a look's many jobs (usage.weeks_log)."""
     from . import usage
     out = {}
     for key in providers.PROVIDERS:
-        used, _ = usage.week_at(key, at)
+        used, _ = usage.week_at(key, at, log)
         if used is None and key == "codex" and job and job.get("codex_week") is not None:
             used = job["codex_week"]
         out[key] = used

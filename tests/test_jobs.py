@@ -60,7 +60,7 @@ class JobsTest(unittest.TestCase):
         self.addCleanup(env.stop)
         for target, name, value in ((board, "projects", lambda *a, **k: [self.root]),
                                     (board, "codex_homes", lambda: base / "no-remote"),
-                                    (jobs, "_share", lambda program, dollars, now: dollars / 1000),
+                                    (jobs, "_share", lambda program, dollars, now, held=None: dollars / 1000),
                                     (tokens, "_PRICES", {})):
             p = patch.object(target, name, value)
             p.start()
@@ -450,6 +450,20 @@ class JobsTest(unittest.TestCase):
         inner = self.root / "inner"
         (inner / ".board").mkdir(parents=True)
         self.assertEqual(jobs._commits(inner, {}), [])
+
+    def test_a_second_look_reads_no_commit_of_the_plan_read_before(self):
+        # a dev report, Dec 12: one item's jobs took 100s, 70 of them reading every version of a plan of 1,640 commits
+        # again, as each look dropped what the last had read
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["add", "ROADMAP.md"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "R1: the plan"], check=True)
+        jobs.report(self.root, "R1", now=T0)                  # the item's jobs, then the agent's own share
+        kept = json.loads(jobs._cache_path(self.root).read_text())
+        self.assertEqual({"item_versions", "commits_named"} <= set(kept), True)
+        with patch.object(jobs, "_working_then", side_effect=AssertionError("read a version again")):
+            self.assertIn("No helper jobs", jobs.report(self.root, "R1", now=T0))
+        self.assertIn("commits_named", json.loads(jobs._cache_path(self.root).read_text()))
 
     def test_the_next_commit_gets_the_agents_cost_even_if_a_descendant_has_an_earlier_date(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
