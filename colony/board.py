@@ -16660,16 +16660,19 @@ nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) 
 .hd.stepup::after { --ic:var(--m-magnifier) } .hd.routine::after { --ic:var(--m-hammer) } .hd.chores::after { --ic:var(--m-pencil) }
 .hd.rote::after { --ic:var(--m-box) } .hd.other::after { --ic:var(--m-ring) }
 /* each at its work (the person's idea, Dec 12): the mark over a helper moves as its sign does, a little, the figure
-   still: the hammer taps, the pencil writes, the magnifier searches, the box is carried, the ring turns; a helper gone
-   quiet doesn't move at all. Neighbours are put out of step, so a row of them doesn't move as one. */
+   still: the hammer taps, the pencil scribbles along a line and back, the magnifier searches, the box is carried, the
+   ring turns; a helper gone quiet doesn't move at all. Neighbours are put out of step, so a row of them doesn't move
+   as one. */
 .hd.routine::after { transform-origin:20% 85%; animation:hdtap 1.3s ease-in infinite }
-.hd.chores::after { transform-origin:85% 85%; animation:hdwrite .9s ease-in-out infinite alternate }
+.hd.chores::after { transform-origin:85% 85%; animation:hdwrite 1.4s linear infinite }
 .hd.stepup::after { animation:hdsearch 2.4s linear infinite }
 .hd.rote::after { animation:hdcarry 1.1s ease-in-out infinite }
 .hd.other::after { animation:hdturn 2.4s ease-in-out infinite }
 .hd:nth-child(2n)::after { animation-delay:-.45s } .hd:nth-child(3n)::after { animation-delay:-.8s }
 @keyframes hdtap { 0%, 55%, 100% { transform:none } 75% { transform:rotate(-30deg) } 90% { transform:rotate(6deg) } }
-@keyframes hdwrite { from { transform:translateX(-.8px) rotate(-6deg) } to { transform:translateX(.8px) rotate(6deg) } }
+@keyframes hdwrite { 0%, 100% { transform:translate(-1px, 0) } 12% { transform:translate(-.6px, -.9px) rotate(-4deg) }
+  24% { transform:translate(-.2px, 0) } 36% { transform:translate(.2px, -.9px) rotate(-4deg) } 48% { transform:translate(.6px, 0) }
+  60% { transform:translate(1px, -.9px) rotate(-4deg) } 72% { transform:translate(1.2px, 0) } }
 @keyframes hdsearch { 0%, 100% { transform:translate(1px, 0) } 25% { transform:translate(0, 1px) }
   50% { transform:translate(-1px, 0) } 75% { transform:translate(0, -1px) } }
 @keyframes hdcarry { 0%, 100% { transform:translate(-.6px, 0) } 40% { transform:translate(.6px, -1.4px) } 70% { transform:translate(.9px, 0) } }
