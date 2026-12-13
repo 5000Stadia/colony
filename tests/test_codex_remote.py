@@ -705,6 +705,27 @@ class CompactLimitTest(unittest.TestCase):
             self.assertNotIn('model_auto_compact_token_limit', codex.local_command(root.name, {}, root=root))
 
 
+class HelperNotesTest(unittest.TestCase):
+    """Dec 13, a dev report: the app host keeps its helper overlays in its own generation folder, and those overlays
+    named the running notes under that folder; a reader found no notes the lead had started. They name the project's."""
+
+    def test_the_hosts_helper_overlays_name_the_projects_own_notes(self):
+        import tomllib
+        from colony import worknotes
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, COLONY_BOARD_HOME=folder), \
+                patch.object(bench, 'effective', return_value={'routine': {'model': 'm', 'effort': 'high'}}):
+            root = Path(folder) / 'project'
+            (root / '.board').mkdir(parents=True)
+            board.save_registry({'roots': [], 'settings': {'messaging': False}})
+            home = remote.home_for(root)
+            config = remote.overrides(root, home, {'permissions': 'all'})
+            overlay = Path(config['agents.colony-routine.config_file'])
+            self.assertTrue(overlay.is_relative_to(home), 'the overlays stay in the host\'s own generation folder')
+            told = tomllib.loads(overlay.read_text())['developer_instructions']
+            self.assertIn(str(worknotes.folder(root.resolve())) + '/R#.md', told)
+            self.assertNotIn(str(home), told)
+
+
 class CheckWantedTest(unittest.TestCase):
     """PROOF-3 finding 1: a new Codex is checked (its checks run Codex with --remote-control) only when something here
     needs app access: the project being launched has remote on, or the repair connection is on Codex. No Codex runs."""

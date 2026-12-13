@@ -3023,10 +3023,12 @@ class Codex(Provider):
     def helper_name(tier):
         return "colony-" + tier.replace("-", "")
 
-    def write_helpers(self, root, tiers):
+    def write_helpers(self, root, tiers, project=None):
         """A config overlay per tier in .codex/agents (model and reasoning effort), which the console command
         registers as a named agent; the agent spawns it by agent_type. Verified on Codex 0.154 by colony-codex
-        (docs/codex-helper-tiers.md there). A new or changed tier takes hold when the console next starts."""
+        (docs/codex-helper-tiers.md there). A new or changed tier takes hold when the console next starts.
+        project: where the overlays name the running notes, when root is only where they are kept (the app host's
+        helper generations): until Dec 13 its helpers were sent to notes under that folder, which no lead reads."""
         changed = []
         for tier in self.HELPER_BRIEF:
             t = tiers.get(tier)
@@ -3036,7 +3038,7 @@ class Codex(Provider):
                 f"name = {json.dumps(self.helper_name(tier))}\n"
                 f"description = {json.dumps(self.HELPER_BRIEF[tier])}\n"
                 f"model = {json.dumps(t['model'])}\n" + (f"model_reasoning_effort = {json.dumps(t['effort'])}\n" if t.get("effort") else "")
-                + f"developer_instructions = {json.dumps(helper_body(root, tier))}\n"))
+                + f"developer_instructions = {json.dumps(helper_body(project or root, tier))}\n"))
         return changed
 
 

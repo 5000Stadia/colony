@@ -471,7 +471,7 @@ def overrides(root, home, settings):
     pairs = {k: {f: v.get(f) for f in ('model', 'effort')} for k, v in tiers.items()}
     generation = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()[:12]
     helper_root = home / 'colony-helpers' / generation
-    provider.write_helpers(helper_root, tiers)
+    provider.write_helpers(helper_root, tiers, project=root)
     for tier in tiers:
         name = provider.helper_name(tier)
         overlay = helper_root / '.codex' / 'agents' / (name + '.toml')
