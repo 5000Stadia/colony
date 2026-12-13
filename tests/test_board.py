@@ -2606,6 +2606,45 @@ class ChatTest(BoardBase):
         self.assertEqual([voice.pieces(t) for t in texts], json.loads(out.stdout),
                          "made ahead, a clip is of use only if it is the one Chat's player will ask for")
 
+    def test_the_line_is_read_in_chats_order_a_notice_between_the_parts_it_landed_between(self):
+        """A notice that lands mid-reply is heard where Chat shows it, between the parts it landed between, and the words
+        under it after it (reported Dec 13: the words under a notice box seemed skipped, since they were heard first)."""
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("no node here to run the player's own order")
+        js = board.player_js()
+        self.assertIn("const visible = () => inOrder(", js)
+        self.assertIn("return upTo(x, fresh.length ? fresh : x.b, others).map(([k]) => k); };", js)
+        code = js[js.index("  const firstAt = (x) =>"):js.index("  // end of the order's helpers")]
+        node = code + r"""
+const at = (s) => '2026-12-13T17:' + s + 'Z';
+const turn = {p: '0', t: 'turn', b: [['a', at('36:42.100')], ['b', at('38:58.200')], ['c', at('40:06.300')]]};
+const notice = {p: '0', t: 'notice-library-x', b: [['n', at('39:45')]]};
+const elsewhere = {p: '1', t: 'other', b: [['o', at('39:00')]]};
+const early = {p: '0', t: 'notice-early', b: [['e', at('30:00')]]};
+const later = {p: '0', t: 'turn', b: [['c', at('40:06.300')]]};     // the same reply, its first parts heard
+const keys = (xs) => xs.map(([k]) => k);
+process.stdout.write(JSON.stringify({
+  cut: keys(upTo(turn, turn.b, [notice])),
+  otherProject: keys(upTo(turn, turn.b, [elsewhere])),
+  before: keys(upTo(turn, turn.b, [early])),
+  none: keys(upTo(turn, turn.b, [])),
+  alwaysOne: keys(upTo(later, later.b, [notice])),
+  order: inOrder([later, notice, elsewhere]).map((x) => x.t),
+  ties: inOrder([{p: '0', t: 'x', b: [['1', at('00:00')]]}, {p: '0', t: 'y', b: [['2', at('00:00')]]}]).map((x) => x.t),
+}));"""
+        out = subprocess.run(["node", "-e", node], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["cut"], ["a", "b"], "the reply up to the notice that landed in it; its last part after")
+        self.assertEqual(got["otherProject"], ["a", "b", "c"], "another project's reply doesn't break this one up")
+        self.assertEqual(got["before"], ["a", "b", "c"], "what landed before the reply began doesn't cut it")
+        self.assertEqual(got["none"], ["a", "b", "c"])
+        self.assertEqual(got["alwaysOne"], ["c"], "a reply asked for is never left with nothing to read")
+        self.assertEqual(got["order"], ["other", "notice-library-x", "turn"],
+                         "by the first part not yet heard: the notice before the rest of the reply it landed in")
+        self.assertEqual(got["ties"], ["x", "y"], "the board's order kept where two land at once")
+
     def test_clips_are_made_ahead_only_where_turned_on_and_while_the_machine_is_quiet(self):
         from colony import voice
         self.assertFalse(board.DEFAULT_SETTINGS["voice_ahead"], "off unless the person turns it on: no CPU spent for nothing")

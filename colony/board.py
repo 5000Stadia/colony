@@ -4877,8 +4877,20 @@ PLAYER = """
     localStorage.setItem('dev', d); } } catch (e) {} return d || 'nodev'; })();
   const clock = () => Date.now() + off;   // the board's clock, which a part's own time is set by
   const id = (x) => x.p + '|' + x.t;
+  // In Chat's order. A notice that lands between two parts of a long reply shows between them in Chat; read after the
+  // whole reply, it was heard after the words under it, and those seemed skipped (the person, Dec 13; 13 of 158
+  // notices since Dec 8, all in Scry's long turns). So the line goes by each reply's first part not yet heard, as the
+  // board's next look would sort it, and a reply is read up to what of its own project landed after it began; the
+  // rest of it comes after that, as Chat shows it.
+  const firstAt = (x) => Date.parse(x.b[0][1]) || 0;
+  const inOrder = (xs) => xs.map((x, i) => [firstAt(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((a) => a[2]);
+  const upTo = (x, parts, others) => {
+    const start = Date.parse(parts[0][1]) || 0;
+    const cut = Math.min(...others.filter((y) => y.p === x.p).map(firstAt).filter((t) => t > start));
+    return parts.filter(([, at], i) => !i || (Date.parse(at) || 0) < cut); };
+  // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
-  const visible = () => L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x.p, k)))})).filter((x) => x.b.length);
+  const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x.p, k)))})).filter((x) => x.b.length));
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !(L.out || []).includes(String(x.p));
   // What is being read is one reply, known by its project and turn, never by its place in a list that shifts (a reading
@@ -5023,7 +5035,8 @@ PLAYER = """
   const fetched = (u, as) => fetch(u, {cache: 'no-store'}).then((r) => r.ok ? r[as]() : null).catch(() => null);
   const wantedKeys = (x) => {
     const fresh = S && S.auto.has(id(x)) && !S.play.has(id(x)) ? x.b.filter(([, at]) => Date.parse(at) >= armed) : [];
-    return (fresh.length ? fresh : x.b).map(([k]) => k); };
+    const others = S ? visible().filter((y) => id(y) !== id(x) && S.want.has(id(y))) : [];
+    return upTo(x, fresh.length ? fresh : x.b, others).map(([k]) => k); };
   async function texts(p, i, ks) {
     const have = words.get(i), find = (k) => have.find((b) => b.k === k);
     if (have && ks.every(find)) return ks.map(find);
