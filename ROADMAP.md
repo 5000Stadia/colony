@@ -393,3 +393,6 @@ none absorbed in the wrong thing).
 - [ ] R179 Connections with keys out of the agents' reach, before the first mail or task connector — a project's report, Nov 19; proposed, waits for the person (related: R174)
 - [ ] R118 Programs reached other than through tmux
 - [ ] R79 When a real project runs with two agents
+- [ ] R279 A secret scan at push: before colony pushes to its public origin, a model-free check refuses a change carrying an API key or the person's private address; proposed from Anthropic's security-guidance plugin, Dec 12; waits for the person
+- [ ] R280 Helpers held to their brief at the act: a read-only helper can't delete or write outside its own scratch folder; seen Dec 12, when one reading helper deleted its siblings' folder; proposed, waits for the person
+- [ ] R281 Cache breaks counted: the usage reading counts requests that re-read more than 100k tokens uncached, by project, so the pool sees where a week leaks; proposed from Anthropic's session-report plugin, Dec 12; waits for the person
