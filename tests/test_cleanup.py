@@ -916,6 +916,31 @@ class ArchitectTest(unittest.TestCase):
         self.reply(note["id"], "taken up 1 of 1")
         self.assertIsNone(self.a.due(self.root, self.t0 + 3), "read: a milestone closed before counts once")
 
+    def test_after_a_reading_the_next_waits_the_spacing_and_then_reads_everything_finished_since(self):
+        # the person's pick, Dec 13: at most one plan reading a project every six hours, and that one reads all the
+        # items finished since the last, across every milestone that closed between
+        self.plan(self.items(1, 2), self.items(3, 4), self.items(5, 6), self.items(7, 8))
+        self.use(R1=1, R2=1, R3=1, R4=1, R5=1, R6=1)
+        self.seen_all()
+        self.mark("R1", "x")
+        self.mark("R2", "x")
+        self.assertEqual(self.a.due(self.root, self.t0 + 2)["closed"], ["M1"], "the last reading was a day ago: read now")
+        self.visit(self.t0 + 2)
+        [note] = self.notes()
+        self.reply(note["id"], "taken up 1 of 1")
+        answered = self.a.state(self.root)["answered_at"]
+        for iid in ("R3", "R4", "R5", "R6"):
+            self.mark(iid, "x")
+        self.assertIsNone(self.a.due(self.root, answered + 3600), "M2 and M3 closed within six hours: held")
+        self.assertEqual(self.a.state(self.root)["wake"], answered + self.a.SPACED, "and looked at again once it passes")
+        what = self.a.due(self.root, answered + self.a.SPACED + 1)
+        self.assertEqual((what["kind"], what["done"], what["closed"]), ("plan", ["R3", "R4", "R5", "R6"], ["M2", "M3"]))
+        _, ask = self.visit(answered + self.a.SPACED + 1)
+        brief = ask.call_args[0][1]
+        for iid in ("R3", "R4", "R5", "R6"):
+            self.assertIn(f"{iid} [done] Step {iid}   ← finished since your last reading", brief)
+        self.assertIn("M2, M3 closed since your last reading, and the plan went on without one", brief)
+
     def test_a_milestones_own_lines_and_its_count_reach_the_page_and_the_brief(self):
         (self.root / "ROADMAP.md").write_text(
             "# Orchard\n\n## Vision\n\nAn orchard that feeds the street.\n\n## M1 — First harvest\n\n"
@@ -1235,7 +1260,7 @@ class ArchitectTest(unittest.TestCase):
             (self.root / "ROADMAP.md").write_text(text + "\n" + "\n".join(f"- [ ] R{k} Step R{k}" for k in range(a, b + 1)) + "\n")
             clock[0] += 1
             self.a.due(self.root, clock[0])
-            clock[0] += self.a.SETTLE + 1
+            clock[0] += self.a.SETTLE + self.a.SPACED + 1          # past the spacing too: the brakes are what is tried
             return self.a.due(self.root, clock[0])
 
         self.assertEqual(more(6, 14)["kind"], "plan")

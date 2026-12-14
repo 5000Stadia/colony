@@ -18,7 +18,9 @@ look, then the plan:
   agent's own share and its helpers', every program), plus the open items it has not seen (not on hold) at the
   project's median per finished item (the colony's where the project has fewer than FEW). It looks back at what was
   finished since and forward at the open plan, against the vision; with nothing open, it reads the plan as built. A
-  rewritten vision makes the open plan unseen again; new unseen items settle first, as a fresh plan does;
+  rewritten vision makes the open plan unseen again; new unseen items settle first, as a fresh plan does. After the
+  first, at most one plan reading a project every SPACED, whatever closes in between (the person's pick, Dec 13: one
+  project closing a milestone every 25 minutes had $177 of readings in a day, against a few dollars of its own work);
 - a look: each plan reading ends naming at most NAMED open items it wants to see before they are built
   (`Before building: R4, R7`, or none); as each goes in progress, one look at it alone: go, or what to change. Once
   an item; a pick stands through later readings until its item starts or closes;
@@ -58,6 +60,7 @@ from pathlib import Path
 
 from . import board
 
+SPACED = 6 * 3600           # after the first plan reading, at most one a project this often, whatever closes between
 LEVEL = 600.0               # dollars at stake since the last plan reading that make the next one due with no milestone
 #                             closed: the backstop for one that runs long (R242: $200 before, when money alone set it)
 FEW = 3                     # finished items with their use on record below which the colony's median stands in
@@ -506,7 +509,8 @@ def _decide(root, road, ids, st, now):
 
 def _plan(root, road, st, now, unseen, open_ids, states, wakes):
     """The plan reading, where it is due: the first once the project moves (a fresh plan once settled), then when a
-    milestone closes, or by money at stake past LEVEL, new unseen items settled first; the brakes hold it."""
+    milestone closes, or by money at stake past LEVEL, no sooner than SPACED after the last, new unseen items settled
+    first; the brakes hold it."""
     settled_at = st["unseen_since"] + SETTLE
     settled = now >= settled_at or any(states.get(i) == "doing" for i in unseen)
     at = stake(root, road, st, unseen)
@@ -520,6 +524,10 @@ def _plan(root, road, st, now, unseen, open_ids, states, wakes):
         if at["missing"]:
             wakes.append(now + HELD)                   # finished, its use not kept yet (jobs.keep_use, every ten minutes)
         if not closed(road, at["done"]) and at["dollars"] <= LEVEL:
+            return None
+        last = st.get("answered_at") or 0
+        if now < last + SPACED:
+            wakes.append(last + SPACED)                # due, and read again once the spacing has passed
             return None
         if unseen and not settled:
             wakes.append(settled_at)
@@ -630,7 +638,10 @@ def brief(root, what):
                 "- What does the vision clearly need that has no place here, and what is here that the vision doesn't need?"]
         if done:
             task.append("- What does the finished work show that the plan ahead hasn't taken in?")
-        if what.get("closed"):
+        if len(what.get("closed") or []) > 1:
+            task.append(f"- {', '.join(what['closed'])} closed since your last reading, and the plan went on without one: "
+                        "were the milestones chosen since the right next ones, and what should the next serve and leave out?")
+        elif what.get("closed"):
             task.append(f"- {', '.join(what['closed'])} closed since your last reading, so the next milestone is being "
                         "chosen: what should it serve, and what should it leave out?")
     task += ["Answer with at most five points, the most consequential first. Each: what to change, why (the evidence, "
