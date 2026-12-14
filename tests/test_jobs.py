@@ -328,6 +328,15 @@ class JobsTest(unittest.TestCase):
         [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
         self.assertEqual((job["outcome"]["outcome"], job["outcome"]["why"], job["item"], job["item_sure"]),
                          ("corrected", "missed a case", "R1", True))
+        said = jobs.say(self.root, "a9f8", "accepted", item="None", now=now)  # side work: charged to no item
+        self.assertIn("for no roadmap item", said)
+        [job] = jobs.jobs(self.root, since=T0 - 60, now=now)
+        self.assertEqual((job["item"], job["item_sure"]), (None, True), "not the one item in progress then")
+        self.assertNotIn("1 job", jobs.report(self.root, "R1", now=now))
+        jobs.say(self.root, "a9f8", "accepted", now=now)                 # said again without one: still none
+        self.assertIsNone(jobs.jobs(self.root, since=T0 - 60, now=now)[0]["item"])
+        with self.assertRaises(ValueError):
+            jobs.say(self.root, "a9f8", "accepted", item="nothing", now=now)
         said = jobs.say(self.root, "a9f8", "accepted", item="R301", now=now)   # its line still on a branch not merged
         self.assertIn("isn't on the roadmap here yet", said)
         [job] = jobs.jobs(self.root, since=T0 - 60, now=now)

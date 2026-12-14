@@ -572,7 +572,7 @@ def jobs(root, since=None, now=None):
         shut = {i for i, r in times.items() if r.get("state") == "done" and (r.get("at") or 0) <= j["at"]}
         guessed = item_of("", j.get("named"), known - shut) or (next(iter(doing)) if len(doing) == 1 else None)
         recorded = word.get("item")
-        j["item"] = recorded or given or (parent or {}).get("item") or guessed
+        j["item"] = None if recorded == NONE else recorded or given or (parent or {}).get("item") or guessed
         j["item_sure"] = (word.get("item_sure", True) if recorded else
                           bool(given or (parent or {}).get("item_sure")))
         j["outcome"] = word
@@ -636,6 +636,9 @@ def _outcomes_path(root):
     return Path(root) / ".board" / "job-outcomes.jsonl"
 
 
+NONE = "none"       # said of a job that served no roadmap item (side research): charged to none, never guessed
+
+
 def outcomes(root):
     """The agent's word on each job, the latest kept: {job id: {outcome, by, item, why, at}}."""
     out = {}
@@ -695,7 +698,7 @@ def _verdict_item(root, job, known, road):
             (said.get(jid, {}) for jid, path in _load_cache(root).get("rollouts", {}).items()
              if _thread_of({"path": path}) == parent), {})
         if word.get("item"):
-            return word["item"], word.get("item_sure", True)
+            return (None, True) if word["item"] == NONE else (word["item"], word.get("item_sure", True))
 
     # Use the board's dated records as they stand. A verdict never rebuilds or writes item timers.
     try:
@@ -751,15 +754,17 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
         raise ValueError(f"--by is one of {', '.join(FINDERS)}")
     if outcome == "corrected" and not by:
         raise ValueError("a corrected job says who found what needed correcting: --by " + "|".join(FINDERS))
-    if item and not re.fullmatch(r"R\d+", item):
-        raise ValueError(f"{item} is not an item's id (R#)")
+    if item and item.lower() == NONE:
+        item = NONE
+    elif item and not re.fullmatch(r"R\d+", item):
+        raise ValueError(f"{item} is not an item's id (R#), nor none")
     try:
         job = find(root, ident, now)
     except KeyError as err:
         raise KeyError(f"{ident} names {err.args[0]} begun in the last {FAR // 86400} days (colony jobs lists them)")
     road = board.roadmap(root)
     known, later = set(board.items(road)), ""
-    if item and item not in known:      # an item whose line is still on a branch not merged yet: kept, with a word
+    if item and item != NONE and item not in known:      # an item whose line is still on a branch not merged yet: kept, with a word
         later = (f" {item} isn't on the roadmap here yet (its line still on a branch?): kept for it; if it's a slip, "
                  "say the job again with the right item.")
     guessed, sure = None, False
@@ -779,7 +784,8 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
         fh.write(json.dumps(word, ensure_ascii=False) + "\n")
         fh.flush()
     return (f"Kept: job {job['id']} ({job.get('description') or job.get('name')}) {outcome or 'outcome unsaid'}"
-            + (f", found by {by}" if by else "") + (f", for {word['item']}" if word["item"] else "")
+            + (f", found by {by}" if by else "")
+            + ((", for no roadmap item" if word["item"] == NONE else f", for {word['item']}") if word["item"] else "")
             + (f"; the note on {job.get('model') or 'its model'} is kept with it" if note else "") + "." + later)
 
 

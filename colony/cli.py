@@ -2646,7 +2646,7 @@ def main(argv=None):
     p.add_argument("outcome", nargs="?", choices=("accepted", "corrected", "redone"),
                    help="how it turned out; leave it out to name only the item it served (--item), for an old job")
     p.add_argument("--by", choices=("builder", "review", "live", "person"), help="who found what needed correcting")
-    p.add_argument("--item", help="the roadmap item it served, where its brief didn't say")
+    p.add_argument("--item", help="the roadmap item it served, where its brief didn't say; none for work that served no item")
     p.add_argument("--why", help="a few words on what was corrected or redone")
     p.add_argument("--note", help="what the job plainly showed of its model, strong or weak at a kind of task: handed "
                    "back beside your tiers at each session start")

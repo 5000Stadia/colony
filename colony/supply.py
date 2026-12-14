@@ -255,7 +255,7 @@ def corrections(root, since):
         began = {}
     out, unitemed, unstarted = [], 0, 0
     for w in said:
-        if not w.get("item"):
+        if not w.get("item") or w["item"] == jobs.NONE:
             unitemed += 1
             continue
         at = began.get(w["job"])

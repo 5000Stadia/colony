@@ -367,7 +367,7 @@ def corrections(root, iid=None):
     for r in _member_roots(root):
         try:
             for w in jobs.outcomes(r).values():
-                if w.get("outcome") in ("corrected", "redone") and w.get("item"):
+                if w.get("outcome") in ("corrected", "redone") and w.get("item") and w["item"] != jobs.NONE:
                     out.setdefault(w["item"], []).append(w)
         except Exception:
             continue
