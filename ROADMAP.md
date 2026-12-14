@@ -272,6 +272,11 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 ## M9 — Consulting at decisions costly to change: the most insight per dollar
 
+Result (Dec 14): the strongest model reads each project's plan as its milestones close (the architect), and
+consultants answer at decisions costly to change; Dec 7–13 the two cost about $738 at API prices across seven
+projects. The most insight per dollar is not yet shown: the strongest seat's edge waits on ten fair pairs, and its
+advice is now judged by what survives the next version (R215).
+
 - [x] R56 The consult call for each program
 - [x] R57 colony consult
 - [x] R58 Gates carry the consultants' points, each accepted or rejected by the person
