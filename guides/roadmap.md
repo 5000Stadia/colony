@@ -42,8 +42,9 @@ The roadmap stays small: a finished item is its terse title; an open one is its 
 checks, findings) goes in `roadmap/R#.md`, written when the item is laid out and kept as it changes.
 
 A milestone may name its kind after its title (`## M4 — Concepts · menu`): `menu` (options in any order), `lanes`
-(roads side by side; each item says `(lane: name)`), `findings` (questions answered by experiment), `sections` (the
-pieces of one whole); unnamed, it is a sequence, done in order.
+(roads side by side; each item says `(lane: name)`), `findings` (questions answered by experiment, whose answers
+together settle something the person will judge, such as which road to take: one question is an item, not a
+milestone), `sections` (the pieces of one whole); unnamed, it is a sequence, done in order.
 
 A number that shows the vision coming true (for a marathon, the longest run; not activity, such as tests run) goes on
 its own line in the part (or under `## Measures`, for the whole), with how colony takes it: `Measure: words / 80000 ·
