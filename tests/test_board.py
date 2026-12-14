@@ -5758,7 +5758,8 @@ class MonitorTest(BoardBase):
             guide = (board.GUIDES / name).read_text()
             self.assertNotIn("ROADMAP.md", guide, "a guide is generic: the project's own plan is named in its file")
         self.assertLess(len(text.split()), 1000, "the always-on part stays short (R140)")
-        self.assertIn("Mark an item `[~]` when you begin building it; commit each finished piece.", text,
+        self.assertIn("Mark an item `[~]` when you begin building it, and tell the person in two or three plain "
+                      "sentences what it is and\n  why it comes next; commit each finished piece.", text,
                       "the blind test: marked before a gate and left uncommitted, finished work uncommitted")
         self.assertIn("put them to the person together as gates (`asking.md`)",
                       " ".join((board.GUIDES / "roadmap.md").read_text().split()),
