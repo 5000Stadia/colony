@@ -357,6 +357,7 @@ none absorbed in the wrong thing).
 - [x] R247 The nest's register of who owns what, its tags and notices, and the nest drawn as a map
 - [x] R248 The roadmap tab, redesigned: three proposals; the person chose the milestone cards
 - [x] R249 The Roadmap tab as milestone cards
+- [~] R283 A win in the person's own terms, settled early: the vision's "how we'll know" comes from their ranking of contrasting pictures of a win, before the first milestone, not from the agent's reading — from R282; approved Dec 14 (related: R240, R282)
 
 ## M6 — Later
 
@@ -396,4 +397,6 @@ none absorbed in the wrong thing).
 - [ ] R279 A secret scan at push: before colony pushes to its public origin, a model-free check refuses a change carrying an API key or the person's private address; proposed from Anthropic's security-guidance plugin, Dec 12; waits for the person
 - [ ] R280 Helpers held to their brief at the act: a read-only helper can't delete or write outside its own scratch folder; seen Dec 12, when one reading helper deleted its siblings' folder; proposed, waits for the person
 - [ ] R281 Cache breaks counted: the usage reading counts requests that re-read more than 100k tokens uncached, by project, so the pool sees where a week leaks; proposed from Anthropic's session-report plugin, Dec 12; waits for the person
-- [~] R282 What the Scry nest's research gives colony: a reading of its findings that sharpen colony's framing (value-focused thinking: people name about half their own objectives until prompted) or confirm, qualify or contradict what colony measured itself — the person's ask, Dec 14; begun the same day on their word (related: R211)
+- [x] R282 What the Scry nest's research gives colony: a reading, assessed with the person Dec 14; its takeaways are R283–R285
+- [ ] R284 The conversation, not a status log: replies to turns colony starts that carry nothing for the person fold to a line and aren't read aloud; what does comes in the milestone's frame; nothing removed — from R282; proposed Dec 14, waits for the person's word on folding (related: R274, R255)
+- [ ] R285 Colony's guidance cleaned by kind: broken must-holds held in code, conflicts made one rule (four by the person's word), method kept unless shown to cost — from R282; after R283, R284 (related: R242, R158)
