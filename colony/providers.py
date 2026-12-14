@@ -1358,9 +1358,10 @@ class ClaudeCode(Provider):
         try:
             from . import bench
             cheap = (bench.tiers_for("claude").get("rote") or {}).get("model")     # the cheapest worth its points
-            r = (run or subprocess.run)([self.program, "-p", *(["--model", cheap] if cheap else []), "--setting-sources", "",
-                                         "--output-format", "json"], input="Reply with: ok", capture_output=True, text=True,
-                                        env=env, cwd=tempfile.mkdtemp(prefix="colony-token-"), timeout=120)
+            with tempfile.TemporaryDirectory(prefix="colony-token-") as here:
+                r = (run or subprocess.run)([self.program, "-p", *(["--model", cheap] if cheap else []),
+                                             "--setting-sources", "", "--output-format", "json"], input="Reply with: ok",
+                                            capture_output=True, text=True, env=env, cwd=here, timeout=120)
             d = json.loads(r.stdout or "{}")
         except (OSError, ValueError, subprocess.TimeoutExpired) as err:
             return False, f"the check couldn't run ({err.__class__.__name__})"
@@ -1517,21 +1518,21 @@ class ClaudeCode(Provider):
         if run is None and (menu := self.catalog()):
             return menu
         run = run or _run
-        here = tempfile.mkdtemp(prefix="colony-models-")      # no project's settings or hooks
         base = [self.program, "-p", "--setting-sources", ""]
-        said = run(base + ["List the exact model IDs that Claude Code can be started with through --model on this "
-                           "installation, one per line, nothing else."], cwd=here)
-        asked = re.findall(r"\bclaude-[a-z0-9][a-z0-9.-]*[a-z0-9]\b", said or "")
         found = []
-        for mid in dict.fromkeys(asked + [m for m, _ in self.models]):
-            out = run(base + ["--model", mid, "--output-format", "json", "Reply with the single word: ok"], cwd=here)
-            try:
-                used = list((json.loads(out).get("modelUsage") or {}).keys())
-            except (ValueError, TypeError, AttributeError):
-                used = []
-            if any(u == mid or u.startswith(mid) for u in used):
-                found.append((mid, self.model_name(mid) if mid in dict(self.models) else _label(mid),
-                              [e for e in self.efforts]))
+        with tempfile.TemporaryDirectory(prefix="colony-models-") as here:     # no project's settings or hooks
+            said = run(base + ["List the exact model IDs that Claude Code can be started with through --model on this "
+                               "installation, one per line, nothing else."], cwd=here)
+            asked = re.findall(r"\bclaude-[a-z0-9][a-z0-9.-]*[a-z0-9]\b", said or "")
+            for mid in dict.fromkeys(asked + [m for m, _ in self.models]):
+                out = run(base + ["--model", mid, "--output-format", "json", "Reply with the single word: ok"], cwd=here)
+                try:
+                    used = list((json.loads(out).get("modelUsage") or {}).keys())
+                except (ValueError, TypeError, AttributeError):
+                    used = []
+                if any(u == mid or u.startswith(mid) for u in used):
+                    found.append((mid, self.model_name(mid) if mid in dict(self.models) else _label(mid),
+                                  [e for e in self.efforts]))
         return found
 
     def consult(self, brief, model, effort, project, run=None):
@@ -1540,7 +1541,6 @@ class ClaudeCode(Provider):
         Returns the answer and what it cost."""
         import subprocess
         import tempfile
-        here = tempfile.mkdtemp(prefix="colony-consult-")
         cmd = [self.program, "-p", "--model", model, "--effort", effort, "--setting-sources", "", "--output-format", "json",
                "--strict-mcp-config",       # none of the person's connectors: it reads the project, and they cost every step
                "--add-dir", str(project), "--allowedTools", "Read,Grep,Glob",
@@ -1548,7 +1548,9 @@ class ClaudeCode(Provider):
         try:
             import os
             env = dict(os.environ, **({self.TOKEN_ENV: self.token()} if self.token() else {}))
-            out = (run or subprocess.run)(cmd, input=brief, capture_output=True, text=True, cwd=here, env=env, timeout=1800).stdout
+            with tempfile.TemporaryDirectory(prefix="colony-consult-") as here:
+                out = (run or subprocess.run)(cmd, input=brief, capture_output=True, text=True, cwd=here, env=env,
+                                              timeout=1800).stdout
             d = json.loads(out)
         except (ValueError, OSError, subprocess.TimeoutExpired) as err:
             return {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
@@ -2580,9 +2582,12 @@ class Codex(Provider):
         (its MCP servers, plugins, connectors) or rules, hooks off, no web, nothing it could act through; it reads the
         project's files by path, as Claude Code's consult does. Codex reports tokens, not dollars: price (per 1M tokens
         in, out) turns its usage into what it cost."""
-        import subprocess
         import tempfile
-        here = tempfile.mkdtemp(prefix="colony-consult-")
+        with tempfile.TemporaryDirectory(prefix="colony-consult-") as here:
+            return self._consult_in(here, brief, model, effort, price, popen)
+
+    def _consult_in(self, here, brief, model, effort, price, popen):
+        import subprocess
         last = Path(here) / "answer.txt"
         cmd = [self.program, "exec", "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "read-only",
                "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",

@@ -11288,7 +11288,7 @@ class ConsultCallTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix='colony-consult-home-')     # its token is looked for in a home of its own
         self.addCleanup(folder.cleanup)
-        env = patch.dict(os.environ, COLONY_BOARD_HOME=folder.name)
+        env = patch.dict(os.environ, COLONY_BOARD_HOME=folder.name, COLONY_SECRETS_HOME=f"{folder.name}/secrets")  # not a sibling
         env.start()
         self.addCleanup(env.stop)
 
@@ -11323,6 +11323,7 @@ class ConsultCallTest(unittest.TestCase):
         self.assertEqual({cmd[i + 1] for i, a in enumerate(cmd) if a == "--disable"},
                          {"hooks", "apps", "plugins", "image_generation", "goals", "multi_agent"})
         self.assertIn('web_search="disabled"', cmd)
+        self.assertFalse(Path(cmd[cmd.index("-C") + 1]).exists(), "its empty folder goes with it")
 
     def test_claude_code_runs_in_an_empty_folder_with_no_settings_and_its_own_cap(self):
         seen = {}
@@ -11335,6 +11336,7 @@ class ConsultCallTest(unittest.TestCase):
         self.assertNotIn("--max-budget-usd", seen["cmd"])
         self.assertEqual(seen["cmd"][seen["cmd"].index("--setting-sources") + 1], "")
         self.assertNotEqual(seen["cwd"], "/proj")
+        self.assertFalse(Path(seen["cwd"]).exists(), "its empty folder goes with it (3,474 were left in /tmp)")
         self.assertIn("Bash", seen["cmd"][seen["cmd"].index("--disallowedTools") + 1])
         # a failed run reports success as its subtype and its failure as its result: the reason, never an answer
         down = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, json.dumps({

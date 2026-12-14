@@ -20,7 +20,8 @@ class PoolTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = patch.dict(os.environ, COLONY_BOARD_HOME=self.tmp.name)
+        # its keys inside its own folder: a test home's default is a sibling, which outlived the test
+        env = patch.dict(os.environ, COLONY_BOARD_HOME=self.tmp.name, COLONY_SECRETS_HOME=f"{self.tmp.name}/secrets")
         env.start()
         self.addCleanup(env.stop)
         self.root = Path(self.tmp.name) / "proj"

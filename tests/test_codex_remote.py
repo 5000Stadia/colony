@@ -79,7 +79,7 @@ def own_home(test):
     """A colony home of the test's own, for the length of it."""
     folder = tempfile.TemporaryDirectory(prefix='colony-remote-home-')
     test.addCleanup(folder.cleanup)
-    env = patch.dict(os.environ, COLONY_BOARD_HOME=folder.name)
+    env = patch.dict(os.environ, COLONY_BOARD_HOME=folder.name, COLONY_SECRETS_HOME=f"{folder.name}/secrets")   # not a sibling
     env.start()
     test.addCleanup(env.stop)
     return Path(folder.name)
