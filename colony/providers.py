@@ -2793,27 +2793,6 @@ class Codex(Provider):
         return found, (f"{model} ({window:,} window): told 1,000, compacted at 5,000: {found['told']}; left alone, at 88%: "
                        f"{found['at_88']}, at 92%: {found['at_92']}")
 
-    def probe_shell_wait(self):
-        """R238: what Codex tells its model of its shell tools' waits (their declarations, sent with each request)."""
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="colony-fact-") as folder:
-            _, requests, _ = self._stand_in_exec(Path(folder))
-        told = "\n".join(s for _, body in requests[:1] for s in _strings(json.loads(body)))
-        if "exec_command" not in told:
-            raise LookupError("no shell tool in its first request")
-
-        def number(part, pattern):
-            """The number a declaration says, read within its first lines after `part`; None where it no longer does."""
-            found = re.search(pattern, told[told.find(part):][:3000]) if part in told else None
-            return int(found[1]) if found else None
-        got = {"exec_command_ms": number("### `exec_command`", r"effective range is \d+-(\d+) ms"),
-               "cell_ms": number("yield early if the script is still running", r"Defaults to (\d+) ms"),
-               "pragma": "// @exec:" in told,
-               "poll_ms": number("### `write_stdin`", r"empty polls wait \d+-(\d+) ms")}
-        return got, (f"exec_command returns within {got['exec_command_ms']} ms; an exec cell yields at {got['cell_ms']} ms"
-                     f"{', its pragma asks longer' if got['pragma'] else ', no pragma'}; write_stdin polls up to "
-                     f"{got['poll_ms']} ms")
-
     def _app_schema(self):
         """The app-server's own JSON schema, as the installed Codex generates it: its definitions."""
         import subprocess
@@ -3794,13 +3773,6 @@ FACTS = (
          "below it",
          "R230 (12% of Codex spending ran on to 90%); tests/test_codex_remote.py, the native compaction test",
          "probe_compaction", {"told": True, "at_88": False, "at_92": True}),
-    Fact("codex-shell-wait", "codex",
-         "exec_command returns within 30 s; an exec cell yields at 30 s unless its first line's pragma "
-         "(// @exec: {\"yield_time_ms\": N}) asks longer; write_stdin's empty poll waits up to 300 s. Read from what "
-         "Codex tells its model of these tools, which R231's trial matched in use: no call is needed.",
-         "guides/tests.md, its sentence on waiting a run out in one exec cell with a write_stdin loop",
-         "R231 (checks while a test ran: 20-24% of two projects' Codex tokens)",
-         "probe_shell_wait", {"exec_command_ms": 30_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000}),
     Fact("codex-credits-run-on", "codex",
          "Past its usage limit, Codex runs on, drawing the person's credits, without asking.",
          "usage.stop_point and the `credits` setting: colony pauses what runs there at the limit itself",

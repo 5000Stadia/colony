@@ -549,7 +549,6 @@ class FactsTest(Base):
         changed = {"claude-hook-shown": {"whole": True, "cut": False},             # its limit raised
                    "codex-hook-shown": {"whole": False, "cut": True},              # its limit lowered
                    "codex-compaction": {"told": False, "at_88": False, "at_92": True},
-                   "codex-shell-wait": {"exec_command_ms": 60_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000},
                    "codex-credits-reported": {"credits": True, "hasCredits": False},  # its key renamed
                    "codex-start-controls": ["TurnStartParams.creditLimit"],
                    "codex-repeated-count": {"same_total": False}}
@@ -595,10 +594,10 @@ class FactsTest(Base):
 
     def test_with_no_colony_agent_on_the_board_a_change_waits_on_record(self):
         self.m.facts(1000)
-        self.readings["codex-shell-wait"] = {"exec_command_ms": 10_000, "cell_ms": 30_000, "pragma": True, "poll_ms": 300_000}
+        self.readings["codex-compaction"] = {"told": False, "at_88": False, "at_92": True}
         board.save_registry(dict(roots=[], projects=[str(self.root)], settings={"messaging": False}))
         self.m.facts(2000)
-        self.assertEqual(self.m.facts_state()["facts"]["codex-shell-wait"]["value"]["exec_command_ms"], 30_000)
+        self.assertTrue(self.m.facts_state()["facts"]["codex-compaction"]["value"]["told"])
         board.save_registry(dict(roots=[], projects=[str(self.root), str(self.colony)], settings={"messaging": False}))
         self.m.facts(3000)
         self.assertEqual(len(self.notes()), 1)
@@ -630,12 +629,6 @@ class FactsTest(Base):
         with patch.object(codex, "_app_schema", return_value=schema):
             self.assertEqual(codex.probe_credit_report()[0], {"credits": True, "hasCredits": False}, "a changed key")
             self.assertEqual(codex.probe_start_controls()[0], ["TurnStartParams.spendLimit"])
-        told = ("### `exec_command`\nWait before yielding output. Defaults to 10000 ms; effective range is 250-60000 ms.\n"
-                "`yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 30000 ms.\n"
-                "### `write_stdin`\nNon-empty writes default to 250 ms; empty polls wait 5000-300000 ms by default.")
-        with patch.object(codex, "_stand_in_exec", return_value=("", [("/responses", json.dumps({"input": told}).encode())], None)):
-            self.assertEqual(codex.probe_shell_wait()[0],
-                             {"exec_command_ms": 60_000, "cell_ms": 30_000, "pragma": False, "poll_ms": 300_000})
         with self.assertRaises((KeyError, OSError, ValueError, StopIteration)):
             codex.probe_compaction()                            # no model catalog here: a missing file is no reading
         with patch.object(codex, "version", return_value="codex-cli 9.9.9"):
