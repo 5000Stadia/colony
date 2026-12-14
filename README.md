@@ -240,7 +240,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   with a recommendation for each and its answer live under it. Earlier reports stay in the feed. Listen on any report
   reads it aloud in colony's voice: the overview, then each item, then each project, with ⏭/⏮ stepping between them.
 - **Idle sessions:** after a day with nothing to do, a project closes its console; its next message wakes it
-  in the same conversation. Notes and mail held by your project pause let it sleep and wait until you resume it.
+  in the same conversation. Notes and mail held by your project pause let it sleep and wait until you resume it; a message of yours to
+  it in Chat resumes it before its turn starts.
   While asleep its Claude or ChatGPT app connection sleeps too; the board can still wake it.
 - **Safe pause:** at 98% of a program's 5-hour or weekly limit (Settings), its projects land what's
   in flight, save their work and tell you where things stand, instead of being cut off mid-task. Colony

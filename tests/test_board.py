@@ -11648,7 +11648,7 @@ class PauseTest(HoursBase):
             self.assertNotIn("Pause project", board.settings_panel(0, self.root))
             self.assertTrue(board.at_work(self.root).startswith("Paused"))
             self.assertEqual(self.sent, [], "an idle agent is told nothing")
-            self.assertIn(board.PAUSED_TEXT, self.deliver(), "the person talking to it: it knows it is paused")
+            self.assertIn(board.PAUSED_TEXT, self.deliver(), "a turn the person did not start: it knows it is paused")
         with self.clock(7, 30, day=12):                                # Monday: past when the default would have stood
             self.assertEqual(board.stand_defaults(self.root), [], "no default stands while paused")
         with self.clock(9, day=12):
@@ -11662,6 +11662,32 @@ class PauseTest(HoursBase):
             self.assertEqual(board.stand_defaults(self.root), [])
         with self.clock(7, 30, day=14):                                # Wednesday: after a whole Tuesday on their list
             self.assertEqual(board.stand_defaults(self.root), [], "nothing stands by being skipped")
+
+    def test_the_persons_own_message_resumes_a_paused_project_before_its_turn(self):
+        from colony import cli
+
+        def turn(prompt):
+            with patch.object(board, "root_of", return_value=self.root), redirect_stdout(io.StringIO()) as out, \
+                    patch.object(cli, "_hook_input", return_value={"prompt": prompt, "hook_event_name": "UserPromptSubmit"}):
+                self.assertEqual(cli.main(["notes", "--deliver"]), 0)
+            return out.getvalue()
+        with self.clock(14):
+            gate = board.add_gate(self.root, "Which reminders first?", "R3")
+            self.assertEqual(board.pause_project(self.root), "paused")
+            self.assertIn(board.PAUSED_TEXT, self.deliver(), "a turn the person didn't start: still paused")
+            self.assertIn(board.PAUSED_TEXT, turn("[colony] a notice of colony's own"))
+            self.assertTrue(board.paused(self.root), "colony's own words resume nothing")
+            for view in ("chat", "console", "overview"):                   # said where they write to it, with Resume
+                self.assertIn("A message of yours in Chat resumes it", board.render(board.registry(), 0, view), view)
+        with self.clock(15):
+            said = turn("Please start with some research and let's chat.")
+            self.assertIsNone(board.paused(self.root), "their message lifted the pause first")
+            self.assertIn(board.RESUMED_TEXT, said)
+            self.assertNotIn(board.PAUSED_TEXT, said)
+            self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["gate:" + gate["id"]], "back on their list")
+            self.assertFalse([n for n in board.notes(self.root) if n.get("kind") == "resume"], "no note beside their message")
+            self.assertNotIn(board.RESUMED_TEXT, turn("And one more thing."), "said once, at the resume")
+            self.assertNotIn("<b>Paused</b>", board.render(board.registry(), 0, "chat"))
 
     def test_an_agent_at_work_is_told_once_to_land_and_told_to_carry_on_at_resume(self):
         console.snapshot = lambda root, lines=6, name=None: {"state": "working", "lines": []}

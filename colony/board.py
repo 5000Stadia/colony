@@ -2169,7 +2169,10 @@ PAUSE_LINE = ("[colony] The person paused this project. Land your work now: let 
               "progress); start nothing new. Then end your turn with a short word on where things stand. Colony sends you "
               "nothing more until they resume it, and your open questions wait off their list until then.")
 PAUSED_TEXT = ("This project is paused by the person: colony sends you nothing until they resume it, and your open "
-               "questions wait off their list. Answer what they ask here; start nothing else.")
+               "questions wait off their list. Start nothing new.")
+# the person's own message to a paused project's agent resumes it before that turn starts (their direction, Dec 14)
+RESUMED_TEXT = ("The person's message resumed this project: colony reaches you again and your open questions are back on "
+                "their list. Answer them first, then carry on with approved work as usual.")
 
 
 def _paused_path():
@@ -2225,11 +2228,13 @@ def pause_project(root, by="person", agent=None, why=""):
     return "paused"
 
 
-def resume_project(root, agent=None, why=""):
+def resume_project(root, agent=None, why="", by_message=False):
     """Resume it: what waited comes back to the person's list as new (a skipped default stands a whole day from now, not
     from before the pause), then colony reaches its agent again; one at work when paused is told to carry on. agent: the
     project whose agent lifted it, with why: its notice says so, and that the person didn't (a dev report, Dec 12: an
-    agent's resume read as the person's, which could restart work they had stopped). "resumed", or "not paused"."""
+    agent's resume read as the person's, which could restart work they had stopped). by_message: the person wrote to
+    its agent, and that turn's own line (RESUMED_TEXT) tells it, so no note competes with their message.
+    "resumed", or "not paused"."""
     root = Path(root)
     with _pause_lock():
         rows = paused_projects()
@@ -2243,6 +2248,8 @@ def resume_project(root, agent=None, why=""):
                     append(root, "gates.jsonl", {"type": "held", "of": g["id"], "at": until, "until": until})
         rows.pop(str(root), None)
         _save_paused(rows)
+    if by_message:
+        return "resumed"
     if row.get("working") and agent:
         add_note(root, None, f"(Colony, not the person:) {agent}'s agent lifted this project's pause"
                  + (f", saying: {why.strip()}" if (why or "").strip() else ", giving no reason")
@@ -2268,7 +2275,7 @@ def pause_line(root, pid):
             if n else "anything it asks waits off Needs you until you resume")
     who = (f" by {e(row['agent'])}'s agent" + (f" ({e(row['why'])})" if row.get("why") else "")) if row.get("agent") else ""
     return (f"<div class='card paused'><p><b>Paused</b>{who} since {e(paused_since(row['at']))}. Colony sends its agent nothing, and "
-            f"{held}. Your own messages in Chat still reach it.</p><form method='post' action='/project/pause'>"
+            f"{held}. A message of yours in Chat resumes it.</p><form method='post' action='/project/pause'>"
             f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='off' value='1'>"
             f"<button>Resume</button></form></div>")
 
@@ -9444,7 +9451,7 @@ def render(reg, pid, view="overview", show_all="", lib=""):
                      + project_connections(pid, root))
     if view == "chat":
         root = plist[pid]
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{switch_line(root)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + chat_page(str(pid), root))
     if view == "console":
         root = plist[pid]
@@ -9453,7 +9460,7 @@ def render(reg, pid, view="overview", show_all="", lib=""):
             return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
                          f"<div class='card'><p>{e(providers.missing(providers.of(root)))}, so its console can't start.</p>"
                          f"<p class='muted'>Install it, or choose another provider in this project's Settings.</p></div>")
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{message}{switch_line(root)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + vision_box(root, pid)
                      + console.PAGE.format(label=e(providers.of(root).label), path=e(workdir(root)), name=e(console.session_name(root)), pid=pid, back=project_url(root) + "&view=console", token=console.token(), focus='true', scrolled=e(providers.of(root).scrolled_marker)),
                      wide=True)

@@ -1404,6 +1404,8 @@ def cmd_notes(a):
         if payload.get('hook_event_name') == 'UserPromptSubmit' and prompt and \
                 context.scoped(root, a.console or providers.key(context.program(root)), payload):
             console.confirm_input(context.seat(root), prompt)
+        resumed = (_persons(prompt) and payload.get('hook_event_name') == 'UserPromptSubmit' and bool(board.paused(root))
+                   and board.resume_project(root, by_message=True) == "resumed")   # before its notes and mail are read
         if _persons(prompt):
             board.answer_asks(root, "in the console")        # the person answered there themselves
             board.drop_held_needs_you(root)
@@ -1451,7 +1453,7 @@ def cmd_notes(a):
         text = _fit(root, [
             goal_line,
             standing,
-            board.PAUSED_TEXT if board.paused(root) else "",
+            board.PAUSED_TEXT if board.paused(root) else board.RESUMED_TEXT if resumed else "",
             _week_limit_line(root),
             board.open_gates_line(root) if spoke else "",
             lead.role_text(root) if a.session else '',
