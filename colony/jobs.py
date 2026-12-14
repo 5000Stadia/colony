@@ -1051,7 +1051,10 @@ def use_path(root):
 
 
 def item_uses(root):
-    """What each finished item used, as kept: {iid: {lead, helpers, weeks, finished, read}}."""
+    """What each finished item used, as kept: {iid: {lead, helpers, weeks, finished, read, settled}}. Read as it
+    finishes, the record is provisional (settled false): the turn that finished it is still being written, so its last
+    ten minutes count short until the read SETTLED after (one project's two figures for an item, Dec 14: $4.09 kept at
+    its finish, $5.08 counted later)."""
     try:
         return json.loads(use_path(root).read_text())
     except (OSError, ValueError):
@@ -1070,7 +1073,7 @@ def keep_use(root, now=None):
     got = item_use(root, due, now)
     kept = item_uses(root)
     for i in due:
-        kept[i] = dict(got[i], finished=times[i]["at"], read=now)
+        kept[i] = dict(got[i], finished=times[i]["at"], read=now, settled=now - times[i]["at"] >= SETTLED)
     board.save_json(use_path(root), kept)
     return got
 
@@ -1167,6 +1170,10 @@ def report(root, iid=None, days=DAYS, now=None):
         out.append(f"The project's own agent: ${dollars:.2f} of its turns while {iid} was in progress"
                    + (f" ({spans * BUCKET // 60} minutes with any cost, {shared * BUCKET // 60} of them shared with "
                       "other items in progress, split evenly)" if spans else " (none on record)"))
+        kept = item_uses(root).get(iid)
+        if kept and not kept.get("settled", kept.get("read", 0) - kept.get("finished", 0) >= SETTLED):
+            out.append(f"Counted now. The figure kept in .board/item-use.json was read at {board.local_day(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(kept['read'])), clock=True)}, as "
+                       f"{iid} finished, and is provisional until it is read again {SETTLED // 3600}h after.")
     unsaid = [j["id"] for j in found if not j["outcome"].get("outcome") and not j.get("running")]
     if unsaid:
         out.append(f"Unsaid: {len(unsaid)}. Once you've weighed one: colony job ID accepted|corrected|redone "

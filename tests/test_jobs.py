@@ -217,9 +217,15 @@ class JobsTest(unittest.TestCase):
             self.assertGreater(got["R109"]["helpers"]["claude"], 0, "its helper's cost, by the item its brief served")
             self.assertAlmostEqual(got["R109"]["weeks"]["claude"], 100 * got["R109"]["helpers"]["claude"] / 200, places=1)
             self.assertEqual(jobs.keep_use(self.root, now=T0 + 3800), {}, "kept: not read again before it settles")
+            # read as it finished, the figure is provisional, and an item's report says so beside its own count
+            self.assertIs(jobs.item_uses(self.root)["R109"]["settled"], False)
+            self.assertIn("provisional until it is read again", jobs.report(self.root, "R109", now=T0 + 3800))
             self.assertIn("R109", jobs.keep_use(self.root, now=T0 + 3600 + jobs.SETTLED + 1), "read again once settled")
             self.assertEqual(jobs.keep_use(self.root, now=T0 + 3600 + jobs.SETTLED + 60), {}, "then kept")
-        self.assertEqual(set(jobs.item_uses(self.root)["R109"]), {"lead", "helpers", "weeks", "finished", "read"})
+            self.assertIs(jobs.item_uses(self.root)["R109"]["settled"], True)
+            self.assertNotIn("provisional", jobs.report(self.root, "R109", now=T0 + 3600 + jobs.SETTLED + 60))
+        self.assertEqual(set(jobs.item_uses(self.root)["R109"]),
+                         {"lead", "helpers", "weeks", "finished", "read", "settled"})
         line = jobs.use_line({"weeks": {"claude": 2.1, "codex": 0.3}, "lead": {"claude": 4.0},
                               "helpers": {"claude": 12.0, "codex": 2.0}})
         self.assertEqual(line, "Used 2.1% of Claude Code's week (its agent 0.5%, helpers 1.6%) · 0.3% of Codex's week (helpers)")
