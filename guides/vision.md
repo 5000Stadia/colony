@@ -25,8 +25,9 @@ paints the picture, not a form to put to them:
 Read what exists first. Ask openly: their words come first, the scene at its height above all, though you may be
 creative with them about what would make it incredible. Where they can't answer, offer two or three contrasting
 options, never a single draft. One answer is never your reading: what would count as a win (how we'll know). Until
-they've said it in their words, put two or three contrasting pictures of a win to them to rank, before the first
-milestone, and keep their ranking as they gave it. Say back what you take for the work and what you leave with them:
+they've said it in their words, put two or three contrasting pictures of a win to them to rank, on a gate so it
+waits for them, before the first milestone. Keep their ranking as they gave it; where its order could mean what comes
+first rather than what matters most, ask which. Say back what you take for the work and what you leave with them:
 what they share of their own life explains why it matters, never becomes tasks of yours, and stays in this project.
 Settle a detail only when the work comes to depend on it; detail that matters to a few items lives in those items.
 What a rewrite takes out keeps the person's words: in the items it concerns, else in `roadmap/vision-notes.md` beside

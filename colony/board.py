@@ -10384,11 +10384,14 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
                    f"{elapsed([times.get(i['id'], {}) for m in finished for i in m['items']], True)}</span></summary>")
         for m in finished:
             lazy, rows = inside(m)
+            # its own lines stay with it: the purpose, and the result written under it at its close
+            about = [l.strip() for l in (m.get("about") or "").splitlines() if l.strip()]
+            lines = f"<p class='jabout'>{'<br>'.join(e(l) for l in about)}</p>" if about else ""
             out.append(f"<details id='ms-{e(m['id'])}' class='ms'{lazy}><summary><h3>{e(m['id'])}"
                        f"{' — ' + e(m['title']) if m['title'] else ''}</h3>"
                        f"<span class='muted'>{len(m['items'])}/{len(m['items'])} "
                        f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span>"
-                       f"{new_seal(m['id'] in new_entries)}</summary>{rows}</details>")
+                       f"{new_seal(m['id'] in new_entries)}</summary>{lines}{rows}</details>")
         out.append("</details>")
     return "".join(out)
 

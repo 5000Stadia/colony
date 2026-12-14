@@ -344,8 +344,10 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 ## M13 — The shape for long projects: a vision on one screen, landfalls, a steward
 
 Purpose: projects reach finished versions, however long a milestone runs, each steered by a vision on one screen.
-Shown by: a business project's first-use version reached under this shape (How we'll know: projects reach real use,
-none absorbed in the wrong thing).
+Shown by: a business project's first-use version reached under this shape, and one consequential choice followed from
+that version's result into the next: what became possible, what still falls short of the bar and why, and whether the
+direction changed (How we'll know: projects reach real use, none absorbed in the wrong thing; architect note
+n6d9352bd).
 
 - [x] R240 Colony's vision set by the eight questions
 - [x] R241 Two checks from records before the text changes

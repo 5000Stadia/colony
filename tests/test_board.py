@@ -3097,6 +3097,12 @@ class PlanProgressTest(BoardBase):
                 self.assertIn(f"<span class='muted'>{summary} ", fold)
                 self.assertIn("id='ms-M2'", fold)
 
+    def test_a_completed_milestone_keeps_the_result_written_under_it(self):
+        page = board.journey_html(board._roadmap("## M1 — Beds\n\nPurpose: beds that drain.\n"
+                                                "Result: drained through the storm <tested>.\n\n- [x] R1 Water\n", None))
+        fold = page.split("<h3>Completed</h3>", 1)[1]
+        self.assertIn("Purpose: beds that drain.<br>Result: drained through the storm &lt;tested&gt;.", fold)
+
     def test_a_plan_without_items_has_no_progress_bar(self):
         self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
 
