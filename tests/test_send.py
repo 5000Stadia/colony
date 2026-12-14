@@ -378,7 +378,7 @@ class OutboxTest(unittest.TestCase):
         self.clock = [at]
         for target, name, value in [(console, 'session_name', lambda root: 'box'),
                                     (hibernate, 'asleep', lambda root: False),
-                                    (board, 'sent_on', lambda root, text, cc=(), words='': self.went.append(text)),
+                                    (board, 'sent_on', lambda root, text, cc=(), words='', began=None: self.went.append(text)),
                                     (outbox.time, 'time', lambda: self.clock[0])]:
             stack.enter_context(patch.object(target, name, side_effect=value))
         return stack

@@ -1304,7 +1304,8 @@ class ArchitectTest(unittest.TestCase):
         calls = []
 
         def ask(program, text, model, effort, root):
-            calls.append((program, model, text))
+            # what of the readings' notes the reader could open as it read
+            calls.append((program, model, text, sorted(p.name for p in self.a.notes_path(self.root, "x").parent.glob("*.md"))))
             return dict(self.answer, text=f"1. From {model}.")
         workhorse = {"model": "claude-sonnet-5", "effort": "medium"}
         with patch("colony.consult.ask", side_effect=ask), patch("colony.selection.resolve", return_value=workhorse):
@@ -1312,8 +1313,11 @@ class ArchitectTest(unittest.TestCase):
                 rec = self.a.visit(self.root, "plan", now=self.t0 + k)
                 if k == 1:
                     before = self.a.state(self.root)
-        self.assertEqual([c[1] for c in calls], ["claude-opus-5-5"] * 3 + ["claude-sonnet-5"])
-        self.assertEqual(calls[-1][2], calls[-2][2], "the same brief")
+        self.assertEqual(sorted(c[1] for c in calls), ["claude-opus-5-5"] * 3 + ["claude-sonnet-5"])
+        third = [c for c in calls[2:]]
+        self.assertEqual(third[0][2], third[1][2], "the same brief")
+        # Dec 14: begun after the strongest's, the workhorse read its notes and left out what they said
+        self.assertTrue(all(f"{rec['id']}.md" not in c[3] for c in third), "begun together: neither reads the other's answer")
         self.assertEqual(len(self.notes()), 3, "one note to the lead a reading; none for the comparison")
         line = self.a.visits(self.root)[-1]
         self.assertEqual((line["compare_of"], line["model"], line["cost"], line["error"]), (rec["id"], "claude-sonnet-5", 2.5, None))
@@ -1330,6 +1334,18 @@ class ArchitectTest(unittest.TestCase):
             board.save_json(self.a.count_path(), {"plans": 5})
             self.a.visit(self.root, "plan", now=self.t0 + 9)
         self.assertEqual(self.a.visits(self.root)[-1]["error"], "skipped: its program is at the point its builds pause")
+
+    def test_what_finishes_while_a_reading_runs_is_left_for_the_next(self):
+        # Dec 14: an item finished during a reading was counted as read, though the reading never saw it
+        self.plan(self.items(1, 4))
+
+        def ask(program, text, model, effort, root):
+            self.mark("R4", "x")
+            return dict(self.answer)
+        with patch("colony.consult.ask", side_effect=ask), patch.object(self.a, "_compared_next", return_value=False):
+            self.a.visit(self.root, "plan", now=self.t0)
+        st = self.a.state(self.root)
+        self.assertNotIn("R4", st["counted"], "finished after the reading began: not read")
 
     def test_a_finished_plan_is_read_as_built(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 5))

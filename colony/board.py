@@ -5591,6 +5591,8 @@ PLAYER = """
   // and every input cover short updates without key events. Only after all of them end, plus 2.2 seconds, may a new
   // part or reply begin. Send's capture handler runs before the form clears and blurs, so it cannot release this hold.
   let byVoice = false, quiet = 0, writingUntil = 0;
+  // when this stretch of writing began: what lands after it is held for it, unheard, so a Send leaves it to be read
+  let writingSince = 0;
   const composing = new Set();
   const isBox = (t) => !!(t && t.matches && t.matches('textarea, input[type=text], input:not([type])'));
   const boxed = () => isBox(document.activeElement);
@@ -5598,6 +5600,7 @@ PLAYER = """
   const goOn = (cause) => {
     O.ct.call(window, quiet);
     if (writing()) return quietSoon();
+    writingSince = 0;
     const resume = resumeAfterWriting; resumeAfterWriting = null;
     if (resume && resume.reply === N) return hold(false, resume.cause);
     if (byVoice) { byVoice = false; if (N && paused && why === 'dictation') hold(false, cause); }
@@ -5618,6 +5621,7 @@ PLAYER = """
   const letBe = new WeakSet();
   const writingChanged = (ev) => {
     if (!isBox(ev.target)) return;
+    writingSince = writingSince || Date.now();
     if (ev.type === 'focusin') letBe.delete(ev.target);
     if (ev.type === 'focusout') letBe.add(ev.target);
     if ((ev.type === 'compositionstart' || ev.type === 'compositionupdate' || ev.isComposing) && !letBe.has(ev.target)) composing.add(ev.target);
@@ -6352,6 +6356,7 @@ PLAYER = """
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
     writing: () => writing() || unsent(),
+    writtenFor: () => writingSince ? Date.now() - writingSince : 0,
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
       fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
     setVoice(name, v, key) {
@@ -6512,9 +6517,10 @@ PLAYER = """
     const sent = (re ? '(Replying to: "' + re.words + '")\\n' : '') + text;
     const also = address.copies(t), keys = also.map((c) => c.key).join(','), who = t.name + (also.length ? ', Cc ' + also.map((c) => c.name).join(', ') : '');
     const dest = t.nest ? {nest: t.nest} : {p: t.key}, how = ghow.value;
-    const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); body.append('how', how); fs.forEach((f) => body.append('file', f));
+    const held = P.writtenFor();
+    const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); body.append('how', how); body.append('held', held); fs.forEach((f) => body.append('file', f));
     gta.value = ''; gfile.value = ''; chosen(); draft.to = null; draft.cc = []; address.close(); keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
-    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how}, dest))}).catch(() => null);
+    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest))}).catch(() => null);
     if (r && r.ok && reTo === re) { reTo = null; reDraw(); }
     if (r && r.ok) ghowSet('now');                            // each message starts at Now, as in Chat's own box
     // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself; or left for the next turn, as chosen
@@ -6943,11 +6949,12 @@ CHAT_WAIT = 20               # seconds the person's message waits for a console 
 NOT_READY = "Not sent: its console is still starting, so there is nowhere to type it yet. Send this again in a moment."
 
 
-def sent_on(src, text, copied=(), words=""):
+def sent_on(src, text, copied=(), words="", began=None):
     """What follows a message of the person's going into its console, at once or after waiting (R180): what it waited
-    on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does."""
+    on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does.
+    `began`: when they began writing it (answered_line)."""
     answer_asks(src, "in the console")
-    answered_line(src)
+    answered_line(src, began)
     append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
     for root in copied:
         add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words, author="person")
@@ -7771,11 +7778,13 @@ def mark_line(plist, how, keys, dev="", view=""):
     return out
 
 
-def answered_line(root):
+def answered_line(root, began=None):
     """The person answered in a project's console: what its agent had said until then leaves the line, marked answered,
     so the player never reads them a reply they have dealt with; each can still be played from its Chat (the person's
-    answer to gate g05f9b846, Nov 24). How many parts left."""
-    upto, at = time.time(), now()
+    answer to gate g05f9b846, Nov 24). `began`: when they began writing it, where the page said; what landed after that
+    was held for their writing, never heard, and stays to be read (Dec 14: a reply that landed while they typed was
+    skipped by their send). How many parts left."""
+    upto, at = min(time.time(), began or time.time()), now()
     with _RECLOCK:
         rec, hs = line_rows(root), heard_state(root)
         rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
@@ -8691,6 +8700,7 @@ CHAT = """
     if (to.nest) { body.delete('p'); body.set('nest', to.nest); }
     else body.set('p', to.key);
     if (also.length) body.set('cc', also.map((p) => p.key).join(','));
+    body.set('held', window.colonyPlayer && window.colonyPlayer.writtenFor ? window.colonyPlayer.writtenFor() : 0);
     address.close();
     address.lock(true); sendBtn.disabled = true;
     if (here) mine.before = times(mine.match);
@@ -13839,7 +13849,7 @@ class Handler(BaseHTTPRequestHandler):
             return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
         return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
 
-    def _chat_deliver(self, src, text, copied=(), words="", top=False):
+    def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None):
         """The person's message from Chat into src's console, as Send hands it over: (status, words). 204 once it has
         left the box; 202 where it waits in line, behind what was sent before it, or for a console there that didn't
         take it now; else why not. `top`: marked for the strongest model (R213), it carries what the person left for the
@@ -13849,10 +13859,10 @@ class Handler(BaseHTTPRequestHandler):
             return 204, b""
         why = usage.turn_hold(src)
         if why:
-            outbox.put(src, text, why, copied, words, top=top)
+            outbox.put(src, text, why, copied, words, top=top, began=began)
             return 202, ("Waiting to go in: " + why).encode()
         if outbox.waiting(src):                       # sent before it and still waiting: it goes behind them (R180)
-            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top)
+            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top, began=began)
             return 202, b"Waiting to go in, after what you sent before it."
         going, ids = parked.carried(src, text) if top else (text, [])
         # a console still coming up is waited for: 204 only once the message has left its box
@@ -13865,7 +13875,7 @@ class Handler(BaseHTTPRequestHandler):
         if sent:
             if ids:
                 parked.taken(src, ids, "message")
-            sent_on(src, going, copied, words)
+            sent_on(src, going, copied, words, began)
             return 204, b""
         said = self._refusal(src)                     # each refusal in the board's log, with what the console showed
         # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in order,
@@ -13878,7 +13888,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:                             # a log line never stands in the way of the answer
             pass
         if there:
-            row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words, top=top)
+            row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words, top=top, began=began)
             return 202, ("Waiting to go in: " + row["why"]).encode()
         return said[0], said[1].encode()
 
@@ -15426,7 +15436,12 @@ class Handler(BaseHTTPRequestHandler):
                     add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words,
                              author="person", low=True)
                 return self._send(202, b"Left for its next turn: it goes in with that turn, and wakes no one.")
-            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top"))
+            # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
+            try:
+                began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
+            except ValueError:
+                began = None
+            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began))
         if path == "/chat/parked":                       # Send now or Remove, on a message left for the next turn
             from . import parked
             try:

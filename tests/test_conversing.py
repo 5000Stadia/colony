@@ -727,7 +727,7 @@ class MarkedQueueTest(unittest.TestCase):
                 (console, "paste_into", lambda name, text, answer=False, wait=0, top=False:
                     self.pasted.append((text, top)) or self.takes),
                 (console, "asking", lambda name: False), (console, "draft", lambda name: ""),
-                (board, "sent_on", lambda src, text, copied=(), words="": self.recorded.append(text))):
+                (board, "sent_on", lambda src, text, copied=(), words="", began=None: self.recorded.append(text))):
             p = patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)

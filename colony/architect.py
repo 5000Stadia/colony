@@ -886,25 +886,46 @@ def _ask(s, text, root):
         return {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
 
 
-def compare(root, what, text, s, vid, now):
-    """The comparison (R215): the same brief to the workhorse, its notes beside the reading's, logged with compare_of.
-    It sends no note and touches no state; where the workhorse's program is stopped or its model spent, it is skipped,
-    and the skip logged."""
-    from . import consult, usage
+def _compared_next():
+    """Whether the next answered plan reading is a COMPAREth: decided as it starts, so the two run side by side."""
+    try:
+        n = int(json.loads(count_path().read_text()).get("plans") or 0)
+    except (OSError, ValueError, AttributeError):
+        n = 0
+    return (n + 1) % COMPARE == 0
+
+
+def rival(root, s, text, now):
+    """The comparison (R215) begun: the same brief to the workhorse, at the same moment as the strongest's, so neither
+    reads the other's answer (Dec 14: begun after it, the workhorse read the strongest's notes in the project and left
+    out what they said, so it was judged on what was left). Where its program is stopped or its model spent, the skip."""
+    from . import usage
     w = workhorse(s["program"])
-    rec = {"id": vid + "-workhorse", "at": board.now(), "kind": what["kind"], "compare_of": vid,
-           "items": list(what["items"]), "program": s["program"], "model": (w or {}).get("model"),
-           "effort": (w or {}).get("effort"), "cost": None, "usage": None, "notes": None}
     try:
         spent = (usage.spent(s["program"], now) or {}).get(w["model"]) if w else None
     except Exception:
         spent = None
     why = ("no workhorse" if not w else "its model is spent" if spent else
            "its program is at the point its builds pause" if stopped(s["program"], now) else None)
-    if why:
-        board.append(_home(root), "architect.jsonl", dict(rec, error=f"skipped: {why}"))
+    pair = {"w": w, "skip": why, "box": {}, "thread": None, "program": s["program"]}
+    if not why:
+        pair["thread"] = threading.Thread(target=lambda: pair["box"].update(answer=_ask(w, text, root)), daemon=True)
+        pair["thread"].start()
+    return pair
+
+
+def compare(root, what, pair, vid):
+    """The comparison's notes beside the reading's, logged with compare_of; it sends no note and touches no state."""
+    from . import consult
+    w = pair["w"]
+    rec = {"id": vid + "-workhorse", "at": board.now(), "kind": what["kind"], "compare_of": vid,
+           "items": list(what["items"]), "program": pair["program"], "model": (w or {}).get("model"),
+           "effort": (w or {}).get("effort"), "cost": None, "usage": None, "notes": None}
+    if pair["skip"]:
+        board.append(_home(root), "architect.jsonl", dict(rec, error=f"skipped: {pair['skip']}"))
         return rec
-    answer = _ask(w, text, root)
+    pair["thread"].join()
+    answer = pair["box"].get("answer") or {"text": "", "cost": None, "error": "no answer"}
     said = consult.answered(dict(answer, model=w["model"]))
     path = None
     if said:
@@ -912,7 +933,8 @@ def compare(root, what, text, s, vid, now):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"# The workhorse's notes, beside {vid}.md · {what['kind']} · {board.now()}\n\n"
                         f"{_model_label(w['model'])} at {w['effort'] or 'its default'} effort, the same brief, one fresh "
-                        f"read-only session. Read: {', '.join(what['items'])}.\n\n{answer['text'].strip()}\n")
+                        f"read-only session, begun with the reading's. Read: {', '.join(what['items'])}.\n\n"
+                        f"{answer['text'].strip()}\n")
     rec.update(cost=answer.get("cost"), usage=answer.get("usage"), notes=str(path) if path else None,
                error=None if said else (answer.get("error") or "no answer"), nothing=bool(said and nothing(answer["text"])))
     board.append(_home(root), "architect.jsonl", rec)
@@ -936,12 +958,22 @@ def visit(root, what=None, now=None):
         st = _fill(root, state(root) or _first(board.roadmap(root), now))
         st["running"] = {"id": vid, "at": now}
         _save(root, st)
-    text = ""
+    text, pair = "", None
+    # the plan as it stood when the reading began: what it counts as read (Dec 14: work finished while it read was
+    # counted as read, though the reading never saw it)
+    road0 = board.roadmap(root)
     try:
         text = brief(root, what)
+        if what["kind"] == "plan" and _compared_next():
+            try:
+                pair = rival(root, s, text, now)
+            except Exception:
+                pair = None
         answer = _ask(s, text, root)
     except Exception as err:
         answer = {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
+    if pair and pair["thread"]:
+        pair["thread"].join()                          # before this one's notes are written where the other could read them
     said = consult.answered(dict(answer, model=s["model"]))
     limit = None if said else consult.own_limit(dict(answer, model=s["model"]))
     if limit:                                          # as consult.past_spent marks it: Auto picks again everywhere
@@ -989,8 +1021,8 @@ def visit(root, what=None, now=None):
             st["looked"].append(iid)
             st["named"].pop(iid, None)
         elif said:
-            every = [i for m in road["milestones"] for i in m["items"]]
-            st.update(answered_at=end, read=True, vision=_vision(road), seen=[i["id"] for i in every],
+            every = [i for m in road0["milestones"] for i in m["items"]]
+            st.update(answered_at=end, read=True, vision=_vision(road0), seen=[i["id"] for i in every],
                       counted=[i["id"] for i in every if i["state"] in FINISHED], unseen=[], unseen_since=end,
                       # a pick stands until its item starts: a later reading adds its own, never drops one
                       named={**st["named"], **{i: vid for i in names if i not in set(st["looked"])}}, plan_note=nid,
@@ -999,9 +1031,11 @@ def visit(root, what=None, now=None):
             st["failed_at"] = end
         st["sig"] = None                               # looked at afresh on the next pass
         _save(root, st)
-    if said and what["kind"] == "plan" and _counted() % COMPARE == 0:
+    if said and what["kind"] == "plan":
+        _counted()
+    if pair:
         try:
-            compare(root, what, text, s, vid, now)
+            compare(root, what, pair, vid)
         except Exception:
             pass
     return rec

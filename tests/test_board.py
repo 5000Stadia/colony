@@ -1866,7 +1866,7 @@ class ChatTest(BoardBase):
         self.assertIn("addressChanged(); answering(said, source); ta.focus();", board.CHAT)
         self.assertIn("reply(key, text, source) { if (gc.hidden) return false;", board.PLAYER)
         self.assertIn("const sent = (re ? '(Replying to: \"' + re.words + '\")\\n' : '') + text;", board.PLAYER)
-        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how}, dest))", board.PLAYER)
+        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest))", board.PLAYER)
 
     def test_a_try_at_the_end_of_the_chat_is_named_as_the_bar_names_it(self):
         # the person, Nov 30: Needs you · 1 in Chat while the bar's Needs you showed none; it was a try, which the bar
@@ -8188,6 +8188,18 @@ class ReaderTest(BoardBase):
                 self.assertEqual(queue[-1]["b"], [[row["k"], row["at"]]])
                 [part] = board.line_text(self.root, turn=queue[-1]["t"])
                 self.assertEqual(part["text"], heading + title)
+
+    def test_a_send_leaves_in_the_line_what_landed_while_the_person_wrote_it(self):
+        # Dec 14: a reply landed while the person typed, the player held it for their writing, and their Send marked it
+        # answered, so it was never read; what landed before they began writing is answered, as before
+        board.track(self.root)
+        start = time.time()
+        for k, ago in (("before", 600), ("during", 60)):
+            board.append(self.root, "line.jsonl", {"k": k, "t": "turn", "text": f"said {k}", "author": "agent",
+                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - ago))})
+        self.assertEqual(board.answered_line(self.root, began=start - 300), 1)
+        self.assertEqual([r["k"] for r in board.read(self.root, "heard.jsonl")], ["before"])
+        self.assertEqual(board.answered_line(self.root), 1, "with no start given, all of it up to now")
 
     def test_pin_notice_is_heard_once_and_library_mark_clears_on_a_persons_look(self):
         board.track(self.root)
@@ -15125,6 +15137,12 @@ class TellProjectsTest(BoardBase):
         self.assertEqual([c[0][1] for c in paste.call_args_list], ["Just you.", "Still just you."], "no Cc: the words as written")
         self.assertEqual(len(self.person_notes(ledger)), 1)
         self.assertIn("body.append('cc', keys)", board.PLAYER, "the message box sends who is copied")
+        # how long they wrote it, by the page's clock: what landed meanwhile stays in the line to be read (Dec 14)
+        with patch.object(console, "ensure", return_value="t"), patch.object(console, "paste_into", return_value=True), \
+                patch.object(board, "answered_line") as answered:
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text="Written slowly.", held="120000")[0], 204)
+        self.assertAlmostEqual(answered.call_args[0][1], time.time() - 120, delta=5)
+        self.assertIn("body.append('held', held)", board.PLAYER)
 
     def test_a_console_whose_model_cant_run_refuses_the_message_and_says_why(self):
         # Dec 11: a new project pinned to a model the board couldn't resolve; the person's message died in a traceback
