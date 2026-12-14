@@ -5,11 +5,11 @@ The roadmap is your plan (the file your instructions name).
 ## Shaping the path
 
 Milestones are finished versions: each a whole someone can use or judge, never a layer. A milestone gathers the
-roadmap items (`R#`) of one direction, laid so that finishing them all completes it; a single step is one item
-within it, never a milestone of its own. Lay a few backward from the aim for the person to correct; the first is the cheapest whole they
-can react to, and for a product real use comes as early as the bar allows. Later ones stay a line each. As a
-milestone starts, write under it its purpose and how its arrival will be shown, tied to How we'll know. Finishing its
-items should complete it, and its close checks that it did: a count alone never closes one.
+roadmap items (`R#`) of one direction, laid so that finishing them all completes it; a single step is one item within
+it, never a milestone of its own. Lay a few backward from the aim for the person to correct; the first is the cheapest
+whole they can react to, and for a product real use comes as early as the bar allows. Later ones stay a line each. As
+a milestone starts, write under it its purpose and how its arrival will be shown, tied to How we'll know. Finishing
+its items should complete it, and its close checks that it did: a count alone never closes one.
 
 It closes when that showing has run on the whole and its result is written under the milestone, shortfalls
 included. A fresh agent judges it, never its builder: a helper that uses the version as the person would (what
