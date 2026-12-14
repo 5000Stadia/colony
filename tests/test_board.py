@@ -7455,6 +7455,37 @@ class NeedsYouTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_a_tap_on_a_card_the_agent_withdrew_is_not_sent_as_their_answer(self):
+        # Dec 12: the person tapped a card the agent had withdrawn ten seconds before and asked again; the board sent
+        # it to the agent as the answer that stands, against the question that replaced it
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Grids or archive?",
+                                                "options": ["Grids first", "Archive first"]})
+        board.withdraw_gate(self.root, "g1", "Asked again as g2")
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g2", "at": board.now(), "reframes": "g1",
+                                                "question": "Archive or grids, now that the forecast can lapse?",
+                                                "options": ["Archive first", "Grids first"]})
+        with self.assertRaises(ValueError) as err:
+            board.answer_gate(self.root, "g1", "Grids first", not_withdrawn=True)
+        self.assertIn("Archive or grids, now that the forecast can lapse?", str(err.exception), "named: the one to answer")
+        self.assertTrue(next(g for g in board.gates(self.root) if g["id"] == "g1")["answer"].startswith("Withdrawn"))
+        self.assertFalse(any("Grids first" in n["text"] for n in board.notes(self.root)), "nothing reached the agent")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            port = httpd.server_address[1]
+            with self.assertRaises(urllib.error.HTTPError) as sent:
+                self.post(port, "/answer", p=0, gate="g1", text="Grids first", back="/monitor")
+            self.assertIn("now that the forecast can lapse", sent.exception.read().decode(), "the page says which to answer")
+            self.assertFalse(any("Grids first" in n["text"] for n in board.notes(self.root)), "the page refuses it too")
+            self.post(port, "/answer", p=0, gate="g2", text="Archive first", back="/monitor")
+            self.assertEqual(next(g for g in board.gates(self.root) if g["id"] == "g2")["answer"], "Archive first")
+            self.post(port, "/answer", p=0, gate="g2", text="Grids first", back="/monitor")
+            self.assertEqual(next(g for g in board.gates(self.root) if g["id"] == "g2")["answer"], "Grids first",
+                             "their own answer can still be changed")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_what_is_written_in_a_decisions_box_goes_with_whichever_answer_is_tapped(self):
         # the person, 2026-11-27: a tap sent only its option, and what they had written in the box was lost
         board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?",

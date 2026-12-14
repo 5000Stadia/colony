@@ -2637,20 +2637,30 @@ def words_alone(root, form):
     return bool(g and g.get("points") and not g["answer"])
 
 
-def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=False, via=None, comment="", low=False):
+def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=False, not_withdrawn=False, via=None,
+                comment="", low=False):
     """The person's answer to a gate. From the board it reaches the agent the way every other word from the
     person does, as a note; settled in conversation, the agent records it and already knows (tell=False). comment:
     what they had written in the card's box when they tapped an answer, which goes with it. only_open:
     refused, inside the same lock that records it, if the gate was answered meanwhile (two answers at once give
-    one); via: who carried the person's words, if not the person (the retired steward's were "steward"). low: the
+    one); not_withdrawn: refused only if the agent withdrew it (a card still on the person's screen after it was
+    replaced: Dec 12, a tap ten seconds after the withdrawal was told to the agent as the answer that stands, against
+    the question that replaced it), while a default that stood or their own earlier answer can still be changed;
+    via: who carried the person's words, if not the person (the retired steward's were "steward"). low: the
     person's With its next turn (R214): it leaves their list now, and its note waits for the agent's next turn."""
     with gate_lock(root):
-        before = next((g for g in gates(root) if g["id"] == gate_id), None)
+        every = gates(root)
+        before = next((g for g in every if g["id"] == gate_id), None)
         if only_open and before is None:
             raise ValueError(f"No gate {gate_id} here.")
         if only_open and before["answer"]:
             how = {"colony": "its default stood", "agent": "the agent withdrew it"}.get(before["answered_by"], "answered")
             raise ValueError(f"Gate {gate_id} is no longer open: {how} at {on_day(before['answered_at'])}: {before['answer']}")
+        if not_withdrawn and before and before["answer"] and before["answered_by"] == "agent":
+            new = next((g for g in every if g.get("reframes") == gate_id), None)
+            raise ValueError(f"The agent withdrew this question at {on_day(before['answered_at'])}, so your answer was "
+                             "not sent. " + (f"It was asked again as: {new['question']} Answer that one on the project's "
+                                             "page." if new else before["answer"]))
         # a held call's outcome is told once, by colony, as it runs or not (connections.answered)
         answer = _answer_gate(root, gate_id, text, tell=tell and not (before or {}).get("hold"), decisions=decisions,
                               via=via, comment=comment, low=low)
@@ -15634,7 +15644,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(413, b"that file is too large (25 MB at most)")
             try:
                 decisions = {k.removeprefix("point_"): v for k, v in form.items() if k.startswith("point_")}
-                answer_gate(root, form.get("gate"), text, decisions=decisions or None, comment=comment, low=low)
+                answer_gate(root, form.get("gate"), text, decisions=decisions or None, comment=comment, low=low,
+                            not_withdrawn=True)
             except StopIteration:
                 return self._send(404, b"No such gate in this project.")
             except ValueError as err:
