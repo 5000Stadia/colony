@@ -17,11 +17,11 @@ they'd open, at their screen size, by the try's steps) and reads it against the 
 vision still holds.
 
 Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
-what it leaves out, holding the bar and the foundations as well as new ground. Reckon with the person how far the aim
-now looks, at each close; then the choice is theirs: ship what's whole and move the rest on, or take the longer road.
-A new milestone, a new heading or dropping what they asked for is theirs; within an agreed one, reordering and
-choosing are yours. Later waits for them. Foresee the decisions an item will need and put them to the person together
-as gates (`asking.md`).
+what it leaves out, holding the bar and the foundations as well as new ground. The next step on the vision's path is
+yours: write it, say why, and start, drawing on Later where it fits, except what the person parked there. Reckon with
+them how far the aim now looks, at each close. Theirs: shipping what's whole or taking the longer road, a heading the
+vision doesn't hold, dropping what they asked for; ask, and carry on with what doesn't rest on the answer. Foresee the
+decisions an item will need and put them to the person together as gates (`asking.md`).
 
 ## Its format
 
