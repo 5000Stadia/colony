@@ -439,9 +439,28 @@ def _measured(value):
     return ev.get("score"), ev.get("cost")
 
 
+def _as_smart(key, tier, score):
+    """Where a program's own pick for a tier is less smart than the home pick, its cheapest pair for the tier that is
+    not (within Auto's tolerance): what a build crossing to it runs on. Auto picks each program's everyday pair by its
+    own balance, so Codex's routine pick scored 55 to Claude's 58 while Codex's GPT-6.3 Astra at high scored 61 for a
+    third of the price (Dec 14: the pool kept every Claude project's builds home, Claude's week on course to run out
+    days early and Codex's a third unused). {model, effort, evidence: {score, cost}}, or None where it has none."""
+    from . import intelligence, selection
+    state = selection.read()
+    entries, _ = selection.pools(state).get(tier, ([], None))
+    blocked = state.get("blocked", {}).get(selection.key(key, tier), [])
+    fits = [p for p in intelligence.pairs(entries) if p["family"] == key and p.get("cost")
+            and p["score"] >= score - intelligence.TOLERANCE and {"model": p["model"], "effort": p["effort"]} not in blocked]
+    if not fits:
+        return None
+    best = min(fits, key=lambda p: (p["cost"], -p["score"], p["model"], str(p["effort"])))
+    return dict(model=best["model"], effort=best["effort"], evidence=dict(score=best["score"], cost=best["cost"]))
+
+
 def choose(root, tier, now=None):
     """The program and pair a project's helper tier runs on this time: its own program's pick, unless another program's
-    pick for the tier is at least as smart (within Auto's tolerance) and takes less of its week, pace weighed in.
+    pair for the tier is at least as smart (within Auto's tolerance: its own pick, else its cheapest pair that is) and
+    takes less of its week, pace weighed in.
     {program, model, effort, why}; at home, `passed` says why each other program wasn't taken ({program: words}). A
     tier the project chose its own model for stays its own. Its own program past the project's week limit for it
     (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
@@ -507,8 +526,11 @@ def choose(root, tier, now=None):
             out["passed"][key] = "its pick isn't measured yet"
             continue
         if s < score - intelligence.TOLERANCE:
-            out["passed"][key] = f"its pick for the tier is less smart ({s:.1f} to {score:.1f})"
-            continue
+            up = _as_smart(key, tier, score)
+            if up is None:
+                out["passed"][key] = f"its pick for the tier is less smart ({s:.1f} to {score:.1f})"
+                continue
+            theirs, (s, c) = up, _measured(up)
         label = providers.get(key).label
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
                      f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)
@@ -527,7 +549,7 @@ def choose(root, tier, now=None):
             continue
         if best is None or p < best[0]:
             best = p, dict(choice, why=early_why or
-                           f"{label}'s pick for the tier scores {s:.1f} to {score:.1f} and takes "
+                           f"{label}'s {theirs['model']} at {theirs.get('effort')} scores {s:.1f} to {score:.1f} and takes "
                            f"{100 * p / price:.0f}% as much of its week, pace weighed in")
     return best[1] if best else out
 
