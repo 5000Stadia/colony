@@ -4,11 +4,12 @@ The roadmap is your plan (the file your instructions name).
 
 ## Shaping the path
 
-Milestones are finished versions: each a whole someone can use or judge, never a layer. Lay a few backward from the
-aim for the person to correct; the first is the cheapest whole they can react to, and for a product real use comes
-as early as the bar allows. Later ones stay a line each. As a milestone starts, write under it its purpose and how
-its arrival will be shown, tied to How we'll know. Finished items are needed but never enough: a count never closes
-one.
+Milestones are finished versions: each a whole someone can use or judge, never a layer. A milestone gathers the
+items of one direction, laid so that finishing them all completes it; a single step is an item within one, never a
+milestone of its own. Lay a few backward from the aim for the person to correct; the first is the cheapest whole they
+can react to, and for a product real use comes as early as the bar allows. Later ones stay a line each. As a
+milestone starts, write under it its purpose and how its arrival will be shown, tied to How we'll know. Finishing its
+items should complete it, and its close checks that it did: a count alone never closes one.
 
 It closes when that showing has run on the whole and its result is written under the milestone, shortfalls
 included. A fresh agent judges it, never its builder: a helper that uses the version as the person would (what
@@ -43,8 +44,8 @@ checks, findings) goes in `roadmap/R#.md`, written when the item is laid out and
 
 A milestone may name its kind after its title (`## M4 — Concepts · menu`): `menu` (options in any order), `lanes`
 (roads side by side; each item says `(lane: name)`), `findings` (questions answered by experiment, whose answers
-together settle something the person will judge, such as which road to take: one question is an item, not a
-milestone), `sections` (the pieces of one whole); unnamed, it is a sequence, done in order.
+together settle something the person will judge, such as which road to take), `sections` (the pieces of one whole);
+unnamed, it is a sequence, done in order.
 
 A number that shows the vision coming true (for a marathon, the longest run; not activity, such as tests run) goes on
 its own line in the part (or under `## Measures`, for the whole), with how colony takes it: `Measure: words / 80000 ·
