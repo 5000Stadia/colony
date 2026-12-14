@@ -38,7 +38,7 @@ answered plan reading across the colony also goes, with the same brief, to the w
 seat's program): its notes kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
 
 The visit runs on the strongest step-up seat across the programs here (strongest()), so a successor model takes it by
-rank, whichever program the project's own agent runs on; within the tiers' one-point tolerance the cheaper per task
+rank, whichever program the project's own agent runs on, of those its own week limit leaves open; within the tiers' one-point tolerance the cheaper per task
 takes it (one pool by cost and intelligence; the person's question, Dec 14). Where that model's own limit is spent,
 the visit waits: a weaker one never stands in; so too where its program's week stands at the point its builds pause, so a reading never
 draws the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
@@ -157,14 +157,16 @@ def _rank(program, model, effort=None):
     return at[0] if at else max((e["index"] for e in entries), default=None)
 
 
-def strongest():
+def strongest(root=None):
     """The strongest model here for one read-only reading: each program's step-up pick, as `colony models` shows it,
-    and of those the one that ranks highest. {"program", "model", "effort"}, or None where no program can give one."""
-    from . import intelligence, providers, selection
+    and of those the one that ranks highest. {"program", "model", "effort"}, or None where no program can give one.
+    With root, a program past that project's own week limit for it is left out: the person's word that nothing new
+    starts there for it (Dec 14: a project told to use Codex only would have had its readings on Claude)."""
+    from . import intelligence, pool, providers, selection
     picks = []
     for key, p in providers.PROVIDERS.items():
         try:
-            if not (providers.usable(p) and providers.supplies(p, "consult")):
+            if not (providers.usable(p) and providers.supplies(p, "consult")) or (root and pool._limited(root, key)):
                 continue
             chosen = selection.resolve(key, "step-up")
         except Exception:
@@ -182,8 +184,9 @@ def strongest():
 
 def seat(root=None):
     """Who reads for this project: the strongest model across the programs here, whichever one the project's own
-    agent runs on (Claude and Codex are one pool), so a successor takes the seat by rank."""
-    return strongest()
+    agent runs on (Claude and Codex are one pool), so a successor takes the seat by rank; never a program the
+    project's own week limit closes."""
+    return strongest(root)
 
 
 def workhorse(program):

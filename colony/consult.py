@@ -162,17 +162,20 @@ def past_spent(answer, text, root):
                 effort=effort, why=why, instead_of=dict(model=answer["model"], error=answer["error"]))
 
 
-def consultants():
+def consultants(root=None):
     """One consultant from each of up to two families (ticked and installed), and a note if only one family is
     here: never a second model of the same family passed off as another view."""
-    from . import usage
+    from . import pool, usage
     fams = [k for k, p in providers.PROVIDERS.items() if providers.usable(p) and providers.supplies(p, "consult")][:2]
     # a family whose week stands where its builds pause is not asked: past it, a view would draw the person's credits
-    # where they set colony not to (usage.builds_stop), or meet the limit itself
-    room = [k for k in fams if not _stopped(usage, k)]
+    # where they set colony not to (usage.builds_stop), or meet the limit itself; nor one past the project's own
+    # week limit for it, the person's word that nothing new starts there for it
+    shut = {k: ("past this project's limit for it" if root and pool._limited(root, k) else
+                "at its stop" if _stopped(usage, k) else None) for k in fams}
+    room = [k for k in fams if not shut[k]]
     note = ("only one model family is available here, so one consultant" if len(fams) == 1 else
-            f"{next(k for k in fams if k not in room)}'s week is at its stop, so one consultant"
-            if len(room) == 1 and len(fams) == 2 else None)
+            f"{next(k for k in fams if k not in room)}'s week is {shut[next(k for k in fams if k not in room)]}, "
+            "so one consultant" if len(room) == 1 and len(fams) == 2 else None)
     return [(k, *pick(k)) for k in room], note
 
 
@@ -230,7 +233,7 @@ def run(root, decision, question, digest, plan=None, rnd=1, pool=None):
         raise ValueError(f"{decision} has had both its rounds")
     if rnd == 2 and not plan:
         raise ValueError("a checking round needs the revised plan")
-    who, note = consultants()
+    who, note = consultants(root)
     if not who:
         raise ValueError("no provider that can consult is installed and on")
     text = brief(root, decision, question, digest, plan, rnd,

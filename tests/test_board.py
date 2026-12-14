@@ -9500,10 +9500,31 @@ class UsageTest(BoardBase):
         board.project_settings(self.root, {"provider": "codex"}, colony=True)
         own = board.project_settings(self.root)[1]
         self.assertEqual((own["provider"], own["preferred"]), ("codex", "claude"), "moved: Claude is still the choice")
-        board.project_settings(self.root, {"provider": "codex", "color": "sky"})
+        import threading
+        import urllib.parse
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            form = {"p": "0", "provider": "codex", "color": "sky"}
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/project-settings",
+                                                               data=urllib.parse.urlencode(form).encode())):
+                pass
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(board.project_settings(self.root)[1]["color"], "sky")
         self.assertEqual(board.preferred(self.root), "claude", "Settings saved as they stand: no new choice of program")
         form = board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root)
         self.assertIn("goes back to Claude Code, the program chosen here", form)
+        board.project_settings(self.root, {"provider": "codex"})
+        self.assertNotIn("preferred", board.project_settings(self.root)[1],
+                         "naming the program colony moved it to is the person's choice of it")
+        board.project_settings(self.root, {"provider": "codex"}, colony=True)
+        self.assertNotIn("preferred", board.project_settings(self.root)[1], "a move to where it is moves nothing")
+        board.project_settings(self.root, {"provider": "claude"})
+        board.project_settings(self.root, {"provider": "codex"}, colony=True)
         board.project_settings(self.root, {"provider": "claude"}, colony=True)
         self.assertNotIn("preferred", board.project_settings(self.root)[1], "back where the person chose")
         board.project_settings(self.root, {"provider": "codex"}, colony=True)

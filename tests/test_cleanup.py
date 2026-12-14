@@ -1416,6 +1416,25 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual([w[0] for w in who], ["claude"])
         self.assertIn("so one consultant", note)
 
+    def test_a_program_past_the_projects_own_week_limit_gives_it_no_reading_and_no_consultant(self):
+        # Dec 14: a project told to use Codex only (its Claude limit near nothing) would have had both on Claude
+        from colony import consult, pool, providers
+        picks = {"claude": {"model": "tall", "effort": "max"}, "codex": {"model": "shorter", "effort": "high"}}
+        scored = {"claude": {"tall": [{"index": 70, "effort": "max"}]}, "codex": {"shorter": [{"index": 60, "effort": "high"}]}}
+        board.project_settings(self.root, {"week_pause": "claude=0.01"})
+        with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
+                patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
+                patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})), \
+                patch.object(consult, "pick", side_effect=lambda k: ("m-" + k, "high", "why")), \
+                patch("colony.usage.builds_stop", return_value=None), \
+                patch.object(pool, "week", side_effect=lambda key: (5, time.time() + 86400)):
+            self.assertEqual(self.a.strongest()["program"], "claude", "colony-wide, the strongest")
+            self.assertEqual(self.a.strongest(self.root)["program"], "codex", "for this project, the strongest it may use")
+            who, note = consult.consultants(self.root)
+            self.assertEqual([w[0] for w in who], ["codex"])
+            self.assertIn("past this project's limit for it, so one consultant", note)
+            self.assertEqual([w[0] for w in consult.consultants()[0]], ["claude", "codex"])
+
     def test_the_seat_is_the_strongest_across_programs_and_its_note_is_not_worded_as_the_persons(self):
         from colony import providers
         picks = {"claude": {"model": "tall", "effort": "max"}, "codex": {"model": "taller", "effort": "high"}}

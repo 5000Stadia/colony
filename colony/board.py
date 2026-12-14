@@ -690,11 +690,12 @@ def project_settings(root, changes=None, colony=False):
             else:
                 own[k] = v
         now = own.get("provider") or registry()["settings"]["provider"]
-        if now != was:                                 # the program a project goes back to between items (R196)
-            if colony:
-                own.setdefault("preferred", was)
-            if not colony or own.get("preferred") == now:
-                own.pop("preferred", None)             # the person's own choice, or back where they chose
+        if colony and now != was:                      # the program a project goes back to between items (R196)
+            own.setdefault("preferred", was)
+        # the person's own choice, even of the program colony moved it to (Dec 14: naming Codex, already current,
+        # left the way back to Claude in place), or back where they chose
+        if (not colony and "provider" in changes) or own.get("preferred") == now:
+            own.pop("preferred", None)
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(own, indent=2) + "\n")
         if 'auto_balance' in changes:
@@ -15149,7 +15150,10 @@ class Handler(BaseHTTPRequestHandler):
             root = projects(reg)[int(form.get("p", "0"))]
             was = bar_on(root)
             try:
-                project_settings(root, {k: form.get(k, "") for k in PROJECT_KEYS})
+                changes = {k: form.get(k, "") for k in PROJECT_KEYS}
+                if changes["provider"] == project_settings(root)[1].get("provider", ""):
+                    changes.pop("provider")            # left as it was: a save of the rest keeps colony's way back
+                project_settings(root, changes)
             except KeyError:
                 return self._send(400, b'Invalid project setting')
             if bar_on(root) != was:
