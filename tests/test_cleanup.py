@@ -1414,6 +1414,13 @@ class ArchitectTest(unittest.TestCase):
             with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"taller": 99} if key == "codex" else {}):
                 scored["codex"]["taller"][0]["index"] = 66
                 self.assertEqual(self.a.waits("claude", "tall", 1), 99)
+            picks["claude"]["evidence"], picks["codex"]["evidence"] = {"cost": 26.5}, {"cost": 6.1}
+            scored["codex"]["taller"][0]["index"] = 63
+            self.assertEqual(self.a.strongest()["model"], "taller", "a point apart is a tie: the cheaper per task reads")
+            with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"tall": 99} if key == "claude" else {}):
+                self.assertIsNone(self.a.waits("codex", "taller", 1), "nor does one a point above it, spent, hold the visit")
+            scored["codex"]["taller"][0]["index"] = 62
+            self.assertEqual(self.a.strongest()["model"], "tall", "beyond the point, the stronger, whatever it costs")
         said = board.render_notes([{"id": "n1", "author": "colony", "kind": "architect", "text": "x", "anchor": None}], "h")
         self.assertIn("not the person's word", said)
         self.assertNotIn("act on it as theirs", said)

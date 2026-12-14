@@ -38,8 +38,9 @@ answered plan reading across the colony also goes, with the same brief, to the w
 seat's program): its notes kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
 
 The visit runs on the strongest step-up seat across the programs here (strongest()), so a successor model takes it by
-rank, whichever program the project's own agent runs on; where that model's own limit is spent, the visit waits: a
-weaker one never stands in; so too where its program's week stands at the point its builds pause, so a reading never
+rank, whichever program the project's own agent runs on; within the tiers' one-point tolerance the cheaper per task
+takes it (one pool by cost and intelligence; the person's question, Dec 14). Where that model's own limit is spent,
+the visit waits: a weaker one never stands in; so too where its program's week stands at the point its builds pause, so a reading never
 draws the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
 project, off unless the person turns the `architect` setting on. A roadmap shared by several projects is read once,
 its state kept beside the plan and its note sent to the declared lead (lead.py).
@@ -159,8 +160,8 @@ def _rank(program, model, effort=None):
 def strongest():
     """The strongest model here for one read-only reading: each program's step-up pick, as `colony models` shows it,
     and of those the one that ranks highest. {"program", "model", "effort"}, or None where no program can give one."""
-    from . import providers, selection
-    best = None
+    from . import intelligence, providers, selection
+    picks = []
     for key, p in providers.PROVIDERS.items():
         try:
             if not (providers.usable(p) and providers.supplies(p, "consult")):
@@ -169,10 +170,14 @@ def strongest():
         except Exception:
             continue
         rank = _rank(key, chosen["model"], chosen.get("effort"))
-        rank = -1 if rank is None else rank
-        if best is None or rank > best[0]:
-            best = (rank, {"program": key, "model": chosen["model"], "effort": chosen.get("effort") or ""})
-    return best[1] if best else None
+        cost = (chosen.get("evidence") or {}).get("cost")
+        picks.append((-1 if rank is None else rank, cost if isinstance(cost, (int, float)) else None,
+                      {"program": key, "model": chosen["model"], "effort": chosen.get("effort") or ""}))
+    if not picks:
+        return None
+    top = max(rank for rank, _, _ in picks)          # a point apart is a tie, as for the tiers: then the cheaper per task
+    near = [x for x in picks if x[0] >= top - intelligence.TOLERANCE]
+    return min(near, key=lambda x: (x[1] is None, x[1] or 0, -x[0]))[2]
 
 
 def seat(root=None):
@@ -194,8 +199,9 @@ def workhorse(program):
 def waits(program, model, clock):
     """When the strongest model's own limit lifts, where it is spent; else None. A spent model drops out of Auto's
     picks (selection.pools), so the seat then names the best of the rest, in its own program or another: a spent
-    model of any program that outranks the seat's is the strongest one, spent, and the visit waits for it too."""
-    from . import providers, usage
+    model of any program that outranks the seat's by more than the tolerance is the strongest one, spent, and the visit
+    waits for it too."""
+    from . import intelligence, providers, usage
     mine, until = _rank(program, model), []
     for key in providers.PROVIDERS:
         try:
@@ -204,7 +210,7 @@ def waits(program, model, clock):
             continue
         for m, lifts in spent.items():
             theirs = _rank(key, m)
-            if (key == program and m == model) or mine is None or (theirs is not None and theirs > mine):
+            if (key == program and m == model) or mine is None or (theirs is not None and theirs > mine + intelligence.TOLERANCE):
                 until.append(lifts)
     return max(until) if until else None
 
