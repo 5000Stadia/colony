@@ -357,7 +357,7 @@ none absorbed in the wrong thing).
 - [x] R247 The nest's register of who owns what, its tags and notices, and the nest drawn as a map
 - [x] R248 The roadmap tab, redesigned: three proposals; the person chose the milestone cards
 - [x] R249 The Roadmap tab as milestone cards
-- [~] R283 A win in the person's own terms, settled early: the vision's "how we'll know" comes from their ranking of contrasting pictures of a win, before the first milestone, not from the agent's reading — from R282; approved Dec 14 (related: R240, R282)
+- [x] R283 A win in the person's own terms, settled early: the vision's "how we'll know" comes from their ranking of contrasting pictures of a win, before the first milestone, not from the agent's reading — from R282; approved Dec 14 (related: R240, R282)
 
 ## M6 — Later
 
