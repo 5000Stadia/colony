@@ -3548,6 +3548,11 @@ class LibraryTest(BoardBase):
         self.assertIn("<summary>Places", heads())
         served = board.page_with_send(0, self.root, self.root / "picks.html", (self.root / "picks.html").read_bytes()).decode()
         self.assertIn("window.colony={send:", served, "a page can send back what the person did on it")
+        for bare in (b"<!doctype html><html lang='en'><main>report</main></html>", b"<!DOCTYPE html>\n<main>report</main>",
+                     b"<!doctype html><body><main>report</main></body>"):
+            out = board.page_with_send(0, self.root, self.root / "picks.html", bare)
+            self.assertTrue(out.lower().startswith(b"<!doctype html>"), "the doctype stays first, so no quirks mode")
+            self.assertLess(out.index(b"window.colony"), out.index(b"<main>"), "a page without a head keeps the board's script out of its content")
         from http.server import ThreadingHTTPServer
         import urllib.request, urllib.error, threading, re as _re
         server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)

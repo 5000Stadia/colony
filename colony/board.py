@@ -9983,10 +9983,9 @@ def page_with_send(key, root, path, data):
     script = ("<script>window.colony={send:function(d){return fetch(" + json.dumps(url) + ",{method:'POST',"
               "headers:{'Content-Type':'text/plain'},body:typeof d==='string'?d:JSON.stringify(d)}).then(function(r){"
               "return r.ok}).catch(function(){return false})}};</script>").encode()
-    from . import read_aloud
+    from . import read_aloud, relay
     script += read_aloud.tag(root).encode()                # and the ▷ that reads it in the project's voice (R173)
-    m = re.search(rb"<head[^>]*>", data, re.I)
-    return data[:m.end()] + script + data[m.end():] if m else script + data
+    return relay.place(data, script, True)    # never before the doctype (quirks mode) nor inside the page's content
 
 
 def measures_html(root, brief=False):
