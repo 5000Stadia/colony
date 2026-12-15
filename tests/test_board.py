@@ -6944,6 +6944,17 @@ class MailWakeTest(BoardBase):
         w.mail()
         self.assertEqual(len(self.typed), 1, "urgent mail is typed in even mid-turn")
 
+    def test_busy_projects_get_an_urgent_note_mid_turn_and_a_plain_one_waits(self):
+        w = monitor.Watcher()
+        self.state["state"] = "working"
+        board.add_note(self.root, None, "R4 is done.", author="colony")
+        w.mail()
+        self.assertEqual(self.typed, [], "a plain note waits for the turn to end")
+        board.add_note(self.root, {"item": "R5"}, "Tell Ledger what you will build before you build it.",
+                       author="colony", urgent=True)
+        w.mail()
+        self.assertEqual(len(self.typed), 1, "a note that asks for something before the build goes in mid-turn")
+
     def test_a_busy_agent_waiting_on_its_mail_is_handed_it_at_once_and_one_at_work_is_not(self):
         from colony import waiting
         w = monitor.Watcher()

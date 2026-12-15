@@ -417,7 +417,8 @@ def check_pieces(root):
                             f"send {keeper} one line on the piece, so it gets a row with its home before you build."))
         if lines:
             board.add_note(root, {"item": iid}, f"{iid} ({it['text'][:120]}) is in progress, tagged with pieces of "
-                           f"the {name} nest's: " + " ".join(lines), author="colony")
+                           f"the {name} nest's: " + " ".join(lines), author="colony",
+                           urgent=True)       # it asks for a word before the build, mid-turn as it starts
         for h, rs in theirs.items():
             if Path(h).is_dir():
                 board.add_note(Path(h), None, f"{root.name} started {iid} \"{it['text'][:160]}\", on {named(rs)}"

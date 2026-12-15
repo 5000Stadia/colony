@@ -507,6 +507,8 @@ class NestTest(BoardBase):
         nest.check_pieces(books)
         told = [n["text"] for n in board.notes(books) if "R90" in n["text"] and "tagged with pieces" in n["text"]]
         self.assertEqual(len(told), 1, "the starter is told once")
+        self.assertTrue(all(n.get("urgent") for n in board.notes(books) if "tagged with pieces" in n["text"]),
+                        "it asks for a word before the build, so it goes in mid-turn")
         self.assertIn("flow owns Leads and the sales pipeline (`leads`)", told[0])
         self.assertNotIn("books owns", told[0], "its own piece is no news")
         heard = [n["text"] for n in board.notes(flow) if "books started R90" in n["text"]]

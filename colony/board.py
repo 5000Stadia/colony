@@ -2534,15 +2534,17 @@ def said_reply(root, text):
     append(root, "said.jsonl", {"at": now(), "reply": ("…" + tail[-600:]) if len(tail) > 600 else tail})
 
 
-def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None, ident=None, low=False):
+def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None, ident=None, low=False,
+             urgent=False):
     """A note for the agent. A quiet one reaches it on its next turn like any other, but does not wake it; a low one is
     quiet by the person's choice (With its next turn, R214), and wakes no one, a sleeping console included. An `agent`
     note names its source: who sent it, never the person. `words`: what the person typed, where the note's text
     wraps it in colony's own (a verdict on an item, which nestmates read apart: nest.answers). `ident`: its id, chosen
-    by a caller whose text names it (the architect's asks for `colony noted ID`)."""
+    by a caller whose text names it (the architect's asks for `colony noted ID`). `urgent`: worth nothing once the turn
+    under way ends ("before you build"), so the watcher types it in mid-turn, as urgent mail."""
     note = {"type": "note", "id": ident or "n" + random_secrets.token_hex(4), "at": now(), "author": author,
             "anchor": anchor, "text": text.strip(), **({"quiet": True} if quiet or low else {}),
-            **({"low": True} if low else {}), **({"kind": kind} if kind else {}),
+            **({"low": True} if low else {}), **({"urgent": True} if urgent else {}), **({"kind": kind} if kind else {}),
             **({"from": source} if source else {}), **({"words": words} if words is not None else {})}
     append(root, "notes.jsonl", note)
     return note

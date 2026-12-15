@@ -271,6 +271,7 @@ class Watcher:
                 waiting -= held
         urgent = any(m.get('urgent') for m in letters)
         resume = [n['id'] for n in notes if n.get('kind') == 'resume']
+        pressing = any(n.get('urgent') for n in notes)   # a note worth nothing after this turn (nest.check_pieces)
         if known:
             delayed(known, retry=not (known['code'] == 'usage-pause' and urgent), replies=state != 'working')
         if state == 'working' or (not known and state != 'off'):
@@ -320,7 +321,7 @@ class Watcher:
             return woke_starting
         # An agent waiting on its mail mid-turn (waiting.py) is handed it at once where its program takes a line then
         waits_on_mail = bool(letters) and provider.MAIL_MIDTURN and mail.waiting_on(p) is not None
-        if not at_prompt and not ((urgent or resume or waits_on_mail) and state == 'working'):
+        if not at_prompt and not ((urgent or pressing or resume or waits_on_mail) and state == 'working'):
             return woke_starting
         starting = console.age(name) < STARTUP_WINDOW
         if starting and woke_starting:
