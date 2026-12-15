@@ -61,7 +61,7 @@ def turbo_band(root, view, settings, now):
         if pace.get("hold"):
             used += " Turbo is waking no new work while the week is on course to run out early."
     elif pace.get("expected") is not None:
-        used += f" {pace['expected']:.0f}% is expected by now. On day {pace['day']}, Turbo starts at {pace['threshold']} points behind pace."
+        used += f" {pace['expected']:.0f}% is expected by now. On day {pace['day']}, Turbo starts at {pace['threshold']} points behind pace and stays on until the week catches up."
     work = ", ".join(f"research on {want[k]}" if k == "research" else turbo.WORDS[k] for k in want)
     return band("turbo", root, view, settings, now, episode=turbo_episode(key, pace),
                 what=f"{what}: this project is turned up", until=f"until {turbo.stamp(reset)}",
