@@ -213,9 +213,11 @@ def hold(root, member):
         if c['state'] == 'review':
             return 'version changed since presented: present it again' if stale(root, c, g) else 'version waiting for human review'
         return 'version stopped'
-    from . import usage, context
+    from . import context, throttle, usage
     if member in usage.paused():
         return 'usage pause'
+    if throttle.reason(member):
+        return 'Throttle'
     if context.refreshing(member):
         return 'context refresh'
     for source in g['members']:

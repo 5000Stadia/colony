@@ -447,18 +447,73 @@ def crossing_score(home):
     return min(score, target - intelligence.SPREAD) if score is not None and target is not None else score
 
 
+def _crossable(root, tier, mine):
+    from . import selection
+    return tier in CROSS and not mine.get("own") and not (selection.pin_of(root, tier) or {}).get("model")
+
+
+def _helper_pick(key, tier, minimum):
+    from . import selection
+    try:
+        pick = selection.auto(key, tier)
+    except selection.Unavailable:
+        return None, "it has no pick for the tier"
+    if minimum is not None:
+        score, _ = _measured(pick)
+        if score is None:
+            return None, "its pick isn't measured yet"
+        if score < minimum:
+            return None, f"its pick scores {score:.2f}, below {minimum:.2f} for this tier"
+    return pick, ""
+
+
+def helper_destinations(root, home, now):
+    """The other programs eligible for at least one of this project's helper tiers, before weighing pace and price."""
+    from . import hand, selection, usage
+    if not hand.caught(providers.get(home), root):
+        return []
+    keys = [key for key in providers.PROVIDERS if key != home
+            and not (_shut(root, key, now) or usage.builds_stop(key, now))]
+    destinations = []
+    limited = _limited(root, home)
+    for tier in CROSS:
+        if not keys:
+            break
+        try:
+            mine = selection.helper(root, tier)
+        except selection.Unavailable:
+            continue
+        if not _crossable(root, tier, mine):
+            continue
+        minimum = crossing_score(mine)
+        if minimum is None and not limited:
+            continue
+        for key in keys[:]:
+            if _helper_pick(key, tier, None if limited else minimum)[0]:
+                destinations.append(key)
+                keys.remove(key)
+    return destinations
+
+
+def _zone(key, state, settings, now):
+    from . import throttle, turbo
+    if turbo.active_pace(key, state, settings, now) and not state[key].get("hold"):
+        return 0
+    return 2 if throttle.over_line(key, now) else 1
+
+
 def choose(root, tier, now=None):
-    """Place a helper on another program's pick when it reaches the target's spread or the home score and takes
-    less of its week at its current pace.
+    """Place a helper on another program's comparable pick by its pace zone, then its pace-weighted cost.
     {program, model, effort, why}; at home, `passed` says why each other program wasn't taken ({program: words}). A
     tier the project chose its own model for stays its own. Its own program past the project's week limit for it
     (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
     A week marked for early reset can take a comparable helper before the weeks' costs are measured."""
-    from . import selection, usage
+    from . import selection, turbo, usage
+    now = time.time() if now is None else now
     home = providers.key(providers.of(root))
     mine = selection.helper(root, tier)
     out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={})
-    if tier not in CROSS or mine.get("own") or (selection.pin_of(root, tier) or {}).get("model"):
+    if not _crossable(root, tier, mine):
         return out
     limited = _limited(root, home)
     if limited:
@@ -473,10 +528,9 @@ def choose(root, tier, now=None):
             if shut:
                 out["passed"][key] = shut
                 continue
-            try:
-                theirs = selection.auto(key, tier)
-            except selection.Unavailable:
-                out["passed"][key] = "it has no pick for the tier"
+            theirs, why = _helper_pick(key, tier, None)
+            if why:
+                out["passed"][key] = why
                 continue
             return dict(program=key, model=theirs["model"], effort=theirs.get("effort"),
                         why=f"{providers.get(home).label}'s {limited.replace('its week', 'week')}, so nothing new starts there")
@@ -498,6 +552,8 @@ def choose(root, tier, now=None):
                             why=f"{name}'s temporary provider preference")
     capacity, pace = holds(home, now), pressure(home, now)
     price = cost / capacity * pace if capacity and None not in (cost, pace) else None
+    state, settings = turbo.load(), board.registry()["settings"]
+    home_zone = _zone(home, state, settings, now)
     best = None
     for key in providers.PROVIDERS:
         if key == home:
@@ -506,38 +562,42 @@ def choose(root, tier, now=None):
         if shut:
             out["passed"][key] = shut
             continue
-        try:
-            theirs = selection.auto(key, tier)
-        except selection.Unavailable:
-            out["passed"][key] = "it has no pick for the tier"
+        theirs, why = _helper_pick(key, tier, minimum)
+        if why:
+            out["passed"][key] = why
             continue
         s, c = _measured(theirs)
-        if s is None:
-            out["passed"][key] = "its pick isn't measured yet"
-            continue
-        if s < minimum:
-            out["passed"][key] = f"its pick scores {s:.2f}, below {minimum:.2f} for this tier"
-            continue
         label = providers.get(key).label
+        zone = _zone(key, state, settings, now)
+        if zone > home_zone:
+            out["passed"][key] = ("its week is over Throttle's line" if zone == 2
+                                  else "its own program has spare weekly capacity (Turbo)")
+            continue
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
                      f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)
         choice = dict(program=key, model=theirs["model"], effort=theirs.get("effort"))
         h, pr = holds(key, now), pressure(key, now)
-        if price is None or not h or None in (c, pr):
+        p = c / h * pr if h and None not in (c, pr) else None
+        if zone < home_zone:
+            why = (f"{label} has spare weekly capacity (Turbo)" if zone == 0
+                   else f"{providers.get(home).label}'s week is over Throttle's line")
+        elif price is None or p is None:
             if early_why and not early(home, now):
-                return dict(choice, why=early_why)
-            out["passed"][key] = (f"{providers.get(home).label}'s week cost isn't measured yet" if price is None else
-                                    "its week cost isn't measured yet")
-            continue
-        p = c / h * pr
-        if p >= price:
+                why = early_why
+            else:
+                out["passed"][key] = (f"{providers.get(home).label}'s week cost isn't measured yet" if price is None else
+                                       "its week cost isn't measured yet")
+                continue
+        elif p >= price:
             out["passed"][key] = ("at its pace so far its week would run out before its reset" if pr > 1 and pr > pace
                                   else "the same work takes more of its week")
             continue
-        if best is None or p < best[0]:
-            best = p, dict(choice, why=early_why or
-                           f"{label}'s {theirs['model']} at {theirs.get('effort')} scores {s:.1f} to {score:.1f} and takes "
-                           f"{100 * p / price:.0f}% as much of its week, pace weighed in")
+        else:
+            why = (f"{label}'s {theirs['model']} at {theirs.get('effort')} scores {s:.1f} to {score:.1f} and takes "
+                   f"{100 * p / price:.0f}% as much of its week, pace weighed in")
+        rank = zone, p if p is not None else float("inf")
+        if best is None or rank < best[0]:
+            best = rank, dict(choice, why=early_why or why)
     return best[1] if best else out
 
 

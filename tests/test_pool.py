@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from colony import board, hand, pool, providers, selection, tokens, usage
+from colony import board, hand, pool, providers, selection, tokens, turbo, usage
 
 
 def pick(model, effort, score, cost, target=None):
@@ -21,7 +21,8 @@ class PoolTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         # its keys inside its own folder: a test home's default is a sibling, which outlived the test
-        env = patch.dict(os.environ, COLONY_BOARD_HOME=self.tmp.name, COLONY_SECRETS_HOME=f"{self.tmp.name}/secrets")
+        env = patch.dict(os.environ, COLONY_BOARD_HOME=self.tmp.name, COLONY_SECRETS_HOME=f"{self.tmp.name}/secrets",
+                         CODEX_HOME=f"{self.tmp.name}/codex")
         env.start()
         self.addCleanup(env.stop)
         self.root = Path(self.tmp.name) / "proj"
@@ -49,6 +50,45 @@ class PoolTest(unittest.TestCase):
         got = pool.choose(self.root, "routine", self.now)
         self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "medium"))
         self.assertIn("as much of its week", got["why"])
+
+    def test_pace_zones_routinely_outrank_cost_but_not_the_score_floor(self):
+        reset = self.now + 3 * 86400
+        self.weeks = dict.fromkeys(("claude", "codex"), (80, reset))
+        rate = {"claude": .1, "codex": .1}
+
+        def reading(key):
+            used, reset = self.weeks[key]
+            return {"at": self.now, "windows": {"weekly": {"used": used, "resets_at": reset}}}
+
+        def choose():
+            return pool.choose(self.root, "routine", self.now)
+
+        with patch.object(usage, "reading", reading), patch.object(turbo, "rate", lambda key, now, span=None: rate[key]):
+            self.assertEqual(choose()["program"], "codex", "in the middle zone, price wins")
+            rate["codex"] = 1
+            self.assertEqual(choose()["program"], "claude", "the cheap pick is over the line")
+            self.assertIn("over Throttle's line", choose()["passed"]["codex"])
+            rate["claude"] = 1
+            self.assertEqual(choose()["program"], "codex", "both over the line, price wins")
+            board.set_setting("throttle_enabled", "off")
+            board.project_settings(self.root, {"throttle_enabled": "off"})
+            rate["claude"] = .1
+            self.assertEqual(choose()["program"], "claude", "zones do not rely on the hold switches")
+            rate["codex"] = .1
+            spare = {"on": True, "hold": False, "at": self.now, "resets_at": reset}
+            turbo.save({"claude": spare})
+            self.assertEqual(choose()["program"], "claude", "Turbo beats a cheaper middle zone")
+            turbo.save({"claude": dict(spare, hold=True)})
+            self.assertEqual(choose()["program"], "codex", "Turbo holding does not get priority")
+            turbo.save({"claude": spare})
+            board.set_setting("turbo_by", "claude=off")
+            self.assertEqual(choose()["program"], "codex", "Turbo off for the program does not get priority")
+            rate["claude"] = 1
+            turbo.save({"codex": spare})
+            self.other = pick("gpt-6.2-sol", "low", 49.0, 0.2)
+            self.assertEqual(choose()["program"], "claude", "neither zone can make a low score eligible")
+            self.assertIn("below 51.80", choose()["passed"]["codex"])
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude")
 
     def test_a_build_crosses_on_the_other_programs_own_pick_within_the_target_spread(self):
         self.home = pick("claude-opus-5-5", "xhigh", 58.0, 6.05, target=57.25)

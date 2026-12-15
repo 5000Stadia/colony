@@ -93,12 +93,12 @@ def sender():
     return None, "the person"
 
 
-def blocker(root, snap=None):
+def blocker(root, snap=None, *, person=False):
     """Known local reasons for delay. Cached authentication is explicitly a last check, not a fresh probe."""
     from . import providers, usage
     if board.paused(root):
         return {'code': 'project-paused', 'reason': "the person paused the recipient; it hears its mail when they resume it"}
-    if why := usage.turn_hold(root):
+    if why := usage.turn_hold(root, person=person):
         return {'code': 'usage-limit', 'reason': why}
     paused = usage.paused().get(str(root))
     if paused:

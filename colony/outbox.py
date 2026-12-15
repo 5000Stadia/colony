@@ -132,7 +132,7 @@ def deliver(root):
             if not rows:
                 return gone
             head = rows[0]
-            if why := usage.turn_hold(root):
+            if why := usage.turn_hold(root, person=True):
                 if head["why"] != why or head.get("going"):
                     _mark(root, head["id"], why=why, going=None, seen=None)
                 return gone

@@ -1,0 +1,128 @@
+"""Hold new automatic turns while every week a project can work on would run out early."""
+import math
+import secrets
+import time
+
+from . import board, pool, providers, turbo, usage
+from .jsonfiles import read_dict
+
+RUN_FOR = 6 * turbo.HOUR
+
+
+def over_line(key, now):
+    """The forecast and line in hours for an over-pace week, or None."""
+    reading = usage.reading(key) or {}
+    week = (reading.get("windows") or {}).get("weekly") or {}
+    used, reset = week.get("used"), week.get("resets_at")
+    if used is None or not reset or not reading.get("at") or now - reading["at"] > turbo.STALE:
+        return None
+    left = (reset - now) / turbo.HOUR
+    if left <= 0 or pool.early(key, now):
+        return None
+    start, _ = pool.began(key, now, resets=reset)
+    if now - start < turbo.DAY:
+        return None
+    recent = left <= 24
+    per_hour = turbo.rate(key, now) if recent else turbo.rate(key, now, turbo.DAY)
+    if used < 100 and not per_hour:
+        return None
+    remaining = 0 if used >= 100 else (100 - used) / per_hour
+    early, line = left - remaining, left / 24 + 1
+    if early > line and not math.isclose(early, line, abs_tol=1e-9):
+        return dict(used=used, reset=reset, runs_out=now + remaining * turbo.HOUR,
+                    early=early, line=line, recent=recent, per_hour=per_hour)
+
+
+def path():
+    return board.home() / "throttle.json"
+
+
+def load():
+    return read_dict(path())
+
+
+def off_until(settings, now):
+    until = settings.get("throttle_until", 0)
+    return until if until > now else None
+
+
+def enabled(settings, now):
+    return settings.get("throttle_enabled", True) and not off_until(settings, now)
+
+
+def project_enabled(root):
+    return board.project_settings(root)[0]["throttle_enabled"]
+
+
+def project_status(root, state, settings, now):
+    """Read the watcher's hold without forecasting a week's pace."""
+    hold = state.get("projects", {}).get(str(root))
+    if (hold and now - hold["at"] <= turbo.FRESH and now < hold["reset"]
+            and enabled(settings, now) and project_enabled(root)):
+        return hold
+
+
+def reason(root, now=None):
+    state = load()
+    if str(root) in state.get("projects", {}):
+        now = time.time() if now is None else now
+        hold = project_status(root, state, board.registry()["settings"], now)
+        if hold:
+            return hold["reason"]
+    return ""
+
+
+def let_run(root, episode, now):
+    """Release the submitted hold immediately and give the project six hours before a new check can hold it."""
+    with board.board_lock("throttle"):
+        state = load()
+        scope = str(root)
+        hold = state.get("projects", {}).get(scope)
+        if not hold or episode != hold["episode"]:
+            return False
+        del state["projects"][scope]
+        state.setdefault("run_until", {})[scope] = now + RUN_FOR
+        board.save_json(path(), state)
+        return True
+
+
+def tick(now=None):
+    """Check each program once. Keep hold episodes while the project stays held."""
+    now = time.time() if now is None else now
+    reg = board.registry()
+    weeks, held = {}, {}
+    if enabled(reg["settings"], now):
+        weeks = {key: over_line(key, now) for key in providers.PROVIDERS}
+    if any(weeks.values()):
+        for root in board.projects(reg, adopt=False):
+            if not root.is_dir():
+                continue
+            try:
+                home = providers.key(providers.of(root))
+                if not weeks.get(home) or not project_enabled(root):
+                    continue
+                alternatives = pool.helper_destinations(root, home, now)
+                programs = (home, *alternatives)
+                if all(weeks.get(key) for key in programs):
+                    held[str(root)] = {key: weeks[key] for key in programs}
+            except Exception as err:
+                turbo.trouble(err)
+    with board.board_lock("throttle"):
+        state = load()
+        previous = state.get("projects", {})
+        grace = {root: until for root, until in state.get("run_until", {}).items() if until > now}
+        projects = {}
+        for root, forecasts in held.items():
+            if root in grace:
+                continue
+            old = previous.get(root)
+            if not old or now >= old["reset"] or now - old["at"] > turbo.FRESH:
+                old = dict(episode=secrets.token_hex(4), since=now)
+            names = " and ".join(providers.get(key).label for key in forecasts)
+            reason = f"Throttle is holding new automatic turns. At this pace {names} would run out before the reset."
+            projects[root] = dict(old, at=now, weeks=forecasts, reason=reason,
+                                  reset=min(w["reset"] for w in forecasts.values()))
+        if projects or grace or state:
+            updated = dict(projects=projects, run_until=grace)
+            if updated != state:
+                board.save_json(path(), updated)

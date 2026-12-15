@@ -12,7 +12,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import bench, board, console, consult, intelligence, jobs, monitor, notices, providers, selection, supply, supports, turbo, usage, work
+from colony import (bench, board, console, consult, context, hand, intelligence, jobs, mail, monitor, notices, outbox, pool,
+                    providers, selection, supply, supports, throttle, tokens, turbo, usage, work)
 from tests.test_board import ROADMAP, BoardBase
 
 DAY, HOUR = turbo.DAY, turbo.HOUR
@@ -917,6 +918,186 @@ class NoticeTest(TurboBase):
         self.choose("each")
         self.assertEqual(notices.silences(board.registry()["settings"], "turbo", self.now), {})
         self.assertIn(tag + ">", self.project(), "Each time answers the current episode too")
+
+
+class ThrottleTest(TurboBase):
+    def setUp(self):
+        super().setUp()
+        self.alt_available = True
+        self.patch(providers, "usable", lambda p: providers.key(p) == "claude" or self.alt_available)
+        self.patch(hand, "caught", lambda provider, root: True)
+        pick = {"model": "helper", "effort": "medium", "evidence": {"score": 50, "cost": 1}}
+        self.patch(selection, "helper", lambda root, tier: pick)
+        self.patch(selection, "pin_of", lambda root, tier, family=None: None)
+        self.patch(selection, "auto", lambda family, tier, root=None: pick)
+        self.patch(pool, "holds", lambda key, now: 100)
+        self.spend = {"claude": 1.0, "codex": 1.0}
+        self.patch(tokens, "dollars", lambda key, since, now: self.spend[key] * ((now - since) / HOUR))
+        self.read_at(self.now, used=80)
+        self.readings["codex"] = reading(80, 4.1, self.now)
+
+    def status(self, now=None):
+        return throttle.project_status(self.root, throttle.load(), board.registry()["settings"],
+                                       self.now if now is None else now)
+
+    def choose(self, choice):
+        return notices.project_post(board.registry(), {
+            "kind": "throttle", "project": str(self.root), "view": "roadmap",
+            "episode": self.status()["episode"], "choice": choice})
+
+    def test_the_line_changes_by_the_hour_and_is_strict(self):
+        for left in (96, 72, 18, 12):
+            line = left / 24 + 1
+            for early in (line - .1, line, line + .1):
+                with self.subTest(left=left, early=early):
+                    self.resets = self.now + left * HOUR
+                    self.read_at(self.now, used=100 - (left - early))
+                    got = throttle.over_line("claude", self.now)
+                    self.assertEqual(bool(got), early > line)
+                    if got:
+                        self.assertAlmostEqual(got["line"], line)
+                        self.assertAlmostEqual(got["early"], early)
+                        self.assertAlmostEqual(got["runs_out"], self.resets - early * HOUR)
+
+    def test_the_last_day_uses_the_three_hour_ledger_rate_and_other_days_use_the_day(self):
+        now = int(self.now // HOUR) * HOUR
+        with patch.object(tokens, "dollars", return_value=24) as dollars:
+            for left, hours in ((25, 24), (24, 3), (20, 3)):
+                self.resets = now + left * HOUR
+                self.read_at(now, used=80)
+                hit = throttle.over_line("claude", now)
+                dollars.assert_called_with("claude", now - hours * HOUR, now)
+                self.assertEqual(hit["per_hour"], 24 / hours)
+
+    def test_the_first_day_and_a_reset_held_by_the_person_are_exempt(self):
+        self.spend["claude"] = 10
+        self.resets = self.now + turbo.WEEK - DAY + 1
+        self.read_at(self.now, used=80)
+        self.assertIsNone(throttle.over_line("claude", self.now))
+        self.assertTrue(throttle.over_line("claude", self.now + 1))
+        self.resets = self.now + 3 * DAY
+        self.read_at(self.now, used=80)
+        pool.mark_early("claude", now=self.now)
+        self.assertIsNone(throttle.over_line("claude", self.now))
+
+    def test_every_eligible_week_must_be_over_and_the_band_reads_the_record(self):
+        self.spend["codex"] = .1
+        throttle.tick(self.now)
+        self.assertIsNone(self.status(), "one over, one with room")
+        self.spend["codex"] = 1
+        reg = board.registry()
+        self.assertNotIn("notice-throttle", board.render(reg, 0, "roadmap"))
+        self.assertNotIn("Throttle on:", board.today_html(reg))
+        throttle.tick(self.now)
+        hold = self.status()
+        self.assertEqual(hold["since"], self.now)
+        self.assertEqual(set(hold["weeks"]), {"claude", "codex"})
+        self.spend["codex"] = .1
+        self.assertIn("id='notice-throttle' open", board.render(reg, 0, "roadmap"))
+        self.assertIn("plants</a> waiting between turns", board.today_html(reg))
+        throttle.tick(self.now + 60)
+        self.assertIsNone(self.status(self.now + 60))
+        self.assertNotIn("Throttle on:", board.today_html(reg))
+        self.spend["codex"] = 1
+        throttle.tick(self.now + 120)
+        self.spend["claude"] = .1
+        throttle.tick(self.now + 180)
+        self.assertIsNone(self.status(self.now + 180), "either week can release the hold")
+
+    def test_an_unusable_or_unreachable_week_does_not_keep_the_project_running(self):
+        self.spend["codex"] = .1
+        self.alt_available = False
+        throttle.tick(self.now)
+        self.assertEqual(set(self.status()["weeks"]), {"claude"})
+        self.alt_available = True
+        with patch.object(selection, "pin_of", return_value={"model": "helper"}):
+            throttle.tick(self.now)
+            self.assertEqual(set(self.status()["weeks"]), {"claude"})
+        throttle.tick(self.now)
+        self.assertIsNone(self.status())
+
+    def test_throttle_holds_automatic_turns_without_stopping_work_or_the_persons_messages(self):
+        self.state["state"] = "working"
+        with patch.object(usage, "stop_turn") as stop:
+            throttle.tick(self.now)
+            usage.check()
+            stop.assert_not_called()
+        self.assertIn("Throttle is holding", usage.turn_hold(self.root))
+        self.assertIn("Throttle is holding", work.held(self.root))
+        self.assertIn("Throttle is holding", mail.blocker(self.root)["reason"])
+        self.assertIn("Throttle is holding", context.unsafe(self.root))
+        context.atomic_json(context.file(self.root), {"job": {"id": "move", "phase": "moved", "move_to": "codex"}})
+        self.assertFalse(context.first_word(self.root))
+        self.assertEqual(self.keys, [])
+        self.assertEqual(usage.paused(), {})
+        with patch.object(console, "ensure", return_value="test"), patch.object(console, "paste_into", return_value=True) as sent:
+            self.assertEqual(board.Handler._chat_deliver(None, self.root, "Carry on"), (204, b""))
+            sent.assert_called_once_with("test", "Carry on", answer=True, wait=board.CHAT_WAIT)
+        outbox.put(self.root, "Earlier message", "waiting")
+        with patch.object(console, "live", return_value=True), patch.object(console, "paste_into", return_value=True):
+            self.assertEqual([row["text"] for row in outbox.deliver(self.root)], ["Earlier message"])
+        self.assertTrue(self.status())
+
+    def test_let_it_run_now_requires_a_new_check_at_least_six_hours_later(self):
+        throttle.tick(self.now)
+        episode = self.status()["episode"]
+        with patch.object(time, "time", return_value=self.now):
+            self.assertIn("throttle_result=run-now", self.choose("run-now"))
+        self.assertFalse(usage.turn_hold(self.root))
+        self.assertFalse(self.status(self.now + throttle.RUN_FOR))
+        throttle.tick(self.now + throttle.RUN_FOR - 1)
+        self.assertIsNone(self.status(self.now + throttle.RUN_FOR - 1))
+        throttle.tick(self.now + throttle.RUN_FOR)
+        self.assertNotEqual(self.status(self.now + throttle.RUN_FOR)["episode"], episode)
+
+    def test_off_for_project_and_off_everywhere_have_settings_links(self):
+        other = self.root.parent / "pots"
+        other.mkdir()
+        board.track(other)
+        throttle.tick(self.now)
+        self.choose("off-project")
+        s = board.registry()["settings"]
+        self.assertFalse(usage.turn_hold(self.root))
+        self.assertTrue(usage.turn_hold(other))
+        self.assertIn("settings=throttle#project-throttle", notices.throttle_feedback(self.root, s, self.now, "off-project"))
+        board.project_settings(self.root, {"throttle_enabled": "on"})
+        throttle.tick(self.now + 60)
+        self.choose("off-all")
+        s = board.registry()["settings"]
+        self.assertFalse(usage.turn_hold(other))
+        self.assertIn("/settings#throttle", notices.throttle_feedback(self.root, s, self.now, "off-all"))
+        throttle.tick(self.now + 120)
+        self.assertFalse(throttle.load()["projects"])
+
+    def test_off_until_first_reset_expires_without_changing_the_switch(self):
+        throttle.tick(self.now)
+        reset = self.readings["codex"]["windows"]["weekly"]["resets_at"]
+        self.choose("off-until")
+        s = board.registry()["settings"]
+        self.assertFalse(usage.turn_hold(self.root))
+        self.assertIn("/settings#throttle", notices.throttle_feedback(self.root, s, self.now, "off-until"))
+        for now in (reset - 1, reset):
+            # Readings here have new reset times. The prior choice still expires at the reset it displayed.
+            self.resets = now + 2 * DAY
+            self.read_at(now, used=80)
+            self.readings["codex"] = reading(80, 5, now)
+            throttle.tick(now)
+            self.assertEqual(bool(self.status(now)), now == reset)
+        self.assertTrue(s["throttle_enabled"])
+
+    def test_tell_me_scopes_are_per_kind_and_the_band_stays(self):
+        throttle.tick(self.now)
+        reset = self.status()["reset"]
+        for choice, expected in (("tell-project", {str(self.root): reset}),
+                                 ("tell-all", {str(self.root): reset, "": reset}),
+                                 ("never", {str(self.root): reset, "": None}), ("each", {})):
+            self.choose(choice)
+            s = board.registry()["settings"]
+            self.assertEqual(notices.silences(s, "throttle", self.now), expected)
+            self.assertEqual(notices.silences(s, "turbo", self.now), {})
+            band = notices.throttle_band(self.root, "roadmap", s, self.now)
+            self.assertIn("id='notice-throttle'>", band)
+            self.assertNotIn("id='notice-throttle' open", band)
 
 
 class ShortTest(TurboBase):

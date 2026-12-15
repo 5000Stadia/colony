@@ -405,12 +405,14 @@ def paused():
         return {}
 
 
-def turn_hold(root, *, key=None, now=None):
-    """Why a new board-triggered turn must wait at the provider limit or credit stop."""
-    from . import providers
+def turn_hold(root, *, key=None, now=None, person=False):
+    """Why a new turn must wait. Only automatic turns wait for Throttle."""
+    from . import providers, throttle
+    clock = time.time() if now is None else now
+    if not person and (why := throttle.reason(root, clock)):
+        return why
     provider = providers.get(key) if key else providers.of(root)
     key = providers.key(provider)
-    clock = time.time() if now is None else now
     latest = reading(key) or {}
     held = paused().get(str(root), {})
     if held.get("provider") != key:

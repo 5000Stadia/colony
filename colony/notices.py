@@ -3,7 +3,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import board, providers, turbo, usage
+from . import board, providers, throttle, turbo, usage
 from .board import e
 
 TELL = (("each", "Each time"), ("tell-project", "Not for this project until the reset"),
@@ -91,6 +91,58 @@ def turbo_feedback(root, settings, now, result, program):
             f"Turn it back on in <a href='{e(link)}'>{e(where)}</a>.</div></div>")
 
 
+def throttle_band(root, view, settings, now):
+    hold = throttle.project_status(root, throttle.load(), settings, now)
+    if not hold:
+        return ""
+    project = board.name_of(root)
+    facts = []
+    for key, w in hold["weeks"].items():
+        label = providers.get(key).label
+        reset = usage.when(w["reset"])
+        runout = (f"It has reached its limit, with {w['early']:.1f} h until its reset ({reset})."
+                  if w["used"] >= 100 else
+                  f"At the last {'three hours’' if w['recent'] else 'day’s'} pace, it would run out "
+                  f"{usage.when(w['runs_out'])}, {w['early']:.1f} h before its reset ({reset}).")
+        facts.append(f"{label} has used {w['used']:g}% of its week. {runout} Its line is {w['line']:.1f} h early.")
+    many = len(facts) > 1
+    facts += ["The line is one hour early for each day left until the reset, plus one hour.",
+              f"{project} finishes the turn it’s in, then waits. Your own messages still go through. "
+              "Colony checks every minute and lets it go as soon as any week it can work on has room."]
+    date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
+    return band("throttle", root, view, settings, now, episode=hold["episode"],
+                what=("Both weeks would run out early" if len(hold["weeks"]) == 2 else
+                      "All available weeks would run out early" if many else "Its week would run out early")
+                     + " · waiting between turns",
+                until="until the pace allows", title=f"Throttle · {project} waits between turns", facts=facts,
+                choices=(("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
+                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
+
+
+def bands(root, view, settings, now):
+    return turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now)
+
+
+def throttle_feedback(root, settings, now, result):
+    link, where = "/settings#throttle", "Settings › Usage › Throttle"
+    if result == "off-project" and not throttle.project_enabled(root):
+        msg = "Throttle is off for this project."
+        link, where = board.project_url(root) + "&settings=throttle#project-throttle", "Project Settings › Throttle"
+    elif result == "off-until" and (until := throttle.off_until(settings, now)):
+        msg = f"Throttle is off everywhere until {usage.when(until)}. It turns back on at the reset."
+    elif result == "off-all" and not settings["throttle_enabled"]:
+        msg = "Throttle is off for every project."
+    elif result == "run-now" and throttle.load().get("run_until", {}).get(str(root), 0) > now:
+        msg = ("The hold has lifted. A check at least six hours from when you let it run can hold it again "
+               "if every week it can work on is still over the line.")
+        link = ""
+    else:
+        return ""
+    back = f" Turn it back on in <a href='{e(link)}'>{e(where)}</a>." if link else ""
+    return (f"<div class='work-notice throttle' id='notice-result'><div class='notice-tile' role='status'>"
+            f"{e(msg)}{back}</div></div>")
+
+
 def answer(settings, kind, scope, episode, reset, choice, now):
     if choice in dict(TELL):
         muted = silences(settings, kind, now)
@@ -134,10 +186,34 @@ def choose_turbo(reg, root, form, now):
     return {"turbo_result": choice, "program": key} if choice.startswith("off-") else {}
 
 
+def choose_throttle(reg, root, form, now):
+    choice = form.get("choice")
+    if choice not in ("run-now", "off-until", "off-project", "off-all", *dict(TELL)):
+        raise ValueError("Unknown notice choice")
+    settings = reg["settings"]
+    hold = throttle.project_status(root, throttle.load(), settings, now)
+    if not hold or form.get("episode") != hold["episode"]:
+        return {}
+    if choice == "run-now":
+        if not throttle.let_run(root, hold["episode"], now):
+            return {}
+    elif choice == "off-until":
+        settings["throttle_until"] = hold["reset"]
+    elif choice == "off-project":
+        board.project_settings(root, {"throttle_enabled": "off"})
+        reg = board.registry()
+        settings = reg["settings"]
+    elif choice == "off-all":
+        settings["throttle_enabled"] = False
+    answer(settings, "throttle", str(root), hold["episode"], hold["reset"], choice, now)
+    board.save_registry(reg)
+    return {"throttle_result": choice} if choice not in dict(TELL) else {}
+
+
 def project_post(reg, form):
     """Use the submitted project's path and episode, since the project list can change between taps."""
     kind = form.get("kind")
-    chooser = {"turbo": choose_turbo}.get(kind)
+    chooser = {"turbo": choose_turbo, "throttle": choose_throttle}.get(kind)
     if chooser is None:
         raise ValueError("Unknown notice kind")
     root = next((p for p in board.projects(reg, adopt=False) if str(p) == form.get("project") and p.is_dir()), None)

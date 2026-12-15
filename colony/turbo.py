@@ -72,15 +72,15 @@ def margin(left):
     return min(2.5, max(0.1, 2.5 * left / DAY))
 
 
-def rate(key, now):
-    """A program's use over the last three hours, in points of its week per hour: colony's token ledger (whole hours,
+def rate(key, now, span=RECENT):
+    """A program's recent use, in points of its week per hour: colony's token ledger (whole hours,
     and this one so far) against what its week holds. None without an estimate of that."""
     from . import pool, tokens
     try:
         held = pool.holds(key, now)
         if not held:
             return None
-        since = (int(now) // HOUR) * HOUR - RECENT
+        since = (int(now) // HOUR) * HOUR - span
         return 100 * tokens.dollars(key, since, now) / held / ((now - since) / HOUR)
     except Exception:
         return None
@@ -835,13 +835,19 @@ def line(key, now=None, named=True):
             + f" · day {p['day']} threshold {p['threshold']} points behind pace")
 
 
+def active_pace(key, state, settings, now):
+    rec = state.get(key) or {}
+    if (rec.get("on") and now - rec.get("at", 0) <= FRESH and (rec.get("resets_at") or 0) > now
+            and not switched_off(key, settings, now)):
+        return rec
+    return {}
+
+
 def project_pace(root, state, settings, now):
     """The program whose Turbo acts here, preferring the project's own program."""
     key = providers.key(providers.of(root))
     for program in (key, *(k for k in providers.PROVIDERS if k != key)):
-        rec = state.get(program) or {}
-        if (not rec.get("on") or now - rec.get("at", 0) > FRESH or (rec.get("resets_at") or 0) <= now
-                or switched_off(program, settings, now)):
+        if not (rec := active_pace(program, state, settings, now)):
             continue
         cross = program != key
         if not cross or str(root) in rec.get("crosses", rec.get("projects") or {}):

@@ -229,7 +229,7 @@ class Watcher:
                 problem = provider.mail_problem(text, stopped=state == 'off')
                 if problem:
                     snap['delivery_blocker'] = problem
-            known = mail.blocker(p, snap)
+            known = mail.blocker(p, snap, person=any(n["author"] == "person" for n in notes))
             # A cached sign-out is explicitly only a last check. It must not prevent a fresh attempt.
             if known and known['code'] in ('signed-out', 'console-off'):
                 known = None
@@ -531,7 +531,7 @@ class Watcher:
         if board.restore_held() or time.time() - self.usage_checked < 60:
             return
         self.usage_checked = time.time()
-        from . import jobs, short, turbo, usage
+        from . import jobs, short, throttle, turbo, usage
         try:
             changed = usage.check()
         except Exception:
@@ -556,6 +556,10 @@ class Watcher:
             for n in board.notices():               # (Dec 8: up four hours past a reset, until the person dismissed it)
                 if n.get("winding") and held.keys().isdisjoint(n["winding"]):
                     board.dismiss_notice(n["id"], by="colony")
+        try:
+            throttle.tick()
+        except Exception as err:
+            turbo.trouble(err)
         try:
             turbo.tick()
         except Exception as err:                # turbo is extra: its trouble stops nothing else; lasting, it stands down

@@ -651,7 +651,9 @@ def safe(root, why=None):
 
 def unsafe(root):
     """Why a refresh may not be sent into the console now, or ''."""
-    from . import mail, usage as limits
+    from . import mail, throttle, usage as limits
+    if why := throttle.reason(root):
+        return why
     name = seat(root)
     if not console.running(name):
         return 'Its console is not running.'
@@ -705,7 +707,7 @@ def refreshing(root):
     at a turn's end, and Codex's goal began the next turn a second later, before colony looked)."""
     s, job = session(root), read(file(root)).get('job') or {}
     if job.get('move_to') and job.get('phase') in ('moving', 'moved'):
-        return time.time() - (job.get('moved_at') or job.get('asked') or time.time()) < TIMEOUT
+        return time.time() - (job.get('told_at') or job.get('moved_at') or job.get('asked') or time.time()) < TIMEOUT
     if not (s and s['provider'] == providers.key(program(root))
             and job.get('session') == s['id'] and job.get('phase') in LIVE):
         return False
@@ -788,11 +790,14 @@ MOVED = '[colony] This project now runs on {label}. Your conversation so far com
 def first_word(root):
     """A moved agent's first word, typed once its new console takes input: typed at once, as the console came up, it
     was lost, and the agent sat at an empty box with its carry-over untaken (Nov 24). Each tick tries until it lands."""
+    from . import throttle
     with locked(root):
         st = read(file(root))
         job = st.get('job') or {}
         if job.get('phase') != 'moved' or job.get('told'):
             return False
+    if throttle.reason(root):
+        return False
     if not console.type_into(seat(root), MOVED.format(label=providers.get(job['move_to']).label)):
         return False
     with locked(root):
@@ -800,11 +805,13 @@ def first_word(root):
         current = st.get('job') or {}
         if current.get('id') == job['id']:
             current['told'] = True
+            current['told_at'] = time.time()
             atomic_json(file(root), st)
     return True
 
 
 def tick(root):
+    from . import throttle
     first_word(root)
     s = session(root)
     if not s or s['provider'] != providers.key(program(root)):
@@ -818,6 +825,7 @@ def tick(root):
     except ValueError as err:
         unfinished = str(err)
     now = time.time()
+    throttled = throttle.reason(root, now)
     # The watcher's first look at a conversation is its baseline. Past work in an idle console is no new break.
     turn = (s['id'], snap['inode'], snap['turn_ended'])
     prior = _breaks.get(root, turn)
@@ -851,7 +859,7 @@ def tick(root):
         if window and tokens is not None and tokens < window * SOFT:
             st.pop('ineffective', None)
         reason = due(root, st, tokens, window, now, now - snap['call_at'] if snap.get('call_at') else None)
-        mute = silent(root, job, s, now)
+        mute = None if throttled else silent(root, job, s, now)
         # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it),
         # and so does a refresh still due (R230), for a while
         through = phase == 'due' and reason and now - job.get('at', now) < TURN_WAIT
@@ -868,7 +876,7 @@ def tick(root):
                 st['retry_after'] = now + COOLDOWN
             job.update(phase='deferred', reason=unfinished)
             log(root, job, 'deferred', unfinished)
-        elif phase == 'requested' and now - job['asked'] > TIMEOUT and not mute:
+        elif phase == 'requested' and now - job['asked'] > TIMEOUT and not (mute or throttled):
             job.update(phase='deferred', reason='No fresh carry-over arrived; conversation left intact.')
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'])
@@ -877,7 +885,7 @@ def tick(root):
             job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'])
-        elif phase == 'moved' and now - job.get('moved_at', now) > TIMEOUT:
+        elif phase == 'moved' and now - (job.get('told_at') or job.get('moved_at', now)) > TIMEOUT and not throttled:
             job.update(phase='deferred', reason='The moved agent never took its carry-over; it is kept.')
             log(root, job, 'deferred', job['reason'])
         elif phase == 'due' and not reason and not job.get('move_to'):
@@ -891,6 +899,8 @@ def tick(root):
         elif phase == 'due' and reason:
             job['before'] = tokens                   # what it refreshes, when it does
         atomic_json(file(root), st)
+    if throttled:
+        return
     due_refresh = job.get('phase') == 'due' and not job.get('move_to')
     if fresh_break and not unfinished and (due_refresh or job.get('phase') not in LIVE + ('moving',)):
         from . import usage
@@ -1117,9 +1127,9 @@ def _unasked(root, job, s, why):
     console, so what waits to be delivered (the person's message) holds nothing: it reaches the new session at its
     first prompt. What a move waits for still holds it: the person at its console, a turn at work, what runs out of
     sight, a native goal not stopped."""
-    from . import continuation
+    from . import continuation, throttle
     name = seat(root)
-    if console.attached(name) or console.drafting(name):
+    if throttle.reason(root) or console.attached(name) or console.drafting(name):
         return
     if console.running(name) and console.snapshot(root, name=name, lines=1)['state'] == 'working':
         return

@@ -369,7 +369,8 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "permissions": "all", "consult": True, "consultants": {},
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
-                    "turbo_until": {}, "notice_silences": {}, "notice_answers": {},
+                    "turbo_until": {}, "throttle_enabled": True, "throttle_until": 0,
+                    "notice_silences": {}, "notice_answers": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
                     "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "voice_ahead": False, "dev_bar": True,
                     "credits": "stop", "hairline": True, "scratch_clear": 0, "architect": False,
@@ -390,6 +391,7 @@ SETTING_HELP = {
     "repair_provider": "one optional native repair connection for this Colony installation, independent of project cards (codex, or off)",
     "safe_pause_session": "% of a 5-hour session window at which projects wind down until it resets; never later than safe_pause (off: as safe_pause)",
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
+    "throttle_enabled": "hold projects between automatic turns when every week their work can go to would run out early (on by default)",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
     "hairline": "a hairline per program at the foot of the board's top bar (on a desk, across the window's top): its week used, split by project as Usage splits it (off: none)",
@@ -446,7 +448,7 @@ def set_setting(key, value):
         if reg["new_root"] not in reg["roots"]:
             reg["roots"].append(reg["new_root"])
     elif key in ("remote", "lan", "messaging", "trust", "consult", "architect", "auto_update", "dev_mode", "read_aloud", "dev_bar",
-                 "hairline", "voice_ahead"):
+                 "hairline", "voice_ahead", "throttle_enabled"):
         was = reg["settings"].get(key)
         reg["settings"][key] = str(value).lower() in ("on", "true", "yes", "1")
         if key == "lan" and reg["settings"][key] != was:
@@ -562,6 +564,7 @@ def set_setting(key, value):
 # What turbo means for a project, as it ticks it (colony/turbo.py): stronger models, going deeper on its queued
 # work, research on a topic it names. Never part of how its console starts.
 TURBO = {"turbo_enabled": True, "turbo_models": True, "turbo_deeper": True, "turbo_research": False, "turbo_topic": ""}
+PROJECT_PACE = {**TURBO, "throttle_enabled": True}
 def week_shares(value):
     """A week limit as it is kept, from what was typed or saved: {program: percent}, "*" standing for every program
     ("85"; "claude=70, codex=85"; "codex=off" is none for that program). {} is none said. Raises ValueError."""
@@ -608,7 +611,7 @@ def week_shares_text(shares):
 
 
 PROJECT_KEYS = ("provider", "program_mode", "model", "effort", "permissions", "remote", "safe_pause", "week_pause", "auto_balance", "color", "carry_on",
-                "research", "dev_bar", *TURBO)
+                "research", "dev_bar", *PROJECT_PACE)
 # A project's own colour, the person's to choose: its accent in light and dark, which every tint on its page comes
 # from (the bars, the chosen chip, buttons), and a light wash on its chip in the menu. Green is the board's own.
 PALETTE = {"green": ("#2f5d50", "#7fb5a2"), "forest": ("#2e5a2e", "#8fc48f"), "sage": ("#566f50", "#aac4a2"),
@@ -654,11 +657,11 @@ def project_settings(root, changes=None):
                     raise KeyError(k)
             elif k == "turbo_topic":
                 own[k] = " ".join(str(v).split())[:300]
-            elif k in TURBO:
+            elif k in PROJECT_PACE:
                 if str(v).lower() not in ("on", "off", "true", "false", "yes", "no", "1", "0"):
                     raise KeyError(k)
                 own[k] = str(v).lower() in ("on", "true", "yes", "1")
-                if own[k] == TURBO[k]:
+                if own[k] == PROJECT_PACE[k]:
                     own.pop(k)                         # as colony starts it: nothing of the project's own
             elif k == "remote":
                 own[k] = str(v).lower() in ("on", "true", "yes", "1")
@@ -699,7 +702,7 @@ def project_settings(root, changes=None):
     g = registry()["settings"]
     merged = {k: g[k] for k in PROJECT_KEYS if k in g}
     merged["remote"] = g["remote_by"].get(own.get("provider") or g["provider"], g["remote"])
-    merged.update(TURBO)
+    merged.update(PROJECT_PACE)
     merged.update(own)
     return merged, own
 
@@ -1789,7 +1792,7 @@ def reply_to_ask(root, ask_id, text, *, low=False):
         else:
             # A reply from an older card still belongs to that question. Hand it over with its context.
             try:
-                sent = ask == current and not usage.turn_hold(root) and console.paste_into(
+                sent = ask == current and not usage.turn_hold(root, person=True) and console.paste_into(
                     console.ensure(root, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
             except (OSError, subprocess.SubprocessError):
                 sent = False
@@ -3459,13 +3462,17 @@ def today_html(reg):
     # what colony itself asks, its own count (the person, Nov 26): it read 4 under Needs you while no project did
     asks += f"<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>{own}</span></a>" if own else ""
     use = usage_brief()
-    from . import turbo
+    from . import throttle, turbo
     state, at = turbo.load(), time.time()
     turned = [f"<a href='{e(project_url(p) + '&view=overview#notice-turbo')}'>{e(name_of(p))}</a>" for p in plist
               if turbo.project_status(p, state, reg["settings"], at)]
+    holds = throttle.load()
+    waiting = [f"<a href='{e(project_url(p) + '&view=overview#notice-throttle')}'>{e(name_of(p))}</a>" for p in plist
+               if throttle.project_status(p, holds, reg["settings"], at)]
     return (f"<div class='card today'><div class='tasks'>{asks}</div>"
             + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
             + ("<div class='today-turbo'><b>Turbo on:</b> " + ", ".join(turned) + " turned up</div>" if turned else "")
+            + ("<div class='today-throttle'><b>Throttle on:</b> " + ", ".join(waiting) + " waiting between turns</div>" if waiting else "")
             + catch_up_html() + "</div>")
 
 
@@ -9454,7 +9461,8 @@ def view_new_entries(root, view):
     return set(ids) - seen_entries(record, view, ids, legacy_cursor=view == "showcase")
 
 
-def render(reg, pid, view="overview", show_all="", lib="", *, settings_open=False, turbo_result="", turbo_program=""):
+def render(reg, pid, view="overview", show_all="", lib="", *,
+           settings_open=False, turbo_result="", turbo_program="", throttle_result=""):
     """A project's page: its Overview, Today, Roadmap, Showcase or Console. show_all names a record on the Roadmap tab
     (history, messages, mail) to show in full; lib, the Library's view (headings, or its newest first)."""
     plist = projects(reg)
@@ -9465,8 +9473,9 @@ def render(reg, pid, view="overview", show_all="", lib="", *, settings_open=Fals
     root = plist[pid]
     from . import notices
     at, settings_values = time.time(), reg["settings"]
-    band = notices.turbo_band(root, view, settings_values, at)
-    result = notices.turbo_feedback(root, settings_values, at, turbo_result, turbo_program) if turbo_result else ""
+    band = notices.bands(root, view, settings_values, at)
+    result = (notices.turbo_feedback(root, settings_values, at, turbo_result, turbo_program) if turbo_result
+              else notices.throttle_feedback(root, settings_values, at, throttle_result) if throttle_result else "")
     bands = f"<div class='work-notices'><div id='work-bands'>{band}</div>{result}</div>"
     if view == "connections":                # reached from its Settings: no tab of its own
         return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
@@ -11113,9 +11122,9 @@ COLOUR_NOW = """<script>document.currentScript.parentNode.querySelectorAll('.swa
 
 
 def turbo_fields(root):
-    """What turbo means for this project, ticked: an unticked box still says so (its hidden twin sends off)."""
+    """The project's pace switches. A hidden twin sends off for an unticked box."""
     from . import turbo
-    o = turbo.options(root)
+    o = project_settings(root)[0]
     box = lambda k, label: (f"<label><input type='checkbox' name='{k}' value='on'{' checked' if o[k] else ''}>"
                             f"<input type='hidden' name='{k}' value='off'> {label}</label>")
     return ("<div class='turbo' id='project-turbo'><p><b>Turbo</b> <span class='muted'>when its program's week runs behind pace, and only "
@@ -11125,7 +11134,10 @@ def turbo_fields(root):
             + box("turbo_deeper", "Go deeper on queued work <span class='muted'>(preparation, tests, reviews, prior art, parallel helpers)</span>")
             + box("turbo_research", "Research")
             + f"<label>Research topic <input name='turbo_topic' value='{e(o['turbo_topic'])}' placeholder='what it would research'></label>"
-            + f"<p class='muted'>{e(turbo.project_line(root))}</p></div>")
+            + f"<p class='muted'>{e(turbo.project_line(root))}</p></div>"
+            + "<div class='turbo' id='project-throttle'><p><b>Throttle</b> "
+              "<span class='muted'>while every week this project's work can go to would run out early</span></p>"
+            + box("throttle_enabled", "Throttle for this project") + "</div>")
 
 
 def auto_balance_fields(root=None):
@@ -13566,7 +13578,7 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
 
 
 def settings_page(reg):
-    from . import autostart, backup, machine, notices, selection, turbo, usage, voice
+    from . import autostart, backup, machine, notices, selection, throttle, turbo, usage, voice
     if PERSONS_LOOK.get():
         selection.migrate()
     reg = registry()
@@ -13659,6 +13671,13 @@ def settings_page(reg):
             turbo_fields_ += (f"<form class='turbo-resume' method='post' action='/turbo/resume'>"
                               f"<span>Turbo for {e(p.label)} is off until {e(usage.when(until))}.</span> "
                               f"<button class='quiet' name='program' value='{k}'>Turn Turbo back on now</button></form>")
+    throttle_fields = own(
+        f"<label id='throttle'><input type='checkbox' name='throttle_enabled' value='on'{check('throttle_enabled')}> "
+        "Throttle for all projects<input type='hidden' name='throttle_enabled' value='off'></label>") + save
+    if until := throttle.off_until(s, at):
+        throttle_fields += ("<form class='turbo-resume' method='post' action='/throttle/resume'>"
+                            f"<span>Throttle is off until {e(usage.when(until))}.</span>"
+                            "<button class='quiet'>Turn Throttle back on now</button></form>")
     notice_rows = notices.settings_rows(s, at)
     board_fields = own(
         f"<label><input type='checkbox' name='lan' value='on'{check('lan')}> Open from other devices on your network "
@@ -13766,8 +13785,11 @@ def settings_page(reg):
         section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · past a limit: "
                                           + ("carry on on credits" if s.get('credits') == 'use' else "no credits")),
                 card(hours_fields)),
-        section("usage", "Usage", "Turbo", card("<h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
-                                               "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_)),
+        section("usage", "Usage", "Turbo · Throttle",
+                card("<h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
+                     "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
+                     "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
+                     "would run out early. Your own messages still go through.</p>" + throttle_fields)),
         section("notices", "Notices", f"{len(notice_rows)} silenced" if notice_rows else "All notices on",
                 card("<ul class='folders'>" + "".join(notice_rows) + "</ul>" if notice_rows else "<p>No notices are silenced.</p>")),
         section("programs", "Agent programs", e(", ".join(on) or "none on") + (
@@ -13901,7 +13923,7 @@ class Handler(BaseHTTPRequestHandler):
         from . import outbox, parked, usage
         if not text:
             return 204, b""
-        why = usage.turn_hold(src)
+        why = usage.turn_hold(src, person=True)
         if why:
             outbox.put(src, text, why, copied, words, top=top, began=began)
             return 202, ("Waiting to go in: " + why).encode()
@@ -14006,7 +14028,7 @@ class Handler(BaseHTTPRequestHandler):
         # their message in its Chat, as Chat's own box sends one (the person, Nov 19: what they point at and say is the
         # next thing they want the agent to have); where its console can't take it now, a note, so nothing is lost
         text = read_aloud.message(what, words, address)
-        why = usage.turn_hold(dst)
+        why = usage.turn_hold(dst, person=True)
         try:
             sent = not why and console.paste_into(console.ensure(dst, settle=SETTLE), text, answer=True, wait=CHAT_WAIT)
         except Exception:
@@ -14395,9 +14417,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             view = (q.get("view") or ["overview"])[0]           # switching to a project starts on its Overview
             return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0], (q.get("lib") or [""])[0],
-                                          settings_open=q.get("settings") == ["turbo"],
+                                          settings_open=q.get("settings") in (["turbo"], ["throttle"]),
                                           turbo_result=(q.get("turbo_result") or [""])[0],
-                                          turbo_program=(q.get("program") or [""])[0]).encode())
+                                          turbo_program=(q.get("program") or [""])[0],
+                                          throttle_result=(q.get("throttle_result") or [""])[0]).encode())
         if url.path == "/roadmap/milestone":
             if "n" not in q or not plist:
                 return self._send(404, b"No such project")
@@ -14733,7 +14756,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if view := (q.get("notice_view") or [""])[0]:
                     from . import notices
-                    data["work_bands"] = notices.turbo_band(root, view, reg["settings"], time.time())
+                    data["work_bands"] = notices.bands(root, view, reg["settings"], time.time())
                 body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -15129,6 +15152,8 @@ class Handler(BaseHTTPRequestHandler):
                 turbo_by = dict(registry()["settings"]["turbo_by"],
                                 **{k: form.get("turbo_" + k) == "on" for k, p in pv.PROVIDERS.items() if pv.usable(p)})
                 set_setting("turbo_by", ",".join(f"{k}={'on' if v else 'off'}" for k, v in turbo_by.items()))
+                if "throttle_enabled" in form:
+                    set_setting("throttle_enabled", form["throttle_enabled"])
             set_setting("lan", form.get("lan", "off"))
             set_setting("messaging", form.get("messaging", "off"))
             set_setting("trust", form.get("trust", "off"))
@@ -15181,7 +15206,7 @@ class Handler(BaseHTTPRequestHandler):
                 files.append(str(dst / pins.save_upload(dst, *upload)))
             if files:
                 text = "\n".join(f"Attached: {f}" for f in files) + (f"\n\n{text}" if text else "")
-            if text and (why := usage.turn_hold(src)):
+            if text and (why := usage.turn_hold(src, person=True)):
                 return self._send(423, held(src.name, project_url(form.get('p', '0')), reason=why).encode())
             sent = not text or (console.paste_into(console.ensure(src, settle=SETTLE), text, answer=True) if dst == src
                                 else console.type_into(console.ensure(src, settle=SETTLE), mail.instruction(mail.address(dst), text), _purpose='person'))
@@ -15442,7 +15467,7 @@ class Handler(BaseHTTPRequestHandler):
                 msgs = json.loads(values.get("msgs", ["[]"])[0]) if action == "put" else []
             except (ValueError, IndexError):
                 return self._send(400, b"no such console")
-            if (action == "now" or (action == "put" and msgs)) and (why := usage.turn_hold(root)):
+            if (action == "now" or (action == "put" and msgs)) and (why := usage.turn_hold(root, person=True)):
                 return self._send(423, why.encode())
             ok = console.queue(console.session_name(root), action, [str(m) for m in msgs])
             self.send_response(204 if ok else 409)
@@ -15568,6 +15593,12 @@ class Handler(BaseHTTPRequestHandler):
                     fresh["settings"]["turbo_until"] = until
                     save_registry(fresh)
             return self._redirect(f"/settings#turbo-{key}")
+        if path == "/throttle/resume":
+            with board_lock("registry"):
+                fresh = registry()
+                fresh["settings"]["throttle_until"] = 0
+                save_registry(fresh)
+            return self._redirect("/settings#throttle")
         if path == "/tell":                            # the person's words to the projects ticked, each as their own note
             told = tell_projects(form.get("text", ""), values.get("to", []), reg)
             self.send_response(303)
@@ -16209,7 +16240,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .today a.town { font-size:17px; font-weight:600; color:var(--ink); text-decoration:none } .today a.town::before { content:"· "; color:var(--muted) }
 .badge.try { background:var(--try-bg); color:var(--try) } .badge.own { background:var(--own-bg); color:var(--own) }
 .today a.tusage { font-size:14px; color:var(--muted); text-decoration:none }
-.today-turbo { font-size:14px; overflow-wrap:anywhere } .today-turbo b { color:var(--own) }
+.today-turbo, .today-throttle { font-size:14px; overflow-wrap:anywhere }
+.today-turbo b { color:var(--own) } .today-throttle b { color:var(--flag) }
 .tcatch { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px } .tcatch form { margin:0 }
 .tlast summary { cursor:pointer; font-size:14px; color:var(--muted) } .tlast p { margin:6px 0; font-size:15px; line-height:1.45 }
 .tlastacts { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
@@ -16654,6 +16686,8 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
   border:1px solid var(--line); border-radius:8px; cursor:pointer; color:var(--notice-ink); background:var(--notice-bg) }
 .work-notice > summary::-webkit-details-marker { display:none }
 .notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
+.work-notice.throttle .notice-tag::before { content:""; display:inline-block; width:3px; height:10px; margin-right:6px;
+  border-inline:3px solid currentColor; box-sizing:content-box }
 .notice-what { flex:1 1 150px; min-width:0; color:var(--ink); font-size:14px }
 .notice-more { margin-left:auto; font-size:13px }
 .notice-more span { display:inline-block } .work-notice[open] .notice-more span { transform:rotate(180deg) }

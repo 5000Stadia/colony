@@ -29,12 +29,12 @@ def held(root):
     """Why colony starts nothing of its own in the project now, or "": the person paused it, or colony did at a usage
     limit (kept by the project's path: looked up by its program's name, one held at its week limit was told it could
     carry on, Nov 24)."""
-    from . import usage
+    from . import throttle, usage
     if board.paused(root):
         return "paused by the person"
     if usage.paused().get(str(Path(root))):
         return "paused at a usage limit"
-    return ""
+    return throttle.reason(root)
 
 
 def _count(n, what):
