@@ -3823,6 +3823,32 @@ def nests_for_box(reg=None):
     return out
 
 
+def mention_lines(text, reg):
+    """The project and agent meant by each @name, with the address colony send uses."""
+    if "@" not in text:
+        return ""
+    from . import mail
+    addresses = mail.names(projects(reg, adopt=False))
+    agents = {p: name_of(p) for p in addresses}
+    named = {address: p for p, address in addresses.items()}
+    for p, agent in agents.items():
+        named.setdefault(agent, p)
+    if not named:
+        return ""
+    folded = {name.casefold(): p for name, p in reversed(named.items())}
+    names = "|".join(map(re.escape, sorted(named, key=len, reverse=True)))
+    lines = []
+    for found in re.finditer(r"(?<!\S)@(" + names + r")(?![\w@-]|[.'][\w])", text, re.IGNORECASE):
+        p = named.get(found[1]) or folded.get(found[1].casefold())
+        if p is None:
+            continue
+        address = addresses[p]
+        quoted = re.sub(r'([\"\\$`])', r'\\\1', address)
+        options = "-- " if address.startswith("-") else ""
+        lines.append(f'(Mention: {address} · {agents[p]}. Reach it with colony send {options}"{quoted}".)')
+    return "\n\n" + "\n".join(lines) if lines else ""
+
+
 def tell_projects(text, picked, reg=None):
     """The person's words to several projects at once (R152, the person's yes on ge39f386d: the box replaces the
     steward, which carried them before): one note each, theirs, the same as one written on its page, so each
@@ -4100,7 +4126,9 @@ HOME_PAGE = -5           # the front page: every project and what each needs of 
 
 
 def sidebar(reg, pid):
+    from . import mail
     plist = projects(reg)
+    addresses = mail.names(plist)
     side, total, to_try, listed = [], 0, 0, {}
     for here, members in nav_groups(plist):
         chips = []
@@ -4114,7 +4142,8 @@ def sidebar(reg, pid):
             work = at_work(p, titles=True) if p.exists() else ""
             tint = PALETTE.get(colour(p)) if p.exists() else None
             tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
-            chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}'><span class='pname'>"
+            chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
+                         f"data-address='{e(addresses[p])}'><span class='pname'>"
                          f"<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
@@ -6241,7 +6270,7 @@ PLAYER = """
     document.querySelectorAll('nav a.proj[data-p]').forEach((a) => { const k = a.dataset.p, n = a.querySelector('.pname');
       if (out.has(k) || !n) return;
       const name = (n.querySelector('.project-label') || n).textContent.trim();
-      out.set(k, {key: k, name, href: a.getAttribute('href') + '&view=chat'}); });
+      out.set(k, {key: k, name, address: a.dataset.address || name, href: a.getAttribute('href') + '&view=chat'}); });
     return [...out.values()]; };
   const here = () => location.pathname === '/' ? document.querySelector('nav a.proj.on[data-p]')?.dataset.p : null;
   const onPage = () => { const k = here(); return listed().find((x) => x.key === k) || null; };
@@ -6250,7 +6279,11 @@ PLAYER = """
   // Same recipients in Chat and the box that follows reading. Each form owns its draft.
   function recipientPicker(form, current, place, draft = {}) {
     const list = form.querySelector('.gclist'), to = form.querySelector('.gcto'), cc = form.querySelector('.gccc');
-    let menu = null;
+    const ta = form.querySelector('textarea');
+    list.id = form.id + '-recipients';
+    ta.setAttribute('aria-controls', list.id);
+    ta.setAttribute('aria-autocomplete', 'list');
+    let menu = null, mention = null, active = 0;
     const target = () => draft.to || current();
     const eligible = (p, t) => !t || (String(p.key) !== String(t.key)
       && !(t.nest && (NESTS[t.nest] || []).includes(String(p.key))));
@@ -6264,32 +6297,93 @@ PLAYER = """
       to.setAttribute('aria-expanded', String(menu === 'to'));
       cc.setAttribute('aria-expanded', String(menu === 'cc'));
     };
-    const close = () => { if (!menu) return false; menu = null; list.hidden = true; draw(); return true; };
+    const close = () => {
+      if (!menu) return false;
+      menu = mention = null; list.hidden = true; list.removeAttribute('role'); list.removeAttribute('aria-label');
+      ta.removeAttribute('aria-activedescendant'); draw(); return true;
+    };
     const row = (attr, value, label, checked = null) => `<li data-${attr}="${esc(value)}"${checked ? ' class="on"' : ''}>`
       + `<button type="button"${checked === null ? '' : ' aria-pressed="' + checked + '"'}>${label}</button></li>`;
+    const toRows = (all, page, query = null, nests = true) => {
+      const matches = (name) => query === null || name.toLowerCase().includes(query);
+      const projectMatches = (p) => matches(p.address) || matches(p.name);
+      const label = (p) => query === null ? esc(p.name)
+        : esc(p.address) + ' <span class="muted">· ' + esc(p.name) + '</span>';
+      return (page && projectMatches(page) ? row('k', page.key, '<b>Active page:</b> ' + label(page)) : '')
+        + all.filter(projectMatches).map((p) => row('k', p.key, label(p))).join('')
+        + (nests ? Object.keys(NESTS).filter(matches).map((n) => row('nest', n, '<b>Whole nest:</b> ' + esc(n) + ' <span class="muted">('
+          + esc(all.filter((p) => NESTS[n].includes(String(p.key))).map((p) => p.name).join(', ')) + ')</span>')).join('') : '');
+    };
     const show = (which) => {
-      if (menu === which) { close(); place(); return; }
-      const all = listed(), page = onPage(), t = target(), also = copies(t);
-      const picked = (p) => also.some((c) => String(c.key) === String(p.key));
+      const was = menu === which && !mention;
+      close();
+      if (was) { place(); return; }
+      const all = listed();
       menu = which;
       if (which === 'cc') {
+        const t = target(), also = copies(t);
+        const picked = (p) => also.some((c) => String(c.key) === String(p.key));
         list.innerHTML = all.filter((p) => eligible(p, t))
           .map((p) => row('k', p.key, esc(p.name), picked(p))).join('') || '<li>No other projects to copy</li>';
       } else {
-        list.innerHTML = (page ? row('k', page.key, '<b>Active page:</b> ' + esc(page.name)) : '')
-          + all.map((p) => row('k', p.key, esc(p.name))).join('')
-          + Object.keys(NESTS).map((n) => row('nest', n, '<b>Whole nest:</b> ' + esc(n) + ' <span class="muted">('
-            + esc(all.filter((p) => NESTS[n].includes(String(p.key))).map((p) => p.name).join(', ')) + ')</span>')).join('');
+        list.innerHTML = toRows(all, onPage());
       }
-      form.querySelector('textarea').blur();
+      ta.blur();
       list.hidden = false; draw(); place();
     };
+    const options = () => [...list.querySelectorAll('[role=option]')];
+    const highlight = (index, scroll = false) => {
+      const rows = options();
+      if (!rows.length) { ta.removeAttribute('aria-activedescendant'); return; }
+      active = (index + rows.length) % rows.length;
+      rows.forEach((b, i) => b.setAttribute('aria-selected', String(i === active)));
+      ta.setAttribute('aria-activedescendant', rows[active].id);
+      if (scroll) rows[active].scrollIntoView({block: 'nearest'});
+    };
+    const mentionInput = (ev) => {
+      if (to.disabled || ev.isComposing) return;
+      const end = ta.selectionStart, before = ta.value.slice(0, end), start = before.lastIndexOf('@');
+      if (!mention && !before.endsWith('@') && !ev.data?.includes('@')) return;
+      const query = before.slice(start + 1).toLowerCase();
+      if (start < 0 || end !== ta.selectionEnd || (start && !/\\s/.test(before[start - 1])) || query.includes('\\n')) {
+        if (mention && close()) place();
+        return;
+      }
+      const leading = start === 0;
+      const rows = toRows(listed(), leading ? onPage() : null, query, leading);
+      if (/\\s$/.test(query) && (!rows || !query.trim())) { if (mention && close()) place(); return; }
+      menu = leading ? 'to' : 'mention';
+      mention = {start, end};
+      list.innerHTML = rows || '<li class="muted">No matching projects</li>';
+      list.setAttribute('role', 'listbox');
+      list.setAttribute('aria-label', leading ? 'Choose who to send to' : 'Mention a project');
+      [...list.children].forEach((li, i) => {
+        li.setAttribute('role', 'presentation');
+        const b = li.querySelector('button'); if (!b) return;
+        b.id = list.id + '-' + i; b.tabIndex = -1; b.setAttribute('role', 'option');
+      });
+      list.scrollTop = 0; list.hidden = false; highlight(0); draw(); place();
+    };
+    ta.addEventListener('input', mentionInput);
+    ta.addEventListener('compositionend', mentionInput);
+    ta.addEventListener('keydown', (ev) => {
+      if (!mention || ev.isComposing) return;
+      if (ev.key === 'Tab') { close(); place(); return; }
+      if (ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        if (options().length) { ev.preventDefault(); highlight(active + (ev.key === 'ArrowDown' ? 1 : -1), true); }
+      } else if (ev.key === 'Enter' && options()[active]) {
+        ev.preventDefault(); options()[active].click();
+      } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
+        close(); place();
+      }
+    });
     // A phone can drop the keyboard on lift and move the controls before a click reaches them.
     for (const [button, which] of [[to, 'to'], [cc, 'cc']]) {
       let touched = false;
       button.addEventListener('pointerdown', (ev) => {
         touched = false;
-        if (ev.button === 0 && form.querySelector('textarea') === document.activeElement) ev.preventDefault();
+        if (ev.button === 0 && ta === document.activeElement) ev.preventDefault();
       });
       button.addEventListener('touchend', (ev) => {
         const t = ev.changedTouches[0], r = button.getBoundingClientRect();
@@ -6301,6 +6395,9 @@ PLAYER = """
         touched = false;
       });
     }
+    list.addEventListener('pointerdown', (ev) => {
+      if (mention && ev.button === 0 && ev.target.closest('button')) ev.preventDefault();
+    });
     list.addEventListener('click', (ev) => {
       const li = ev.target.closest('li'); if (!li) return;
       const p = listed().find((x) => x.key === li.dataset.k), n = li.dataset.nest;
@@ -6315,12 +6412,29 @@ PLAYER = """
       }
       const next = p ? {...p, chosen: true} : n && NESTS[n] ? {key: 'nest:' + n, nest: n, name: n + ' nest', chosen: true} : null;
       if (!next) return;
-      draft.to = next; draft.cc = copies(next); close(); place();
+      const query = mention, insert = menu === 'mention';
+      if (!insert) { draft.to = next; draft.cc = copies(next); }
+      close();
+      if (query) {
+        ta.setRangeText(insert ? '@' + p.address + ' ' : '', query.start, query.end, 'end');
+        ta.focus(); ta.dispatchEvent(new Event('input', {bubbles: true}));
+      }
+      place();
     });
     const outside = (ev) => { if (!form.contains(ev.target) && close()) place(); };
-    const escape = (ev) => { if (menu && ev.key === 'Escape') { const button = menu === 'to' ? to : cc; close(); place(); button.focus(); } };
-    if (form.id === 'gc') { on(document, 'click', outside); on(document, 'keydown', escape); }
-    else { document.addEventListener('click', outside); document.addEventListener('keydown', escape); }
+    const outsideMention = (ev) => { if (mention && !list.contains(ev.target) && close()) place(); };
+    const escape = (ev) => {
+      if (!menu || ev.key !== 'Escape' || ev.isComposing) return;
+      const focus = mention ? ta : menu === 'to' ? to : cc;
+      ev.preventDefault(); close(); place(); focus.focus();
+    };
+    if (form.id === 'gc') {
+      on(document, 'click', outside); on(document, 'pointerdown', outsideMention); on(document, 'keydown', escape);
+    } else {
+      document.addEventListener('click', outside);
+      document.addEventListener('pointerdown', outsideMention);
+      document.addEventListener('keydown', escape);
+    }
     return {draw, target, copies, close, draft, choose: () => show('to'), lock: (yes) => { to.disabled = cc.disabled = yes; }};
   }
   const voiced = () => { const mine = here(), p = listed().find((x) => x.key === mine);
@@ -6529,7 +6643,7 @@ PLAYER = """
   // at a desk, with a keyboard and a mouse, Enter sends and Shift+Enter starts a new line, as chat apps there do; a
   // phone keeps Enter as a new line (its keyboard has no Shift+Enter), and words still being composed are left alone
   const desk = window.matchMedia('(min-width: 701px) and (hover: hover) and (pointer: fine)');
-  on(gta, 'keydown', (ev) => { if (ev.key !== 'Enter' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || ev.isComposing || !desk.matches) return;
+  on(gta, 'keydown', (ev) => { if (ev.key !== 'Enter' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || ev.isComposing || ev.defaultPrevented || !desk.matches) return;
     ev.preventDefault(); gc.requestSubmit ? gc.requestSubmit() : gc.querySelector('.gcsend').click(); });
   on(gc, 'submit', async (ev) => { ev.preventDefault();
     const t = address.target(), text = gta.value.trim(), fs = [...gfile.files];
@@ -13915,7 +14029,7 @@ class Handler(BaseHTTPRequestHandler):
             return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
         return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
 
-    def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None):
+    def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None, mentions=""):
         """The person's message from Chat into src's console, as Send hands it over: (status, words). 204 once it has
         left the box; 202 where it waits in line, behind what was sent before it, or for a console there that didn't
         take it now; else why not. `top`: marked for the strongest model (R213), it carries what the person left for the
@@ -13923,12 +14037,13 @@ class Handler(BaseHTTPRequestHandler):
         from . import outbox, parked, usage
         if not text:
             return 204, b""
+        text += mentions
         why = usage.turn_hold(src, person=True)
         if why:
-            outbox.put(src, text, why, copied, words, top=top, began=began)
+            outbox.put(src, text, why, copied, words, top=top, began=began, mentions=mentions)
             return 202, ("Waiting to go in: " + why).encode()
         if outbox.waiting(src):                       # sent before it and still waiting: it goes behind them (R180)
-            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top, began=began)
+            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top, began=began, mentions=mentions)
             return 202, b"Waiting to go in, after what you sent before it."
         going, ids = parked.carried(src, text) if top else (text, [])
         # a console still coming up is waited for: 204 only once the message has left its box
@@ -13941,7 +14056,7 @@ class Handler(BaseHTTPRequestHandler):
         if sent:
             if ids:
                 parked.taken(src, ids, "message")
-            sent_on(src, going, copied, words, began)
+            sent_on(src, going, copied, words + mentions, began)
             return 204, b""
         said = self._refusal(src)                     # each refusal in the board's log, with what the console showed
         # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in order,
@@ -13954,7 +14069,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:                             # a log line never stands in the way of the answer
             pass
         if there:
-            row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words, top=top, began=began)
+            row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words,
+                             top=top, began=began, mentions=mentions)
             return 202, ("Waiting to go in: " + row["why"]).encode()
         return said[0], said[1].encode()
 
@@ -15505,6 +15621,7 @@ class Handler(BaseHTTPRequestHandler):
             if whole and not members:
                 return self._send(400, b"no such nest")
             dst = src = members[0] if whole else projects(registry())[int(key)]
+            mentions = mention_lines(text, reg)
             if self._uploads:                              # kept where the one it's for can read them, their paths in the message
                 try:
                     kept = [f"Attached: {Path(dst) / pins.save_upload(dst, *u)}" for u in self._uploads]
@@ -15514,16 +15631,17 @@ class Handler(BaseHTTPRequestHandler):
             # Cc: the same words to other projects as the person's note, each copy naming who else has it; none goes
             # unless the message itself does
             copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text else []), text
+            annotated = words + mentions
             # the choice beside Send (R213, R214): the strongest model for this one, or left for the agent's next turn
             how = values.get("how", ["now"])[0] if text else "now"
             low = how in ("next", "hold")                 # hold: a page open from before R214
             if whole:                                     # each copy a note: one left for the next turn is a low one
                 for root in members if text else []:
-                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole) + "\n" + words,
+                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole) + "\n" + annotated,
                              author="person", low=low)
                 for root in copied:
                     add_note(root, None, copies_line([name_of(r) for r in copied if r != root],
-                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})") + "\n" + words,
+                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})") + "\n" + annotated,
                              author="person", low=low)
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
@@ -15533,9 +15651,9 @@ class Handler(BaseHTTPRequestHandler):
                 text = copies_line([name_of(r) for r in copied]) + "\n" + words
             if low:                                       # not sent: kept, exactly as it would have gone in; each copy
                 from . import parked                      # waits for its own agent's next turn, as a low note
-                parked.add(src, text)
+                parked.add(src, text + mentions, words=words if mentions else "")
                 for root in copied:
-                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words,
+                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + annotated,
                              author="person", low=True)
                 return self._send(202, b"Left for its next turn: it goes in with that turn, and wakes no one.")
             # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
@@ -15543,7 +15661,7 @@ class Handler(BaseHTTPRequestHandler):
                 began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
             except ValueError:
                 began = None
-            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began))
+            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions))
         if path == "/chat/parked":                       # Send now or Remove, on a message left for the next turn
             from . import parked
             try:
@@ -15562,7 +15680,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(204, b"")
             # sent at once, on the usual model, as Send sends it; it leaves the parked ones only once its console took
             # it, or it waits in line to go in (shown there, and Take back works on it)
-            got = self._chat_deliver(root, held_["text"])
+            got = self._chat_deliver(root, held_["text"], words=held_.get("words", ""))
             if got[0] in (202, 204):
                 parked.taken(root, [held_["id"]], "now")
             return self._send(*got)
@@ -16424,6 +16542,8 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
 .gclist li > button { display:block; width:100%; height:auto; min-height:40px; padding:10px; border:0; border-radius:8px;
   background:transparent; color:var(--ink); text-align:left; font-size:14.5px; font-weight:400; cursor:pointer }
 .gclist li.on > button { font-weight:600 } .gclist li.on > button::before { content:'✓ ' }
+.gclist[role=listbox] { max-height:min(42dvh, 14rem) }
+.gclist button[aria-selected='true'] { background:var(--sunk) }
 @media (hover: hover) { .gclist li > button:hover { background:var(--sunk) } }
 body.gcon #composer { display:none }
 /* The phone's keyboard and either recipient list get the space their controls need. Playback keeps its place. */

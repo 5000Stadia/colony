@@ -14,11 +14,12 @@ from . import board
 FILE = "parked.jsonl"
 
 
-def add(root, text, now=None, re=""):
-    """Leave the person's message for the next turn, as it would have been sent; its id. re: the question it answers."""
+def add(root, text, now=None, re="", *, words=""):
+    """Leave the person's message for the next turn, as it would have been sent; its id.
+    re: the question it answers. words: the draft to restore if a Send now that queues is taken back."""
     pid = "k" + secrets.token_hex(4)
     board.append(root, FILE, {"type": "parked", "id": pid, "at": time.time() if now is None else now, "text": text,
-                              **({"re": re} if re else {})})
+                              **({"re": re} if re else {}), **({"words": words} if words else {})})
     return pid
 
 
@@ -29,14 +30,16 @@ def _all(root):
         if e.get("type") == "parked":
             out[e["id"]] = {"id": e["id"], "at": e.get("at"), "text": e.get("text") or "", "re": e.get("re") or "",
                             "by": None, "taken": None}
+            if e.get("words"):
+                out[e["id"]]["words"] = e["words"]
         elif e.get("type") == "taken" and e.get("of") in out and not out[e["of"]]["by"]:
             out[e["of"]].update(by=e.get("by"), taken=e.get("at"))
     return sorted(out.values(), key=lambda m: m["at"] or 0)
 
 
 def waiting(root):
-    """The messages still waiting, oldest first: [{id, at, text, re}]."""
-    return [{k: m[k] for k in ("id", "at", "text", "re")} for m in _all(root) if not m["by"]]
+    """The messages still waiting, oldest first: id, at, text, re and optional original words."""
+    return [{k: v for k, v in m.items() if k not in ("by", "taken")} for m in _all(root) if not m["by"]]
 
 
 def handed(root):

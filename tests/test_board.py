@@ -15125,6 +15125,173 @@ class TellProjectsTest(BoardBase):
     def keys(self):
         return {board.name_of(Path(p)): str(i) for i, p in enumerate(board.projects(board.registry()))}
 
+    def mention_projects(self):
+        from colony import project_names
+        garden = self.roots[2]
+        tools = garden.with_name("Garden Tools")
+        tools.mkdir()
+        board.track(tools)
+        project_names.rename(garden, "Garden Onyx", changed_by="agent")
+        project_names.rename(tools, "Trowel", changed_by="agent")
+        return tools
+
+    def test_chat_resolves_whole_project_mentions_longest_first_without_sending_to_them(self):
+        tools = self.mention_projects()
+        plants, ledger, garden = self.roots
+        self.serve()
+        words = "Ask @garden tools, or @Garden. Leave @Nobody, @GardenTools and me@Garden as written."
+        unknown = "Only @Nobody and me@Garden."
+        with patch.object(console, "ensure", return_value="t") as ensure, \
+                patch.object(console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", p=self.keys()["Plants"], text=words, cc=self.keys()["Ledger"])[0], 204)
+            self.assertEqual(self.post("/chat/send", p=self.keys()["Plants"], text=unknown)[0], 204)
+        tail = ('\n\n(Mention: Garden Tools · Trowel. Reach it with colony send "Garden Tools".)'
+                '\n(Mention: Garden · Garden Onyx. Reach it with colony send "Garden".)')
+        self.assertEqual([c.args[0] for c in ensure.call_args_list], [plants, plants])
+        self.assertEqual([c.args[1] for c in paste.call_args_list],
+                         ["(Cc: Ledger also has this message, so there is no need to pass it on.)\n" + words + tail, unknown])
+        self.assertEqual(self.person_notes(ledger), [
+            "(Cc: this is your copy of the person's message to Plants. There is no need to pass it on.)\n" + words + tail])
+        self.assertEqual(self.person_notes(garden), [])
+        self.assertEqual(self.person_notes(tools), [])
+
+    def test_queued_and_parked_mentions_keep_the_hints_and_restore_the_original_draft(self):
+        from colony import outbox, parked, usage
+        tools = self.mention_projects()
+        plants, ledger, _ = self.roots
+        k = self.keys()
+        words = "Check with @Garden Tools."
+        hint = '\n\n(Mention: Garden Tools · Trowel. Reach it with colony send "Garden Tools".)'
+        self.serve()
+        with patch.object(usage, "turn_hold", return_value="waiting"):
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text=words, cc=k["Ledger"])[0], 202)
+            [row] = outbox.waiting(plants)
+            self.assertEqual(self.post("/chat/unsend", p=k["Plants"], id=row["id"]), (200, words))
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text=words, cc=k["Ledger"])[0], 202)
+        self.assertEqual(self.person_notes(ledger), [])
+        with patch.object(console, "live", return_value=True), patch.object(console, "paste_into", return_value=True) as paste:
+            self.assertEqual(len(outbox.deliver(plants)), 1)
+        self.assertTrue(paste.call_args.args[1].endswith(words + hint))
+        self.assertTrue(self.person_notes(ledger)[-1].endswith(words + hint))
+        self.assertEqual(self.post("/chat/send", p=k["Plants"], text=words, how="next")[0], 202)
+        [held] = parked.waiting(plants)
+        self.assertEqual(parked.said(held), words + hint)
+        with patch.object(usage, "turn_hold", return_value="waiting"):
+            self.assertEqual(self.post("/chat/parked", p=k["Plants"], id=held["id"])[0], 202)
+        [row] = outbox.waiting(plants)
+        self.assertEqual(row["text"], words + hint)
+        self.assertEqual(self.post("/chat/unsend", p=k["Plants"], id=row["id"]), (200, words))
+        self.assertEqual(self.person_notes(tools), [])
+
+    def test_chat_and_the_player_load_the_shared_mention_picker(self):
+        self.mention_projects()
+        self.serve()
+        asset = f"/static/player.js?v={board.player_version()}"
+        overview = self.fetch("/?p=0")[2]
+        chat = self.fetch("/?p=0&view=chat")[2]
+        for page in (overview, chat):
+            self.assertIn(f"src='{asset}'", page)
+            self.assertIn("data-address='Garden Tools'", page)
+            self.assertIn(">Trowel</span>", page)
+        self.assertIn("id='composer'", chat)
+        self.assertIn("P.recipientPicker(form,", chat)
+        player = self.fetch(asset)[2]
+        self.assertIn("recipientPicker(gc,", player)
+        self.assertIn("ta.addEventListener('input', mentionInput)", player)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_mentions_in_both_boxes_on_a_phone_and_with_a_keyboard(self):
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+const fs = require('node:fs');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const url = process.argv[1] + '/?p=' + process.argv[2] + '&view=chat';
+  const shots = process.env.COLONY_TEST_ARTIFACTS;
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  if (shots) fs.mkdirSync(shots, {recursive: true});
+  for (const colorScheme of ['light', 'dark']) {
+    for (const id of ['gc', 'composer']) {
+      const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme});
+      const page = await context.newPage(), label = id + ' ' + colorScheme;
+      await page.addInitScript((auto) => localStorage.setItem('aloud', auto), id === 'gc' ? '1' : '0');
+      await page.goto(url);
+      const form = page.locator('#' + id), ta = form.locator('textarea'), to = form.locator('.gcto');
+      const list = form.getByRole('listbox'), choices = list.getByRole('option');
+      await ta.tap();
+      await page.keyboard.insertText('@');                  // input without keydown, as from the phone's keyboard
+      await list.waitFor();
+      assert(await list.getByRole('option', {name: /Whole nest: Greenhouse/}).count() === 1, label + ' includes the nest');
+      await page.keyboard.insertText('Gar');
+      assert((await choices.allTextContents()).sort().join('|') === 'Garden Tools · Trowel|Garden · Garden Onyx', label + ' filters by project');
+      if (shots) await page.screenshot({path: shots + '/r292-' + id + '-' + colorScheme + '.png'});
+      await ta.press('Backspace'); await ta.press('Backspace'); await ta.press('Backspace');
+      await page.keyboard.insertText('Onyx');
+      assert(await choices.count() === 1, label + ' filters by agent');
+      await choices.getByText('Garden Onyx').tap();
+      assert(await ta.inputValue() === '' && await to.textContent() === 'To: Garden Onyx ▾', label + ' tap chose To and cleared query');
+      assert(await list.isHidden() && await ta.evaluate((el) => el === document.activeElement), label + ' keeps typing focus');
+      await page.keyboard.insertText('@Green');
+      await list.getByRole('option', {name: /Whole nest: Greenhouse/}).waitFor();
+      await ta.press('Enter');
+      assert(await ta.inputValue() === '' && await to.textContent() === 'To: Greenhouse nest ▾', label + ' Enter chose nest');
+      await ta.fill('See after frost.');
+      await ta.evaluate((el) => el.setSelectionRange(4, 4));
+      await page.keyboard.insertText('@');
+      await list.waitFor();
+      assert(await list.locator('[data-nest]').count() === 0, label + ' inline menu has only projects');
+      await page.keyboard.insertText('Trow');
+      await list.getByRole('option', {name: 'Garden Tools · Trowel'}).tap();
+      assert(await ta.inputValue() === 'See @Garden Tools after frost.'
+        && await to.textContent() === 'To: Greenhouse nest ▾', label + ' inline pick inserted the project at the caret');
+      await ta.fill('mail');
+      await page.keyboard.insertText('@Garden');
+      assert(await list.isHidden(), label + ' email has no menu');
+      await page.keyboard.insertText(' @Nobody');
+      await list.waitFor();
+      await page.keyboard.insertText(' ');
+      assert(await list.isHidden(), label + ' space without a match closes the list');
+      await page.keyboard.insertText('@');
+      await list.waitFor();
+      await ta.press('Escape');
+      assert(await list.isHidden() && (await ta.inputValue()).endsWith(' @'), label + ' Escape keeps the original text');
+      await ta.press('Backspace');
+      await page.keyboard.insertText('@');
+      await list.waitFor();
+      await page.locator('#chat > p').first().tap();
+      assert(await list.isHidden(), label + ' tap outside closes the list');
+      await context.close();
+    }
+  }
+  const desktop = await browser.newPage({viewport: {width: 1100, height: 844}});
+  await desktop.addInitScript(() => localStorage.setItem('aloud', '1'));
+  let sent = 0;
+  await desktop.route('**/chat/send', (r) => { sent++; return r.fulfill({status: 204}); });
+  await desktop.goto(url);
+  const ta = desktop.locator('#gc textarea'), list = desktop.locator('#gc .gclist');
+  await ta.fill('Ask @Gar');
+  const first = await list.getByRole('option', {selected: true}).textContent();
+  await ta.press('ArrowDown');
+  const second = await list.getByRole('option', {selected: true}).textContent();
+  assert(first !== second, 'ArrowDown selects the next project');
+  await ta.press('ArrowUp');
+  await ta.press('Enter');
+  assert(await list.isHidden() && (await ta.inputValue()).startsWith('Ask @Garden'), 'Enter picks on desktop');
+  await ta.press('Enter');
+  await desktop.locator('#gc .gcsaid').getByText('Sent to Plants', {exact: true}).waitFor();
+  assert(sent === 1, 'only Enter with the menu closed sends on desktop');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import nest
+        tools = self.mention_projects()
+        nest.join(self.roots[0], "Greenhouse")
+        nest.join(tools, "Greenhouse")
+        self.serve()
+        result = subprocess.run(['node', '-e', script, self.base, self.keys()["Plants"]], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_message_copied_to_other_projects_tells_each_copy_who_else_has_it(self):
         # the person, 2026-11-12: a Cc on a message they send, each copy saying the others have it, so the agents
         # don't write to each other to pass on what both were told

@@ -67,11 +67,13 @@ def _change(root, fn):
         return out
 
 
-def put(root, text, why, cc=(), words="", top=False, began=None):
+def put(root, text, why, cc=(), words="", top=False, began=None, mentions=""):
     """A message to wait, behind any already waiting (`top`: marked for the strongest model; `began`: when the person
-    began writing it, board.answered_line). Its record."""
+    began writing it, board.answered_line). Keep mention hints for the copies and the original words for Take back."""
     row = {"id": secrets.token_hex(6), "at": time.time(), "text": text, "why": why,
            "cc": [str(c) for c in cc], "words": words}
+    if mentions:
+        row["mentions"] = mentions
     if top:
         row["top"] = True
     if began:
@@ -155,7 +157,8 @@ def deliver(root):
             _change(root, lambda rows: rows.remove(next(r for r in rows if r["id"] == head["id"])))
             if ids:
                 parked.taken(root, ids, "message")
-            board.sent_on(root, text, [Path(c) for c in head.get("cc", [])], head.get("words", ""), head.get("began"))
+            words = head.get("words", "") + head.get("mentions", "")
+            board.sent_on(root, text, [Path(c) for c in head.get("cc", [])], words, head.get("began"))
             gone.append(head)
 
 

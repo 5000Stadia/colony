@@ -20,10 +20,10 @@ from . import board
 FILE = "mail.jsonl"
 
 
-def names():
+def names(roots=None):
     """Each project's address: its folder name, made unique on the board if two share one."""
     out, seen = {}, {}
-    for p in board.projects():
+    for p in board.projects() if roots is None else roots:
         base = p.name
         seen[base] = seen.get(base, 0) + 1
         out[p] = base if seen[base] == 1 else f"{base}-{seen[base]}"
