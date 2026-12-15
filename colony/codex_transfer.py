@@ -38,7 +38,11 @@ SCHEMAS = {
                                 '73eda4e525763a70d17e61ccc7cf23d3a62695d14777e3fb4ddcad6ccb274790',
                                 # Codex 0.176 (migration 10): thread_turns.client_turn_id, a turn's id as its client
                                 # named it, naming no other thread (copied with its turn by thread_id)
-                                '66a909cd6260612ca0004f48ac27201ac5d782916defbe7d595bf1885598d3fb'},
+                                '66a909cd6260612ca0004f48ac27201ac5d782916defbe7d595bf1885598d3fb',
+                                # Codex 0.178 (migration 11): thread_history_projection_state.items_revision and
+                                # items_revision_byte_offset, a thread's own items fingerprint and a byte position in its
+                                # rollout, which is copied byte for byte (copied with its row by thread_id)
+                                '039aa0ac4b5c896073ba5d8fbbcd580e13a211986d5e7136f291ff8de31378ff'},
 }
 
 
