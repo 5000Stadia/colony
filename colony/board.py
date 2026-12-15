@@ -3826,8 +3826,9 @@ def nests_for_box(reg=None):
     return out
 
 
-def mention_lines(text, reg):
-    """The project and agent meant by each @name, with the address colony send uses."""
+def mention_lines(text, reg, skip=()):
+    """The project and agent meant by each @name, with the address colony send uses. Not the ones in `skip`: the
+    project the message goes to has it already, and a line telling its agent how to reach itself says nothing."""
     if "@" not in text:
         return ""
     from . import mail
@@ -3843,12 +3844,13 @@ def mention_lines(text, reg):
     lines = []
     for found in re.finditer(r"(?<!\S)@(" + names + r")(?![\w@-]|[.'][\w])", text, re.IGNORECASE):
         p = named.get(found[1]) or folded.get(found[1].casefold())
-        if p is None:
+        if p is None or str(p) in skip:
             continue
         address = addresses[p]
         quoted = re.sub(r'([\"\\$`])', r'\\\1', address)
         options = "-- " if address.startswith("-") else ""
-        lines.append(f'(Mention: {address} · {agents[p]}. Reach it with colony send {options}"{quoted}".)')
+        named_as = address if agents[p] == address else f"{address} · {agents[p]}"
+        lines.append(f'(Mention: {named_as}. Reach it with colony send {options}"{quoted}".)')
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
@@ -15866,7 +15868,7 @@ class Handler(BaseHTTPRequestHandler):
             if whole and not members:
                 return self._send(400, b"no such nest")
             dst = src = members[0] if whole else projects(registry())[int(key)]
-            mentions = mention_lines(text, reg)
+            mentions = mention_lines(text, reg, skip=() if whole else (str(dst),))
             if self._uploads:                              # kept where the one it's for can read them, their paths in the message
                 try:
                     kept = [f"Attached: {Path(dst) / pins.save_upload(dst, *u)}" for u in self._uploads]

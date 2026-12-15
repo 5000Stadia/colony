@@ -15166,6 +15166,17 @@ class TellProjectsTest(BoardBase):
         self.assertEqual(self.person_notes(garden), [])
         self.assertEqual(self.person_notes(tools), [])
 
+    def test_a_mention_of_the_project_written_to_adds_no_line_and_one_name_shows_once(self):
+        tools = self.mention_projects()
+        plants, ledger, garden = self.roots
+        self.serve()
+        with patch.object(console, "ensure", return_value="t"), \
+                patch.object(console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", p=self.keys()["Plants"], text="Nice @Plants")[0], 204)
+            self.assertEqual(self.post("/chat/send", p=self.keys()["Plants"], text="Ask @Ledger")[0], 204)
+        self.assertEqual([c.args[1] for c in paste.call_args_list], [
+            "Nice @Plants", 'Ask @Ledger\n\n(Mention: Ledger. Reach it with colony send "Ledger".)'])
+
     def test_queued_and_parked_mentions_keep_the_hints_and_restore_the_original_draft(self):
         from colony import outbox, parked, usage
         tools = self.mention_projects()
