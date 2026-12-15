@@ -94,8 +94,11 @@ def tick(now=None):
     if enabled(reg["settings"], now):
         weeks = {key: over_line(key, now) for key in providers.PROVIDERS}
     if any(weeks.values()):
+        limited = usage.paused()
         for root in board.projects(reg, adopt=False):
-            if not root.is_dir():
+            # one the person paused, or held at a usage limit, waits for that, not for Throttle: its band would
+            # misname the hold (Dec 15: Turbo's band showed on a paused project the watcher was leaving be)
+            if not root.is_dir() or board.paused(root) or str(root) in limited:
                 continue
             try:
                 home = providers.key(providers.of(root))

@@ -1004,6 +1004,15 @@ class ThrottleTest(TurboBase):
         throttle.tick(self.now + 180)
         self.assertIsNone(self.status(self.now + 180), "either week can release the hold")
 
+    def test_a_project_paused_by_the_person_is_not_held_by_throttle(self):
+        board.pause_project(self.root)
+        throttle.tick(self.now)
+        self.assertIsNone(self.status(), "the person's pause holds it, not Throttle")
+        self.assertNotIn("notice-throttle", board.render(board.registry(), 0, "roadmap"))
+        board.resume_project(self.root)
+        throttle.tick(self.now + 60)
+        self.assertIsNotNone(self.status(self.now + 60))
+
     def test_an_unusable_or_unreachable_week_does_not_keep_the_project_running(self):
         self.spend["codex"] = .1
         self.alt_available = False
