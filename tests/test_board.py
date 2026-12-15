@@ -16201,6 +16201,8 @@ class LineTest(BoardBase):
                          "a reply is heard once every part of it is")
 
     def test_the_line_begins_when_it_goes_live_and_leaves_out_notices_to_every_project_and_carry_overs(self):
+        from colony import usage
+
         (board.home() / "line.json").unlink()
         self.talk(self.root, ("you", "2026-10-27T10:00:00Z", "old"), ("say", "2026-10-27T10:01:00Z", "Said before the line."))
         self.assertEqual(self.line()["total"], 0, "what came before it counts as heard")
@@ -16208,9 +16210,15 @@ class LineTest(BoardBase):
         self.assertAlmostEqual(board.iso_epoch(since), time.time(), delta=60, msg="the moment it went live")
         (board.home() / "line.json").write_text(json.dumps({"since": self.SINCE}))
         shop, seeds = self.project("shop"), self.project("seeds")
-        notice = "[colony] Usage is at 98%: winding down."
+        at = self.at(11, 0)
+        limits = {"used": 98, "resets_at": board.iso_epoch(self.at(15, 0))}
         for root in (self.root, shop, seeds):     # one notice to them all: their replies are the same reply many times over
-            self.talk(root, ("colony", self.at(11, 0), notice), ("say", self.at(11, 1), "Noted, pausing."))
+            with patch.object(board, "now", return_value=at):
+                note = board.add_note(root, None, usage.wind_down(root, providers.get("codex"), "weekly", limits),
+                                      author="colony", quiet=True)
+                board.delivered(root, [note])
+            self.talk(root, ("colony", at, "[colony] You have an update from Colony, sent quiet: handed over now, while you're idle."),
+                      ("say", self.at(11, 1), "Noted, pausing."))
         self.talk(self.root, ("colony", self.at(12, 0), "[colony] Context carry-over (refresh)\n<colony-carry>x</colony-carry>"),
                   ("say", self.at(12, 1), "Carried over: the fern."),
                   ("colony", self.at(12, 30), "[colony] You have mail."), ("say", self.at(12, 31), "Read the mail."))
@@ -16222,6 +16230,70 @@ class LineTest(BoardBase):
         self.assertEqual(len(board.projects(board.registry())), 2)
         self.assertEqual([x["w"] for x in self.line()["line"]], ["Read the mail."], "old replies don't come back as new")
         self.assertEqual([r["how"] for r in board.read(self.root, "heard.jsonl") if r["k"] == f"s{self.at(11, 0)}-0"], ["wide"])
+
+    def test_mail_and_the_persons_nest_note_in_one_span_stay_in_the_line(self):
+        board.set_setting("messaging", "on")
+        bookflow, scry, fresh = [self.project(name) for name in ("bookflow", "scry", "scry-fresh-eyes")]
+        at, reply = "2026-12-15T19:58:54Z", "2026-12-15T19:59:02Z"
+        with patch.object(board, "now", return_value=at), patch.object(mail, "blocker", return_value=None):
+            for root, sender in ((bookflow, self.root), (self.root, bookflow)):
+                message = mail.send(root.name, "The new export is ready.", by=sender.name)
+                mail.delivered(root, [message])
+                self.talk(root, ("colony", at, "[colony] You have mail from another project in the colony."),
+                          ("say", reply, f"Read the mail from {sender.name}."))
+            for root in (scry, fresh):
+                note = board.add_note(root, None, "Check the latest changes.", author="person")
+                board.delivered(root, [note])
+                self.talk(root, ("colony", at, "[colony] You have a note from the person on the board."),
+                          ("say", reply, f"{root.name} checked the changes."))
+        self.assertEqual(self.line()["total"], 4)
+        self.assertFalse(any(board.read(root, "heard.jsonl") for root in (bookflow, self.root, scry, fresh)))
+
+    def test_broadcasts_count_by_notice_and_keep_turns_with_other_deliveries(self):
+        from colony import machine
+        from colony.turbo import NUDGE
+
+        board.set_setting("messaging", "on")
+        roots = [self.root] + [self.project(name) for name in ("shop", "seeds", "tools", "pond")]
+        at = self.at(11, 0)
+        machine_state = {"by": board.iso_epoch(self.at(12, 0)), "mode": "restart"}
+        with patch.object(board, "now", return_value=at), patch.object(mail, "blocker", return_value=None):
+            for i, root in enumerate(roots):
+                prompt = machine.words(machine_state, f"n{i:08x}")
+                if root.name == "shop":
+                    prompt = machine.words(dict(machine_state, mode="off"), f"n{i:08x}")
+                elif root.name == "seeds":
+                    board.delivered(root, [board.add_note(root, None, "Please check the seedlings.", author="person")])
+                elif root.name == "tools":
+                    mail.delivered(root, [mail.send(root.name, "The new tools are ready.", by=self.root.name)])
+                elif root.name == "pond":
+                    board.delivered(root, [board.add_note(root, None, "The helper finished.", author="colony", kind="helper")])
+                    prompt = NUDGE
+                self.talk(root, ("colony", at, prompt), ("say", self.at(11, 1), f"Reply from {root.name}."))
+        self.assertEqual(self.line()["total"], 5, "different notices and mixed deliveries don't qualify")
+        for i, root in enumerate(roots[:3]):
+            self.talk(root, ("colony", self.at(11, 5), machine.words(machine_state, f"n{i:08x}")),
+                      ("say", self.at(11, 6), "Parked for the restart."))
+        self.assertEqual(self.line()["total"], 5, "three copies of the same typed notice qualify")
+        self.assertTrue(all([r["how"] for r in board.read(root, "heard.jsonl")] == ["wide"] for root in roots[:3]))
+
+    def test_unwide_restores_only_the_named_marks_in_an_open_line(self):
+        at = self.at(11, 0)
+        keys = ["restore", "previous", "played"]
+        board.append_rows(self.root, "line.jsonl", [
+            {"k": k, "t": at, "at": at, "text": k, "colony": int(board.iso_epoch(at) // board.WIDE)} for k in keys
+        ])
+        self.assertEqual(self.keys(self.line()), keys)
+        board.append_rows(self.root, "heard.jsonl", [
+            *[{"k": k, "how": "wide", "at": at} for k in keys],
+            {"k": "previous", "how": "wide", "at": self.at(10, 0)},
+            {"k": "played", "how": "heard", "at": self.at(11, 1)},
+        ])
+        self.assertEqual(self.line()["total"], 0)
+        board.append_rows(self.root, "heard.jsonl", [
+            {"k": k, "how": "unwide", "of": at, "at": self.at(11, 5)} for k in keys
+        ])
+        self.assertEqual(self.keys(self.line()), ["restore"])
 
     def test_a_reply_stays_in_the_line_past_the_next_message_its_tenth_part_and_a_new_session(self):
         self.talk(self.root, ("you", self.at(10, 0), "list them"), *[("say", self.at(10, 1, n), f"Part {n}.") for n in range(12)])

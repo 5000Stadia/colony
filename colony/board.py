@@ -7400,16 +7400,83 @@ def iso_epoch(stamp):
         return 0
 
 
-WIDE = 300                   # seconds: colony starting a turn in many projects within one span is one notice to them all
+WIDE = 300                   # seconds in which copies of a broadcast are counted together
 
 
 def colony_wide(started):
-    """The spans (WIDE seconds each, numbered) in which colony started a turn in three projects or more, from {project:
-    the spans its colony-started turns began in}: a notice to them all (a usage limit, a safe pause, colony updated),
-    so their replies are the same reply many times over, and none of them is read aloud among the projects."""
+    """The broadcasts that started a turn in three or more projects, from {project: its broadcast keys}."""
     from collections import Counter
-    seen = Counter(b for spans in started.values() for b in set(spans))
+    seen = Counter(b for notices in started.values() for b in set(notices))
     return {b for b, n in seen.items() if n >= 3}
+
+
+_COLONY_UPDATE = re.compile(r"\[colony\] You have an update from Colony(?:, sent quiet: handed over now, while you're idle)?\.")
+_MACHINE_RESTARTED = re.compile(r"\[colony\] This machine restarted \([^\n]+\), and colony started your console again in this conversation\.")
+_MACHINE_PARK = re.compile(r"\[colony\] The person is (?:restarting this machine|shutting this machine down), by [^\n]+? at the latest\. Park your work:")
+
+
+def _notice_hash(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _wide_prompt(text):
+    """The watcher uses one update nudge for every Colony note. Machine notices also go in as their own text."""
+    if _COLONY_UPDATE.fullmatch(text):
+        return "update"
+    if _MACHINE_RESTARTED.match(text):
+        return _notice_hash(text)
+    if _MACHINE_PARK.match(text):
+        return _notice_hash(re.sub(r"(?<=colony noted )n[0-9a-f]{8}\b", "", text))    # one receipt per project
+    return None
+
+
+def _wide_note(note):
+    """The shared part of a broadcast left as a note. Usage instructions can include project-specific settings."""
+    if note.get("author") != "colony":
+        return None
+    text, kind = note["text"], note.get("kind")
+    if kind == "park":
+        return _wide_prompt(text)
+    if kind == "resume":
+        reason, carry, _ = text.partition(". Carry on where you stopped")
+        if reason.startswith("Safe pause over: ") and carry and reason.endswith((
+                "usage limit has reset", "usage windows have reset or fallen below their pause thresholds",
+                "the week it paused at has reset")):
+            return _notice_hash(reason)
+        if text.startswith('A usage limit stopped you mid-work (it said: "') and text.endswith("It has lifted: carry on where you stopped."):
+            return _notice_hash(text)
+    if kind is None:
+        for start, end in (("Safe pause: ", ". Wind down now,"), ("Week pause: ", ". Wind down now:"),
+                           ("Colony stopped your turn: ", ". Your conversation is kept")):
+            if text.startswith(start) and end in text:
+                return _notice_hash(text.partition(end)[0])
+        if text == "The person cancelled the machine's restart: carry on as before.":
+            return _notice_hash(text)
+    return None
+
+
+def _line_broadcast(root, prompt, previous, began, first):
+    """Match the handoff receipts for a possible broadcast at the turn's start. A hook may stamp them just before
+    or after the prompt is logged. A separate note, any project mail or the person's queued input keeps the reply."""
+    from . import mail, parked
+    start = iso_epoch(began)
+    if not start:
+        return None
+    after = max(start - 30, int(iso_epoch(previous)))
+    before = min(start + 30, max(start, iso_epoch(first)) + 1)
+
+    def handed(at):
+        return after <= at <= before
+
+    if (any(handed(iso_epoch(m["delivered_at"])) for m in mail.inbox(root) if m["delivered_at"])
+            or any(handed(m["taken"]) for m in parked.handed(root))):
+        return None
+    notices = {_wide_note(n) for n in notes(root) if n["delivered_at"] and handed(iso_epoch(n["delivered_at"]))}
+    if prompt != "update":
+        notices.add(prompt)
+    if len(notices) == 1 and (notice := notices.pop()):
+        return f"{int(start // WIDE)}:{notice}"
+    return None
 
 
 # ---------------------------------------------------------------- the unheard line (R123)
@@ -7513,20 +7580,21 @@ def library_notice(root, pin):
 def _said(kept, row, at):
     k = row.get("k")
     if k and k not in kept["rows"]:
+        broadcast = row.get("broadcast")              # legacy rows with only "colony" carry no notice identity
         kept["rows"][k] = {"t": row["t"], "at": row["at"], "e": iso_epoch(row["at"]), "w": short(row["text"], 320),
-                           "pos": at, **({"colony": row["colony"]} if "colony" in row else {})}
+                           "pos": at, **({"broadcast": broadcast} if isinstance(broadcast, str) and broadcast else {})}
         kept["order"].append(k)
         kept["turns"].setdefault(row["t"], []).append(k)
-        if "colony" in row:
-            kept["spans"].add(row["colony"])
+        if "broadcast" in kept["rows"][k]:
+            kept["broadcasts"].add(broadcast)
         if row.get("author") == "colony" and ("showcase" in row or "notice" in row):
             kept["notices"][k] = row
 
 
 def line_rows(root):
-    """Replies and Colony notices by key, time and turn, with the WIDE spans of prompts the agent replied to."""
+    """Replies and Colony notices by key, time and turn, with the broadcasts the agent replied to."""
     return _record(Path(root) / ".board" / "line.jsonl",
-                   lambda: {"rows": {}, "order": [], "turns": {}, "spans": set(), "notices": {}}, _said)
+                   lambda: {"rows": {}, "order": [], "turns": {}, "broadcasts": set(), "notices": {}}, _said)
 
 
 def _marked(kept, row, at):
@@ -7539,8 +7607,15 @@ def _marked(kept, row, at):
     elif how == "folded" and k:                  # a working note folded with the work: out of the line, never "recent"
         kept["marks"].setdefault(k, how)
         kept["folded"].add(k)
-    elif how == "wide" and k:                    # a reply to a notice colony gave every project: out for good, never "recent"
-        kept["marks"].setdefault(k, how)
+    elif how == "wide" and k:                    # a reply to a broadcast, never "recent"
+        kept["wide"].setdefault(k, set()).add(row.get("at"))
+    elif how == "unwide" and k:
+        stamps = kept["wide"].get(k)
+        if stamps and row.get("of") in stamps:
+            stamps.remove(row["of"])
+            if not stamps:
+                del kept["wide"][k]
+                kept["reopened"] += 1
     elif how in MARKS and k:
         kept["marks"].setdefault(k, how)
         kept["recent"].append((iso_epoch(row.get("at", "")), k, how))
@@ -7549,15 +7624,16 @@ def _marked(kept, row, at):
 
 
 def heard_state(root):
-    """What of the project's line was heard, skipped or seen (the first mark of each part), cleared (by which Clear), and
-    which Clears were undone."""
+    """The project's heard parts, Clears and broadcast marks, with their reversals applied."""
     return _record(Path(root) / ".board" / "heard.jsonl",
-                   lambda: {"marks": {}, "cleared": {}, "undone": set(), "clears": {}, "recent": [], "folded": set()}, _marked)
+                   lambda: {"marks": {}, "cleared": {}, "undone": set(), "clears": {}, "recent": [], "folded": set(),
+                            "wide": {}, "reopened": 0}, _marked)
 
 
 def _gone(hs, k):
-    """Out of the line: heard, skipped or seen, or cleared by a Clear not undone."""
-    return k in hs["marks"] or any(c not in hs["undone"] for c in hs["cleared"].get(k, ()))
+    """Whether a current mark or Clear keeps the part out of the line."""
+    return (k in hs["marks"] or k in hs["wide"]
+            or any(c not in hs["undone"] for c in hs["cleared"].get(k, ())))
 
 
 def append_rows(root, name, rows):
@@ -7750,14 +7826,21 @@ def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
         if kind == "queued":
             continue                         # sent mid-turn, not taken up yet: listed after all, never a turn's start
         if kind in ("you", "colony", "compact"):
-            t = {"at": at, "from": kind, "n": 0, "last": "",
+            previous = (t.get("last") or t["at"]) if t else ""
+            t = {"at": at, "n": 0, "last": "",
                  "carry": kind == "colony" and text.lstrip().startswith("[colony] Context carry-over (")}
+            if kind == "colony" and (prompt := _wide_prompt(text.lstrip())):
+                t["wide_prompt"] = prompt
+                t["previous"] = previous
             continue
         if t is None:
-            t = {"at": at, "from": None, "n": 0, "last": ""}
+            t = {"at": at, "n": 0, "last": ""}
         j, when = t["n"], at or t["last"] or t["at"]
         t["n"] += 1
         t["last"] = at or t["last"]
+        if prompt := t.pop("wide_prompt", None):
+            if root is not None and iso_epoch(when) >= since:
+                t["broadcast"] = _line_broadcast(root, prompt, t.pop("previous", ""), t["at"], when)
         k = f"s{t['at']}-{j}"
         if kind == "step" and t.get("notes"):          # work went on after them: they were working notes (a_note)
             if folded is not None:
@@ -7769,7 +7852,7 @@ def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
             continue
         if words := spoken_text(text, root):
             out.append({"k": k, "t": t["at"], "at": when, "text": words,
-                        **({"colony": int(iso_epoch(t["at"]) // WIDE)} if t["from"] == "colony" else {})})
+                        **({"broadcast": t["broadcast"]} if t.get("broadcast") else {})})
             have.add(k)
     st["turn"] = t
     return out
@@ -7832,8 +7915,9 @@ def _waiting(root, rec, hs):
     """The project's parts still in the line, in order: from those waiting at the last look and those added since; an
     Undo, which brings parts back, has them all looked at again."""
     c = _OPEN.get(str(root))
-    if not c or c["rec"] is not rec or c["hs"] is not hs or c["undone"] != len(hs["undone"]):
-        c = {"rec": rec, "hs": hs, "undone": len(hs["undone"]), "n": 0, "keys": []}     # (a record read afresh too)
+    undone = len(hs["undone"]) + hs["reopened"]
+    if not c or c["rec"] is not rec or c["hs"] is not hs or c["undone"] != undone:
+        c = {"rec": rec, "hs": hs, "undone": undone, "n": 0, "keys": []}     # (a record read afresh too)
     keys = c["keys"] + rec["order"][c["n"]:]
     c["keys"], c["n"] = [k for k in keys if not _gone(hs, k)], len(rec["order"])
     _OPEN[str(root)] = c
@@ -7856,14 +7940,14 @@ def line(plist, dev="", arm=""):
     with _RECLOCK:
         got = [(str(i), root, line_rows(root), heard_state(root)) for i, root in enumerate(plist) if Path(root).exists()]
         # a notice colony gave them all is answered by each: none of those replies is read among the projects
-        wide = colony_wide({p: rec["spans"] for p, _, rec, _ in got})
+        wide = colony_wide({root: rec["broadcasts"] for _, root, rec, _ in got})
         for p, root, rec, hs in got:
             mine, same = {}, []
             waiting = _waiting(root, rec, hs)
             titles = item_names(root) if waiting else {}
             for k in waiting:
                 r = rec["rows"][k]
-                if r.get("colony") in wide:
+                if r.get("broadcast") in wide:
                     same.append(k)
                     continue
                 if r["e"] < since:
@@ -7912,7 +7996,8 @@ def mark_line(plist, how, keys, dev="", view=""):
             rec, hs = line_rows(root), heard_state(root)
             for k in dict.fromkeys(ks if isinstance(ks, list) else []):
                 r = rec["rows"].get(k)
-                if not r or (_gone(hs, k) if clear else k in hs["marks"]):
+                gone = _gone(hs, k) if clear else k in hs["marks"] or k in hs["wide"]
+                if not r or gone:
                     continue                     # not a part of the line (before it began, a question's), or out already
                 if read and any(r["e"] >= a for a in held):
                     out["refused"].setdefault(p, []).append(k)
@@ -7952,7 +8037,7 @@ def unclear(plist, clear, dev="", view=""):
             hs = heard_state(root)
             due = clear and clear in hs["clears"] and clear not in hs["undone"] and t - hs["clears"][clear] <= UNDO
             # those it took that nothing else took out: heard since, or cleared by another Clear, they stay out
-            back = sum(1 for k, ids in hs["cleared"].items() if clear in ids and k not in hs["marks"]
+            back = sum(1 for k, ids in hs["cleared"].items() if clear in ids and k not in hs["marks"] and k not in hs["wide"]
                        and not any(c != clear and c not in hs["undone"] for c in ids)) if due else 0
         if due:
             n += back
