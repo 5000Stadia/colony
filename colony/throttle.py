@@ -1,4 +1,7 @@
-"""Hold new automatic turns while every week a project can work on would run out early."""
+"""Hold new automatic turns while every week a project can work on would run out early.
+
+Its holds live in throttle.json, never in usage/paused.json: those records also drive wind-down and can interrupt
+work at a credit stop, while Throttle only waits between turns."""
 import math
 import secrets
 import time
