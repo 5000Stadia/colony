@@ -8105,6 +8105,46 @@ class ReaderTest(BoardBase):
         self.assertEqual(gone.returncode, 2)
         self.assertIn("no file /pin/open?n=plants&id=p00000000", gone.stderr)
 
+    def test_showcase_file_links_keep_their_anchor(self):
+        board.track(self.root)
+        rel = "research/field report.html"
+        report = self.root / rel
+        report.parent.mkdir()
+        report.write_text('<h2 id="anchor">Findings</h2>')
+        pin = pins.add(self.root, rel, "The report")
+        encoded = "research/field%20report.html"
+        for target in (rel, f"/open?n=plants&f={encoded}", f"/pin/open?n=plants&id={pin['id']}"):
+            with self.subTest(target=target):
+                shown = self.cli("show", "Report", "--what", "the findings", "--link", target + "#anchor")
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+
+        entries = showcase.entries(self.root)
+        self.assertEqual([x["link"] for x in entries], [rel + "#anchor"] * 3)
+        page = board.render(board.registry(), 0, "showcase")
+        for x in entries:
+            self.assertIn(f"href='/open?n=plants&amp;f={encoded}&amp;s={x['id']}#anchor'", page)
+        self.assertIn(">Open field report.html</a>", page)
+
+        self.serve()
+        status, _, body = self.fetch(f"/open?n=plants&f={encoded}&s={entries[0]['id']}#anchor")
+        self.assertEqual(status, 200)
+        self.assertIn('id="anchor"', body)
+
+        missing = self.cli("show", "Missing", "--what", "gone", "--link", "research/missing.html#anchor")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("no file research/missing.html#anchor", missing.stderr)
+        self.assertEqual(showcase.entries(self.root), entries)
+
+    def test_a_hash_in_a_showcase_filename_stays_in_the_path(self):
+        board.track(self.root)
+        (self.root / "report.html").write_text('<h2 id="anchor">Findings</h2>')
+        (self.root / "report.html#anchor").write_text("Another file")
+        literal = showcase.add(self.root, "File with a hash", "The whole file", link="/open?n=plants&f=report.html%23anchor")
+        anchored = showcase.add(self.root, "Section of the report", "The findings", link="report.html#anchor")
+        page = board.render(board.registry(), 0, "showcase")
+        self.assertIn(f"class='open' href='/open?n=plants&amp;f=report.html%23anchor&amp;s={literal['id']}'", page)
+        self.assertIn(f"class='open' href='/open?n=plants&amp;f=report.html&amp;s={anchored['id']}#anchor'", page)
+
     def test_a_link_shown_again_is_one_card_its_earlier_showings_kept_under_it(self):
         board.track(self.root)
         (self.root / "atlas.pdf").write_bytes(b"%PDF-1.4 x")

@@ -7362,9 +7362,8 @@ def activity_notice(root, view, entry, heading):
 
 def showcase_notice(root, entry, version=False):
     kind = "a new version" if version else "something new"     # the project speaking, as in its Chat and read aloud
-    activity_notice(root, "showcase", {"id": entry["id"], "title": entry["title"], "link": entry["link"],
-                                       "what": short(entry["what"], 140)},
-                    f"I put {kind} in the Showcase: ")
+    notice = {field: entry[field] for field in ("id", "title", "link", "fragment") if field in entry}
+    activity_notice(root, "showcase", dict(notice, what=short(entry["what"], 140)), f"I put {kind} in the Showcase: ")
 
 
 def library_notice(root, pin):
@@ -11471,7 +11470,9 @@ def try_html(text, pid, root, x):
     folder, a file or an address the person couldn't tap): a path only where it is in the project, so none leads
     nowhere, found from the project's folder or the entry's own; each carrying the entry, as its card does."""
     from . import opener
-    here = [Path(root)] + ([(Path(root) / x["link"]).parent] if x.get("link") and not showcase.is_url(x) else [])
+    here = [Path(root)]
+    if x.get("link") and not showcase.is_url(x):
+        here.append((Path(root) / showcase.file_path(x)).parent)
 
     def path(m):
         word = m.group(1).rstrip(".")
@@ -11549,7 +11550,8 @@ def showcase_html(pid, root, *, new_entries=()):
             return f"<p class='muted'>{e(x['link'])} is no longer in the project.</p>"
         tab = opener.NEW_TAB if got[1] else ""
         if button and not showcase.is_url(x) and showcase.mime(x).startswith("image/"):
-            raw = got[0].removesuffix('&viewer=1')
+            raw, marker, fragment = got[0].partition("#")
+            raw = raw.removesuffix("&viewer=1") + marker + fragment
             return f"<a class='shotlink' href='{e(got[0])}'{tab}><img class='shot' src='{e(raw)}' alt='{e(x['title'])}' loading='lazy'></a>"
         return f"<a class='{'open' if button else 'opensmall'}' href='{e(got[0])}'{tab}>{e(opener.open_label(x))}</a>"
 
@@ -14154,7 +14156,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         rel = path.relative_to(root.resolve()).as_posix()
         entry_activity(root, "library", pins.announced(root, target=rel, url=False), True)
-        matches = [x["id"] for x in showcase.entries(root) if x["link"] == rel]
+        matches = [x["id"] for x in showcase.entries(root) if showcase.file_path(x) == rel]
         entry_activity(root, "showcase", [showing] if showing in matches else matches[:1], True)
 
     def _entry_address(self, root, pin=None, showing=None):
@@ -14469,7 +14471,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"no such showcase entry")
             if showcase.is_url(x):
                 return self._entry_address(plist[pid], showing=x)
-            return self._redirect(opener.ref(pid, x["link"], entry=x["id"]))
+            href = opener.ref(pid, showcase.file_path(x), entry=x["id"])
+            return self._redirect(href + showcase.href_fragment(x))
         if url.path == "/pin/open":                   # a Library entry opened by its ID
             from . import opener
             pin = pins.get(plist[pid], (q.get("id") or [""])[0]) if plist else None

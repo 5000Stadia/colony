@@ -113,7 +113,9 @@ def entry_link(key, root, x):
         if re.match(r"https?://", x["link"], re.I):     # through the board, so the open counts as the person's look
             return f"/open?{board.project_query(root)}&s={x['id']}", True   # and clears its new mark (R265)
         return address(key, x["link"]), True
-    return _viewer(link(key, root, x["link"], entry=x["id"]), x['link'])
+    rel = showcase.file_path(x)
+    got = _viewer(link(key, root, rel, entry=x["id"]), rel)
+    return (got[0] + showcase.href_fragment(x), got[1]) if got else None
 
 
 def pin_link(key, root, p):
@@ -131,7 +133,7 @@ def _viewer(got, target):
 def open_label(x):
     """What an entry's one button says it opens, from its link: the file by its name, an address by its place."""
     if not showcase.is_url(x):
-        return f"Open {Path(x['link']).name}"
+        return f"Open {Path(showcase.file_path(x)).name}"
     parts = urllib.parse.urlsplit(x["link"])
     if parts.hostname == "claude.ai" and "/artifact/" in parts.path:
         return "Open the artifact on claude.ai"

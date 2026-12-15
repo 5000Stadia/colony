@@ -9,12 +9,14 @@ shown (holo-emitter's lab page, generalised).
 """
 import re
 import secrets
+import urllib.parse
 from pathlib import Path
 
 from . import board, pins
 
 FILE = "showcase.jsonl"
 FRESH = 6                    # entries shown in full before the rest fold into Earlier
+URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
 
 
 def entries(root):
@@ -32,9 +34,12 @@ def get(root, sid):
     return next((x for x in entries(root) if x["id"] == sid), None)
 
 
-def same(link):
-    """What makes two entries' links the same deliverable: the link as kept, a web address's closing slash aside."""
-    return link.rstrip("/") if is_url({"link": link}) else link
+def same(entry):
+    """What makes two entries' links the same deliverable, ignoring a web address's closing slash."""
+    link = entry.get("link") or ""
+    if not link:
+        return None
+    return (link.rstrip("/") if is_url(entry) else link), entry.get("fragment", "")
 
 
 def versions(root):
@@ -43,7 +48,7 @@ def versions(root):
     link stands alone. (P4: one atlas had been shown three times, a PDF three times, each as a card of its own.)"""
     cards, by_link = [], {}
     for x in entries(root):
-        k = same(x.get("link") or "")
+        k = same(x)
         if k and k in by_link:
             by_link[k]["earlier"].append(x)
             continue
@@ -56,20 +61,19 @@ def versions(root):
 
 def earlier(root, entry):
     """The entries shown before `entry` with the same link: the ones a new showing folds under itself."""
-    k = same(entry.get("link") or "")
+    k = same(entry)
     if not k:
         return []
     all_entries = entries(root)
     for i, x in enumerate(all_entries):
         if x["id"] == entry["id"]:
-            return [old for old in all_entries[i + 1:] if same(old.get("link") or "") == k]
+            return [old for old in all_entries[i + 1:] if same(old) == k]
     return []
 
 
 def from_board(root, link):
     """What a board address of this project's (/open?n=..&f=.., /pin/open?n=..&id=..) opens: its file in the project,
     or the pin's URL; None if `link` isn't one. An agent passes the address it reads on the board (Scry, Dec 12)."""
-    import urllib.parse
     u = urllib.parse.urlsplit(link)
     if u.scheme or u.netloc or u.path not in ("/open", "/pin/open"):
         return None
@@ -90,18 +94,27 @@ def add(root, title, what, try_="", link="", item=None):
     title, what, link = title.strip(), what.strip(), (link or "").strip()
     if not title or not what:
         raise ValueError("An entry needs its title and what it is.")
+    fragment = ""
+    if not URL.match(link):
+        link, marker, anchor = link.partition("#")
+        fragment = marker + anchor
     opens = from_board(root, link) if link else None
     if opens is not None:
         if not opens:
             raise FileNotFoundError(link)
         link = opens
-    if link and not re.match(r"^[a-z][a-z0-9+.-]*://", link, re.I):
+    if URL.match(link):
+        if fragment and "#" not in link:
+            link += fragment
+        fragment = ""
+    elif link or fragment:
         path = pins.inside(root, link)
         if not path or not path.is_file():
             raise FileNotFoundError(link)
         link = str(path.relative_to(Path(root).resolve()))
     entry = {"type": "entry", "id": "s" + secrets.token_hex(4), "at": board.now(), "title": title, "what": what,
-             "try": try_.strip(), "link": link, **({"item": item} if item else {})}
+             "try": try_.strip(), "link": link + fragment, **({"fragment": fragment} if fragment else {}),
+             **({"item": item} if item else {})}
     board.append(root, FILE, entry)
     return entry
 
@@ -116,8 +129,17 @@ def comment(root, sid, text):
 
 
 def is_url(entry):
-    return bool(re.match(r"^[a-z][a-z0-9+.-]*://", entry.get("link") or "", re.I))
+    return bool(URL.match(entry.get("link") or ""))
+
+
+def file_path(entry):
+    """The stored filesystem path. A filename can itself contain a hash."""
+    return entry["link"].removesuffix(entry.get("fragment", ""))
+
+
+def href_fragment(entry):
+    return urllib.parse.quote(entry.get("fragment", ""), safe="#%/?:@!$&'()*+,;=")
 
 
 def mime(entry):
-    return pins.mime({"target": entry["link"], "kind": "file"})
+    return pins.mime({"target": file_path(entry), "kind": "file"})
