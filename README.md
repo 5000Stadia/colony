@@ -280,7 +280,12 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   decides whether it needs a turn now. Each verdict is in the project's `.board/mail-judged.jsonl`.
 - **Models chosen from evidence:** Auto picks each role's model and effort from Artificial Analysis's
   Intelligence Index and cost per task (a free key, in Settings), among the models your programs can run; an
-  older version a newer one has replaced is left out, and a setting they don't measure isn't weighed. The
+  older version a newer one has replaced is left out, and a setting they don't measure isn't weighed. Each role
+  aims at a score between a ceiling (the top score any program reaches) and a floor (where, across programs, a
+  further point turns sharply dearer): the project's agent halfway, routine helpers a quarter of the way, chores at
+  the floor, step-up and consultants at the ceiling. Each program then takes, from its own best buys (settings no
+  cheaper one outscores), the cheapest within two points of the target, else the nearest. The Auto slider
+  (Intelligence → Balanced → Economy) moves every target by a sixth of that span a step. The
   Models page shows the picks, each model's measured settings, and intelligence against cost, with a switch
   that shows every other model they score, in grey. When one model's own limit runs out while its program
   still has room (Claude Code: "You've hit your Fable limit"), Auto picks the best of the rest until that
@@ -302,17 +307,20 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   once, quietly, to look it over: the little that will matter later goes where it would be found (a comment
   or test beside the code, the item's roadmap file, the project's instructions), and the rest ends with the
   item.
-- **Two subscriptions, one pool:** with Claude Code and Codex both signed in, a build that a Claude project's
-  agent hands to a routine or step-up helper starts on whichever program has more of its week left for the
-  work, never on a less capable model. Room is kept on each week for second opinions until its last day, and then
+- **Two subscriptions, one pool:** with Claude Code and Codex both signed in, a helper's work (routine, chores
+  or step-up) starts on the program likelier to leave neither week unused at its reset: each program's pick is
+  priced by the share of its week it takes, weighted by where that week is headed at its rate so far, and another
+  program's pick counts only where it reaches the role's target or the home pick's score. Room is kept on each week for second opinions until its last day, and then
   the week is used whole. `colony turbo` and the Usage page say where a new build starts now, and why. A project
-  that set its own model or weekly limit keeps it. The project's own agent changes program only at a break in its
-  work, since a move costs most of its conversation: as it finishes an item, it goes back to the program you chose
-  for it once that week has room, or off a week that would run out before its next item is done; and when a week
-  would stop it mid-item, it moves to a program with room rather than halt. It never moves back onto a week it left
-  before that week resets, and it is told what changed while another program ran the project.
-- **Turbo:** when a program's weekly usage runs more than 5 points behind pace (from day 2, aiming for 99%
-  the hour before the reset), its projects with queued work are turned up, each as it ticks: stronger
+  that set its own model or weekly limit keeps it. Each project's own agent goes by the same measure, under its
+  placement in Settings (Automatic, or pinned to Claude or Codex): on Automatic it changes program only at a break
+  in its work, since a move costs most of its conversation, at most once a day, when its week is headed to run out
+  and the other's to leave room; and when its week's limit holds it, it moves to a program with room rather than
+  halt. A pinned project stays and waits for its reset; one you paused never moves. It never moves back onto a week
+  it left before that week resets, and it is told what changed while another program ran the project.
+- **Turbo:** when a program's weekly usage runs behind pace by more than 12, 9, 6 and 3 points on days 3 to 6
+  of its week (not in the first two days; on the last, by its hourly forecast, aiming for 99% the hour before the
+  reset), its projects with queued work are turned up, each as it ticks: stronger
   models, going deeper on its agreed work, research on a topic you type. Alongside the work, never instead
   of it: an idle console with nothing waiting on you is woken, and models change only at an idle reload; an
   agent with nothing worth doing says so (`colony turbo --nothing`) and isn't woken again until its roadmap
