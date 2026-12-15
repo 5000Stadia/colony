@@ -1,11 +1,9 @@
 """A program running short (R256): while its week is on course to run out before its reset and another program has
-room, each lead on it hears, quietly, to stay lead and hand its work to helpers, which the pool places on the program
-with room, until the reset.
+room, leads are asked quietly to keep their own turns on the short week to what needs them. The pool places
+their helpers where a week has room. A lead may also move at a turn break under the program placement rules.
 
-Leads never move (the person's rule: each project's lead keeps its program), and the pool already sends a lead's
-routine and step-up helpers where a week has room; what it can't move is the lead's own turns. On Dec 10, a day
-before Claude's reset at 82% used, 70% of Claude's day had gone to its leads' own turns while their helpers went to
-Codex. So the leads are told, once a stretch, to keep their own turns to what needs them.
+On Dec 10, a day before Claude's reset at 82% used, 70% of Claude's day had gone to its leads' own turns while their
+helpers went to Codex. Each lead hears once per stretch.
 
 "On course to run out" is the pool's own weighing (pool.pressure): what the week would use before its reset at the
 rate it has run, over the room it has left. Above ON it starts; it lasts to the reset, unless the week has plainly
@@ -23,7 +21,7 @@ ON = 1.1            # pool.pressure at which a week runs short: it would run out
 OFF = 0.8           # pressure under which it has plainly room again, before its reset
 
 SHORT = ("{label}'s week is on course to run out before it resets {when} ({used:g}% used), and {other} has room. "
-         "Until that reset, stay this project's lead on {label}, and spend your own turns only on what needs you: "
+         "While your own turns use {label}'s week, spend them only on what needs you: "
          "deciding, briefing helpers, checking what they bring back, and answering the person. Hand the rest to "
          "helpers by colony's tier names: builds, fixes, reviews, tests, investigations and long reads; colony "
          "places routine and step-up helpers on {other} now. This changes no item's scope or order, and nothing "
@@ -153,5 +151,5 @@ def line(key):
     if not rec.get("on"):
         return ""
     told = sorted(Path(r).name for r in rec.get("projects") or {})
-    return ("  Running short of its reset: its leads stay, and hand their work to helpers placed where a week has room"
+    return ("  Running short of its reset: the pool places helpers where a week has room"
             + (f" (told: {', '.join(told)})" if told else " (no lead here has helpers colony places elsewhere)") + ".")

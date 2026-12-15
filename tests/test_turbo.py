@@ -726,8 +726,7 @@ class TurboTest(TurboBase):
 
 
 class ShortTest(TurboBase):
-    """R256: a week on course to run out before its reset, with room on another program: its leads stay, and hand
-    their work to helpers, which the pool places where there is room."""
+    """R256: while a program runs short, the pool places its leads' helpers where there is room."""
     def setUp(self):
         super().setUp()
         from colony import hand, pool, short
@@ -749,13 +748,13 @@ class ShortTest(TurboBase):
         self.assertTrue(n.get("quiet"), "heard on its next turn: it wakes no one")
         self.assertEqual(self.keys, [])
         for said in ("Claude Code's week is on course to run out before it resets", "(82% used), and Codex has room",
-                     "stay this project's lead on Claude Code", "builds, fixes, reviews, tests, investigations",
+                     "While your own turns use Claude Code's week", "builds, fixes, reviews, tests, investigations",
                      "places routine and step-up helpers on Codex now"):
             self.assertIn(said, n["text"])
         self.assertEqual(self.short.tick(self.now + 60), [], "once a stretch")
         self.assertEqual(len(self.told()), 1)
-        self.assertIn(f"Running short of its reset: its leads stay, and hand their work to helpers placed where a week "
-                      f"has room (told: {self.root.name})", turbo.report(self.now + 60))
+        self.assertIn(f"Running short of its reset: the pool places helpers where a week has room "
+                      f"(told: {self.root.name})", turbo.report(self.now + 60))
 
     def test_nothing_is_said_where_its_helpers_stay_home_or_the_week_has_room(self):
         self.goes["program"] = "claude"
