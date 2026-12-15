@@ -22,6 +22,10 @@ from pathlib import Path
 from . import board, console, work
 
 IDLE = 10 * 60               # seconds idle before a wake
+# Just after an acceptance the lead was told to start its next checkpoint, so a turn that ends without one missed
+# it: a wake comes sooner (a project's report, Dec 15: accepted, its handoff missed, then a turn of mail restarted
+# the ten idle minutes, and it sat with ready work until the person stepped in)
+SOON, JUST_ACCEPTED = 2 * 60, 60 * 60
 TALKING = 15 * 60            # the person spoke to it this recently: they're in a conversation, leave it to them
 # The roadmap has no mark for "the person parked this", only their words in the item, so those are read; reading one
 # wrongly only leaves out a nudge, which costs less than waking an agent for work it was told to leave. The last word
@@ -79,6 +83,15 @@ def accepted_handoff(root):
                key=lambda c: c.get('decided_at', ''), default=None)
     if last:
         return [last['id'], last.get('run', 0), last.get('decided_at')]
+
+
+def just_accepted(root, now):
+    """A lead whose last version was accepted within the hour, with none started since."""
+    try:
+        accepted = accepted_handoff(root)
+        return bool(accepted and accepted[2]) and now - board.epoch(accepted[2]) < JUST_ACCEPTED
+    except Exception:
+        return False
 
 
 def signature(root):
@@ -169,7 +182,7 @@ def tick(now=None):
             _idle.pop(key, None)
             continue
         first = _idle.setdefault(key, now)
-        if now - first < IDLE:
+        if now - first < (SOON if just_accepted(root, now) else IDLE):
             continue
         try:
             # its helpers or background work tell it when they end, on its screen or handed to another program: a nudge

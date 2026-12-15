@@ -606,6 +606,29 @@ class ContinuationTest(unittest.TestCase):
             self.assertEqual(send.call_count, 2)
             self.assertIn('items that can start: R3', send.call_args.args[1])
 
+    def test_a_lead_that_missed_its_handoff_just_after_an_acceptance_is_woken_sooner(self):
+        from colony import carryon
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text('## M1 — Build\n- [x] R1 First version\n- [ ] R2 Next piece\n')
+        lead.update(self.root, lambda g: g.pop('active_checkpoint'))
+        start = time.time()
+        for ago, woken_at in ((60, carryon.SOON + 1), (2 * carryon.JUST_ACCEPTED, carryon.IDLE + 1)):
+            decided = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start - ago))
+            lead.update(self.root, lambda g: g['checkpoints'][0].update(state='accepted', items=['R1'], decided_at=decided))
+            with (patch.object(board, 'projects', return_value=[self.root]),
+                  patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
+                  patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+                  patch.object(carryon, 'woke', return_value=None), patch.object(carryon, 'talking', return_value=False),
+                  patch.object(carryon.work, 'of') as work, patch.object(console, 'type_into', return_value=True) as send):
+                work.return_value.busy = False
+                carryon._idle.clear()
+                carryon.tick(now=start)
+                carryon.tick(now=start + woken_at - 2)
+                send.assert_not_called()
+                carryon.tick(now=start + woken_at)
+                send.assert_called_once()
+                self.assertIn('R2', send.call_args.args[1])
+
     def test_context_hold_pauses_once_and_lifts_with_the_live_refresh_job(self):
         self.own()
         atomic_json(context.file(self.root), dict(job=dict(session=self.tid, phase='requested')))
