@@ -676,7 +676,8 @@ def brief(root, what):
                         "chosen: what should it serve, and what should it leave out?")
     no_points = ("If nothing is worth changing, answer with the single line `Nothing to change.`: that is a full "
                  "answer, and padding one costs the project more than silence." if built else
-                 "If you have no points, write `Nothing to change.` on its own line.")
+                 "If nothing is worth changing, write `Nothing to change.` on its own line: padding a point costs the "
+                 "project more than silence, and so does padding the upkeep list.")
     task += ["Answer with at most five points, the most consequential first. Each: what to change, why (the evidence, "
              "naming the file where it rests on one), and what taking it up would cost. Say plainly where you are unsure, "
              f"and what fact would settle it. {no_points} Don't praise, don't restate the plan, and don't advise on how "
