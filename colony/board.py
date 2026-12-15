@@ -21,6 +21,7 @@ import subprocess
 import time
 import threading
 import urllib.parse
+from bisect import bisect_left
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4397,7 +4398,7 @@ def restore_bar():
 PAGE_TOOK = [0]
 
 # Read aloud off in Settings (R173): every way the board reads is out of sight, and Auto reads nothing.
-NO_VOICE = "button.inplay, button.listen, button.needplay, .readaudio, #cplayer { display:none !important }"
+NO_VOICE = "button.inplay, button.listen, button.readqueue, button.needplay, .readaudio, #cplayer { display:none !important }"
 
 
 def voice_ready():
@@ -4935,7 +4936,7 @@ PLAYER = """
   let L = {line: [], projects: {}, total: 0, since: '', ready: false}, tag = '', off = 0;
   // parts this page marked, by project and key (two projects' turns can begin in the same millisecond): out of its line
   // at once, before the board's next answer; and parts another device's Auto will read, as the board said: not seen here
-  const marked = new Set(), mk = (p, k) => p + ' ' + k;
+  const marked = new Set(), mk = (x, k) => x.p + ' ' + k + (x.q ? ' ' + x.q : '');
   const DEV = (() => { let d = ''; try { d = localStorage.getItem('dev') || ''; if (!d) { d = Math.random().toString(36).slice(2, 8);
     localStorage.setItem('dev', d); } } catch (e) {} return d || 'nodev'; })();
   const clock = () => Date.now() + off;   // the board's clock, which a part's own time is set by
@@ -4946,16 +4947,19 @@ PLAYER = """
   // board's next look would sort it, and a reply is read up to what of its own project landed after it began; the
   // rest of it comes after that, as Chat shows it.
   const firstAt = (x) => Date.parse(x.b[0][1]) || 0;
-  const inOrder = (xs) => xs.map((x, i) => [firstAt(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((a) => a[2]);
+  const inOrder = (xs) => xs.map((x, i) => [x.slot || 0, firstAt(x), i, x])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map((a) => a[3]);
   const upTo = (x, parts, others) => {
     const start = Date.parse(parts[0][1]) || 0;
-    const cut = Math.min(...others.filter((y) => y.p === x.p).map(firstAt).filter((t) => t > start));
+    const cut = Math.min(...others.filter((y) => y.p === x.p && !y.q).map(firstAt).filter((t) => t > start));
     return parts.filter(([, at], i) => !i || (Date.parse(at) || 0) < cut); };
   // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
-  const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x.p, k)))})).filter((x) => x.b.length));
+  const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
-  const inAuto = (x) => !(L.out || []).includes(String(x.p));
+  const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
+  let queuedIds = new Set();
+  const queued = (p, t) => queuedIds.has(id({p, t}));
   // What is being read is one reply, known by its project and turn, never by its place in a list that shifts (a reading
   // kept by place stood still as replies landed: the person's phone, 68 times, 2026-10-28). N: that reply, its parts'
   // words and how far it got; S: the session it is in, what Play or a row asked for and what Auto took up as it landed;
@@ -5032,10 +5036,12 @@ PLAYER = """
   // parts of a reply heard or skipped: only those still in the line, so a reply heard before plays again writing nothing
   function markParts(x, ks, how) {
     if (x.document) return;
-    const waiting = new Map(); L.line.forEach((y) => { if (y.p === String(x.p)) y.b.forEach(([k, at]) => waiting.set(k, at)); });
-    const mine = ks.filter((k) => waiting.has(k) && !marked.has(mk(x.p, k)));
+    const row = L.line.find((y) => id(y) === x.id);
+    if (!row) return;
+    const waiting = new Map(row.b);
+    const mine = ks.filter((k) => waiting.has(k) && !marked.has(mk(row, k)));
     if (!mine.length) return;
-    mine.forEach((k) => marked.add(mk(x.p, k))); legacy(x.name, mine, mine.map((k) => waiting.get(k)));
+    mine.forEach((k) => marked.add(mk(row, k))); legacy(x.name, mine, mine.map((k) => waiting.get(k)));
     send(how, {[x.p]: mine}, x.seat);
   }
   // Every page looks at the line: every few seconds while Auto is on or a reply is read, now and then otherwise; as it
@@ -5049,18 +5055,29 @@ PLAYER = """
       const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && armed ? '&arm=' + encodeURIComponent(new Date(armed).toISOString()) : '');
       const r = await fetch(u, {cache: 'no-store', headers: tag ? {'If-None-Match': tag} : {}}).catch(() => null);
       if (r) { const d = Date.parse(r.headers.get('Date') || ''); if (d) off = d + 500 - Date.now();
-        if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) { L = got; tag = r.headers.get('ETag') || ''; paced(got.pace); } } }
+        if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) {
+          L = got; tag = r.headers.get('ETag') || ''; queuedIds = new Set(got.line.filter((x) => x.q).map(id)); paced(got.pace); } } }
       // what the board no longer lists is out for good: this page needn't hold it out any more
-      const listed = new Set(); L.line.forEach((x) => x.b.forEach(([k]) => listed.add(mk(x.p, k))));
+      const listed = new Set(); L.line.forEach((x) => x.b.forEach(([k]) => listed.add(mk(x, k))));
       [...marked].forEach((k) => { if (!listed.has(k)) marked.delete(k); });
       if (able()) put('alive', Date.now());
-      if (N && !N.document && !N.tapped && !N.again && !playing && !N.blocks.slice(N.j).some((b) => listed.has(mk(N.p, b.k)))) { N = null; save(); }   // heard elsewhere meanwhile
+      if (N && !N.document && !N.tapped && !N.again && !playing &&
+          !L.line.some((x) => id(x) === N.id && x.b.some(([k]) => N.blocks.slice(N.j).some((b) => b.k === k)))) { N = null; save(); }   // heard elsewhere meanwhile
       arrivals(); changed();
     } finally { looking = false; schedule(); if (more) { more = false; look(); } }
   }
   const schedule = () => { O.ct.call(window, nextLook); nextLook = after(look, aloud() || N ? 4000 : document.hidden ? 60000 : 10000); };
   // a chat whose conversation grew asks for a look at once: a reply read as it lands, not at the next look
   const poke = () => { if (Date.now() - poked < 1000) return; poked = Date.now(); look(); };
+  // Keep taps on this page in order even when a request is still on its way to the board.
+  let queueTaps = Promise.resolve();
+  const queueReply = (p, t, button) => {
+    queueTaps = queueTaps.then(async () => {
+      const r = await fetch('/chat/line/queue', {method: 'POST', body: new URLSearchParams({p, t, dev: DEV})}).catch(() => null);
+      if (r && r.ok) { button.title = 'Queue for Auto'; await look(); }
+      else button.title = r && r.status === 404 ? 'No reply to read' : 'The board could not be reached';
+    });
+  };
   // What lands while Auto is on joins the session, read after what is being read (the backlog waits for Play); held by a
   // pause or a let-go, it waits there quietly until the tap that resumes
   const session = () => ({want: new Set(), play: new Set(), auto: new Map(), begun: new Set()});
@@ -5068,8 +5085,8 @@ PLAYER = """
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
     if (!aloud() || !armed) return;
-    const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));
-    if (!fresh.length) return;
+    const xs = visible(), fresh = xs.filter((x) => !x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));
+    if (!fresh.length && !xs.some((x) => x.q)) return;
     S = S || session();
     const added = [];
     fresh.forEach((x) => { if (!S.want.has(id(x))) { S.want.add(id(x)); S.auto.set(id(x), Date.now()); added.push(id(x)); } });
@@ -5089,16 +5106,18 @@ PLAYER = """
   };
   // the reply to read next: the first in the line the session asked for (Play, a row, Auto as it landed), by its keys;
   // the one being read comes again only for parts that landed in it since it began
+  const wanted = (x) => S.want.has(id(x)) || (aloud() && !!x.q);
   const nextUp = () => { if (!S) return null;
-    return visible().find((x) => S.want.has(id(x)) && (!autoPaused() || S.play.has(id(x)))
+    return visible().find((x) => wanted(x) && (!autoPaused() || S.play.has(id(x)))
       && !(N && id(x) === N.id && x.b.every(([k]) => N.blocks.some((b) => b.k === k)))) || null; };
-  const nextAfter = () => (S && visible().find((x) => S.want.has(id(x)) && !(N && id(x) === N.id))) || null;
+  const nextAfter = () => (S && visible().find((x) => wanted(x) && !(N && id(x) === N.id))) || null;
   // a reply's words, fetched as it is about to be read (and the next one's, ahead)
   const words = new Map(), wording = new Map();
   const fetched = (u, as) => fetch(u, {cache: 'no-store'}).then((r) => r.ok ? r[as]() : null).catch(() => null);
   const wantedKeys = (x) => {
+    if (x.q) return x.b.map(([k]) => k);
     const fresh = S && S.auto.has(id(x)) && !S.play.has(id(x)) ? x.b.filter(([, at]) => Date.parse(at) >= armed) : [];
-    const others = S ? visible().filter((y) => id(y) !== id(x) && S.want.has(id(y))) : [];
+    const others = S ? visible().filter((y) => id(y) !== id(x) && wanted(y)) : [];
     return upTo(x, fresh.length ? fresh : x.b, others).map(([k]) => k); };
   async function texts(p, i, ks) {
     const have = words.get(i), find = (k) => have.find((b) => b.k === k);
@@ -5426,7 +5445,7 @@ PLAYER = """
     if (autoPaused() && !(S && S.play.has(i))) { humSync(); return changed(); }
     if (!blocks.length) { if (S) S.want.delete(i); return replyDone(); }      // its words couldn't be had: on to the next
     N = {id: i, p: x.p, t: x.t, name: info.name || '', href: info.href || '', kvoice: info.voice || 'am_echo', kokoro: !!L.ready,
-      blocks, j: 0, piece: 0, seat: S && S.auto.has(i) && !S.play.has(i) ? 'auto' : 'line'};
+      blocks, j: 0, piece: 0, seat: S && (x.q || S.auto.has(i)) && !S.play.has(i) ? 'auto' : 'line'};
     if (S) S.begun.add(i);
     if (letGo && letGo.why === 'paused') { playing = false; paused = true; why = 'person'; humSync(); save(); return changed(); }
     begin(0, 0);
@@ -5825,7 +5844,7 @@ PLAYER = """
     + "<label class='cpline'>Voice <select class='cpkvoice'></select></label>"
     + "<label class='cpline'>Names said in <select class='cpherald'></select></label></div></div>"
     + "<div class='cpwhich' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Projects in Auto</div>"
-    + "<p>Auto reads new replies from the projects ticked. One left out keeps its replies in the line under its own name, to play from there.</p>"
+    + "<p>Auto reads new replies from ticked projects and any reply you queue. Other replies wait under their project's name.</p>"
     + "<ul class='cpprojs'></ul></div>"
     + "<div class='cpheard' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>History</div><p>Every project's replies played, read or skipped, by when each was said. Tap one to hear from there to the newest.</p><ol class='cprows cpheardrows'></ol></div></div>";
   const $ = (s) => bar.querySelector(s), pill = $('.cppill'), sheet = $('.cpsheet'), shade = $('.cpshade'), rows = $('.cpmain .cprows');
@@ -5850,6 +5869,16 @@ PLAYER = """
     const a = document.createElement('span'); a.className = 'cpat'; a.textContent = when(x.at);
     const w = document.createElement('span'); w.className = 'cpwords'; const b = document.createElement('b'); b.textContent = (info && info.name) || '';
     w.append(b, document.createTextNode(' ' + x.w)); li.append(a, w); return li; };
+  const paintQueue = (button, on) => {
+    if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on)); };
+  const readActions = (li, x) => {
+    if (x.t.startsWith('notice-')) return li;
+    const actions = document.createElement('span'); actions.className = 'cpreplyacts';
+    actions.innerHTML = "<button type='button' class='cprowplay' aria-label='Play from this reply'>" + PICON.play + "</button>"
+      + "<button type='button' class='readqueue' aria-label='Queue this reply for Auto' title='Queue for Auto'>" + PICON.queue + "</button>";
+    const button = actions.querySelector('.readqueue');
+    button.dataset.p = x.p; button.dataset.t = x.t; paintQueue(button, queued(x.p, x.t));
+    li.append(actions); return li; };
   // A bin at the right edge of each row of the line (R212, the person, Nov 30: when many wait, they often want only the
   // newest few). The first row's takes it out at once; any other's opens two choices in the row, this one or it and the
   // N before it, as the line shows them; a tap elsewhere, or on the bin again, closes them. Each is a Clear of those rows.
@@ -5901,7 +5930,7 @@ PLAYER = """
     }
     const xs = visible(), p = chipOf(xs), mine = xs.filter(inAuto), shown = p ? xs.filter((x) => x.p === p) : mine, counts = {};
     xs.forEach((x) => { counts[x.p] = (counts[x.p] || 0) + 1; });
-    const key = [p, N && N.id, xs.map((x) => id(x) + ':' + x.b.length).join(','), L.since, (L.out || []).join()].join('|');
+    const key = [p, N && N.id, xs.map((x) => id(x) + ':' + x.b.length + ':' + (x.q || '')).join(','), L.since, (L.out || []).join()].join('|');
     if (key !== drawnSheet) { drawnSheet = key;
       const chip = (k, label) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.p = k; b.textContent = label;
         if (k === p) b.className = 'on'; return b; };
@@ -5910,7 +5939,11 @@ PLAYER = """
       $('.cpchips').replaceChildren(chip('', 'All · ' + mine.length), ...ks.filter((k) => inAuto({p: k})).concat(outs).map((k) => {
         const b = chip(k, ((L.projects[k] || {}).name || k) + ' · ' + counts[k]);
         if (outs.includes(k)) { b.classList.add('cpout'); b.title = 'Not in Auto'; } return b; }));
-      rows.replaceChildren(...shown.map((x, i) => { const li = binned(row(x, L.projects[x.p]), !i); if (N && N.id === id(x)) li.className = 'now'; return li; }));
+      const focused = rows.contains(document.activeElement) && document.activeElement.closest('.readqueue')?.closest('li')?.dataset.id;
+      rows.replaceChildren(...shown.map((x, i) => {
+        const li = binned(readActions(row(x, L.projects[x.p]), x), !i);
+        if (N && N.id === id(x)) li.className = 'now'; return li; }));
+      if (focused) rows.querySelector(`li[data-id="${CSS.escape(focused)}"] .readqueue`)?.focus({preventScroll: true});
       paintChoices();
       $('.cpempty').hidden = !!shown.length; rows.hidden = $('.cpacts').hidden = !shown.length; $('.cpchips').hidden = !xs.length;
       $('.cpempty').textContent = shown.length ? '' : xs.length ? 'Nothing waiting from the projects in Auto.' : 'Nothing waiting.' + begun();
@@ -5938,7 +5971,7 @@ PLAYER = """
   const comesAfter = (n) => ' · ' + (n ? n + ' more' : 'last one');
   const place = () => { if (N && N.seat === 'heard' && rerun) return comesAfter(rerun.rest.length);
     if (!S || !N || N.tapped || !S.begun.has(N.id)) return '';
-    return comesAfter(ahead.length + visible().filter((x) => S.want.has(id(x)) && !S.begun.has(id(x))).length); };
+    return comesAfter(ahead.length + visible().filter((x) => wanted(x) && !S.begun.has(id(x))).length); };
   const draw = () => {
     bar.hidden = false;
     const n = visible().filter(inAuto).length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;
@@ -5993,6 +6026,7 @@ PLAYER = """
     chipName = b.dataset.p ? (L.projects[b.dataset.p] || {}).name || '' : ''; put('linechip', chipName || null); drawnSheet = ''; draw(); });
   // a row's tap plays from it; its bin and choices never do, and while choices are open a tap on a row only closes them
   on(rows, 'click', (ev) => { const li = ev.target.closest('li'); if (!li) return;
+    const q = ev.target.closest('.readqueue'); if (q) return queueReply(q.dataset.p, q.dataset.t, q);
     if (ev.target.closest('.cpbin')) return binTap(li.dataset.id);
     if (ev.target.closest('.cpchoose button')) return takeOut(li.dataset.id, ev.target.closest('.cprun') !== null);
     if (choosing) { choosing = ''; return paintChoices(); }
@@ -6046,7 +6080,7 @@ PLAYER = """
   async function clearRows(xs) {
     choosing = ''; if (!xs.length) return;
     const byP = {}, all = [];
-    xs.forEach((x) => { const ks = x.b.map(([k]) => k); (byP[x.p] = byP[x.p] || []).push(...ks); ks.forEach((k) => { all.push(mk(x.p, k)); marked.add(mk(x.p, k)); });
+    xs.forEach((x) => { const ks = x.b.map(([k]) => k); (byP[x.p] = byP[x.p] || []).push(...ks); ks.forEach((k) => { all.push(mk(x, k)); marked.add(mk(x, k)); });
       legacy((L.projects[x.p] || {}).name, ks, x.b.map(([, at]) => at)); });
     if (back && xs.some((x) => id(x) === back.N.id)) back = null;
     ahead = ahead.filter((y) => !xs.some((x) => id(x) === y.id));
@@ -6100,7 +6134,12 @@ PLAYER = """
     if (mine !== heardAsk || (oldest && !got)) return;
     const page = ((got && got.heard) || []).slice().reverse(), below = list.scrollHeight - list.scrollTop;
     heardRows = oldest ? page.concat(heardRows) : page; heardInfo = Object.assign(oldest ? heardInfo : {}, (got && got.projects) || {});
-    const items = heardRows, lis = items.map((x, i) => { const li = row(x, heardInfo[x.p] || {}); on(li, 'click', () => againFrom(items, i, heardInfo)); return li; });
+    const items = heardRows, lis = items.map((x, i) => {
+      const li = readActions(row(x, heardInfo[x.p] || {}), x);
+      on(li, 'click', (ev) => { const q = ev.target.closest('.readqueue');
+        if (q) return queueReply(x.p, x.t, q);
+        againFrom(items, i, heardInfo); });
+      return li; });
     if (got && got.more) { const li = document.createElement('li'), b = document.createElement('button'); li.className = 'cpearlier';
       b.type = 'button'; b.textContent = 'Earlier'; on(b, 'click', () => heardList(true)); li.append(b); lis.unshift(li); }
     if (!items.length) { const li = document.createElement('li'); li.className = 'cpnone'; li.textContent = 'No replies in history yet.'; lis.push(li); }
@@ -6265,7 +6304,9 @@ PLAYER = """
   on(document, 'focusin', () => { reseat(); setTimeout(reseat, 450); setTimeout(reseat, 900); });   // the page pans late
   if (window.visualViewport) on(window.visualViewport, 'resize', reseat);
   // what is shown changed: the player, and the chat on screen (where it is in that chat, and, as a part starts, there)
-  function changed() { if (N && N.kokoro && !N.silent) warm(); draw(); if (view) view.mark(); pageWatch(); }
+  function changed() { if (N && N.kokoro && !N.silent) warm(); draw(); if (view) view.mark();
+    if (!sheet.hidden && !$('.cpheard').hidden) $('.cpheardrows').querySelectorAll('.readqueue').forEach((b) => paintQueue(b, queued(b.dataset.p, b.dataset.t)));
+    pageWatch(); }
   // Whose voice: the project of the page open, else the one being heard, else every project's (the colony's); its name
   // is a picker, so several projects' voices can be set while there. The projects are read off the page's own menu.
   const listed = () => { const out = new Map();
@@ -6493,6 +6534,7 @@ PLAYER = """
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
+    queued, queueReply,
     writing: () => writing() || unsent(),
     writtenFor: () => writingSince ? Date.now() - writingSince : 0,
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
@@ -7584,7 +7626,8 @@ def _said(kept, row, at):
     if k and k not in kept["rows"]:
         broadcast = row.get("broadcast")              # legacy rows with only "colony" carry no notice identity
         kept["rows"][k] = {"t": row["t"], "at": row["at"], "e": iso_epoch(row["at"]), "w": short(row["text"], 320),
-                           "pos": at, **({"broadcast": broadcast} if isinstance(broadcast, str) and broadcast else {})}
+                           "pos": at, **({"broadcast": broadcast} if isinstance(broadcast, str) and broadcast else {}),
+                           **({"queue_only": True} if row.get("queue_only") else {})}
         kept["order"].append(k)
         kept["turns"].setdefault(row["t"], []).append(k)
         if "broadcast" in kept["rows"][k]:
@@ -7601,11 +7644,23 @@ def line_rows(root):
 
 def _marked(kept, row, at):
     how, k = row.get("how"), row.get("k")
-    if how == "undone":
+    if how in ("queued", "unqueued"):
+        turn = row["t"]
+        prior = kept["queue"].pop(turn, None)
+        if prior:
+            for part in prior["parts"]:
+                kept["queued_parts"].pop(part, None)
+        if how == "queued":
+            parts = {part: [] for part in row["keys"]}
+            kept["queue"][turn] = {"seq": row["seq"], "before": row["before"], "parts": parts}
+            kept["queued_parts"].update(dict.fromkeys(parts, turn))
+    elif how == "undone":
         kept["undone"].add(row.get("clear"))
     elif how == "cleared" and k:
         kept["cleared"].setdefault(k, []).append(row.get("clear"))
         kept["clears"].setdefault(row.get("clear"), iso_epoch(row.get("at", "")))
+        if (turn := kept["queued_parts"].get(k)) is not None:
+            kept["queue"][turn]["parts"][k].append(row.get("clear"))
     elif how == "folded" and k:                  # a working note folded with the work: out of the line, never "recent"
         kept["marks"].setdefault(k, how)
         kept["folded"].add(k)
@@ -7623,19 +7678,30 @@ def _marked(kept, row, at):
         kept["recent"].append((iso_epoch(row.get("at", "")), k, how))
         if len(kept["recent"]) > 800:
             del kept["recent"][:-400]
+        if how in ("heard", "skipped") and (turn := kept["queued_parts"].pop(k, None)) is not None:
+            parts = kept["queue"][turn]["parts"]
+            del parts[k]
+            if not parts:
+                del kept["queue"][turn]
 
 
 def heard_state(root):
-    """The project's heard parts, Clears and broadcast marks, with their reversals applied."""
+    """The project's heard parts, Clears, broadcast marks and explicit queue, with their reversals applied."""
     return _record(Path(root) / ".board" / "heard.jsonl",
                    lambda: {"marks": {}, "cleared": {}, "undone": set(), "clears": {}, "recent": [], "folded": set(),
-                            "wide": {}, "reopened": 0}, _marked)
+                            "wide": {}, "reopened": 0, "queue": {}, "queued_parts": {}}, _marked)
 
 
 def _gone(hs, k):
     """Whether a current mark or Clear keeps the part out of the line."""
     return (k in hs["marks"] or k in hs["wide"]
             or any(c not in hs["undone"] for c in hs["cleared"].get(k, ())))
+
+
+def _queued_parts(hs, turn):
+    """Parts still waiting since the tap, with any subsequent Clears applied."""
+    return [k for k, clears in hs["queue"].get(turn, {}).get("parts", {}).items()
+            if not any(c not in hs["undone"] for c in clears)]
 
 
 def append_rows(root, name, rows):
@@ -7921,7 +7987,7 @@ def _waiting(root, rec, hs):
     if not c or c["rec"] is not rec or c["hs"] is not hs or c["undone"] != undone:
         c = {"rec": rec, "hs": hs, "undone": undone, "n": 0, "keys": []}     # (a record read afresh too)
     keys = c["keys"] + rec["order"][c["n"]:]
-    c["keys"], c["n"] = [k for k in keys if not _gone(hs, k)], len(rec["order"])
+    c["keys"], c["n"] = [k for k in keys if not _gone(hs, k) and not rec["rows"][k].get("queue_only")], len(rec["order"])
     _OPEN[str(root)] = c
     return c["keys"]
 
@@ -7943,10 +8009,14 @@ def line(plist, dev="", arm=""):
         got = [(str(i), root, line_rows(root), heard_state(root)) for i, root in enumerate(plist) if Path(root).exists()]
         # a notice colony gave them all is answered by each: none of those replies is read among the projects
         wide = colony_wide({root: rec["broadcasts"] for _, root, rec, _ in got})
+        queues = sorted((q["seq"], q["before"]) for _, _, _, hs in got for turn, q in hs["queue"].items()
+                        if _queued_parts(hs, turn))
+        slots = {seq: 2 * i + 1 for i, (seq, _) in enumerate(queues)}
         for p, root, rec, hs in got:
             mine, same = {}, []
             waiting = _waiting(root, rec, hs)
-            titles = item_names(root) if waiting else {}
+            titles = item_names(root) if waiting or hs["queue"] else {}
+            boundaries = [before.get(str(root), -1) for _, before in queues]
             for k in waiting:
                 r = rec["rows"][k]
                 if r.get("broadcast") in wide:
@@ -7957,16 +8027,29 @@ def line(plist, dev="", arm=""):
                 if r["t"] not in mine:
                     words = first_words(speak_items(r["w"], root, titles))
                     mine[r["t"]] = {"p": p, "t": r["t"], "b": [], "at": r["at"], "w": words, "e": r["e"]}
+                    if boundaries:
+                        mine[r["t"]]["slot"] = 2 * bisect_left(boundaries, r["pos"])
                 it = mine[r["t"]]
                 it["b"].append([k, r["at"]])
             if same and PERSONS_LOOK.get():
                 # kept as left out, on record: counted afresh at each look, they came back into the line as old replies
                 # once projects left the board and their notice no longer reached three (2026-11-11: 46 parts, two weeks old)
                 append_rows(root, "heard.jsonl", [{"k": k, "how": "wide", "at": now(), "dev": "colony"} for k in same])
+            for turn, q in hs["queue"].items():
+                ks = _queued_parts(hs, turn)
+                if not ks or not all(k in rec["rows"] for k in ks):
+                    continue
+                ordinary = {k for k, _ in mine.get(turn, {}).get("b", ())}
+                wanted = ordinary | set(ks)
+                parts = [k for k in rec["turns"][turn] if k in wanted]
+                first = rec["rows"][parts[0]]
+                mine[turn] = {"p": p, "t": turn, "b": [[k, rec["rows"][k]["at"]] for k in parts], "at": first["at"],
+                              "w": first_words(speak_items(first["w"], root, titles)), "e": first["e"],
+                              "q": str(q["seq"]), "slot": slots[q["seq"]]}
             if mine:
                 info[p] = {"name": name_of(root), "href": f"{project_url(root)}&view=chat", "voice": voice_of(p, root)[0], "n": len(mine)}
                 items += mine.values()
-    items.sort(key=lambda x: x["e"])
+    items.sort(key=lambda x: (x.get("slot", 0), x["e"]))
     # each project's own colour, light and dark (the board's green where it chose none), for the name of the one heard:
     # every project's, since a document or a reply heard before comes from one with nothing waiting
     colors = {p: PALETTE.get(colour(root)) or PALETTE["green"] for p, root, _, _ in got}
@@ -7976,6 +8059,35 @@ def line(plist, dev="", arm=""):
             "names": {p: name_of(root) for p, root, _, _ in got},
             "out": [p for p, root, _, _ in got if str(Path(root).resolve()) in out],
             "pace": reading_pace(), "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
+
+
+def toggle_line_queue(plist, root, turn, dev=""):
+    """Move a Chat reply to the end of what waits, or remove its explicit queue mark."""
+    feed_all(plist)
+    with _RECLOCK:
+        rec, hs = line_rows(root), heard_state(root)
+        if _queued_parts(hs, turn):
+            append(root, "heard.jsonl", {"t": turn, "how": "unqueued", "at": now(), "dev": dev[:16]})
+            return False
+        records = {r: line_rows(r) for r in plist if Path(r).exists()}
+        if turn not in rec["turns"]:
+            rows = _queue_chat_parts(root, turn)
+            if rows:
+                append_rows(root, "line.jsonl", rows)
+                rec = line_rows(root)
+        ks = [k for k in rec["turns"].get(turn, ()) if k not in rec["notices"]]
+        if not ks:
+            return None
+        wide = colony_wide({r: state["broadcasts"] for r, state in records.items()})
+        visible = [k for k in ks if k not in hs["folded"]] or ks[-1:]
+        waiting = [k for k in visible if not _gone(hs, k) and not rec["rows"][k].get("queue_only")
+                   and rec["rows"][k].get("broadcast") not in wide]
+        # A boundary in each record keeps later arrivals after this tap, even at the same transcript timestamp.
+        before = {str(r): state["rows"][state["order"][-1]]["pos"] for r, state in records.items() if state["order"]}
+        last = max((q["seq"] for r in records for q in heard_state(r)["queue"].values()), default=0)
+        append(root, "heard.jsonl", {"t": turn, "how": "queued", "keys": waiting or visible, "before": before,
+                                     "seq": max(time.time_ns(), last + 1), "at": now(), "dev": dev[:16]})
+        return True
 
 
 def mark_line(plist, how, keys, dev="", view=""):
@@ -7999,16 +8111,18 @@ def mark_line(plist, how, keys, dev="", view=""):
             for k in dict.fromkeys(ks if isinstance(ks, list) else []):
                 r = rec["rows"].get(k)
                 gone = _gone(hs, k) if clear else k in hs["marks"] or k in hs["wide"]
-                if not r or gone:
+                turn = hs["queued_parts"].get(k)
+                queued = turn is not None and not any(c not in hs["undone"] for c in hs["queue"][turn]["parts"][k])
+                if not r or (gone and not (queued and how in ("heard", "skipped", "cleared"))):
                     continue                     # not a part of the line (before it began, a question's), or out already
                 if read and any(r["e"] >= a for a in held):
                     out["refused"].setdefault(p, []).append(k)
                     continue
                 rows.append({"k": k, "how": how, "at": at, "dev": str(dev)[:16], "view": str(view)[:24],
                              **({"clear": clear} if clear else {})})
-        if rows:
-            append_rows(root, "heard.jsonl", rows)
-            out["marked"][p] = [r["k"] for r in rows]
+            if rows:
+                append_rows(root, "heard.jsonl", rows)
+                out["marked"][p] = [r["k"] for r in rows]
     return out
 
 
@@ -8022,9 +8136,10 @@ def answered_line(root, began=None):
     with _RECLOCK:
         rec, hs = line_rows(root), heard_state(root)
         rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
-                if k not in rec["notices"] and rec["rows"][k]["e"] <= upto and not _gone(hs, k)]
-    if rows:
-        append_rows(root, "heard.jsonl", rows)
+                if k not in rec["notices"] and rec["rows"][k]["e"] <= upto and not _gone(hs, k)
+                and not rec["rows"][k].get("queue_only")]
+        if rows:
+            append_rows(root, "heard.jsonl", rows)
     return len(rows)
 
 
@@ -8038,12 +8153,16 @@ def unclear(plist, clear, dev="", view=""):
         with _RECLOCK:
             hs = heard_state(root)
             due = clear and clear in hs["clears"] and clear not in hs["undone"] and t - hs["clears"][clear] <= UNDO
-            # those it took that nothing else took out: heard since, or cleared by another Clear, they stay out
-            back = sum(1 for k, ids in hs["cleared"].items() if clear in ids and k not in hs["marks"] and k not in hs["wide"]
-                       and not any(c != clear and c not in hs["undone"] for c in ids)) if due else 0
-        if due:
-            n += back
-            append(root, "heard.jsonl", {"how": "undone", "clear": clear, "at": now(), "dev": str(dev)[:16], "view": str(view)[:24]})
+            if due:
+                def comes_back(ids):
+                    return clear in ids and not any(c != clear and c not in hs["undone"] for c in ids)
+
+                queued = {k for q in hs["queue"].values() for k, ids in q["parts"].items() if comes_back(ids)}
+                rows = line_rows(root)["rows"]
+                n += len(queued) + sum(1 for k, ids in hs["cleared"].items()
+                                       if k not in queued and k not in hs["marks"] and k not in hs["wide"]
+                                       and not rows.get(k, {}).get("queue_only") and comes_back(ids))
+                append(root, "heard.jsonl", {"how": "undone", "clear": clear, "at": now(), "dev": str(dev)[:16], "view": str(view)[:24]})
     return n
 
 
@@ -8154,6 +8273,26 @@ def earlier_turns(root, s, at):
                 break
         _EARLIER[(str(root), at)] = hit
     return chat.from_turn(*hit[1], at) if hit[1] else []
+
+
+def _queue_chat_parts(root, at):
+    """Explicit Queue can reach an old reply that Chat has and the line never collected."""
+    from . import chat, context
+    s = context.session(root)
+    if not s:
+        return []
+    turns = chat.turns(chat.events(s["provider"], s["path"]))
+    if not any(t["at"] == at for t in turns):
+        turns = chat.from_turn(s["provider"], s["path"], at) or earlier_turns(root, s, at)
+    t = next((t for t in turns if t["at"] == at), None)
+    if not t or (t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over (")):
+        return []
+    last_step = max((j for j, (kind, _) in enumerate(t["items"]) if kind == "step"), default=-1)
+    said = [(j, text) for j, (kind, text) in enumerate(t["items"]) if kind == "say"]
+    shown = [(j, text) for j, text in said if j >= last_step or not a_note(text)] or said[-1:]
+    times = t.get("times") or []
+    return [{"t": at, "k": f"s{at}-{j}", "at": (times[j] if j < len(times) else None) or at, "text": words,
+             "queue_only": True} for j, text in shown if (words := spoken_text(text, root))]
 
 
 def activity_notice_html(key, root, row):
@@ -8289,6 +8428,8 @@ def chat_feed(key, root, shown=SHOWN, to=""):
                        f"<button class='reply' data-t='{k}' aria-label='Reply to this'>{ICONS['reply']}</button>"
                        # ▷ alone: it holds the reply as it is read and goes on where it stopped; Auto is the line's (R123)
                        f"<button class='listen' data-t='{k}' aria-label='Read this reply aloud'>{ICONS['play']}</button>"
+                       f"<button type='button' class='readqueue' data-t='{k}' aria-label='Queue this reply for Auto' "
+                       f"aria-pressed='false' title='Queue for Auto'>{ICONS['queue']}</button>"
                        f"{context_used(held.get(i), window)}{said_at(t.get('last') or t['at'])}</div>")
     notices_through(float("inf"))
     if not turns and not notices:
@@ -8489,6 +8630,7 @@ ICONS = {"copy": _SVG.format("<rect x='8' y='8' width='12' height='12' rx='2.5'/
          "check": _SVG.format("<path d='M5 12.5l4.5 4.5L19 7.5'/>"),
          "next": _SVG.format("<path d='M4.5 12h15M13 5.5l6.5 6.5-6.5 6.5'/>"),
          "list": _SVG.format("<path d='M4 7h16M4 12h16M4 17h10'/>"),
+         "queue": _SVG.format("<path d='M4 6h16M4 11h16M4 16h7m5 2h5m-2.5-2.5v5'/>"),
          "reply": _SVG.format("<path d='M9.5 6.5L4.5 11.5l5 5'/><path d='M4.5 11.5H14a5.5 5.5 0 0 1 5.5 5.5v1.5'/>"),
          "bin": _SVG.format("<path d='M4.5 7h15M9.5 7V5.5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5V7'/>"
                             "<path d='M6.5 7l.9 11.6a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10 11v5.5M14 11v5.5'/>")}
@@ -8801,7 +8943,8 @@ CHAT = """
       const have = new Map(), as = (h) => h.replace('class="say reading"', 'class="say"').replace(/ open=""/g, '')
         .replace(/<span class="media-pdf-preview"[^>]*>[\\s\\S]*?<\\/span>/g, '<span class="media-pdf-preview"></span>')
         .replace(/(<span data-work-start="[^"]+">)[^<]*/g, '$1')
-        .replace(/^(<details[^>]*?) style="[^"]*"/, '$1').replace(/ data-on="play"| data-p="false"/g, '');
+        .replace(/^(<details[^>]*?) style="[^"]*"/, '$1').replace(/ data-on="play"| data-p="false"/g, '')
+        .replace(/(class="readqueue"[^>]* aria-pressed=)"true"/, '$1"false"');
       [...box.children].forEach((c) => { if (!c.classList.contains('mine')) {
         const k = as(c.outerHTML); have.set(k, (have.get(k) || []).concat([c])); } });
       box.replaceChildren(...[...t.content.children].map((n) => { const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n; }));
@@ -8993,6 +9136,9 @@ CHAT = """
     box.querySelectorAll('button.listen, button.needplay').forEach((b) => {
       const st = b.dataset.t !== on || s.paused ? 'play' : s.loading ? 'load' : 'pause';
       if (b.dataset.on !== st) { b.dataset.on = st; b.innerHTML = ICON[st]; } });
+    box.querySelectorAll('button.readqueue').forEach((b) => {
+      const on = String(P.queued(key, b.dataset.t));
+      if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); });
     focus(s && s.active ? s.k : null, false); };
   // Follow in chat: the part being heard is marked, and as each starts it is brought into view below the bar, where
   // the person has follow on and the box is not being typed in
@@ -9271,6 +9417,8 @@ CHAT = """
     if (l) { if (np) ev.preventDefault(); const s = P.of(view.name, view.key), t = l.dataset.t;
       if (s && s.t === t) return P.hold(s.playing && !s.paused);
       return P.read(view, np ? [{t, k: t, at: '', text: np.dataset.say}] : turn(t)); }
+    const q = ev.target.closest('button.readqueue');
+    if (q) return P.queueReply(key, q.dataset.t, q);
     const b = ev.target.closest('button[data-option]'); if (!b) return;
     await fetch('/choose', {method: 'POST', body: new URLSearchParams({p: key, option: b.dataset.option})}).catch(() => {});
     setTimeout(refresh, 600);
@@ -15637,6 +15785,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send(400, b"heard, skipped, seen or cleared, and the parts as {project: [keys]}")
             return self._send(200, json.dumps(got).encode())
+        if path == "/chat/line/queue":
+            plist = projects(registry())
+            p, turn = form.get("p", ""), form.get("t", "")
+            if not p.isascii() or not p.isdigit() or len(p) > 9 or int(p) >= len(plist) or len(turn) > 80:
+                return self._send(400, b"a project and a reply are required")
+            root = plist[int(p)]
+            queued = toggle_line_queue(plist, root, turn, form.get("dev", "")) if turn and root.exists() else None
+            if queued is None:
+                return self._send(404, b"no reply to read")
+            return self._send(200, json.dumps({"queued": queued}).encode())
         if path == "/line/summary":                      # Summarize (R255): the line's replies shown, written up as one
             from . import line_summary
             try:
@@ -16716,6 +16874,10 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
 @media (hover: hover) { .cprows li:hover { background:var(--sunk) } } .cprows li.now { background:var(--sunk); border-radius:8px } .cprows li.now .cpat { color:var(--accent) }
 .cpat { flex:none; min-width:62px; font-size:12px; color:var(--muted); white-space:nowrap }
 .cpwords { flex:1; min-width:0 } .cpwords b { color:var(--accent); font-weight:600 }
+.cpreplyacts { flex:none; align-self:center; display:flex; gap:2px; margin:-10px -4px }
+.cpreplyacts button { display:flex; align-items:center; justify-content:center; width:36px; height:36px; min-height:36px;
+  padding:0; border:0; border-radius:8px; background:transparent; color:var(--muted); cursor:pointer }
+.cprows li.cpask .cpreplyacts { display:none }
 /* R212: a bin at each row's right edge, its 40px box inside the row's own padding so the row is no taller; open, its two
    choices take the time's room and the words shorten to two lines */
 .cprows li .cpbin { flex:none; align-self:center; display:flex; align-items:center; justify-content:center; width:40px; height:40px;
@@ -16814,6 +16976,7 @@ html.autoon.cpgo .chat .say.reading::before { content:''; position:absolute; ins
   border:1.5px solid color-mix(in srgb, var(--accent) 55%, transparent); box-shadow:0 0 10px color-mix(in srgb, var(--accent) 25%, transparent) }
 .chat .turnacts button { width:36px; height:36px; min-height:36px; padding:0; border:0; border-radius:8px; background:transparent;
   color:var(--muted); font-size:18px; cursor:pointer } @media (hover: hover) {.chat .turnacts button:hover { color:var(--accent); background:var(--sunk) }}
+.chat .turnacts .readqueue[aria-pressed='true'], .cpreplyacts .readqueue[aria-pressed='true'] { background:var(--accent); color:var(--card) }
 .chatlive { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px }
 .chatlive .act { display:flex; flex-direction:column; min-width:0; flex:1; line-height:1.3 }
 .chatlive .act > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }

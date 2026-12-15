@@ -13966,7 +13966,7 @@ class PhonePageTest(HoursBase):
         direct = board.PLAYER.split("    read(v, secs) {", 1)[1].split("    // a chat's seen:", 1)[0]
         self.assertIn("blocks: secs.map((x) => ({k: x.k, at: x.at, text: x.text})), j: 0, piece: 0,", direct)
         self.assertIn("tapped: true, seat: 'chat'", direct)
-        self.assertIn("seat: S && S.auto.has(i) && !S.play.has(i) ? 'auto' : 'line'", board.PLAYER)
+        self.assertIn("seat: S && (x.q || S.auto.has(i)) && !S.play.has(i) ? 'auto' : 'line'", board.PLAYER)
 
     def test_a_reading_goes_on_with_next_and_text_only_waits_for_it(self):
         # the person: "text only ... duration ... pretty arbitrary ... a big next arrow button that pops up over the
@@ -16112,6 +16112,186 @@ class LineTest(BoardBase):
         self.assertEqual([(r["how"], r["dev"], r["view"]) for r in rows], [("heard", "desk", "all"), ("seen", "desk", "chat")],
                          "each row says who wrote it: the device and the view")
 
+    def test_queue_moves_replies_in_tap_order_across_projects_and_undo_restores_the_line(self):
+        shop = self.project("shop")
+        plist = [self.root, shop]
+        first, second, third, later = [self.at(10, n) for n in (0, 2, 4, 6)]
+        self.talk(self.root, ("you", first, "fern?"), ("say", self.at(10, 1), "Fern."),
+                  ("you", third, "basil?"), ("say", self.at(10, 5), "Basil."))
+        self.talk(shop, ("you", second, "shop?"), ("say", self.at(10, 3), "Shop."))
+        base = self.line()
+        self.assertEqual([x["w"] for x in base["line"]], ["Fern.", "Shop.", "Basil."])
+        self.assertTrue(all("q" not in x and "slot" not in x for x in base["line"]))
+        self.assertTrue(board.toggle_line_queue(plist, shop, second, "phone"))
+        self.assertTrue(board.toggle_line_queue(plist, self.root, first, "phone"))
+        # A provider can give what lands next the same timestamp as a reply already waiting.
+        self.talk(shop, ("you", later, "hours?"), ("say", self.at(10, 5), "Hours."))
+        board._REC.clear()                                  # as after a board restart
+        rows = self.line(dev="desk")["line"]
+        self.assertEqual([(x["w"], bool(x.get("q"))) for x in rows],
+                         [("Basil.", False), ("Shop.", True), ("Fern.", True), ("Hours.", False)])
+        self.assertFalse(board.toggle_line_queue(plist, self.root, first, "desk"))
+        self.assertEqual([x["w"] for x in self.line()["line"]], ["Fern.", "Basil.", "Shop.", "Hours."])
+        self.assertFalse(board.toggle_line_queue(plist, shop, second, "desk"))
+        self.assertEqual(self.line()["line"][:3], base["line"])
+
+    def test_queue_brings_back_heard_cleared_folded_and_wide_replies_once(self):
+        t = [self.at(10, n) for n in range(4)]
+        for n, turn in enumerate(t):
+            board.append(self.root, "line.jsonl", {"k": f"part-{n}", "t": turn, "at": turn, "text": f"Reply {n}."})
+        self.mark("heard", {"0": ["part-0"]})
+        self.mark("cleared", {"0": ["part-1"]})
+        for n, how in enumerate(("folded", "wide"), start=2):
+            board.append(self.root, "heard.jsonl", {"k": f"part-{n}", "how": how, "at": board.now()})
+        self.assertEqual(self.line()["line"], [])
+        for n, turn in enumerate(t):
+            self.assertTrue(board.toggle_line_queue([self.root], self.root, turn))
+            self.assertFalse(board.toggle_line_queue([self.root], self.root, turn))
+            self.assertEqual(self.line()["line"], [])
+            self.assertTrue(board.toggle_line_queue([self.root], self.root, turn))
+            [queued] = self.line()["line"]
+            self.assertEqual(queued["b"], [[f"part-{n}", turn]])
+            if n == 1:
+                again = self.mark("cleared", {"0": ["part-1"]})["clear"]
+                self.assertEqual(board.unclear([self.root], again), 1)
+                self.assertEqual(self.line()["line"], [queued])
+            self.assertEqual(self.mark("heard", {"0": [f"part-{n}"]})["marked"], {"0": [f"part-{n}"]})
+            self.assertEqual(self.line()["line"], [])
+            self.assertEqual(self.mark("heard", {"0": [f"part-{n}"]})["marked"], {})
+
+    def test_queue_clear_can_be_undone_at_its_place_and_partial_hearing_keeps_what_waits(self):
+        turn = self.at(10, 0)
+        self.talk(self.root, ("you", turn, "a"), ("say", self.at(10, 1), "First."),
+                  ("say", self.at(10, 2), "Second."), ("say", self.at(10, 3), "Third."))
+        k0, k1, k2 = self.keys(self.line())
+        self.mark("heard", {"0": [k0]})
+        self.assertTrue(board.toggle_line_queue([self.root], self.root, turn))
+        self.assertEqual(self.keys(self.line()), [k1, k2])
+        self.mark("heard", {"0": [k1]})
+        self.assertEqual(self.keys(self.line()), [k2])
+        clear = self.mark("cleared", {"0": [k2]})["clear"]
+        self.assertEqual(self.keys(self.line()), [])
+        self.assertEqual(board.unclear([self.root], clear), 1)
+        self.assertTrue(self.line()["line"][0]["q"])
+        self.mark("heard", {"0": [k2]})
+        self.assertTrue(board.toggle_line_queue([self.root], self.root, turn))
+        clear = self.mark("cleared", {"0": [k0, k1, k2]})["clear"]
+        self.assertEqual(board.unclear([self.root], clear), 3)
+        self.assertEqual(self.keys(self.line()), [k0, k1, k2])
+
+    def test_queue_can_read_a_chat_reply_from_before_the_line_began(self):
+        turn = self.at(8, 0)
+        self.talk(self.root, ("you", turn, "a"), ("say", self.at(8, 1), "An old reply."))
+        self.assertEqual(self.line()["line"], [])
+        self.assertTrue(board.toggle_line_queue([self.root], self.root, turn))
+        [queued] = self.line()["line"]
+        self.assertEqual(queued["w"], "An old reply.")
+        self.assertEqual(board.line_text(self.root, [queued["b"][0][0]])[0]["text"], "An old reply.")
+        self.assertFalse(board.toggle_line_queue([self.root], self.root, turn))
+        self.assertEqual(self.line()["line"], [])
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_queue_on_a_phone_in_chat_and_all_and_auto_reads_an_explicit_reply_from_an_unticked_project(self):
+        from colony import voice
+        shop = self.project("shop")
+        fern, basil = self.at(10, 0), self.at(10, 4)
+        self.talk(self.root, ("you", fern, "How is the fern?"), ("say", self.at(10, 1), "The fern is planted."),
+                  ("you", basil, "And the basil?"), ("say", self.at(10, 5), "The basil is watered."))
+        self.talk(shop, ("you", fern, "When is the shop open?"), ("say", self.at(10, 3), "The shop is open till six."),
+                  ("you", basil, "And Sunday?"), ("say", self.at(10, 6), "The shop is closed on Sunday."))
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+const fs = require('node:fs');
+(async () => {
+  const [base, fern] = process.argv.slice(1), shots = process.env.COLONY_TEST_ARTIFACTS;
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  if (shots) fs.mkdirSync(shots, {recursive: true});
+  const order = (page, expected) => page.waitForFunction((expected) => {
+    const rows = [...document.querySelectorAll('.cpmain .cprows .cpwords')];
+    return rows.map((r) => r.lastChild.textContent.trim()).join('|') === expected.join('|');
+  }, expected);
+  const pressed = (button, on) => button.locator('xpath=self::*[@aria-pressed="' + on + '"]').waitFor();
+  const beside = async (button, play) => {
+    assert(await button.getAttribute('aria-label') === 'Queue this reply for Auto', 'Queue has a label');
+    const q = await button.boundingBox(), p = await play.boundingBox();
+    assert(q && p && q.y === p.y && q.x >= p.x + p.width && q.x + q.width <= 390, 'Queue fits directly beside Play');
+    assert(await button.evaluate((b) => b.previousElementSibling.matches('.listen, .cprowplay')), 'Queue follows Play');
+  };
+  const a = 'The fern is planted.', b = 'The shop is open till six.', c = 'The basil is watered.', d = 'The shop is closed on Sunday.';
+  for (const colorScheme of ['light', 'dark']) {
+    const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme});
+    const chat = await context.newPage(), all = await context.newPage();
+    chat.setDefaultTimeout(8000); all.setDefaultTimeout(8000);
+    await chat.goto(base + '/?p=0&view=chat');
+    const chatRow = chat.locator('.turnacts').filter({has: chat.locator('button.listen[data-t="' + fern + '"]')});
+    const chatQueue = chatRow.locator('.readqueue');
+    await pressed(chatQueue, false);
+    await beside(chatQueue, chatRow.locator('.listen'));
+    await chatQueue.tap();
+    await pressed(chatQueue, true);
+    assert(!(await chat.evaluate(() => colonyPlayer.state().playing)), 'Queue leaves playback idle with Auto off');
+    await all.goto(base + '/');
+    await all.locator('.cppill').tap();
+    await order(all, [b, c, d, a]);
+    assert((await all.locator('.cpchips .on').textContent()).startsWith('All'), 'All is the active chip');
+    const allRow = all.locator('.cpmain .cprows li').filter({hasText: a});
+    const allQueue = allRow.locator('.readqueue');
+    await pressed(allQueue, true);
+    await beside(allQueue, allRow.locator('.cprowplay'));
+    if (shots) {
+      await chat.screenshot({path: shots + '/chat-' + colorScheme + '.png'});
+      await all.screenshot({path: shots + '/all-' + colorScheme + '.png'});
+    }
+    await allQueue.tap();
+    await order(all, [a, b, c, d]);
+    await pressed(allQueue, false);
+    await allQueue.tap();
+    await order(all, [b, c, d, a]);
+    await chat.reload();
+    await pressed(chatQueue, true);
+    await chatQueue.tap();
+    await pressed(chatQueue, false);
+    await chat.reload();
+    await pressed(chatQueue, false);
+    await context.close();
+  }
+
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  page.setDefaultTimeout(8000);
+  await page.addInitScript(() => {
+    window.said = [];
+    HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };
+    Object.defineProperty(window, 'speechSynthesis', {value: Object.assign(new EventTarget(), {
+      getVoices: () => [], speak(u) {
+        if (u.text) { window.said.push(u.text); u.onstart?.(); setTimeout(() => u.onend?.(), 5); }
+      }, cancel() {}, pause() {}, resume() {},
+    })});
+  });
+  await page.request.post(base + '/chat/auto', {form: {p: '1', on: '0'}});
+  await page.goto(base + '/?p=1&view=chat');
+  const queue = page.locator('.turnacts .readqueue').first();
+  await queue.tap();
+  await pressed(queue, true);
+  await page.locator('.cppill').tap();
+  await order(page, [a, c, b]);
+  await page.locator('.cpsw').tap();
+  await page.waitForFunction((words) => window.said.includes(words), b);
+  await pressed(queue, false);
+  await page.locator('.cpx').tap();
+  const line = await (await page.request.get(base + '/chat/line')).json();
+  assert(line.out.includes('1') && line.line.map((x) => x.w).join('|') === [a, c, d].join('|'),
+    'Auto read the explicitly queued reply and left the ordinary line and project choice alone');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        with patch.object(voice, "ready", return_value=False):
+            port = self.serve()
+            result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{port}", fern],
+                                    capture_output=True, text=True, timeout=100)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_reply_answered_in_its_chat_leaves_the_line_and_one_after_the_answer_stays(self):
         # the person's answer to gate g05f9b846 (Nov 24): answering in a project's Chat is taking its replies in
         shop = self.project("shop")
@@ -16481,8 +16661,8 @@ const {chromium} = require('/opt/colony-test-playwright');
         patcher.start()
         self.addCleanup(patcher.stop)
         js = board.player_js()
-        self.assertIn("const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));", js,
-                      "Auto takes up what lands only from the projects it reads")
+        self.assertIn("!x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed)", js,
+                      "ordinary arrivals still need a project in Auto and a fresh part")
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
@@ -16828,7 +17008,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         # Auto is one switch, for the projects ticked in it (R275): a chip filters the rows and Play, and arrivals are
         # judged by their own time
         self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };", js)
-        self.assertIn("const fresh = visible().filter((x) => inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));", js)
+        self.assertIn("!x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed)", js)
         self.assertNotIn("chipOf", js.split("function arrivals()")[1].split("\n  }\n")[0], "a chip never narrows Auto")
         # Clear and a row's bin (R212) are one clearing of a set of rows: all shown, the first at once, one, or it and those
         # before it as shown; the bin is the line's alone (History's rows and a document's sections have none)
@@ -16836,7 +17016,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertIn("if (!i) return clearRows([xs[0]]);", js)
         self.assertIn("clearRows(run ? xs.slice(0, i + 1) : [xs[i]]);", js)
         self.assertEqual(js.count("binned("), 1, "on the line's rows only")
-        self.assertIn("const li = binned(row(x, L.projects[x.p]), !i);", js)
+        self.assertIn("const li = binned(readActions(row(x, L.projects[x.p]), x), !i);", js)
         # the trial: this device's own marks are written too, so going back replays nothing
         self.assertIn("put('heard:' + name,", js)
         self.assertIn("put('heardto:' + name, top)", js)
