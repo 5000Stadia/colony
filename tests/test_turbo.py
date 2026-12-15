@@ -1155,10 +1155,20 @@ class ShortTest(TurboBase):
         self.goes, self.week, self.weight = {"program": "codex"}, {"claude": (82, self.now + 28 * HOUR)}, {"claude": 1.9}
         self.patch(pool, "choose", lambda root, tier, now=None: dict(self.goes))
         self.patch(pool, "week", lambda key: self.week.get(key, (None, None)))
-        self.patch(pool, "pressure", lambda key, now=None: self.weight.get(key))
+        pressure = pool.pressure
+        self.patch(pool, "pressure", lambda key, now=None: self.weight[key] if key in self.weight else pressure(key, now))
 
     def told(self):
         return [n for n in board.notes(self.root) if n.get("kind") == "short"]
+
+    def test_a_one_percent_reading_minutes_into_the_week_does_not_run_short(self):
+        self.week["codex"] = (1, self.now + 7 * DAY - 14 * 60)
+        self.assertGreater(self.pool.pressure("codex", self.now), self.short.ON)
+        self.assertFalse(self.short.running("codex", self.now))
+
+    def test_an_above_threshold_week_past_its_first_day_runs_short(self):
+        self.week["codex"] = (17, self.now + 6 * DAY - 14 * 60)
+        self.assertTrue(self.short.running("codex", self.now))
 
     def test_a_lead_on_a_week_running_short_is_told_once_quietly_to_hand_its_work_out(self):
         # Dec 10: Claude at 82% a day from its reset, 70% of its day in its leads' own turns, Codex at 57%
@@ -1211,8 +1221,8 @@ class ShortTest(TurboBase):
         self.short.tick(self.now + 180)
         n = self.told()[-1]
         board.delivered(self.root, [n])
-        self.week["claude"] = (3, self.now + 7 * DAY)                    # its week turns over
-        self.weight["claude"] = 0.2
+        self.week["claude"] = (1, self.now + 7 * DAY)                    # its week turns over
+        self.weight["claude"] = 1.18
         self.assertEqual(self.short.tick(self.now + 240), [("claude", "over")])
         [end] = [x for x in board.notes(self.root) if x.get("kind") == "short-end"]
         self.assertTrue(end.get("quiet"))

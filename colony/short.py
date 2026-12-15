@@ -44,11 +44,15 @@ def save(state):
 
 def running(key, now, was=None):
     """Whether a program's week runs short now: its reset ahead, and its pressure past ON, or, where it ran short
-    already in this same week, not yet under OFF, or in the week's last day at all."""
+    already in this same week, not yet under OFF, or in the week's last day at all.
+    The check skips the first day because whole-percent readings can overstate the pace, as on Dec 15, 2026,
+    when Codex read 1% 14 minutes into its week and pressure crossed ON."""
     from . import turbo
     used, resets = pool.week(key)
     p = pool.pressure(key, now)
     if p is None or not resets or resets <= now or used is None or used >= 100:
+        return False
+    if now - pool.began(key, now, resets=resets)[0] < turbo.DAY:
         return False
     same = bool(was) and was.get("resets_at") == resets
     if same and resets - now <= turbo.STRETCH:
