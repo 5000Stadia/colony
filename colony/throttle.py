@@ -30,8 +30,8 @@ def over_line(key, now):
     left = (reset - now) / turbo.HOUR
     if left <= 0 or pool.early(key, now):
         return None
-    start, _ = pool.began(key, now, resets=reset)
-    if now - start < turbo.DAY:
+    began = pool.began(key, now, resets=reset)
+    if now - began[0] < turbo.DAY:
         return None
     recent = left <= 24
     per_hour = turbo.rate(key, now) if recent else turbo.rate(key, now, turbo.DAY)
@@ -40,8 +40,8 @@ def over_line(key, now):
     remaining = 0 if used >= 100 else (100 - used) / per_hour
     early, line = left - remaining, left / 24 + 1
     if early > line and not math.isclose(early, line, abs_tol=1e-9):
-        return dict(used=used, reset=reset, runs_out=now + remaining * turbo.HOUR,
-                    early=early, line=line, recent=recent, per_hour=per_hour)
+        return dict(used=used, expected=turbo.expected(reset, now, began=began), reset=reset,
+                    runs_out=now + remaining * turbo.HOUR, early=early, line=line, recent=recent, per_hour=per_hour)
 
 
 def path():

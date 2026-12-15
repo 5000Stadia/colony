@@ -16,7 +16,27 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def band(kind, root, view, settings, now, *, episode, what, until, title, facts, choices):
+def gauge_row(kind, label, used, expected, *, early=None):
+    if used is None or expected is None or (kind == "throttle" and early is None):
+        return ""
+    room = expected - used
+    if kind == "throttle":
+        gap = f"runs out {early:.0f} h early"
+    elif room < 0:
+        gap = f"{-room:.0f} points ahead of pace"
+    else:
+        gap = f"{room:.0f} points of room"
+    caption = f"{used:g}% used · {expected:.0f}% expected by now · {gap}"
+    fill = max(0, min(100, used))
+    tick = max(0, min(100, expected))
+    gap_class = "g-gap over-used" if fill > tick else "g-gap"
+    return (f"<span class='g-row'><span>{e(label)}</span><span class='g-bar' aria-hidden='true'>"
+            f"<span class='g-used' style='width:{fill:g}%'></span>"
+            f"<span class='{gap_class}' style='left:{min(fill, tick):g}%;width:{abs(tick - fill):g}%'></span>"
+            f"<span class='g-tick' style='left:{tick:g}%'></span></span><span class='g-cap'>{e(caption)}</span></span>")
+
+
+def band(kind, root, view, settings, now, *, episode, what, until, title, facts, choices, gauge_rows):
     """A band always shows while its kind acts. The tile opens automatically until answered or silenced."""
     scope = str(root)
     muted = silences(settings, kind, now)
@@ -30,10 +50,11 @@ def band(kind, root, view, settings, now, *, episode, what, until, title, facts,
                    for code, label in TELL)
     fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in
                      (("kind", kind), ("project", scope), ("view", view), ("episode", episode)))
+    gauge = f"<span class='gauge'>{gauge_rows}</span>" if gauge_rows else ""
     return (f"<details class='work-notice {e(kind)}' data-episode='{e(episode)}'"
             f" data-auto-open='{str(bool(opened)).lower()}' id='notice-{e(kind)}'{opened}>"
             f"<summary><span class='notice-tag'>{e(KINDS[kind].upper())}</span><span class='notice-what'>{e(what)}</span>"
-            f"<span class='notice-more'>{e(until)} <span aria-hidden='true'>▾</span></span></summary>"
+            f"<span class='notice-more'>{e(until)} <span aria-hidden='true'>▾</span></span>{gauge}</summary>"
             f"<div class='notice-tile'><h3>{e(title)}</h3><ul>" + "".join(f"<li>{e(fact)}</li>" for fact in facts)
             + f"</ul><form method='post' action='/work-notice'>{fields}<div class='notice-label'>This time</div>"
               f"<div class='notice-choices'>{acts}</div><div class='notice-label'>Tell me</div>"
@@ -53,7 +74,8 @@ def turbo_band(root, view, settings, now):
     reset = pace["resets_at"]
     what = (f"{label} has spare capacity" if pace.get("early") else f"{label} is in its last stretch"
             if pace.get("stretch") else f"{label} is behind pace")
-    used = f"{label} has used {pace['used']:g}% of its week."
+    used = (f"{label} has used {pace['used']:g}% of its week." if pace.get("used") is not None else
+            f"{label}'s weekly usage is unavailable.")
     if pace.get("early"):
         used += " Its week is marked for a reset as soon as it is used up."
     elif pace.get("forecast") is not None:
@@ -66,6 +88,7 @@ def turbo_band(root, view, settings, now):
     return band("turbo", root, view, settings, now, episode=turbo_episode(key, pace),
                 what=f"{what}: this project is turned up", until=f"until {turbo.stamp(reset)}",
                 title=f"Turbo: {project} is turned up",
+                gauge_rows=gauge_row("turbo", label, pace.get("used"), pace.get("expected")),
                 facts=(used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."),
                 choices=(("fine", "Fine"), ("off-until", f"Off until the reset ({time.strftime('%a %b %-d', time.localtime(reset))})"),
                          ("off-project", "Off for this project"), ("off-program", f"Off for {label} everywhere")))
@@ -96,25 +119,29 @@ def throttle_band(root, view, settings, now):
     if not hold:
         return ""
     project = board.name_of(root)
-    facts = []
+    facts, rows = [], []
     for key, w in hold["weeks"].items():
         label = providers.get(key).label
+        rows.append(gauge_row("throttle", label, w.get("used"), w.get("expected"), early=w.get("early")))
+        if w.get("used") is None or w.get("early") is None:
+            continue
         reset = usage.when(w["reset"])
         runout = (f"It has reached its limit, with {w['early']:.1f} h until its reset ({reset})."
                   if w["used"] >= 100 else
                   f"At the last {'three hours’' if w['recent'] else 'day’s'} pace, it would run out "
                   f"{usage.when(w['runs_out'])}, {w['early']:.1f} h before its reset ({reset}).")
         facts.append(f"{label} has used {w['used']:g}% of its week. {runout} Its line is {w['line']:.1f} h early.")
-    many = len(facts) > 1
+    weeks = len(hold["weeks"])
     facts += ["The line is one hour early for each day left until the reset, plus one hour.",
               f"{project} finishes the turn it’s in, then waits. Your own messages still go through. "
               "Colony checks every minute and lets it go as soon as any week it can work on has room."]
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
     return band("throttle", root, view, settings, now, episode=hold["episode"],
-                what=("Both weeks would run out early" if len(hold["weeks"]) == 2 else
-                      "All available weeks would run out early" if many else "Its week would run out early")
+                what=("Both weeks would run out early" if weeks == 2 else
+                      "All available weeks would run out early" if weeks > 2 else "Its week would run out early")
                      + " · waiting between turns",
                 until="until the pace allows", title=f"Throttle · {project} waits between turns", facts=facts,
+                gauge_rows="".join(rows),
                 choices=(("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
                          ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
 

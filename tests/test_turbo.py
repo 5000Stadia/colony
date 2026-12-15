@@ -758,6 +758,9 @@ class NoticeTest(TurboBase):
         self.assertLess(page.index(tag), page.index("class='tabs'", page.index(tag)))
         self.assertIn(tag + " open", page)
         pace = turbo.load()["claude"]
+        self.assertEqual(page.count("class='g-row'"), 1)
+        self.assertIn("class='g-row'><span>Claude Code</span>", page)
+        self.assertIn("20% used · 57% expected by now · 37 points of room", page)
         self.assertIn(f"20% of its week. 57% is expected by now. On day {pace['day']}, "
                       f"Turbo starts at {pace['threshold']} points", page)
         self.assertIn("this project is turned up for going deeper.", page,
@@ -783,6 +786,15 @@ class NoticeTest(TurboBase):
         self.read_at(self.now + 120)
         turbo.tick(self.now + 120)
         self.assertIn(tag + " open", self.project(), "a new episode opens the tile again")
+
+    def test_the_gauge_omits_a_week_without_expected_pace(self):
+        turbo.tick(self.now)
+        state = turbo.load()
+        del state["claude"]["expected"]
+        self.patch(turbo, "load", lambda: state)
+        page = self.project()
+        self.assertIn("id='notice-turbo'", page)
+        self.assertNotIn("class='gauge'", page)
 
     def test_the_band_shows_what_turbo_did_not_what_it_would_do(self):
         tag = "id='notice-turbo'"
@@ -993,7 +1005,13 @@ class ThrottleTest(TurboBase):
         self.assertEqual(hold["since"], self.now)
         self.assertEqual(set(hold["weeks"]), {"claude", "codex"})
         self.spend["codex"] = .1
-        self.assertIn("id='notice-throttle' open", board.render(reg, 0, "roadmap"))
+        page = board.render(reg, 0, "roadmap")
+        self.assertIn("id='notice-throttle' open", page)
+        self.assertEqual(page.count("class='g-row'"), 2)
+        self.assertIn("class='g-row'><span>Claude Code</span>", page)
+        self.assertIn("class='g-row'><span>Codex</span>", page)
+        self.assertIn("80% used · 57% expected by now · runs out 52 h early", page)
+        self.assertIn("80% used · 58% expected by now · runs out 50 h early", page)
         self.assertIn("plants</a> waiting between turns", board.today_html(reg))
         throttle.tick(self.now + 60)
         self.assertIsNone(self.status(self.now + 60))
@@ -1003,6 +1021,16 @@ class ThrottleTest(TurboBase):
         self.spend["claude"] = .1
         throttle.tick(self.now + 180)
         self.assertIsNone(self.status(self.now + 180), "either week can release the hold")
+
+    def test_the_gauge_omits_a_held_week_without_expected_pace(self):
+        self.resets = self.now + 5.5 * DAY
+        self.read_at(self.now, used=80)
+        throttle.tick(self.now)
+        self.assertIsNone(self.status()["weeks"]["claude"]["expected"])
+        page = board.render(board.registry(), 0, "roadmap")
+        self.assertIn("Both weeks would run out early", page)
+        self.assertEqual(page.count("class='g-row'"), 1)
+        self.assertIn("class='g-row'><span>Codex</span>", page)
 
     def test_a_project_paused_by_the_person_is_not_held_by_throttle(self):
         board.pause_project(self.root)

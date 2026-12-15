@@ -16691,6 +16691,21 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .notice-what { flex:1 1 150px; min-width:0; color:var(--ink); font-size:14px }
 .notice-more { margin-left:auto; font-size:13px }
 .notice-more span { display:inline-block } .work-notice[open] .notice-more span { transform:rotate(180deg) }
+.work-notice .gauge { flex:1 1 100%; min-width:0; display:grid; gap:7px; margin-top:2px }
+.work-notice .g-row { display:grid; grid-template-columns:76px minmax(0, 1fr); align-items:center;
+  gap:4px 8px; font-size:12.5px; color:var(--ink) }
+.work-notice .g-bar { position:relative; height:12px; border-radius:6px; background:var(--card);
+  border:1px solid color-mix(in srgb,var(--notice-ink) 30%,var(--line)); overflow:hidden }
+.work-notice .g-used { position:absolute; inset:0 auto 0 0; background:var(--notice-ink); opacity:.85 }
+.work-notice .g-gap { position:absolute; inset-block:0;
+  background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--notice-ink) 45%,transparent) 0 3px,transparent 3px 6px);
+  animation:notice-shimmer 1.4s ease-in-out infinite alternate }
+.work-notice .g-gap.over-used {
+  background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--card) 75%,transparent) 0 3px,transparent 3px 6px) }
+.work-notice .g-tick { position:absolute; inset-block:0; width:2px; background:var(--ink); transform:translateX(-50%) }
+.work-notice .g-cap { grid-column:2; color:var(--muted); font-size:12px }
+@keyframes notice-shimmer { from { opacity:.35 } to { opacity:1 } }
+@media (prefers-reduced-motion: reduce) { .work-notice .g-gap { animation:none } }
 .notice-tile { margin:8px 0; padding:12px 14px; border:1px solid var(--line); border-left:4px solid var(--notice-ink);
   border-radius:10px; background:var(--card); font-size:14px }
 .notice-tile h3 { margin:0 0 6px; font-size:15px }
