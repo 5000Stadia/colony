@@ -8,9 +8,11 @@ helpers went to Codex. Each lead hears once per stretch.
 "On course to run out" is the pool's own weighing (pool.pressure): what the week would use before its reset at the
 rate it has run, over the room it has left. Above ON it starts; it lasts to the reset, unless the week has plainly
 room again (below OFF: the person reset it, or the work moved) before its last day. In the last day pressure follows
-the last three hours, which the handing out itself lowers, so a stretch running then lasts to the reset. Its note is quiet and wakes no one, and goes only to a lead whose
-console runs; a note that never reached its agent is let go when the stretch ends, and one that did is followed by a
-word that it is over. It runs in the watcher's minute with no tokens."""
+the last three hours, which the handing out itself lowers, so a stretch running then normally lasts to the reset.
+Turbo pushing a week ends the stretch so the two mechanisms give leads consistent guidance about the same week.
+The note is quiet and wakes no one, and goes only to a lead whose console runs; a note that never reached its agent
+is let go when the stretch ends, and one that did is followed by a word that it is over. It runs in the watcher's
+minute with no tokens."""
 import time
 from pathlib import Path
 
@@ -44,7 +46,7 @@ def save(state):
 
 def running(key, now, was=None):
     """Whether a program's week runs short now: its reset ahead, and its pressure past ON, or, where it ran short
-    already in this same week, not yet under OFF, or in the week's last day at all.
+    already in this same week, not yet under OFF, or in the week's last day at all. Turbo pushing ends it.
     The check skips the first day because whole-percent readings can overstate the pace, as on Dec 15, 2026,
     when Codex read 1% 14 minutes into its week and pressure crossed ON."""
     from . import turbo
@@ -53,6 +55,8 @@ def running(key, now, was=None):
     if p is None or not resets or resets <= now or used is None or used >= 100:
         return False
     if now - pool.began(key, now, resets=resets)[0] < turbo.DAY:
+        return False
+    if turbo.pushing(key, turbo.load(), board.registry()["settings"], now):
         return False
     same = bool(was) and was.get("resets_at") == resets
     if same and resets - now <= turbo.STRETCH:

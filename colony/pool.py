@@ -497,7 +497,7 @@ def helper_destinations(root, home, now):
 
 def _zone(key, state, settings, now):
     from . import throttle, turbo
-    if turbo.active_pace(key, state, settings, now) and not state[key].get("hold"):
+    if turbo.pushing(key, state, settings, now):
         return 0
     return 2 if throttle.over_line(key, now) else 1
 

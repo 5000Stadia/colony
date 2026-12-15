@@ -656,6 +656,8 @@ class TurboTest(TurboBase):
         self.assertEqual(len(self.turbo_notes()), 1, "on, it only adds: a note, and research advice beside it")
         self.assertEqual(len(self.advice_notes()), 1)
         instructions = (self.root / "CLAUDE.md").read_text() + bench.plan_text(self.root)
+        checkout = Path(board.__file__).resolve().parent.parent
+        instructions = instructions.replace(f"{checkout}/", "")    # the deployed guide names its checkout
         for words in ("urbo", "spare capacity"):
             self.assertNotIn(words, instructions, "nothing of turbo is ever written into instructions")
 
@@ -1227,6 +1229,31 @@ class ShortTest(TurboBase):
         [end] = [x for x in board.notes(self.root) if x.get("kind") == "short-end"]
         self.assertTrue(end.get("quiet"))
         self.assertIn("Claude Code's week has turned over: your own turns on it are no longer short", end["text"])
+
+    def test_turbo_pushing_a_week_ends_the_short_stretch_and_tells_its_lead(self):
+        resets = self.now + 10 * HOUR
+        self.week["claude"] = (84, resets)
+        self.short.tick(self.now)
+        [n] = self.told()
+        board.delivered(self.root, [n])
+
+        now = self.now + 60
+        self.weight["claude"] = 0.86
+        turbo.save({"claude": dict(on=True, hold=False, at=now, resets_at=resets)})
+        self.assertEqual(self.short.tick(now), [("claude", "over")])
+        [end] = [x for x in board.notes(self.root) if x.get("kind") == "short-end"]
+        self.assertTrue(end.get("quiet"))
+        self.assertIn("Claude Code's week has room to its reset again", end["text"])
+
+    def test_turbo_holding_a_week_leaves_its_short_stretch_on(self):
+        resets = self.now + 10 * HOUR
+        self.week["claude"] = (84, resets)
+        self.short.tick(self.now)
+
+        now = self.now + 60
+        turbo.save({"claude": dict(on=True, hold=True, at=now, resets_at=resets)})
+        self.assertEqual(self.short.tick(now), [])
+        self.assertTrue(self.short.load()["claude"]["on"])
 
     def test_in_its_last_day_it_lasts_to_the_reset_though_its_recent_pace_leaves_room(self):
         # Dec 11: in the last day pressure follows the last three hours, which the leads' handing out lowers

@@ -843,6 +843,12 @@ def active_pace(key, state, settings, now):
     return {}
 
 
+def pushing(key, state, settings, now):
+    """Whether Turbo is sending work to a program with spare weekly capacity."""
+    rec = active_pace(key, state, settings, now)
+    return bool(rec) and not rec.get("hold")
+
+
 def project_pace(root, state, settings, now):
     """The program whose Turbo acts here, preferring the project's own program."""
     key = providers.key(providers.of(root))
