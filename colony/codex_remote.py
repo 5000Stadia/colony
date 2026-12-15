@@ -432,6 +432,18 @@ def prepare_home(root, home, source):
     trust = prior.get('hooks', {}).get('state')
     if trust:
         config.setdefault('hooks', {}).setdefault('state', {}).update(trust)
+    # A folder trusted here stays trusted through the rebuild; with the person's trust setting on, the project's own
+    # folder is trusted before Codex can ask (Dec 14: each rebuild dropped it, and Codex 0.177's reworded question
+    # then reached the person).
+    folders = dict(config.get('projects') or {})
+    for place, entry in (prior.get('projects') or {}).items():
+        if isinstance(entry, dict) and entry.get('trust_level') == 'trusted':
+            folders.setdefault(place, entry)
+    from . import board
+    if board.registry()['settings']['trust']:
+        folders[str(Path(board.workdir(root)).resolve())] = {'trust_level': 'trusted'}
+    if folders:
+        config['projects'] = folders
     text = '\n'.join(json.dumps(k) + '=' + toml(v) for k, v in config.items()) + '\n'
     path = home / 'config.toml'
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -3656,8 +3656,9 @@ class Codex(Provider):
 
 # The questions a session asks as it starts, before any work: trusting its folder, confirming the permission
 # mode it was started with, Remote Control, its hooks. Mid-work prompts (run this command?) are not these.
+# Dec 14: Codex 0.177 asks "Trust this folder?" with its warning on the same line, and offers "Trust and continue".
 TRUST_QUESTION = re.compile(r"(?:Quick safety check: )?(?:Is this a project you created or one you trust|"
-                            r"Do you trust the contents of this directory|Trust this folder)\?", re.I)
+                            r"Do you trust the contents of this directory|Trust this folder)\?(?: .*)?", re.I)
 STARTUP_QUESTION = re.compile(r"(?:WARNING: Claude Code running in Bypass Permissions mode|"
                               # Dec 9: its warning grew a paragraph and a link, so the heading sits above the lines read
                               r"By proceeding, you accept all responsibility for actions taken while running in Bypass "
@@ -3675,7 +3676,7 @@ def starting(provider, screen, fresh=True):
         return None
     question, options, _ = found
     trust = any(TRUST_QUESTION.fullmatch(line) for line in question) or any(
-        re.fullmatch(r"(?:Yes, I trust|Trust) this folder\.?", option, re.I) for option in options)
+        re.fullmatch(r"(?:Yes, I trust|Trust) this folder\.?|Trust and continue", option, re.I) for option in options)
     if not (trust or (fresh and any(STARTUP_QUESTION.fullmatch(line) for line in question))):
         return None
     yes = next((o for o in options if re.match(r"(yes|accept|allow|enable|continue|trust)\b", o.lower())), None)

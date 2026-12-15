@@ -183,9 +183,7 @@ class NativeRemoteTest(unittest.TestCase):
                     settings = dict(self.settings[0], permissions=permission)
                     config = remote.overrides(root, home, settings)
                     config['features.hooks'] = False      # this checks native policy, not hook delivery
-                    remote.prepare_home(root, home, self.source)
-                    with (home / 'config.toml').open('a') as file:
-                        file.write('\n[projects.' + json.dumps(str(root)) + ']\ntrust_level="trusted"\n')
+                    remote.prepare_home(root, home, self.source)      # trusts the project's folder (trust is on)
                     client = None
                     try:
                         if mode == 'remote':
@@ -556,6 +554,27 @@ class ConsoleConfigTest(unittest.TestCase):
                     self.assertNotIn('sandbox_mode', resumed)
                     self.assertNotIn('approval_policy', resumed)
                     self.assertFalse(any(k.startswith('sandbox_workspace_write.') for k in resumed))
+
+    def test_a_projects_codex_home_keeps_its_folder_trust_through_a_rebuild(self):
+        import tomllib
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, COLONY_BOARD_HOME=folder):
+            root, source, home = (Path(folder) / n for n in ('project', 'source', 'home'))
+            for p in (root, source):
+                p.mkdir()
+            (source / 'auth.json').write_text('{}')
+            (source / 'config.toml').write_text('[projects."/elsewhere"]\ntrust_level = "trusted"\n')
+            board.save_registry({'roots': [], 'settings': {'trust': True}})
+            remote.prepare_home(root, home, source)
+            # Codex saves a folder the person trusted there by rewriting the file
+            (home / 'config.toml').write_text('[projects."/saved"]\ntrust_level = "trusted"\n')
+            remote.prepare_home(root, home, source)
+            folders = tomllib.loads((home / 'config.toml').read_text())['projects']
+            self.assertEqual(set(folders), {'/elsewhere', '/saved', str(root.resolve())})
+            board.save_registry({'roots': [], 'settings': {'trust': False}})
+            shutil.rmtree(home)
+            remote.prepare_home(root, home, source)
+            self.assertEqual(set(tomllib.loads((home / 'config.toml').read_text())['projects']), {'/elsewhere'},
+                             "with trust off, Codex asks the person")
 
     def test_remote_version_gate_allows_only_checked_releases(self):
         own_home(self)

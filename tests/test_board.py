@@ -5604,6 +5604,10 @@ class MonitorTest(BoardBase):
         cx = ("  Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n  Press enter to continue")
         self.assertEqual(providers.starting(claude, cl), ["Enter"])
         self.assertEqual(providers.starting(codex, cx), ["Enter"])
+        cx177 = ("  Folder access\n  /home/k/Projects/plants\n  Trust this folder? Codex can read, edit, and run files here, "
+                 "subject to your permission settings. Continue only if you\n  trust these files. Your trust decision will "
+                 "be saved.\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back")
+        self.assertEqual(providers.starting(codex, cx177, fresh=False), ["Enter"], "Codex 0.177's wording, whenever asked")
         self.assertEqual(providers.starting(codex, cx.replace("› 1. Yes", "  1. Yes").replace("  2. No", "› 2. No")), ["Up", "Enter"],
                          "yes, wherever the highlight is: never No")
         self.assertIsNone(providers.starting(claude, "Do you want to make this edit?\n ❯ 1. Yes\n   2. No"), "never a mid-work prompt")
