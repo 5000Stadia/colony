@@ -28,24 +28,24 @@ def reading(used, day, now, at_ago=0):
 class PaceTest(unittest.TestCase):
     now = 1_800_000_000.0
 
-    def test_before_day_two_it_stays_off_however_far_behind(self):
-        for day in (0, 0.5, 1, 1.99):
-            p = turbo.pace(reading(0, day, self.now), self.now, on=True)
-            self.assertFalse(p["on"], f"day {day}")
+    def test_no_turbo_in_the_first_48_hours(self):
+        for elapsed in (0, 0.5, 1, 2 - 1 / DAY):
+            p = turbo.pace(reading(0, elapsed, self.now), self.now, on=True)
+            self.assertFalse(p["on"])
             self.assertIsNone(p["expected"])
-            self.assertIn("before day 2", p["why"])
-        self.assertTrue(turbo.pace(reading(0, 2, self.now), self.now)["on"], "from day 2 it judges")
+            self.assertIn("first two days", p["why"])
+        self.assertTrue(turbo.pace(reading(0, 2, self.now), self.now)["on"])
 
-    def test_more_than_five_points_behind_turns_it_on_and_catching_up_turns_it_off(self):
-        exp = turbo.expected(self.now + 3 * DAY, self.now)                    # day 4 of 7
-        self.assertAlmostEqual(exp, 99 * 4 * DAY / (turbo.WEEK - HOUR))
-        for used, was, on, why in ((exp - 5.1, False, True, "more than 5 points behind: on"),
-                                   (exp - 4.9, False, False, "within 5 points: stays off"),
-                                   (exp - 4.9, True, True, "on, it stays on until caught up: no flapping"),
-                                   (exp - 0.1, True, True, "nearly caught up: still on"),
-                                   (exp, True, False, "caught up: off"),
-                                   (exp + 10, False, False, "ahead: off")):
-            self.assertEqual(turbo.pace(reading(used, 4, self.now), self.now, on=was)["on"], on, why)
+    def test_the_threshold_falls_each_day_and_catching_up_turns_it_off(self):
+        for elapsed, threshold in ((2, 12), (3, 9), (4, 6), (5, 3)):
+            with self.subTest(day=elapsed + 1):
+                exp = turbo.expected(self.now + (7 - elapsed) * DAY, self.now)
+                for used, was, on in ((exp - threshold, False, True),
+                                      (exp - threshold + 0.1, False, False),
+                                      (exp - threshold + 0.1, True, True),
+                                      (exp - 0.1, True, True), (exp, True, False)):
+                    got = turbo.pace(reading(used, elapsed, self.now), self.now, on=was)
+                    self.assertEqual((got["day"], got["threshold"], got["on"]), (elapsed + 1, threshold, on))
 
     def test_far_ahead_says_ahead_of_pace_with_the_gap(self):
         exp = turbo.expected(self.now + 3 * DAY, self.now)                    # day 4 of 7
@@ -54,7 +54,7 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(why(exp + 5), "5 points ahead of pace")
         self.assertEqual(why(exp + 4.9), "on pace", "within 5 points either side is on pace")
         self.assertEqual(why(exp), "on pace")
-        self.assertEqual(why(exp - 3), "less than 5 points behind pace")
+        self.assertEqual(why(exp - 3), "less than 6 points behind pace")
 
     def test_a_week_cut_back_partway_is_judged_from_the_cut(self):
         """Dec 9: Claude's week, reset Monday evening with Friday's reset unchanged, read 11 points behind at 57% when,
@@ -66,6 +66,7 @@ class PaceTest(unittest.TestCase):
         self.assertTrue(whole["on"] and round(whole["expected"]) == 68, "judged from a week back, it reads behind")
         p = turbo.pace(now57, self.now, began=cut)
         self.assertEqual(round(p["expected"]), 41)
+        self.assertEqual((p["day"], p["threshold"]), (3, 12))
         self.assertFalse(p["on"])
         self.assertEqual(p["why"], "16 points ahead of pace")
         self.assertIsNone(turbo.expected(resets, resets - 80 * HOUR, began=cut), "it waits in proportion: 10h in, none yet")
@@ -641,7 +642,7 @@ class TurboTest(TurboBase):
         for setup, why in ((lambda: self.readings.clear(), "no reading"),
                            (lambda: self.read_at(self.now - turbo.STALE - 60), "an old reading"),
                            (lambda: self.read_at(self.now, used=70), "on pace"),
-                           (lambda: self.readings.update(claude=reading(0, 1, self.now)), "before day 2"),
+                           (lambda: self.readings.update(claude=reading(0, 1, self.now)), "first two days"),
                            (lambda: (self.read_at(self.now), board.set_setting("turbo_by", "claude=off")), "off in Settings")):
             setup()
             turbo.tick(self.now)

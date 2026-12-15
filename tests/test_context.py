@@ -648,7 +648,7 @@ class ContextTest(unittest.TestCase):
     def test_an_agent_moves_to_another_program_at_a_break_and_takes_its_conversation_there(self):
         # R189: the project's own agent moves programs, its carry-over and recent exchanges with it, no second project
         from colony import continuation, pool
-        board.project_settings(self.root, {'provider': 'codex'})
+        board.project_settings(self.root, {'provider': 'codex', 'program_mode': 'codex', 'model': 'gpt-6.2-astra'})
         self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
         self.usage(30_000)
         with patch.object(pool, 'agent_room', return_value='its week is used up'):
@@ -681,7 +681,10 @@ class ContextTest(unittest.TestCase):
         # at once, it was lost, and the agent sat at an empty box)
         with patch.object(console, 'busy', return_value=None), patch.object(console, 'type_into', return_value=False):
             context.tick(self.root)
-        self.assertEqual(board.project_settings(self.root)[0]['provider'], 'claude')
+        merged, own = board.project_settings(self.root)
+        self.assertEqual(merged['provider'], 'claude')
+        self.assertEqual(board.program_mode(self.root), 'codex', 'the hand move leaves the placement policy in place')
+        self.assertNotIn('model', own, 'the destination cannot launch the old pair')
         console.forget_conversation.assert_called_once_with(self.root, 'claude')
         console.reload.assert_called_once_with(self.root)
         with patch.object(console, 'type_into', return_value=True) as typed:
@@ -763,6 +766,65 @@ class ContextTest(unittest.TestCase):
         job = context.read(context.file(self.root))['job']
         self.assertEqual((job['phase'], job.get('move_to')), ('requested', 'claude'))
 
+    def test_automatic_move_uses_a_new_break_and_the_existing_carry_over(self):
+        from colony import continuation, pool, providers, selection, usage, work
+        weeks = {'codex': 75, 'claude': 5}
+        picks = {'codex': {'evidence': {'score': 61}, 'target': 59.5},
+                 'claude': {'evidence': {'score': 58}}}
+
+        def reading(key):
+            return {'at': time.time(), 'windows': {'weekly': {'used': weeks[key],
+                    'resets_at': time.time() + 4 * 86400}}}
+
+        with patch.object(providers, 'usable', return_value=True), \
+                patch.object(usage, 'reading', side_effect=reading), \
+                patch.object(selection, 'main', return_value=picks['codex']), \
+                patch.object(selection, 'resolve', return_value=picks['claude']), \
+                patch.object(context, 'safe', return_value=True), \
+                patch.object(continuation, 'hold', return_value=True), \
+                patch.object(work, 'of') as work_of, patch.object(console, 'type_into', return_value=True) as typed, \
+                patch.object(console, 'reload') as reload, patch.object(console, 'forget_conversation'), \
+                patch.object(board, 'deploy'):
+            work_of.return_value.with_console = False
+            self.message('user', 'An earlier question')
+            self.message('assistant', 'Already answered')
+            self.task('task_complete')
+            context.tick(self.root)
+            context.tick(self.root)
+            typed.assert_not_called()              # no fresh break from an already idle seat
+            self.task('task_started')
+            self.message('user', 'Build the print view.')
+            self.message('assistant', 'Built.')
+            context.tick(self.root)
+            typed.assert_not_called()              # the native turn still has work to finish
+            self.task('task_complete')
+            context.tick(self.root)
+            self.assertIn('Context carry-over', typed.call_args.args[1])
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual((job['phase'], job['move_to']), ('requested', 'claude'))
+            self.assertGreater(pool.pressure('codex'), 1)
+            self.assertLess(pool.pressure('claude'), 1)
+            payload = dict(self.payload, hook_event_name='Stop',
+                           last_assistant_message=f'<colony-carry id="{job["id"]}">Print view built.</colony-carry>')
+            self.assertTrue(context.carry_reply(self.root, 'codex', payload))
+            context.tick(self.root)
+            self.assertEqual(providers.key(providers.of(self.root)), 'claude')
+            reload.assert_called_once_with(self.root)
+            self.assertEqual(usage.moves()[str(self.root)]['why'], 'pace')
+
+    def test_paused_project_does_not_handoff_when_a_turn_ends(self):
+        from colony import usage
+        context.tick(self.root)
+        self.task('task_started')
+        self.message('user', 'Finish this turn.')
+        self.message('assistant', 'Done.')
+        self.task('task_complete')
+        with patch.object(board, 'paused', return_value={'by': 'person'}), \
+                patch.object(context, 'move') as move, patch.object(usage, 'reading') as reading:
+            context.tick(self.root)
+        move.assert_not_called()
+        reading.assert_not_called()
+
     def out_of_room(self, codex, *, credits=False):
         """A Codex-led project whose program answers no call any more (its console takes the words and answers
         nothing), Claude Code's week with room, and the watcher's passes a minute apart on a clock of the test's own:
@@ -785,6 +847,8 @@ class ContextTest(unittest.TestCase):
                   patch.object(console, 'reload'), patch.object(console, 'forget_conversation'),
                   patch.object(board, 'deploy')):
             q.start(); self.addCleanup(q.stop)
+
+        context.move(self.root, 'claude')      # explicitly requested; auto never wakes a held seat
 
         def passes(n):
             for _ in range(n):

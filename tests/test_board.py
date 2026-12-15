@@ -9458,244 +9458,40 @@ class UsageTest(BoardBase):
             with self.assertRaises(KeyError):
                 board.project_settings(self.root, {"week_pause": wrong})
 
-    def test_a_week_that_holds_a_project_moves_its_agent_to_a_program_with_room_instead_of_halting_it(self):
-        # Nov 25, the person's direction: work goes on elsewhere at a week's limit while another program has room (R189)
-        from colony import context, providers, usage
-        board.track(self.root)
-        board.project_settings(self.root, {"week_pause": "claude=90"})
-        weeks = {"claude": {"weekly": {"used": 90, "resets_at": time.time() + 3 * 86400}},
-                 "codex": {"weekly": {"used": 10, "resets_at": time.time() + 7200}}}
-        at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
-        asked = []
-        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
-                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
-                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
-            self.assertEqual([w for _, w in usage.check()], ["paused"], "held on Claude until it lands: nothing new there")
-            self.assertEqual(asked, ["codex"], "its move to Codex is asked for")
-            self.assertEqual(usage.paused()[str(self.root)]["moving"], "codex")
-            [note] = [n for n in board.notes(self.root) if n["text"].startswith("Week pause")]
-            for words in ("past 90% of its week, the limit the person set", "Codex has room", "moves you to Codex",
-                          "don't cancel them", "end your turn", "Nothing for the person to decide"):
-                self.assertIn(words, note["text"])
-            self.assertNotIn("wait for them", note["text"], "not halted on the person's word")
-            self.assertTrue(note.get("quiet"), "idle, it isn't woken twice: the carry-over request wakes it")
-            self.assertEqual(usage.check(), [], "told once")
-            self.assertEqual(len([n for n in board.notes(self.root) if n["text"].startswith("Week pause")]), 1)
-            weeks["codex"]["weekly"]["used"] = 100
-            asked.clear()
-            usage.check()
-            self.assertEqual(asked, [], "no program with room: held, as before")
-            weeks["codex"]["weekly"]["used"] = 10
-            board.project_settings(self.root, {"provider": "codex"})      # the move landed
-            self.assertEqual([w for _, w in usage.check()], ["resumed"], "on Codex, Claude's week holds it no longer")
-        weeks["claude"] = {"weekly": {"used": 50, "resets_at": time.time() + 3600},
-                           "5-hour": {"used": 99, "resets_at": time.time() + 600}}
-        weeks["codex"] = {"weekly": {"used": 99, "resets_at": time.time() + 7200}}
-        board.project_settings(self.root, {"provider": "claude", "week_pause": "off"})
-        asked.clear()
-        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
-                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
-                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
-            usage.check()
-            self.assertEqual(asked, [], "a five-hour window passes within hours: it waits, as before")
-
-    def test_a_move_is_tactical_at_a_week_spent_where_it_pays_and_never_back_and_forth(self):
-        # Nov 25, the person's direction, as read: a switch has a cost in tokens and in context, so it comes at a week spent, not
-        # each time a reading moves a point, and never back and forth
-        from colony import context, providers, usage
-        board.track(self.root)
-        board.project_settings(self.root, {"week_pause": "claude=90"})
-        day = 86400
-        weeks = {"claude": {"weekly": {"used": 90, "resets_at": time.time() + 4 * 3600}},
-                 "codex": {"weekly": {"used": 10, "resets_at": time.time() + 5 * day}}}
-        at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
-        asked = []
-        with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
-                patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
-                patch.object(context, "move", side_effect=lambda root, to: asked.append(to) or {}):
-            usage.check()
-            self.assertEqual(asked, [], "Claude's week resets in four hours: waited out, its conversation whole")
-            self.assertNotIn("moving", usage.paused()[str(self.root)])
-            weeks["claude"]["weekly"]["resets_at"] = time.time() + 2 * day
-            weeks["codex"]["weekly"]["used"] = 85
-            usage.check()
-            self.assertEqual(asked, [], "15 points left on Codex: it would be held there soon, and moved again")
-            weeks["codex"]["weekly"]["used"] = 70
-            usage.check()
-            self.assertEqual(asked, ["codex"], "a week spent, a long hold, a program with room to last: it moves")
-            kept = usage.moves()[str(self.root)]
-            self.assertEqual((kept["from"], kept["to"]), ("claude", "codex"))
-            self.assertAlmostEqual(kept["until"], weeks["claude"]["weekly"]["resets_at"], delta=1)
-            # on Codex, its week spent too; Claude's same week opened by a limit raised: not back onto it for a few points
-            board.project_settings(self.root, {"provider": "codex", "week_pause": "claude=95,codex=90"})
-            weeks["codex"]["weekly"]["used"] = 90
-            asked.clear()
-            usage.check()
-            self.assertEqual(asked, [], "not back onto the week it left before that week resets")
-            self.assertIn(str(self.root), usage.paused(), "held on Codex, as before")
-            weeks["claude"] = {"weekly": {"used": 0, "resets_at": time.time() + 7 * day}}
-            kept = usage.moves()
-            kept[str(self.root)]["until"] = time.time() - 1                      # Claude's week has reset since
-            (usage.folder() / "moves.json").write_text(json.dumps(kept))
-            usage.check()
-            self.assertEqual(asked, ["claude"], "a fresh week of Claude's: the move back pays")
-
-    def test_the_program_the_person_chose_is_kept_through_colonys_moves_and_changed_by_their_choice(self):
-        # R196: the agent goes back between items to the program the person chose, which colony's moves never change
-        board.track(self.root)
-        self.assertEqual(board.preferred(self.root), "claude")
-        board.project_settings(self.root, {"provider": "codex"}, colony=True)
-        own = board.project_settings(self.root)[1]
-        self.assertEqual((own["provider"], own["preferred"]), ("codex", "claude"), "moved: Claude is still the choice")
+    def test_program_placement_in_settings_is_independent_of_the_current_provider(self):
         import threading
         import urllib.parse
         import urllib.request
         from http.server import ThreadingHTTPServer
+        from colony import context, usage
+        board.track(self.root)
+        self.assertEqual(board.program_mode(self.root), "auto")
+        form = board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root)
+        self.assertIn("<option value='auto' selected>Automatic (by pace)</option>", form)
         server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            form = {"p": "0", "provider": "codex", "color": "sky"}
-            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/project-settings",
-                                                               data=urllib.parse.urlencode(form).encode())):
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def save(**changes):
+            data = urllib.parse.urlencode({"p": 0, "provider": "claude", **changes}).encode()
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_address[1]}/project-settings", data=data)):
                 pass
-        finally:
-            server.shutdown()
-            server.server_close()
-        self.assertEqual(board.project_settings(self.root)[1]["color"], "sky")
-        self.assertEqual(board.preferred(self.root), "claude", "Settings saved as they stand: no new choice of program")
-        form = board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root)
-        self.assertIn("goes back to Claude Code, the program chosen here", form)
-        board.project_settings(self.root, {"provider": "codex"})
-        self.assertNotIn("preferred", board.project_settings(self.root)[1],
-                         "naming the program colony moved it to is the person's choice of it")
-        board.project_settings(self.root, {"provider": "codex"}, colony=True)
-        self.assertNotIn("preferred", board.project_settings(self.root)[1], "a move to where it is moves nothing")
-        board.project_settings(self.root, {"provider": "claude"})
-        board.project_settings(self.root, {"provider": "codex"}, colony=True)
-        board.project_settings(self.root, {"provider": "claude"}, colony=True)
-        self.assertNotIn("preferred", board.project_settings(self.root)[1], "back where the person chose")
-        board.project_settings(self.root, {"provider": "codex"}, colony=True)
-        board.project_settings(self.root, {"provider": "claude"})
-        board.project_settings(self.root, {"provider": "codex"})
-        self.assertEqual(board.preferred(self.root), "codex", "the person's own choice of program is the one it goes back to")
-        self.assertNotIn("goes back to", board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root))
 
-    def between_items(self):
-        """A project moved to Codex, Claude chosen, finishing an item every four hours; each program's week as set."""
-        from colony import providers, turbo, usage
-        board.track(self.root)
-        board.project_settings(self.root, {"week_pause": "claude=90"})
-        board.project_settings(self.root, {"provider": "codex"}, colony=True)
-        now = time.time()
-        times = {f"R{n}": {"state": "done", "at": now - n * 4 * 3600} for n in range(1, 7)}
-        weeks = {"claude": {"weekly": {"used": 90, "resets_at": now + 2 * 86400}},
-                 "codex": {"weekly": {"used": 30, "resets_at": now + 5 * 86400}}}
-        rates = {"claude": 1.0, "codex": 1.0}
-        patches = [patch.object(usage, "reading", side_effect=lambda k: {"at": time.time(), "windows": weeks[k]}),
-                   patch.object(providers, "usable", return_value=True), patch.object(usage, "on_credits", return_value=False),
-                   patch.object(turbo, "rate", side_effect=lambda k, now: rates[k])]
-        for x in patches:
-            x.start()
-            self.addCleanup(x.stop)
-        return now, times, weeks, rates
-
-    def test_between_items_an_agent_goes_back_to_the_program_chosen_once_its_week_has_room(self):
-        from colony import usage
-        now, times, weeks, rates = self.between_items()
-        self.assertEqual(usage.next_finish(times, now), 4 * 3600, "its typical stretch from one finish to the next")
-        self.assertIsNone(usage.at_finish(self.root, now, times), "Claude past this project's 90% limit: it stays")
-        weeks["claude"]["weekly"].update(used=75)
-        self.assertIsNone(usage.at_finish(self.root, now, times), "15 points before the limit: not enough to last")
-        weeks["claude"]["weekly"].update(used=3, resets_at=now + 7 * 86400)
-        self.assertEqual(usage.at_finish(self.root, now, times), ("claude", "back"), "a fresh week of the program chosen")
-        usage.remember(self.root, "claude", "codex", "spent")
-        self.assertIsNone(usage.at_finish(self.root, now, times), "never back onto a week it left, before that week resets")
-
-    def test_between_items_an_agent_moves_off_a_week_that_would_run_out_before_its_next_finish(self):
-        from colony import usage
-        now, times, weeks, rates = self.between_items()
-        board.project_settings(self.root, {"provider": "claude"}, colony=True)
-        weeks["claude"]["weekly"].update(used=80, resets_at=now + 3 * 86400)
-        self.assertIsNone(usage.at_finish(self.root, now, times), "1 point an hour: ten hours to its limit, past its next finish")
-        rates["claude"] = 4.0
-        self.assertEqual(usage.at_finish(self.root, now, times), ("codex", "ahead"),
-                         "two and a half hours to its limit, four to its next finish: it moves now, between items")
-        from colony import pool
-        with patch.object(pool, "early", side_effect=lambda k, now=None: k == "claude"):
-            self.assertIsNone(usage.at_finish(self.root, now, times),
-                              "the person resets Claude's week once it is used up: nothing is moved off to spare it")
-        weeks["claude"]["weekly"].update(resets_at=now + 4 * 3600)
-        self.assertIsNone(usage.at_finish(self.root, now, times), "its week resets soon after: the hold is waited out")
-        weeks["claude"]["weekly"].update(resets_at=now + 3 * 86400)
-        weeks["codex"]["weekly"].update(used=85)
-        self.assertIsNone(usage.at_finish(self.root, now, times), "nowhere with room to last")
-
-    def test_an_item_finished_is_where_the_agents_program_is_weighed(self):
-        from colony import jobs, usage
-        board.track(self.root)
-        times = {"R1": {"state": "done", "at": 1}, "R2": {"state": "doing", "at": 2}, "R3": {"state": "verify", "at": 3}}
-        asked, weighed = [], []
-        with patch.object(board, "item_times", side_effect=lambda root: times), patch.object(jobs, "keep_use_soon"), \
-                patch.object(usage, "at_finish", side_effect=lambda root, clock, t: weighed.append(1) or ("codex", "ahead")), \
-                patch.object(usage, "go", side_effect=lambda root, to, key, why: asked.append((to, why)) or True), \
-                patch.object(usage, "finish_word", return_value="Between items: moved"):
-            self.assertEqual(usage.between(), [], "first seen: what is finished already is past")
-            times["R3"]["state"] = "done"
-            self.assertEqual(usage.between(), [], "one the person passed after its try is not a new finish")
-            times["R2"]["state"] = "doing"
-            usage.between()
-            self.assertEqual(weighed, [], "nothing finished, nothing weighed")
-            times["R2"]["state"] = "verify"
-            with patch.object(usage, "go", return_value=False):
-                self.assertEqual(usage.between(), [], "a refresh can temporarily hold the move")
-            self.assertEqual(usage.between(), [(self.root, "codex")])
-            self.assertEqual(asked, [("codex", "ahead")])
-            self.assertIn("Between items: moved", [n["text"] for n in board.open_notes(self.root)])
-            times["R4"] = {"state": "done", "at": 4}
-            with patch.object(usage, "paused", return_value={str(self.root): {"provider": "claude"}}):
-                usage.between()
-            self.assertEqual(len(weighed), 2, "a week's hold holds it: the move at a week spent is the one that applies")
-
-    def test_moves_between_items_and_at_a_week_spent_never_go_back_and_forth_within_a_week(self):
-        # R196's check: whatever the readings and the limits, no two moves without a reset of the week returned to
-        import random
-        from colony import usage
-        now, times, weeks, rates = self.between_items()
-        board.project_settings(self.root, {"provider": "claude"}, colony=True)
-        cap = lambda k: min(100, usage.week_limits(self.root).get(k) or 100)
-        for seed in range(6):
-            rng, t = random.Random(seed), now
-            for k in weeks:
-                weeks[k]["weekly"].update(used=rng.uniform(0, 60), resets_at=now + rng.uniform(1, 7) * 86400)
-            (usage.folder() / "moves.json").unlink(missing_ok=True)
-            board.project_settings(self.root, {"provider": "claude"}, colony=True)
-            resets, moved = [], []
-            for _ in range(400):
-                t += rng.uniform(0.5, 6) * 3600
-                for k, w in weeks.items():
-                    w = w["weekly"]
-                    while t >= w["resets_at"]:
-                        resets.append((w["resets_at"], k))
-                        w.update(used=0, resets_at=w["resets_at"] + 7 * 86400)
-                    w["used"] = min(100, w["used"] + rng.uniform(0, 4))
-                    rates[k] = rng.uniform(0, 6)
-                board.project_settings(self.root, {"week_pause": rng.choice(["claude=90", "claude=95,codex=90", "off"])})
-                key = board.project_settings(self.root)[0]["provider"]
-                if rng.random() < 0.5:
-                    got = usage.at_finish(self.root, t, times)
-                else:
-                    w = weeks[key]["weekly"]
-                    blocking = {"weekly": dict(w)} if w["used"] >= cap(key) else {}
-                    to = usage.elsewhere(self.root, key, blocking, t)
-                    got = (to, "spent") if to else None
-                if got:
-                    usage.remember(self.root, key, got[0], got[1])
-                    board.project_settings(self.root, {"provider": got[0]}, colony=True)
-                    moved.append((t, key, got[0]))
-            self.assertGreater(len(moved), 2, f"seed {seed}: the weeks moved it")
-            for (t1, a, b), (t2, c, d) in zip(moved, moved[1:]):
-                self.assertTrue(any(t1 < r <= t2 and k == a for r, k in resets),
-                                f"seed {seed}: moved {a}→{b}, then {c}→{d} with no reset of {a}'s week between")
+        with patch.object(board, "program_choices", return_value={"claude", "codex"}), \
+                patch.object(context, "session", return_value={"id": "old", "provider": "claude"}), \
+                patch.object(context, "move") as move, patch.object(usage, "remember") as remember:
+            save(program_mode="codex")
+            move.assert_called_once_with(self.root, "codex")
+            remember.assert_called_once_with(self.root, "claude", "codex", "hand")
+            self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
+            self.assertEqual(board.program_mode(self.root), "codex")
+            save(color="sky")
+            move.assert_called_once()
+            self.assertEqual(board.program_mode(self.root), "codex")
+            save(program_mode="auto")
+            self.assertEqual(board.program_mode(self.root), "auto")
 
     def test_a_pause_holds_a_refresh_but_not_the_move_out_of_the_paused_program(self):
         from colony import context, usage

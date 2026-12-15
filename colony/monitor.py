@@ -531,7 +531,7 @@ class Watcher:
         if board.restore_held() or time.time() - self.usage_checked < 60:
             return
         self.usage_checked = time.time()
-        from . import short, turbo, usage
+        from . import jobs, short, turbo, usage
         try:
             changed = usage.check()
         except Exception:
@@ -539,7 +539,7 @@ class Watcher:
             raise
         usage.cut_off()                             # and those the limit itself stopped mid-turn, woken as it lifts
         try:
-            usage.between()                         # an item finished: its agent's program weighed at this break (R196)
+            jobs.keep_use_soon()                     # keep what finished items used, in the background
         except Exception:
             pass
         try:

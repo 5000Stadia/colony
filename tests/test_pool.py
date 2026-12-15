@@ -39,7 +39,7 @@ class PoolTest(unittest.TestCase):
                 (pool, "holds", lambda key, now=None: self.holds.get(key)),
                 (usage, "week_limits", lambda root: {}),
                 (selection, "helper", lambda root, tier: dict(self.home, own=False)),
-                (selection, "pin_of", lambda root, role: None),
+                (selection, "pin_of", lambda root, role, family=None: None),
                 (selection, "auto", lambda family, role, root=None: self.other)):
             p = patch.object(target, name, value)
             p.start()
@@ -92,18 +92,64 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(pool.choose(self.root, "routine", until)["program"], "codex")
         self.assertFalse(pool.early("claude", self.now))
 
-    def test_a_nest_preference_clears_on_reset_and_keeps_a_lead_on_its_current_program_until_then(self):
-        from colony import nest, turbo
-        nest._save({"Suite": {"members": [str(self.root)]}})
-        pool.prefer_nest("Suite", "claude", self.now + 7200, self.now)
-        with patch.object(board, "preferred", return_value="codex"), patch.object(usage, "on_credits", return_value=False), \
-                patch.object(turbo, "rate", return_value=0):
-            self.assertIsNone(usage.at_finish(self.root, self.now))
-            resets = self.weeks["claude"][1]
-            self.weeks["claude"] = (2, resets + pool.WEEK)
-            self.assertEqual(usage.at_finish(self.root, self.now + 60), ("codex", "back"))
-            self.weeks["claude"] = (50, resets)
-            self.assertIsNone(pool.priority(self.root, self.now + 120), "a used reset clears the preference once")
+    def test_a_pace_move_uses_the_main_spread_and_destination_stops(self):
+        self.home = pick("claude-opus-5-5", "xhigh", 58, 6.05, target=59.5)
+        self.other = pick("gpt-6.2-astra", "high", 57, 1)
+        with patch.object(selection, "main", side_effect=lambda root: self.home), \
+                patch.object(usage, "reading", return_value={"at": self.now, "windows": {}}), \
+                patch.object(pool, "pressure", side_effect=lambda key, now: 1.3 if key == "claude" else 0.7), \
+                patch.object(usage, "builds_stop", return_value=None) as stop, \
+                patch.object(usage, "week_limits", return_value={}) as limits:
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+            self.other["evidence"]["score"] = 57.5
+            self.assertEqual(usage.pace_move(self.root, self.now)[0], "codex")
+            stop.return_value = "Codex's five-hour window is spent"
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+            stop.return_value = None
+            limits.return_value = {"codex": 50}
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+            limits.return_value = {}
+            self.weeks["codex"] = (91, self.now + 3 * 86400)
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+
+    def test_leads_cross_only_when_the_other_week_has_room_and_home_runs_short(self):
+        with patch.object(selection, "main", return_value=self.home), \
+                patch.object(usage, "reading", return_value={"at": self.now, "windows": {}}):
+            self.weeks.update(claude=(25, self.now + 3 * 86400), codex=(20, self.now + 3 * 86400))
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0], "both weeks have room")
+            self.weeks.update(claude=(80, self.now + 3 * 86400), codex=(80, self.now + 3 * 86400))
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0], "both weeks run short")
+            self.weeks["codex"] = (20, self.now + 3 * 86400)
+            self.assertEqual(usage.pace_move(self.root, self.now)[0], "codex")
+            board.project_settings(self.root, {"program_mode": "claude"})
+            self.assertEqual(usage.pace_move(self.root, self.now), (None, "pinned to Claude Code"))
+            with patch.object(board, "PACKAGE_PROJECTS", self.root / "projects"):
+                board.project_settings(self.root, {"program_mode": None})
+                self.assertEqual(board.program_mode(self.root), "claude")
+                self.assertEqual(usage.pace_move(self.root, self.now), (None, "pinned to Claude Code"))
+                board.project_settings(self.root, {"program_mode": "auto"})
+                self.assertEqual(usage.pace_move(self.root, self.now)[0], "codex")
+
+    def test_an_automatic_move_waits_a_day_and_never_returns_before_the_departed_week_resets(self):
+        start = self.now
+        self.weeks["claude"] = (90, start + 3600)
+        usage.remember(self.root, "claude", "codex", "pace", start)
+        # Manual placement remains possible and must preserve the automatic request's time.
+        usage.remember(self.root, "codex", "claude", "hand", start + 30)
+        with patch.object(providers, "of", return_value=providers.get("codex")), \
+                patch.object(selection, "main", return_value=self.home), \
+                patch.object(usage, "reading", return_value={"at": start + 86400, "windows": {}}), \
+                patch.object(pool, "pressure", side_effect=lambda key, now: 1.3 if key == "codex" else 0.7):
+            self.weeks["claude"] = (5, start + 7 * 86400)  # a low reading ahead of the known reset
+            self.assertIn("has not reset", usage.pace_move(self.root, start + 60)[1])
+            self.assertIn("last 24 hours", usage.pace_move(self.root, start + 2 * 3600)[1])
+            self.assertEqual(usage.pace_move(self.root, start + 86400)[0], "claude")
+
+    def test_a_shared_folder_seat_is_pinned_by_its_instructions_file(self):
+        with patch.object(board, "folder_mates", return_value=[self.root.parent / "other"]), \
+                patch.object(providers, "of", side_effect=lambda root: providers.get("claude" if root == self.root else "codex")):
+            self.assertEqual(board.program_choices(self.root), {"claude"})
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
 
     def test_one_low_weekly_reading_cannot_erase_a_nest_preference(self):
         from colony import nest

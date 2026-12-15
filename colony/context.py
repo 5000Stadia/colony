@@ -28,7 +28,7 @@ COOLDOWN = 3600
 # end (a transcript that missed its end) stops holding after this long, and the size's refresh waits COOLDOWN.
 TURN_WAIT = 3600
 LIVE = ('due', 'requested', 'ready', 'compacting', 'prepared', 'emitted', 'unknown', 'moved')
-TRANSCRIPT_VERSION = 2
+TRANSCRIPT_VERSION = 3
 # R144: the agent closes a topic when it ends (colony topic-closed). Below the floor a closed topic's detail costs
 # little to keep, and clearing it costs about what it saves (measured Nov 25: a refreshed conversation starts at 63-77k,
 # and is written back to the cache at twice the price); the conversation is reminded once as it passes each reminder
@@ -46,6 +46,7 @@ FOCUS = ('Keep what the open work needs; a closed topic leaves only its conclusi
          'their exact words only where those matter, and whose idea each was; open questions stay open, never agreed. '
          'Keep the paths of files, pictures and pages still in use, and what each is for.')
 _cache = {}
+_breaks = {}
 
 
 def file(root, name='context.json'):
@@ -166,7 +167,7 @@ def _transcript(s, cache_file):
     if not cached or cached['inode'] != stat.st_ino or cached['offset'] > stat.st_size:
         cached = dict(version=TRANSCRIPT_VERSION, inode=stat.st_ino, offset=0, exchanges=[], current=None, tokens=None,
                       window=None, usage_at=0, call_at=None, markers=set(), summary='', compact=0, carries={}, preserved=[],
-                      turn=None, turn_input=False, pending=False)
+                      turn=None, turn_input=False, pending=False, turn_ended=0)
         _cache[key] = cached
     if cached['offset'] == stat.st_size:
         return cached
@@ -203,6 +204,8 @@ def _transcript(s, cache_file):
                     cached['call_at'] = _when(event.get('timestamp')) or cached['call_at']
                 if event.get('type') == 'assistant' and message.get('stop_reason') is not None:
                     cached['pending'] = message['stop_reason'] not in ('end_turn', 'stop_sequence')
+                    if not cached['pending']:
+                        cached['turn_ended'] = cached['offset']
                 if event.get('type') in ('user', 'assistant') and not event.get('isMeta') and not event.get('isCompactSummary'):
                     role, text = event['type'], _text(message.get('content'))
             elif s['provider'] == 'codex':
@@ -225,7 +228,7 @@ def _transcript(s, cache_file):
                         cached.update(turn=payload.get('turn_id') or True, turn_input=False, pending=False)
                     if kind == 'task_complete' and (not cached['turn'] or cached['turn'] is True
                                                     or payload.get('turn_id') == cached['turn']):
-                        cached.update(turn=None, pending=False)
+                        cached.update(turn=None, pending=False, turn_ended=cached['offset'])
                     if kind == 'item_completed' and (payload.get('item') or {}).get('type') == 'AgentMessage':
                         role = 'assistant'
                         text = '\n'.join(c.get('text', '') for c in payload['item'].get('content', []) if c.get('type') in ('Text', 'text'))
@@ -815,6 +818,11 @@ def tick(root):
     except ValueError as err:
         unfinished = str(err)
     now = time.time()
+    # The watcher's first look at a conversation is its baseline. Past work in an idle console is no new break.
+    turn = (s['id'], snap['inode'], snap['turn_ended'])
+    prior = _breaks.get(root, turn)
+    _breaks[root] = turn
+    fresh_break = prior[:2] == turn[:2] and prior[2] < turn[2]
     with locked(root):
         st = read(file(root)) or dict(last=now)
         job = st.get('job') or {}
@@ -883,6 +891,22 @@ def tick(root):
         elif phase == 'due' and reason:
             job['before'] = tokens                   # what it refreshes, when it does
         atomic_json(file(root), st)
+    due_refresh = job.get('phase') == 'due' and not job.get('move_to')
+    if fresh_break and not unfinished and (due_refresh or job.get('phase') not in LIVE + ('moving',)):
+        from . import usage
+        to, why = usage.pace_move(root, now)
+        if to and safe(root) and not work.of(root, name=seat(root)).with_console:
+            try:
+                job = move(root, to, automatic=why)
+                mute = silent(root, job, s, now)
+            except ValueError:
+                pass                   # another handoff or refresh took this break
+    if job.get('automatic') and job.get('phase') in ('due', 'ready'):
+        from . import usage
+        if board.paused(root) or str(root) in usage.paused():
+            return defer(root, job, 'A pause holds the automatic move.')
+        if board.program_mode(root) != 'auto':
+            return defer(root, job, 'The project has pinned its program.')
     if mute:
         return _unasked(root, job, s, mute)          # R189, out of room: moved with no call to the program it leaves
     if job.get('phase') not in ('due', 'ready'):
@@ -969,11 +993,11 @@ def tick(root):
             defer(root, job, str(err), unknown=dispatched)
 
 
-def move(root, to):
-    """Move the project's own agent to another program at a break (R189, by hand for its trial): its agent writes a
+def move(root, to, *, automatic=None):
+    """Move the project's own agent to another program at a break (R189): its agent writes a
     carry-over as at a refresh; then its console stops, the project's program becomes `to`, and that program starts a
     fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
-    from . import pool
+    from . import pool, usage
     to = providers.key(providers.get(to))
     s = session(root)
     if not s or s['provider'] == to:
@@ -983,10 +1007,15 @@ def move(root, to):
         raise ValueError(f'{providers.get(to).label} has no room for it: {why}')
     with locked(root):
         st = read(file(root))
-        if (st.get('job') or {}).get('phase') in LIVE:
+        job = st.get('job') or {}
+        due_refresh = automatic and job.get('phase') == 'due' and not job.get('move_to')
+        if not due_refresh and job.get('phase') in LIVE + ('moving',):
             raise ValueError('a refresh is already under way; move it once that is done')
         st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', reason=f'move to {to}', move_to=to,
                          before=transcript(s)['tokens'])
+        if automatic:
+            st['job']['automatic'] = automatic
+            usage.remember(root, s['provider'], to, 'pace')
         st.pop('retry_after', None)
         atomic_json(file(root), st)
     return st['job']
@@ -1112,8 +1141,12 @@ def _unasked(root, job, s, why):
 
 
 def _move(root, job, s):
-    from . import pool
+    from . import pool, selection, usage
     to = job['move_to']
+    if job.get('automatic'):
+        target, why = usage.pace_move(root, pending=True)
+        if target != to:
+            return defer(root, job, f'Automatic move deferred: {why}')
     why = pool.agent_room(to, root)                     # looked at again as it goes: a week can fill while the carry is written
     if why:
         return defer(root, job, f'{providers.get(to).label} has no room for it now: {why}')
@@ -1125,10 +1158,21 @@ def _move(root, job, s):
         job.update(phase='moved', from_session=s['id'], from_provider=s['provider'], moved_at=time.time())
         atomic_json(file(root), st)
     console.forget_conversation(root, to)           # a fresh conversation there, the carry-over in it
-    board.project_settings(root, {'provider': to}, colony=True)    # the person's choice stays where it goes back to
+    changes = {'provider': to}
+    own = board.project_settings(root)[1]
+    if own.get('model') and not selection.concrete(to, own):
+        changes.update(model=None, effort=None)         # a different program cannot launch that project's old pair
+    board.project_settings(root, changes)
+    if job.get('automatic'):
+        usage.remember(root, s['provider'], to, 'pace')  # measure the day from the landing if the carry took a while
     board.deploy(root)
     console.reload(root)
-    log(root, job, 'moved', f"from {providers.get(s['provider']).label} to {providers.get(to).label}",
+    reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
+    if job.get('automatic'):
+        reason += f" by pace ({job['automatic']})"
+    if 'model' in changes:
+        reason += f". Using the destination's main pick because it cannot run {own['model']}"
+    log(root, job, 'moved', reason,
         **({'unasked': job['unasked']} if job.get('unasked') else {}))
     first_word(root)                                # if its box isn't up yet, each tick tries again
 
@@ -1150,7 +1194,7 @@ def defer(root, job, reason, unknown=False):
     with locked(root):
         st = read(file(root))
         current = st.get('job') or {}
-        if current.get('id') == job['id'] and current.get('phase') in ('due', 'ready', 'compacting', 'requested'):
+        if current.get('id') == job['id'] and current.get('phase') in ('due', 'ready', 'compacting', 'requested', 'moving'):
             current.update(phase='unknown' if unknown else 'deferred', reason=reason)
             st['retry_after'] = time.time() + COOLDOWN
             log(root, current, current['phase'], reason)

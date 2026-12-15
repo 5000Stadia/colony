@@ -606,7 +606,7 @@ def week_shares_text(shares):
     return ", ".join(f"{k}={f'{n:g}' if n else 'off'}" for k, n in shares.items())
 
 
-PROJECT_KEYS = ("provider", "model", "effort", "permissions", "remote", "safe_pause", "week_pause", "auto_balance", "color", "carry_on",
+PROJECT_KEYS = ("provider", "program_mode", "model", "effort", "permissions", "remote", "safe_pause", "week_pause", "auto_balance", "color", "carry_on",
                 "research", "dev_bar", *TURBO)
 # A project's own colour, the person's to choose: its accent in light and dark, which every tint on its page comes
 # from (the bars, the chosen chip, buttons), and a light wash on its chip in the menu. Green is the board's own.
@@ -630,9 +630,8 @@ def colour(root):
     return c if c in PALETTE else None
 
 
-def project_settings(root, changes=None, colony=False):
-    """A project's own choices, each falling back to the global setting when not made. colony: a change colony makes
-    itself (a move between programs, R196): the program the person chose stays the one it goes back to."""
+def project_settings(root, changes=None):
+    """A project's own choices, each falling back to the global setting when not made."""
     path = Path(root) / ".board" / "settings.json"
     own = json.loads(path.read_text()) if path.exists() else {}
     if "usage_pause" in own:                           # its name before "safe pause"
@@ -641,7 +640,6 @@ def project_settings(root, changes=None, colony=False):
         from . import selection
         selection.migrate(root)
         own = json.loads(path.read_text())
-        was = own.get("provider") or registry()["settings"]["provider"]
         for k, v in changes.items():
             if k not in PROJECT_KEYS:
                 raise KeyError(k)
@@ -684,19 +682,15 @@ def project_settings(root, changes=None, colony=False):
                     own.pop(k, None)
             elif k == "permissions" and v not in PERMISSIONS:
                 raise KeyError(k)
-            elif k == "provider" and v not in __import__("colony.providers").providers.PROVIDERS:
+            elif k == "provider" and v not in providers.PROVIDERS:
+                raise KeyError(k)
+            elif k == "program_mode" and v not in ("auto", *providers.PROVIDERS):
                 raise KeyError(k)
             elif k == "color" and v not in PALETTE:
                 raise KeyError(k)
             else:
                 own[k] = v
-        now = own.get("provider") or registry()["settings"]["provider"]
-        if colony and now != was:                      # the program a project goes back to between items (R196)
-            own.setdefault("preferred", was)
-        # the person's own choice, even of the program colony moved it to (Dec 14: naming Codex, already current,
-        # left the way back to Claude in place), or back where they chose
-        if (not colony and "provider" in changes) or own.get("preferred") == now:
-            own.pop("preferred", None)
+        own.pop("preferred", None)                  # R196 returned to this provider before placement was by pace
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(own, indent=2) + "\n")
         if 'auto_balance' in changes:
@@ -709,14 +703,20 @@ def project_settings(root, changes=None, colony=False):
     return merged, own
 
 
-def preferred(root):
-    """The program the person chose for a project (R196): where colony's moves leave from, and where its agent goes
-    back to between items once that program's week has room again."""
-    from . import providers
-    own = project_settings(root)[1]
-    v = own.get("preferred") or own.get("provider") or registry()["settings"]["provider"]
-    return v if v in providers.PROVIDERS else providers.key(providers.of(root))
+def program_mode(root, own=None):
+    """The project's chosen program placement, independent of its current program."""
+    own = project_settings(root)[1] if own is None else own
+    default = "claude" if Path(root).resolve() == PACKAGE_PROJECTS.parent else "auto"
+    return own.get("program_mode", default)
 
+
+def program_choices(root):
+    """Programs that can wire this project without taking over another agent's instructions in its folder."""
+    used = {providers.of(mate).instructions for mate in folder_mates(root)}
+    private = is_private(root)
+    return {key for key, provider in providers.PROVIDERS.items()
+            if providers.usable(provider) and provider.instructions not in used
+            and (not private or provider.private_files is not None)}
 
 def bar_on(root):
     """Whether colony's bar is over a project's apps and ⌖ on its pages (R174): on in Settings, and the project's own
@@ -11044,12 +11044,14 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
     remote = "on" if own.get("remote", g["remote_by"].get(own.get("provider") or g["provider"], g["remote"])) else "off"
     prog = providers.get(own.get("provider") or g["provider"])
     names = dict(PERMISSION_LABELS)
+    placement = ""
+    if root:
+        modes = [('auto', 'Automatic (by pace)'), ('claude', 'Pinned to Claude'), ('codex', 'Pinned to Codex')]
+        placement = (f"<input type='hidden' name='shown_provider' value='{providers.key(prog)}'>"
+                     f"<label>Program placement {opt('program_mode', modes, program_mode(root, own))}</label>")
     return (f"<form method='post' action='{action}' class='options'><input type='hidden' name='p' value='{pid}'>"
             + provider_fields(own.get("provider", ""), own.get("model", ""), own.get("effort", ""), "global")
-            + (f"<p class='muted small'>Colony moved it to {e(prog.label)} for room in the week; it goes back to "
-               f"{e(providers.get(own['preferred']).label)}, the program chosen here, between items once that week has "
-               "room. Choosing a program here makes it the one it goes back to.</p>"
-               if own.get("preferred") and own["preferred"] != (own.get("provider") or g["provider"]) else "") +
+            + placement +
             (f"<label>Permissions {opt('permissions', [(k, v) for k, v in names.items()], own.get('permissions') or g['permissions'])}</label>"
              if permissions else "")
             # each program's own way in from its app (Provider.reach): Claude Code's Remote Control, Codex's ChatGPT pairing
@@ -15161,12 +15163,33 @@ class Handler(BaseHTTPRequestHandler):
             root = projects(reg)[int(form.get("p", "0"))]
             was = bar_on(root)
             try:
-                changes = {k: form.get(k, "") for k in PROJECT_KEYS}
-                if changes["provider"] == project_settings(root)[1].get("provider", ""):
-                    changes.pop("provider")            # left as it was: a save of the rest keeps colony's way back
+                own = project_settings(root)[1]
+                changes = {k: form.get(k, "") for k in PROJECT_KEYS if k != "program_mode" or k in form}
+                mode = changes.get("program_mode")
+                if mode and mode not in ("auto", *providers.PROVIDERS):
+                    raise KeyError("program_mode")
+                current = providers.key(providers.of(root))
+                shown = form.get("shown_provider", current)
+                if changes["provider"] == shown or changes["provider"] == own.get("provider", ""):
+                    changes.pop("provider")
+                    if shown != current:               # the project moved since this form was opened
+                        for field in ("model", "effort", "remote"):
+                            changes.pop(field, None)
+                if mode in providers.PROVIDERS and mode != program_mode(root, own) and mode != current:
+                    from . import context, usage
+                    if mode not in program_choices(root):
+                        raise ValueError("That program cannot run this project here.")
+                    if context.session(root):
+                        context.move(root, mode)
+                        usage.remember(root, current, mode, "hand")
+                        changes.pop("provider", None)  # the handoff changes it at the next break
+                    else:
+                        changes["provider"] = mode
                 project_settings(root, changes)
             except KeyError:
                 return self._send(400, b'Invalid project setting')
+            except ValueError as err:
+                return self._send(409, str(err).encode())
             if bar_on(root) != was:
                 rebar(self.server.server_address[1])
             from . import bench

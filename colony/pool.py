@@ -439,6 +439,14 @@ def _measured(value):
     return ev.get("score"), ev.get("cost")
 
 
+def crossing_score(home):
+    """The other program can match the home score or reach the low end of its target's spread."""
+    from . import intelligence
+    score, _ = _measured(home)
+    target = home.get("target")
+    return min(score, target - intelligence.SPREAD) if score is not None and target is not None else score
+
+
 def choose(root, tier, now=None):
     """Place a helper on another program's pick when it reaches the target's spread or the home score and takes
     less of its week at its current pace.
@@ -446,7 +454,7 @@ def choose(root, tier, now=None):
     tier the project chose its own model for stays its own. Its own program past the project's week limit for it
     (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
     A week marked for early reset can take a comparable helper before the weeks' costs are measured."""
-    from . import intelligence, selection, usage
+    from . import selection, usage
     home = providers.key(providers.of(root))
     mine = selection.helper(root, tier)
     out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={})
@@ -476,8 +484,7 @@ def choose(root, tier, now=None):
     score, cost = _measured(mine)
     if score is None:
         return out
-    target = mine.get("target")
-    minimum = score if target is None else min(score, target - intelligence.SPREAD)
+    minimum = crossing_score(mine)
     if preferred := priority(root, now):
         name, key = preferred
         if not _shut(root, key, now) and not usage.builds_stop(key, now):

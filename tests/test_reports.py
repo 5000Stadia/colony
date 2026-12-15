@@ -217,8 +217,10 @@ class ReportTest(BoardBase):
         self.assertFalse(reports.check(now=at(2026, 11, 11, 12) + 60, writer=w))
 
     def test_a_schedule_just_set_never_fires_for_a_slot_already_past(self):
-        reports.set_schedule("hours", 1, "00:00", range(7))
-        self.assertFalse(reports.check(now=time.time() + 5, writer=self.writer(self.reply([]))))
+        set_at = datetime(2026, 11, 9, 12, 30).astimezone()
+        with patch.object(board, "now", return_value=set_at.isoformat()):
+            reports.set_schedule("hours", 1, "00:00", range(7))
+        self.assertFalse(reports.check(now=set_at.timestamp() + 5, writer=self.writer(self.reply([]))))
 
     def test_each_report_is_heard_by_parts_overview_then_each_item_then_each_project(self):
         reply = self.reply([{"ref": "n2", "title": "Cactus", "situation": "It is root-bound.\n\n## not a part", "obvious": False,

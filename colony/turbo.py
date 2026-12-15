@@ -1,7 +1,8 @@
 """Turbo: when a program's weekly usage runs behind pace, colony turns its projects up so the week isn't wasted.
 
-From day 2 of its window a program should have used its elapsed share of the week, aiming for 99% by the hour
-before the reset. More than 5 points behind turns turbo on for that program's projects; catching up turns it off.
+Turbo waits through the first 48 hours of a full week. A program 12, 9, 6 or 3 points behind pace on days 3
+through 6 turns turbo on for its projects. Catching up turns it off. Pace aims for 99% by the hour before the reset.
+For a week cut back in progress, the wait and the day thresholds scale to the time from the cut to the reset.
 In a week's last stretch, its final day, it is judged by what its recent rate is on course to use by the reset, the
 room it accepts leaving unused shrinking with the time left (running out then costs only the minutes left): turbo
 stays on to the reset, idle projects hear hourly and start their next approved items early, and no new work is woken
@@ -34,8 +35,9 @@ from .jsonfiles import read_dict
 HOUR, DAY = 3600, 86400
 WEEK = 7 * DAY
 TARGET = 99              # % of the week used by the hour before it resets
-BEHIND = 5               # points behind pace that turn turbo on; catching up turns it off
-FROM = 2 * DAY           # no judgement before day 2 of the window
+BEHIND = (12, 9, 6, 3)  # points behind pace on days 3 through 6
+FROM = 2 * DAY           # no judgement in the first two days
+NO_FORECAST = 5          # the last day's band when there is no rate for a forecast
 STALE = 12 * HOUR        # an older reading isn't trusted: turbo stays off (Claude's refreshes only while a console runs,
                          # so overnight it ages; an old reading only understates use, and the safe pause still guards)
 FRESH = 15 * 60          # a turbo the watcher hasn't kept this long stands down
@@ -48,12 +50,16 @@ NUDGE = "[colony] You have an update from Colony."              # the watcher's 
 
 # ---------------------------------------------------------------- pace and cadence
 
+def window_start(resets_at, length, began):
+    return began if began and began[0] > resets_at - length else (resets_at - length, 0)
+
+
 def expected(resets_at, now, length=WEEK, began=None):
-    """How much of a window should be used by now to reach 99% the hour before it resets; None before day 2. began:
+    """How much of a window should be used by now to reach 99% the hour before it resets; None in the first two days. began:
     (when, its use then) where the week was cut back partway (pool.began): judged from there, not from a week before
     its reset (Dec 9: Claude's week, reset on Monday evening, read 11 points behind at 57% when it was on course to
     run out a day early)."""
-    start, base = began if began and began[0] > resets_at - length else (resets_at - length, 0)
+    start, base = window_start(resets_at, length, began)
     elapsed, length = now - start, resets_at - start
     if elapsed < FROM * length / WEEK or now >= resets_at or length <= HOUR:     # a cut-back week waits less
         return None
@@ -82,7 +88,8 @@ def rate(key, now):
 
 def pace(reading, now, on=False, per_hour=None, began=None):
     """A program's pace from its latest reading ({at, windows}): its weekly use against what it would have used by
-    now, and whether turbo is on. More than 5 points behind turns it on; on, it stays on until use catches up.
+    now, and whether turbo is on. The threshold falls from 12 points on day 3 to 3 on day 6. Turbo stays on until use
+    catches up.
 
     In its last stretch (its final day), with its recent rate per hour, it is judged instead by what it is on course
     to use by the reset: turbo turns on where that leaves more than the margin unused, and stays on to the reset; it
@@ -97,7 +104,7 @@ def pace(reading, now, on=False, per_hour=None, began=None):
         return dict(out, why=f"no usage reading in the last {STALE // HOUR} hours")
     exp = expected(resets, now, began=began)
     if exp is None:
-        return dict(out, why=TURNED_WHY if now >= resets else "before day 2 of its week")
+        return dict(out, why=TURNED_WHY if now >= resets else "in the first two days of its week")
     left = resets - now
     if left <= STRETCH and per_hour is not None:
         course = used + per_hour * left / HOUR
@@ -107,10 +114,15 @@ def pace(reading, now, on=False, per_hour=None, began=None):
             return dict(out, on=True, hold=over, why="it would run out before its reset" if over
                         else "its last stretch, with room left")
         return dict(out, why=f"on course for {min(course, 100):.0f}% by its reset")
-    on = used < exp - BEHIND or (bool(on) and used < exp)
+    start, _ = window_start(resets, WEEK, began)
+    day = max(3, 1 + int(7 * (now - start) / (resets - start)))
+    threshold = NO_FORECAST if day == 7 else BEHIND[day - 3]
+    reached = used < exp - threshold if day == 7 else used <= exp - threshold
+    on = reached or (bool(on) and used < exp)
     ahead = used - exp
-    return dict(out, on=on, expected=exp, why="behind pace" if on else f"{ahead:.0f} points ahead of pace" if ahead >= BEHIND
-                else "on pace" if used >= exp else f"less than {BEHIND} points behind pace")
+    return dict(out, on=on, expected=exp, day=day, threshold=threshold,
+                why="behind pace" if on else f"{ahead:.0f} points ahead of pace" if ahead >= NO_FORECAST
+                else "on pace" if used >= exp else f"less than {threshold} points behind pace")
 
 
 def due(last, now, resets_at):
@@ -768,7 +780,7 @@ def line(key, now=None, named=True):
     if p["early"]:
         return f"{head}{p['used']:g}% of its week used: turbo on, {EARLY_WHY}"
     if p["expected"] is None:
-        used = f"{p['used']:g}% of its week used; " if p["used"] is not None and p["why"].startswith("before") else ""
+        used = f"{p['used']:g}% of its week used; " if p["used"] is not None and p["why"].startswith("in the first two days") else ""
         return f"{head}{used}turbo off ({p['why']})"
     if p.get("forecast") is not None:
         return (f"{head}{p['used']:g}% of its week used, on course for {min(p['forecast'], 100):.0f}% by its reset: "
@@ -777,7 +789,8 @@ def line(key, now=None, named=True):
                    else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})"))
     return (f"{head}{p['used']:g}% of its week used, {p['expected']:.0f}% expected by now: "
             + (f"turbo on until it resets {usage.when(p['resets_at'])}" if p["on"]
-               else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})"))
+               else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})")
+            + f" · day {p['day']} threshold {p['threshold']} points behind pace")
 
 
 def project_line(root):

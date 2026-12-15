@@ -496,12 +496,6 @@ def check():
                            "windows": blocking, "active": previous.get("active", True) if previous else True,
                            "since": (previous or {}).get("since", clock), "credits": spends,
                            **({"interrupted": True} if (previous or {}).get("interrupted") else {})}
-            to = elsewhere(p, key, blocking)
-            to = to if to and go(p, to, key) else None     # held here until it lands: nothing new starts on this program
-            if to:
-                now[str(p)]["moving"] = to
-                if (previous or {}).get("moving") != to:
-                    board.add_note(p, None, move_word(prov, to, blocking), author="colony", quiet=True)
             if not previous or previous['provider'] != key:
                 # Only a project at work is told to wind down, and later to carry on: one idle when the limit came is
                 # held all the same (nothing starts it), but told nothing, so it isn't woken to say again that nothing
@@ -511,9 +505,7 @@ def check():
                 active = console.snapshot(p).get("state") == "working"
                 now[str(p)]["active"] = active
                 past = {w: x for w, x in blocking.items() if x.get('program')}
-                if to:
-                    pass                                   # told above: its work goes on there
-                elif past and not any(w for w in blocking if w not in past):
+                if past and not any(w for w in blocking if w not in past):
                     # the person asked to be told: idle, it is woken to tell them where things stand
                     board.add_note(p, None, week_down(p, week, past), author="colony", quiet=active)
                 elif active:
@@ -879,203 +871,93 @@ def moving(p, mine, clock, changed):
     return None
 
 
-# When a week's hold moves a project's agent (R189), the move is tactical (the person, Nov 25): it costs a carry-over and
-# most of the agent's conversation (one project's, Nov 25: 167k tokens of it carried in 2 KB), so it happens only at a
-# week spent, where it pays, and never back and forth.
-WAIT_OUT = 6 * 3600         # a hold ending sooner than this is waited out where the agent is, its conversation whole
-LASTING = 20                # points of its week a program has left, before it would hold the agent, to be moved onto
+MOVE_INTERVAL = 86400      # at most one pace move in any 24 hours
 
 
 def moves():
-    """The week each project's agent was moved off last: {root: {from, to, at, until}}, `until` that week's reset."""
-    try:
-        return json.loads((folder() / "moves.json").read_text())
-    except (OSError, ValueError):
-        return {}
+    """For each project, its last move and the reset of each week it left."""
+    from .jsonfiles import read_dict
+    return read_dict(folder() / "moves.json")
 
 
-def elsewhere(root, key, blocking, clock=None):
-    """Where a project's agent goes on rather than stop (R189, the person's direction of Nov 25: work goes on
-    elsewhere while another program has room): when only a week holds it (its program's, or the project's week limit for it), the program
-    with the most of its week left that has room for the agent; None when a shorter window holds it too, or none has.
-    Only where the move pays: the hold lasts past WAIT_OUT; the program it goes to has LASTING points of its week
-    left; and never back onto a week it was moved off, until that week resets (a limit raised, or a week's last day
-    opening it, never draws it back for a few points and out again)."""
-    from . import pool, providers
-    clock = clock or time.time()
-    if not blocking or any(w != "weekly" and not v.get("program") for w, v in blocking.items()):
-        return None
-    ends = max((v.get("resets_at") or 0 for v in blocking.values()), default=0)
-    if ends and ends - clock < WAIT_OUT:
-        return None
-    left, limits = moves().get(str(root)) or {}, week_limits(root)
-
-    def lasts(k):
-        used = pool.week(k)[0]
-        return used is not None and min(100, limits.get(k) or 100) - used >= LASTING
-
-    room = [k for k, x in providers.PROVIDERS.items()
-            if k != key and providers.usable(x) and pool.agent_room(k, root) is None and lasts(k)
-            and not (left.get("from") == k and (left.get("until") or clock + 1) > clock)]
-    return min(room, key=lambda k: pool.week(k)[0] or 0, default=None)
-
-
-def go(root, to, key=None, why="spent"):
-    """Ask for the project's move to `to` at its next break, once; whether it is asked for (a refresh already under
-    way, or no conversation of its yet, and it is held as before, asked again on the next pass). Asked for, the week it
-    leaves is kept, so it isn't moved back onto that week before it resets."""
-    from . import context
-    job = context.read(context.file(root)).get("job") or {}
-    if job.get("move_to") == to and job.get("phase") in context.LIVE + ("moving",):
-        return True
-    try:
-        context.move(root, to)
-    except ValueError:
-        return False
-    if key:
-        remember(root, key, to, why)
-    return True
-
-
-def remember(root, key, to, why):
-    """A move asked for, kept: the week it leaves, so its agent isn't moved back onto that week before it resets."""
+def remember(root, key, to, why, now=None):
+    """Keep the weeks left by manual and automatic handoffs, and the last automatic request or landing."""
     from . import pool
-    clock = time.time()
-    kept = moves()
-    kept[str(root)] = {"from": key, "to": to, "at": clock, "why": why, "until": pool.week(key)[1] or clock + 7 * 86400}
-    folder().mkdir(parents=True, exist_ok=True)
-    (folder() / "moves.json").write_text(json.dumps(kept))
+    clock = time.time() if now is None else now
+    until = pool.week(key)[1] or clock + pool.WEEK
+    with board.board_lock("usage-moves"):
+        kept = moves()
+        record = kept.get(str(root), {})
+        left = left_weeks(record)
+        left = {k: reset for k, reset in left.items() if reset > clock}
+        left[key] = until
+        auto_at = clock if why == "pace" else record.get("auto_at")
+        kept[str(root)] = {"from": key, "to": to, "at": clock, "why": why, "until": until,
+                           "left": left, "auto_at": auto_at}
+        board.save_json(folder() / "moves.json", kept)
 
 
-# Between items (R196; the person, Nov 25): a move costs most of the agent's conversation, and one mid-item the item's
-# thread too, so a project's program is weighed as its agent finishes an item, before it takes up the next: back to
-# the program the person chose once its week is fresh, or off a week ahead of running out. The week-spent move above
-# stays for a week that runs out mid-item anyway.
-GAP = 6 * 3600              # the time to a project's next finish, until it has finished enough items to tell
-BATCH = 600                 # finishes this close together are one
+def left_weeks(record):
+    """The older move file kept only the last outgoing week."""
+    if "left" in record:
+        return record["left"]
+    if record.get("from"):
+        from . import pool
+        return {record["from"]: record.get("until") or record["at"] + pool.WEEK}
+    return {}
 
 
-def next_finish(times, clock):
-    """How long a project's agent works, typically, from one finished item to the next: the median of its last ten
-    gaps between finishes in the past two weeks (finishes within BATCH of each other are one), GAP before three."""
-    ats = sorted(r["at"] for r in (times or {}).values()
-                 if r.get("state") in ("verify", "done") and r.get("at") and r["at"] >= clock - 14 * 86400)
-    marks = []
-    for t in ats:
-        if not marks or t - marks[-1] > BATCH:
-            marks.append(t)
-    last = marks[-11:]
-    gaps = sorted(b - a for a, b in zip(last, last[1:]))
-    return gaps[len(gaps) // 2] if len(gaps) >= 3 else GAP
+def pace_move(root, now=None, *, pending=False):
+    """A lead's destination and reason at a break, or (None, reason). Does not queue a handoff."""
+    from . import pool, providers, selection, turbo
+    now = time.time() if now is None else now
+    if board.paused(root) or str(root) in paused():
+        return None, "the project is paused"
+    key = providers.key(providers.of(root))
+    mode = board.program_mode(root)
+    if mode != "auto":
+        return None, f"pinned to {providers.get(mode).label}"
 
+    other = next((k for k in providers.PROVIDERS if k != key), None)
+    if other is None or other not in board.program_choices(root):
+        return None, f"only {providers.get(key).label} can run this project here"
+    label, destination = providers.get(key).label, providers.get(other).label
+    record = moves().get(str(root), {})
+    if left_weeks(record).get(other, 0) > now:
+        return None, f"the {destination} week it left has not reset"
+    auto_at = record.get("auto_at")
+    if not pending and auto_at is not None and now - auto_at < MOVE_INTERVAL:
+        return None, "an automatic move was already requested in the last 24 hours"
 
-def at_finish(root, clock=None, times=None):
-    """Where a project's agent goes as it finishes an item (R196), as (program, why) or None to stay. "back": to the
-    program the person chose, once its week has LASTING points left before it would hold the agent. "ahead": off a
-    week that, at its program's pace of the last three hours, would reach this project's hold before the agent's next
-    finish, where that hold would not be waited out (WAIT_OUT), onto the week with the most left; never off a week
-    the person marked to be used up for their reset (pool.early). Never onto a week it was moved off, before that week
-    resets."""
-    from . import pool, providers, turbo
-    clock = clock or time.time()
-    key, pref = providers.key(providers.of(root)), board.preferred(root)
-    left, limits = moves().get(str(root)) or {}, week_limits(root)
-    cap = lambda k: min(100, limits.get(k) or 100)
+    for k in (key, other):
+        at = (reading(k) or {}).get("at")
+        if not at or now - at > turbo.STALE:
+            return None, f"no recent reading for {providers.get(k).label}"
+    home, away = pool.pressure(key, now), pool.pressure(other, now)
+    if home is None or home <= 1:
+        return None, f"{label}'s week is not on course to run out before reset"
+    if away is None or away >= 1:
+        return None, f"{destination}'s week is not on course to leave room at reset"
+    shut = builds_stop(other, now) or pool._shut(root, other, now) or pool.agent_room(other, root)
+    if shut:
+        return None, f"{destination}: {shut}"
 
-    def open_to(k):
-        x, used = providers.PROVIDERS.get(k), pool.week(k)[0]
-        return (k != key and x is not None and providers.usable(x) and pool.agent_room(k, root) is None
-                and used is not None and cap(k) - used >= LASTING
-                and not (left.get("from") == k and (left.get("until") or clock + 1) > clock))
-
-    priority = pool.priority(root, clock)
-    if pref != key and open_to(pref) and (not priority or priority[1] != key):
-        return pref, "back"
-    if pool.early(key, clock):
-        return None                # the person resets this week as soon as it is used up: nothing is moved off to spare it
-    used, resets = pool.week(key)
-    rate = turbo.rate(key, clock)
-    if used is None or not rate or rate <= 0:
-        return None
-    hits = clock + max(0, cap(key) - used) / rate * 3600
-    if hits - clock >= next_finish(times, clock) or (resets and resets - hits < WAIT_OUT):
-        return None
-    to = min((k for k in providers.PROVIDERS if open_to(k)), key=lambda k: pool.week(k)[0] or 0, default=None)
-    return (to, "ahead") if to else None
-
-
-def between(clock=None):
-    """Each minute: a project whose agent finished an item since the last look (one turned [x] or [?]) is weighed by
-    at_finish, and moved at this break where it says; and what finished items used is kept (jobs.keep_use, in the
-    background). Returns the projects asked to move, as (project, program)."""
-    from . import jobs, providers
-    clock = clock or time.time()
-    path = folder() / "finished.json"
+    # Project model pins cannot follow a lead to a program that cannot run that model.
+    own = board.project_settings(root)[1]
+    if own.get("model") and not selection.concrete(other, own):
+        return None, f"this project's chosen model runs on {label}"
     try:
-        was = json.loads(path.read_text())
-    except (OSError, ValueError):
-        was = {}
-    now, asked, held = {}, [], paused()
-    for p in board.projects():
-        if not p.exists():
-            continue
-        times = board.item_times(p) or {}
-        done = sorted(i for i, r in times.items() if r.get("state") in ("verify", "done"))
-        now[str(p)] = done
-        new = set(done) - set(was.get(str(p), done))       # first seen: what's finished already is past
-        if not new or str(p) in held:                       # a week's hold moves it, if anything does
-            continue
-        try:
-            got = at_finish(p, clock, times)
-        except Exception:
-            continue
-        key = providers.key(providers.of(p))
-        if got:
-            if not go(p, got[0], key, got[1]):
-                now[str(p)] = sorted(set(done) - new)    # a context refresh can hold the move until the next pass
-                continue
-            board.add_note(p, None, finish_word(p, key, *got), author="colony", quiet=True)
-            asked.append((p, got[0]))
-    if now != was:
-        folder().mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(now))
-    jobs.keep_use_soon()
-    return asked
-
-
-def finish_word(root, key, to, why):
-    """What an agent hears as it finishes an item and colony moves it to another program at this break (R196)."""
-    from . import pool, providers
-    here, there = providers.PROVIDERS[key].label, providers.PROVIDERS[to].label
-    weeks = "; ".join(f"{providers.PROVIDERS[k].label} {line(k) or 'not read'}" for k, x in providers.PROVIDERS.items()
-                      if providers.usable(x))
-    if why == "back":
-        because = (f"{there} is the program the person chose for this project, and its week has room again ({weeks}), "
-                   f"so colony moves you back to {there}")
-    else:
-        cap = min(100, week_limits(root).get(key) or 100)
-        because = (f"{here}'s week is at {pool.week(key)[0]:g}% and, at its pace of the last few hours, would reach "
-                   f"{cap:g}% before your next item is likely done ({weeks}), so colony moves you to {there} now, between "
-                   "items, rather than in the middle of one")
-    return (f"Between items: {because}. Before you take up your next item, commit what works and end your turn; let "
-            "helpers already running finish (don't cancel them). Colony asks for your carry-over and starts you on "
-            f"{there}: the same project, plan, notes and mail. Nothing for the person to decide.")
-
-
-def move_word(prov, to, blocking):
-    """What an agent hears when its program's week holds it and another program has room: its work goes on there."""
-    from . import providers
-    there = providers.PROVIDERS[to].label
-    v = max(blocking.values(), key=lambda x: x.get("used") or 0)
-    why = (f"past {v['limit']:g}% of its week, the limit the person set" if v.get("limit")
-           else f"at {v.get('used', 0):g}% of its week")
-    weeks = "; ".join(f"{providers.PROVIDERS[k].label} {line(k) or 'not read'}" for k, x in providers.PROVIDERS.items()
-                      if providers.usable(x))
-    return (f"Week pause: {prov.label} is {why} ({weeks}). {there} has room, so colony moves you to {there} at your "
-            "next break and your work goes on there: the same project, plan, notes and mail. Let work already running "
-            "finish, helpers included (don't cancel them); commit what works at a clean point; start nothing new here; "
-            f"then end your turn. Colony asks for your carry-over and starts you on {there}. Nothing for the person to "
-            f"decide: their limit for {prov.label} holds.")
+        mine = selection.main(root)
+        theirs = selection.resolve(other, "main", selection.pin_of(root, "main", other), root)
+    except selection.Unavailable as err:
+        return None, str(err)
+    minimum, score = pool.crossing_score(mine), pool._measured(theirs)[0]
+    if minimum is None or score is None:
+        return None, "the main picks are not both measured"
+    if score < minimum:
+        return None, f"{destination}'s main pick scores {score:g}, below {minimum:g}"
+    return other, (f"{label}'s week is on course to run out (pressure {home:.2f}) while "
+                   f"{destination}'s has room ({away:.2f}). Its main pick scores {score:g} (needs {minimum:g})")
 
 
 def week_down(root, pct, past):
