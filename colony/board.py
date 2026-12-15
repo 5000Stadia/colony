@@ -369,6 +369,7 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "la
                     "permissions": "all", "consult": True, "consultants": {},
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
+                    "turbo_until": {}, "notice_silences": {}, "notice_answers": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
                     "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "voice_ahead": False, "dev_bar": True,
                     "credits": "stop", "hairline": True, "scratch_clear": 0, "architect": False,
@@ -560,7 +561,7 @@ def set_setting(key, value):
 
 # What turbo means for a project, as it ticks it (colony/turbo.py): stronger models, going deeper on its queued
 # work, research on a topic it names. Never part of how its console starts.
-TURBO = {"turbo_models": True, "turbo_deeper": True, "turbo_research": False, "turbo_topic": ""}
+TURBO = {"turbo_enabled": True, "turbo_models": True, "turbo_deeper": True, "turbo_research": False, "turbo_topic": ""}
 def week_shares(value):
     """A week limit as it is kept, from what was typed or saved: {program: percent}, "*" standing for every program
     ("85"; "claude=70, codex=85"; "codex=off" is none for that program). {} is none said. Raises ValueError."""
@@ -692,7 +693,7 @@ def project_settings(root, changes=None):
                 own[k] = v
         own.pop("preferred", None)                  # R196 returned to this provider before placement was by pace
         path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(own, indent=2) + "\n")
+        save_json(path, own, indent=2, newline=True)
         if 'auto_balance' in changes:
             selection.reconcile()
     g = registry()["settings"]
@@ -1440,7 +1441,7 @@ def path_within(path, folder):
     return path == folder or path.startswith(folder + "/")
 
 
-def save_json(path, value, *, indent=None):
+def save_json(path, value, *, indent=None, newline=False):
     """A file of the board's written whole, so no reader sees half of it, through a temporary file of this writer's
     own: the board serves pages in threads, and two writing at once never take each other's."""
     import tempfile
@@ -1448,7 +1449,7 @@ def save_json(path, value, *, indent=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     with os.fdopen(fd, "w") as fh:
-        fh.write(json.dumps(value, indent=indent))
+        fh.write(json.dumps(value, indent=indent) + ("\n" if newline else ""))
     os.replace(tmp, path)
 
 
@@ -3458,8 +3459,13 @@ def today_html(reg):
     # what colony itself asks, its own count (the person, Nov 26): it read 4 under Needs you while no project did
     asks += f"<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>{own}</span></a>" if own else ""
     use = usage_brief()
+    from . import turbo
+    state, at = turbo.load(), time.time()
+    turned = [f"<a href='{e(project_url(p) + '&view=overview#notice-turbo')}'>{e(name_of(p))}</a>" for p in plist
+              if turbo.project_status(p, state, reg["settings"], at)]
     return (f"<div class='card today'><div class='tasks'>{asks}</div>"
             + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
+            + ("<div class='today-turbo'><b>Turbo on:</b> " + ", ".join(turned) + " turned up</div>" if turned else "")
             + catch_up_html() + "</div>")
 
 
@@ -6816,6 +6822,7 @@ document.addEventListener('toggle', async (ev) => {
 POLL = """
 let pollReading = false, pollLeft = false, pollAbort = null, pollTimer = 0;
 const pollBody = document.body;
+let polledBands;
 document.addEventListener('colony-leave', () => {
   pollLeft = true; clearInterval(pollTimer); if (pollAbort) pollAbort.abort();
 }, {once: true});
@@ -6824,9 +6831,20 @@ async function poll() {
   pollReading = true; pollAbort = new AbortController();
   try {
     const tabs = pollBody.querySelector('.tabs[data-key]');
-    const url = tabs ? '/status?n=' + encodeURIComponent(tabs.dataset.key) : '/status';
+    const bands = pollBody.querySelector('#work-bands');
+    const url = tabs ? '/status?n=' + encodeURIComponent(tabs.dataset.key)
+      + (bands ? '&notice_view=' + encodeURIComponent(tabs.dataset.view) : '') : '/status';
     const r = await fetch(url, {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
     const st = await r.json(); if (pollLeft || document.body !== pollBody) return;
+    if (bands && st.work_bands !== undefined && st.work_bands !== polledBands
+        && (!st.work_bands || !bands.contains(document.activeElement))) {
+      const previous = new Map([...bands.querySelectorAll('details')].map(d => [d.id, d]));
+      bands.innerHTML = polledBands = st.work_bands;
+      for (const d of bands.querySelectorAll('details')) {
+        const old = previous.get(d.id);
+        if (old && old.dataset.episode === d.dataset.episode && old.dataset.autoOpen === d.dataset.autoOpen) d.open = old.open;
+      }
+    }
     if (tabs && st.view_marks) {
       let changed = false;
       for (const link of tabs.querySelectorAll('a[data-view]')) {
@@ -8464,7 +8482,7 @@ CHAT = """
   const atEnd = () => { const seen = shownTo();
     return typingNow() ? seen - form.offsetHeight >= lastBottom() - 40 : seen >= document.body.scrollHeight - 80; };
   // It follows new messages only while the person is at the end; scrolled up, it stays where they are.
-  let stick = true;
+  let stick = !document.querySelector('.work-notice[open], #notice-result') && !location.hash.startsWith('#notice-');
   // at the end, a pull further down goes nowhere, with no bounce (it moved what floats and jumped the page about);
   // at the top the phone's pull to refresh stays
   const ended = () => document.documentElement.classList.toggle('atend', window.scrollY > 40 && atEnd());
@@ -8480,7 +8498,7 @@ CHAT = """
     // away and back): only a real move is made, by what it needs from where the eye is (counting the keyboard's pan
     // twice swung it back and forth at each look, the bar with it)
     if (Math.abs(by) > 4) window.scrollBy(0, Math.max(by, -window.scrollY)); };
-  toEnd();
+  if (stick) toEnd();
   let last = box.innerHTML, pending = [];
   // what was just sent shows at once, faded, until the conversation has it (a busy agent takes it up mid-turn)
   // counted against what was there when it was sent, so the same words sent again still show
@@ -9436,7 +9454,7 @@ def view_new_entries(root, view):
     return set(ids) - seen_entries(record, view, ids, legacy_cursor=view == "showcase")
 
 
-def render(reg, pid, view="overview", show_all="", lib=""):
+def render(reg, pid, view="overview", show_all="", lib="", *, settings_open=False, turbo_result="", turbo_program=""):
     """A project's page: its Overview, Today, Roadmap, Showcase or Console. show_all names a record on the Roadmap tab
     (history, messages, mail) to show in full; lib, the Library's view (headings, or its newest first)."""
     plist = projects(reg)
@@ -9444,26 +9462,28 @@ def render(reg, pid, view="overview", show_all="", lib=""):
     if not plist:
         return shell(reg, pid, "")
     view = view if view in ("roadmap", "library", "showcase", "console", "chat", "connections") else "overview"  # Today is Overview now
+    root = plist[pid]
+    from . import notices
+    at, settings_values = time.time(), reg["settings"]
+    band = notices.turbo_band(root, view, settings_values, at)
+    result = notices.turbo_feedback(root, settings_values, at, turbo_result, turbo_program) if turbo_result else ""
+    bands = f"<div class='work-notices'><div id='work-bands'>{band}</div>{result}</div>"
     if view == "connections":                # reached from its Settings: no tab of its own
-        root = plist[pid]
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)} · Connections</h1>{tabs(pid, view, root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
                      + project_connections(pid, root))
     if view == "chat":
-        root = plist[pid]
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + chat_page(str(pid), root))
     if view == "console":
-        root = plist[pid]
         message = message_form(pid, plist, "msgbox")
         if not providers.installed(providers.of(root)) and not console.live(root):
-            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
+            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
                          f"<div class='card'><p>{e(providers.missing(providers.of(root)))}, so its console can't start.</p>"
                          f"<p class='muted'>Install it, or choose another provider in this project's Settings.</p></div>")
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + vision_box(root, pid)
                      + console.PAGE.format(label=e(providers.of(root).label), path=e(workdir(root)), name=e(console.session_name(root)), pid=pid, back=project_url(root) + "&view=console", token=console.token(), focus='true', scrolled=e(providers.of(root).scrolled_marker)),
                      wide=True)
-    root = plist[pid]
     road, gs = roadmap(root), gates(root)
     all_notes = notes(root)
     by = lambda key, val: [n for n in all_notes if (n["anchor"] or {}).get(key) == val and not (n["anchor"] or {}).get("gate")]
@@ -9474,6 +9494,8 @@ def render(reg, pid, view="overview", show_all="", lib=""):
     # is in it is made as it opens (it took most of a second, every page, folded away)
     settings = (f"<details class='psettings' data-lazy='/project/settings?p={pid}'><summary>Settings</summary>"
                 "<div class='panel'><p class='muted'>Opening…</p></div></details>")
+    if settings_open:
+        settings = f"<details class='psettings' open><summary>Settings</summary><div class='panel'>{settings_panel(pid, root)}</div></details>"
     # Message sits on the title's line too, where a phone reaches it (its console is full screen)
     message = message_form(pid, plist, "psettings")
     # pinned or not, it says so beside Message, and a tap changes it
@@ -9490,7 +9512,7 @@ def render(reg, pid, view="overview", show_all="", lib=""):
     lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
                                versions=progress_panel(root, pid)) if front else "")
     new_entries = view_new_entries(root, view)
-    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{tabs(pid, view, root)}"
+    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
@@ -11096,8 +11118,9 @@ def turbo_fields(root):
     o = turbo.options(root)
     box = lambda k, label: (f"<label><input type='checkbox' name='{k}' value='on'{' checked' if o[k] else ''}>"
                             f"<input type='hidden' name='{k}' value='off'> {label}</label>")
-    return ("<div class='turbo'><p><b>Turbo</b> <span class='muted'>when its program's week runs behind pace, and only "
+    return ("<div class='turbo' id='project-turbo'><p><b>Turbo</b> <span class='muted'>when its program's week runs behind pace, and only "
             "if it has queued work or a research topic: alongside its work, never instead of it</span></p>"
+            + box("turbo_enabled", "Turbo for this project")
             + box("turbo_models", "Stronger models <span class='muted'>(two positions toward Intelligence, from its next idle reload)</span>")
             + box("turbo_deeper", "Go deeper on queued work <span class='muted'>(preparation, tests, reviews, prior art, parallel helpers)</span>")
             + box("turbo_research", "Research")
@@ -13543,7 +13566,7 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
 
 
 def settings_page(reg):
-    from . import autostart, backup, machine, selection, voice
+    from . import autostart, backup, machine, notices, selection, turbo, usage, voice
     if PERSONS_LOOK.get():
         selection.migrate()
     reg = registry()
@@ -13564,7 +13587,6 @@ def settings_page(reg):
         state = ("installed" if pv.installed(p) else f"not installed: <a href='{e(p.site)}' target='_blank' rel='noopener'>get it</a>")
         also = (f"; off, but {len(using)} project{'s' * (len(using) != 1)} still run on it ({e(', '.join(using))})"
                 if using and not pv.enabled(p) else f"; {len(using)} project{'s' * (len(using) != 1)}" if using else "")
-        from . import turbo, usage
         used = usage.line(k) if pv.installed(p) else ""
         used = f"Usage: {used}" if used else ""
         out = signed_out().get(k)
@@ -13626,13 +13648,18 @@ def settings_page(reg):
                   f"New {e(p.label)} projects are reachable from {e(p.app)} "
                   "<span class='muted'>(each project can turn it off)</span></label>"
                   for k, p in pv.PROVIDERS.items() if pv.usable(p) and p.app)
-        + "".join(f"<label><input type='checkbox' name='turbo_{k}' value='on'"
-                  f"{' checked' if s['turbo_by'].get(k, True) else ''}> Turbo for {e(p.label)} "
-                  "<span class='muted'>(when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are "
-                  "turned up as each ticks in its own Settings)</span></label>"
-                  for k, p in pv.PROVIDERS.items() if pv.usable(p))
         + f"<label>New projects go in <input name='new_root' value='{e(reg['new_root'])}'></label>") + save + (
         "<p class='muted'>These apply to new projects' sessions and to consoles started from now on.</p>")
+    at = time.time()
+    turbo_fields_ = own("".join(f"<label id='turbo-{k}'><input type='checkbox' name='turbo_{k}' value='on'"
+                                f"{' checked' if s['turbo_by'].get(k, True) else ''}> Turbo for {e(p.label)}</label>"
+                                for k, p in pv.PROVIDERS.items() if pv.usable(p))) + save
+    for k, p in pv.PROVIDERS.items():
+        if until := turbo.off_until(k, s, at):
+            turbo_fields_ += (f"<form class='turbo-resume' method='post' action='/turbo/resume'>"
+                              f"<span>Turbo for {e(p.label)} is off until {e(usage.when(until))}.</span> "
+                              f"<button class='quiet' name='program' value='{k}'>Turn Turbo back on now</button></form>")
+    notice_rows = notices.settings_rows(s, at)
     board_fields = own(
         f"<label><input type='checkbox' name='lan' value='on'{check('lan')}> Open from other devices on your network "
         f"<span class='muted'>(after colony restart)</span></label>"
@@ -13739,6 +13766,10 @@ def settings_page(reg):
         section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · past a limit: "
                                           + ("carry on on credits" if s.get('credits') == 'use' else "no credits")),
                 card(hours_fields)),
+        section("usage", "Usage", "Turbo", card("<h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
+                                               "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_)),
+        section("notices", "Notices", f"{len(notice_rows)} silenced" if notice_rows else "All notices on",
+                card("<ul class='folders'>" + "".join(notice_rows) + "</ul>" if notice_rows else "<p>No notices are silenced.</p>")),
         section("programs", "Agent programs", e(", ".join(on) or "none on") + (
             " · <b class='warn'>ChatGPT pairing waits</b>" if "id='codex-pairing' open" in pairing else "") + (
             f" · <b class='warn'>{e(', '.join(pv.get(k).label for k in out))} signed out</b>" if out else ""),
@@ -14363,7 +14394,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, home_page(reg, (q.get("told") or [""])[0][:300]).encode())
         if url.path == "/":
             view = (q.get("view") or ["overview"])[0]           # switching to a project starts on its Overview
-            return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0], (q.get("lib") or [""])[0]).encode())
+            return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0], (q.get("lib") or [""])[0],
+                                          settings_open=q.get("settings") == ["turbo"],
+                                          turbo_result=(q.get("turbo_result") or [""])[0],
+                                          turbo_program=(q.get("program") or [""])[0]).encode())
         if url.path == "/roadmap/milestone":
             if "n" not in q or not plist:
                 return self._send(404, b"No such project")
@@ -14697,6 +14731,9 @@ class Handler(BaseHTTPRequestHandler):
                     "library": entry_activity(root, "library", pins.announced(root)),
                     "showcase": showcase_activity(root, False)[1],
                 }
+                if view := (q.get("notice_view") or [""])[0]:
+                    from . import notices
+                    data["work_bands"] = notices.turbo_band(root, view, reg["settings"], time.time())
                 body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -15088,8 +15125,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, b'Auto balance must be from 0 to 6')
             from . import providers as pv
             set_setting("remote_by", ",".join(f"{k}={form.get('remote_' + k, 'off')}" for k, p in pv.PROVIDERS.items() if pv.usable(p)))
-            turbo = dict(reg["settings"]["turbo_by"], **{k: form.get("turbo_" + k) == "on" for k, p in pv.PROVIDERS.items() if pv.usable(p)})
-            set_setting("turbo_by", ",".join(f"{k}={'on' if v else 'off'}" for k, v in turbo.items()))   # one not shown keeps its own
+            with board_lock("registry"):
+                turbo_by = dict(registry()["settings"]["turbo_by"],
+                                **{k: form.get("turbo_" + k) == "on" for k, p in pv.PROVIDERS.items() if pv.usable(p)})
+                set_setting("turbo_by", ",".join(f"{k}={'on' if v else 'off'}" for k, v in turbo_by.items()))
             set_setting("lan", form.get("lan", "off"))
             set_setting("messaging", form.get("messaging", "off"))
             set_setting("trust", form.get("trust", "off"))
@@ -15506,6 +15545,29 @@ class Handler(BaseHTTPRequestHandler):
             dismiss_notice(form.get("id", ""))
             back = form.get("back", "/")
             return self._redirect(local_path(back, "/"))
+        if path == "/work-notice":
+            from . import notices
+            try:
+                return self._redirect(notices.project_post(reg, form))
+            except ValueError as err:
+                return self._send(400, str(err).encode())
+        if path == "/work-notice/resume":
+            from . import notices
+            if (kind := form.get("kind")) not in notices.KINDS:
+                return self._send(400, b"Unknown notice kind")
+            notices.resume(kind, form.get("project", ""))
+            return self._redirect("/settings#set-notices")
+        if path == "/turbo/resume":
+            if (key := form.get("program")) not in providers.PROVIDERS:
+                return self._send(400, b"Unknown program")
+            with board_lock("registry"):
+                fresh = registry()
+                until = dict(fresh["settings"]["turbo_until"])
+                if key in until:
+                    del until[key]
+                    fresh["settings"]["turbo_until"] = until
+                    save_registry(fresh)
+            return self._redirect(f"/settings#turbo-{key}")
         if path == "/tell":                            # the person's words to the projects ticked, each as their own note
             told = tell_projects(form.get("text", ""), values.get("to", []), reg)
             self.send_response(303)
@@ -16147,6 +16209,7 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .today a.town { font-size:17px; font-weight:600; color:var(--ink); text-decoration:none } .today a.town::before { content:"· "; color:var(--muted) }
 .badge.try { background:var(--try-bg); color:var(--try) } .badge.own { background:var(--own-bg); color:var(--own) }
 .today a.tusage { font-size:14px; color:var(--muted); text-decoration:none }
+.today-turbo { font-size:14px; overflow-wrap:anywhere } .today-turbo b { color:var(--own) }
 .tcatch { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px } .tcatch form { margin:0 }
 .tlast summary { cursor:pointer; font-size:14px; color:var(--muted) } .tlast p { margin:6px 0; font-size:15px; line-height:1.45 }
 .tlastacts { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
@@ -16581,6 +16644,28 @@ button { font:inherit; padding:5px 13px; border-radius:7px; border:0; background
 .tell .to { display:flex; flex-wrap:wrap; gap:6px 16px; margin:10px 0 } .tell .to label { white-space:nowrap }
 ul { margin:0; padding-left:18px } li { margin:3px 0 }
 main.wide { max-width:none } header.slim { display:flex; align-items:center; gap:18px } header.slim h1 { margin:10px 0 }
+header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
+.work-notices { flex:0 0 100%; min-width:0; margin:6px 0; overflow-wrap:anywhere }
+.work-notices:not(:has(.work-notice)) { display:none }
+@media (max-width:700px) { .work-notice { scroll-margin-top:calc(var(--navh, 0px) + 8px) } }
+.work-notice.turbo { --notice-ink:var(--own); --notice-bg:var(--own-bg) }
+.work-notice.throttle { --notice-ink:var(--flag); --notice-bg:repeating-linear-gradient(135deg,var(--flag-bg) 0 14px,color-mix(in srgb,var(--flag) 9%,var(--flag-bg)) 14px 28px) }
+.work-notice > summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:9px 14px;
+  border:1px solid var(--line); border-radius:8px; cursor:pointer; color:var(--notice-ink); background:var(--notice-bg) }
+.work-notice > summary::-webkit-details-marker { display:none }
+.notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
+.notice-what { flex:1 1 150px; min-width:0; color:var(--ink); font-size:14px }
+.notice-more { margin-left:auto; font-size:13px }
+.notice-more span { display:inline-block } .work-notice[open] .notice-more span { transform:rotate(180deg) }
+.notice-tile { margin:8px 0; padding:12px 14px; border:1px solid var(--line); border-left:4px solid var(--notice-ink);
+  border-radius:10px; background:var(--card); font-size:14px }
+.notice-tile h3 { margin:0 0 6px; font-size:15px }
+.notice-tile ul { margin:6px 0 10px }
+.notice-label { margin-top:10px; color:var(--muted); font-size:12px; letter-spacing:.06em; text-transform:uppercase }
+.notice-choices { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px }
+.notice-choices button { max-width:100%; padding:6px 10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); text-align:left }
+.notice-choices button.main, .notice-choices button[aria-pressed='true'] { border-color:var(--notice-ink); color:var(--notice-ink); font-weight:600 }
+.turbo-resume { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px }
 .tabs { display:flex; gap:4px; margin:6px 0 10px } .tabs a { padding:4px 12px; border-radius:7px; color:var(--muted); text-decoration:none }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
 .tabs .tabaim { display:flex; align-items:center; gap:6px; margin-left:auto; padding:4px 12px; border-radius:7px; background:none; color:var(--muted) }

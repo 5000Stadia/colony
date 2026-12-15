@@ -194,12 +194,21 @@ def wanted(root, opts=None):
     """What turbo does for a project, {models, deeper, research}: only for one with queued work, or research ticked
     with a topic; nothing for one whose options are all off."""
     opts = opts or options(root)
+    if not opts.get("turbo_enabled", True):
+        return {}
     topic = opts["turbo_topic"].strip() if opts["turbo_research"] else ""
     work = queued(root)
     if not (work or topic):
         return {}
     return {k: v for k, v in (("models", opts["turbo_models"]), ("deeper", work and opts["turbo_deeper"]),
                               ("research", topic)) if v}
+
+
+def project_wanted(root, cross, opts=None):
+    want = wanted(root, opts)
+    if cross:
+        want.pop("models", None)                    # its agent keeps its own program's models
+    return want
 
 
 def free(root, waits):
@@ -384,7 +393,10 @@ def picks(root):
 def pick(root, family, role):
     """Turbo's stronger pick for a project's seat while its program's turbo is on, or None (selection asks)."""
     rec = load().get(family) or {}
-    return ((rec.get("projects") or {}).get(str(root)) or {}).get("boost", {}).get(role) if rec.get("on") else None
+    boost = ((rec.get("projects") or {}).get(str(root)) or {}).get("boost") or {}
+    if (rec.get("on") and role in boost and options(root)["turbo_enabled"]
+            and not switched_off(family, board.registry()["settings"], time.time())):
+        return boost[role]
 
 
 def release(state, roots, change):
@@ -563,6 +575,18 @@ def judged(key, now, on=False):
     return dict(p, early=False)
 
 
+def off_until(key, settings, now):
+    until = settings["turbo_until"].get(key, 0)
+    return until if until > now else None
+
+
+def switched_off(key, settings, now):
+    if not settings["turbo_by"].get(key, True):
+        return "turned off in Settings"
+    if until := off_until(key, settings, now):
+        return f"turned off until {usage.when(until)}"
+
+
 def tick(now=None):
     """The watcher's minute, with no tokens: each program's pace, and while turbo is on, what it does for that
     program's projects. What changed, as (program or project, what)."""
@@ -574,7 +598,8 @@ def tick(now=None):
     roots, paused = [p for p in board.projects() if p.exists()], usage.paused()
     for key, prov in providers.PROVIDERS.items():
         rec = state.get(key) or {}
-        p = (dict(on=False, why="turned off in Settings") if not s["turbo_by"].get(key, True)
+        why = switched_off(key, s, now)
+        p = (dict(on=False, why=why) if why
              else dict(on=False, why="its program is off in Settings or not installed") if not providers.usable(prov)
              else judged(key, now, rec.get("on")))
         if not p["on"]:
@@ -595,6 +620,7 @@ def tick(now=None):
         state[key] = rec = dict(rec, **p, at=now)
         rec.setdefault("projects", {})
         projects = turned(roots, key, now)
+        rec["crosses"] = [str(root) for root, cross in projects if cross]
         attending = {root for root, _ in projects}
         # Dec 10: a Codex note stayed queued after the project's builds went back to Claude, so visit
         # never got to withdraw it. Recheck pending notes even for projects that are no longer visited.
@@ -603,7 +629,9 @@ def tick(now=None):
                 continue
             mine = rec["projects"].get(str(root)) or {}
             try:
-                if unheard(root, mine.get("note")):
+                if mine and not options(root)["turbo_enabled"]:
+                    leave_project(state, rec, root, mine)
+                elif unheard(root, mine.get("note")):
                     drop_note(root, mine, "the project is no longer turned up on this program")
             except Exception as err:
                 trouble(err)
@@ -635,7 +663,7 @@ def turned(roots, key, now=None):
     those with queued work whose builds it takes now. Nov 27: a week at 94% four hours before its reset was left at
     'no queued work' while two projects led on the other program, with work queued, started their builds on it."""
     return [(r, False) if providers.key(providers.of(r)) == key else (r, True) for r in roots
-            if providers.key(providers.of(r)) == key or wanted(r) and builds_here(r, key, now)]
+            if providers.key(providers.of(r)) == key or project_wanted(r, True) and builds_here(r, key, now)]
 
 
 def visit(state, rec, root, key, now, paused, cross=False):
@@ -647,6 +675,9 @@ def visit(state, rec, root, key, now, paused, cross=False):
     from . import bench
     mine, done = rec["projects"].setdefault(str(root), {}), []
     opts = options(root)
+    if not opts.get("turbo_enabled", True):
+        leave_project(state, rec, root, mine)
+        return done
     if mine.get("boost") and not opts["turbo_models"]:
         release(state, [root], lambda: mine.update(boost={}))      # unticked: they go, by the idle reload
     from . import selection
@@ -657,9 +688,7 @@ def visit(state, rec, root, key, now, paused, cross=False):
         # Dec 10, 2026: a boosted routine pick outscored Codex's usual pick, so the pool kept helpers on Claude.
         # A week on course to run out drops its stronger models for the rest of the episode.
         release(state, [root], lambda: mine.update(boost={}))
-    want = {} if str(root) in paused else wanted(root, opts)
-    if cross:
-        want.pop("models", None)
+    want = {} if str(root) in paused else project_wanted(root, cross, opts)
     boost = want.get("models") and "boost" not in mine and not rec.get("hold")
     wake = ((want.get("deeper") or want.get("research"))
             and due(mine.get("noted"), now, now if rec.get("early") else rec["resets_at"])
@@ -713,6 +742,18 @@ def drop_note(root, mine, why):
     withdraw(root, mine["note"], why)
     for k in ("note", "noted", "woke"):
         mine.pop(k, None)                                      # it never heard: it may hear when it can
+
+
+def leave_project(state, rec, root, mine):
+    """A project opted out of Turbo. Return it to its ordinary models and posture."""
+    if mine.get("boost"):
+        release(state, [root], lambda: mine.pop("boost"))
+    if unheard(root, mine.get("note")):
+        withdraw(root, mine["note"], "turbo was turned off for this project")
+    elif heard(root, mine.get("note")):
+        board.add_note(root, None, CALM.format(why="it was turned off for this project"),
+                       author="colony", quiet=True, kind="turbo-end")
+    rec["projects"].pop(str(root), None)
 
 
 def end(state, key, off):
@@ -771,8 +812,9 @@ def line(key, now=None, named=True):
     """A program's pace in a line: its use against what's expected by now, turbo on or off, and the reset."""
     now = time.time() if now is None else now
     head = f"{providers.get(key).label}: " if named else ""
-    if not board.registry()["settings"]["turbo_by"].get(key, True):
-        return f"{head}turbo is off in Settings"
+    settings = board.registry()["settings"]
+    if why := switched_off(key, settings, now):
+        return f"{head}turbo is off in Settings" if not settings["turbo_by"].get(key, True) else f"{head}turbo is {why}"
     rec = load().get(key) or {}
     if rec.get("down") or (rec and now - rec.get("at", 0) > FRESH):
         return f"{head}turbo isn't running ({rec.get('down') or 'the watcher that runs it has stopped'})"
@@ -793,21 +835,41 @@ def line(key, now=None, named=True):
             + f" · day {p['day']} threshold {p['threshold']} points behind pace")
 
 
+def project_pace(root, state, settings, now):
+    """The program whose Turbo acts here, preferring the project's own program."""
+    key = providers.key(providers.of(root))
+    for program in (key, *(k for k in providers.PROVIDERS if k != key)):
+        rec = state.get(program) or {}
+        if (not rec.get("on") or now - rec.get("at", 0) > FRESH or (rec.get("resets_at") or 0) <= now
+                or switched_off(program, settings, now)):
+            continue
+        cross = program != key
+        if not cross or str(root) in rec.get("crosses", rec.get("projects") or {}):
+            return program, rec, cross
+    return key, {}, False
+
+
+def project_status(root, state, settings, now):
+    """The current episode and ticks for a project being turned up, for the board's band and Overview."""
+    if not any((state.get(k) or {}).get("on") for k in providers.PROVIDERS):
+        return None
+    key, rec, cross = project_pace(root, state, settings, now)
+    want = project_wanted(root, cross) if rec else {}
+    if want:
+        return key, rec, want
+
+
 def project_line(root):
     """What turbo does for a project now, in a line."""
-    key = providers.key(providers.of(root))
-    state = load()
-    rec = state.get(key) or {}
-    cross = not rec.get("on") and next((k for k, r in state.items() if k != key and isinstance(r, dict) and r.get("on")
-                                        and str(root) in (r.get("projects") or {})), None)
-    if cross:
-        key, rec = cross, state[cross]                  # its builds spend that program's week (turned)
+    if not options(root)["turbo_enabled"]:
+        return "Turbo is off for this project."
+    state, settings, now = load(), board.registry()["settings"], time.time()
+    key, rec, cross = project_pace(root, state, settings, now)
     label = providers.get(key).label
-    if not rec.get("on"):
-        return f"Turbo is off for {label} now" + (f" ({rec['why']})." if rec.get("why") else ".")
-    want, mine = wanted(root), (rec.get("projects") or {}).get(str(root)) or {}
-    if cross:
-        want.pop("models", None)
+    if not rec:
+        why = switched_off(key, settings, now) or (state.get(key) or {}).get("why")
+        return f"Turbo is off for {label} now" + (f" ({why})." if why else ".")
+    want, mine = project_wanted(root, cross), (rec.get("projects") or {}).get(str(root)) or {}
     if not want:
         return f"Turbo is on for {label}, but this project has no queued work or research topic, so it isn't turned up."
     up = "; ".join(f"{role} {v['model']}" + (f" at {v['effort']}" if v.get("effort") else "")
@@ -845,6 +907,8 @@ def advised(root):
 def report(now=None):
     """Each program's pace, and for one in turbo, what each of its projects gets or why it is left be."""
     from . import pool, work
+    now = time.time() if now is None else now
+    settings = board.registry()["settings"]
     out = []
     for key in providers.PROVIDERS:
         out.append(line(key, now))
@@ -859,14 +923,14 @@ def report(now=None):
         if said := short.line(key):
             out.append(said)
         rec = load().get(key) or {}
-        if not rec.get("on"):
+        if not rec.get("on") or switched_off(key, settings, now):
             continue
         for root, cross in turned([r for r in board.projects() if r.exists()], key, now):
-            want = wanted(root)
-            if cross:
-                want.pop("models", None)
+            opts = options(root)
+            want = project_wanted(root, cross, opts)
             snap = console.snapshot(root, lines=4)
-            why = "no queued work or research topic" if not want else held(root, snap)
+            why = ("turbo is off for this project" if not opts["turbo_enabled"] else
+                   "no queued work or research topic" if not want else held(root, snap))
             mine = (rec.get("projects") or {}).get(str(root)) or {}
             nudged = want.get("deeper") or want.get("research")
             said = nudged and said_nothing(root)

@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import bench, board, console, consult, intelligence, jobs, monitor, providers, selection, supply, supports, turbo, usage, work
+from colony import bench, board, console, consult, intelligence, jobs, monitor, notices, providers, selection, supply, supports, turbo, usage, work
 from tests.test_board import ROADMAP, BoardBase
 
 DAY, HOUR = turbo.DAY, turbo.HOUR
@@ -713,7 +713,8 @@ class TurboTest(TurboBase):
                                        ("turbo_research", "on"), ("turbo_research", "off"), ("turbo_topic", "first frost dates")])
             own = board.project_settings(self.root)[1]
             self.assertEqual({k: own.get(k) for k in board.TURBO},
-                             {"turbo_models": False, "turbo_deeper": None, "turbo_research": True, "turbo_topic": "first frost dates"},
+                             {"turbo_enabled": None, "turbo_models": False, "turbo_deeper": None,
+                              "turbo_research": True, "turbo_topic": "first frost dates"},
                              "an unticked box says off; a ticked one at its default keeps nothing of its own")
             board.set_setting("turbo_by", "codex=off")
             board.set_setting("providers", "claude")                         # Codex off: its box isn't shown
@@ -723,6 +724,179 @@ class TurboTest(TurboBase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class NoticeTest(TurboBase):
+    def project(self, root=None):
+        reg = board.registry()
+        return board.render(reg, board.projects(reg).index(root or self.root), "roadmap")
+
+    def form(self, choice, root=None, program="claude"):
+        return {"kind": "turbo", "choice": choice, "project": str(root or self.root), "view": "roadmap",
+                "episode": notices.turbo_episode(program, turbo.load()[program])}
+
+    def choose(self, choice, root=None):
+        return notices.project_post(board.registry(), self.form(choice, root))
+
+    def second_project(self):
+        root = self.root.parent / "pots"
+        root.mkdir()
+        (root / "ROADMAP.md").write_text(ROADMAP)
+        board.track(root)
+        return root
+
+    def test_the_band_and_overview_follow_turbos_work_and_fine_answers_an_episode(self):
+        tag = "id='notice-turbo'"
+        reg = board.registry()
+        self.assertNotIn(tag, self.project())
+        self.assertNotIn("Turbo on:", board.today_html(reg))
+        before = board.card_counts(self.root)
+        turbo.tick(self.now)
+        page = self.project()
+        self.assertLess(page.index("class='project-title'"), page.index(tag))
+        self.assertLess(page.index(tag), page.index("class='tabs'", page.index(tag)))
+        self.assertIn(tag + " open", page)
+        pace = turbo.load()["claude"]
+        self.assertIn(f"20% of its week. 57% is expected by now. On day {pace['day']}, "
+                      f"Turbo starts at {pace['threshold']} points", page)
+        self.assertIn("stronger models, going deeper", page)
+        self.assertIn(tag + " open", self.project(), "leaving it unanswered keeps the tile open")
+        self.assertEqual(board.card_counts(self.root), before)
+        self.assertIn("<b>Turbo on:</b> <a href='/?n=plants&amp;view=overview#notice-turbo'>plants</a> turned up",
+                      board.today_html(reg))
+
+        self.choose("fine")
+        page = self.project()
+        self.assertIn(tag + ">", page)
+        self.assertIn("class='notice-tile'", page, "the band can open it by hand")
+        for option in ("turbo_models", "turbo_deeper"):
+            board.project_settings(self.root, {option: "off"})
+        self.assertNotIn(tag, self.project(), "Turbo on for the program alone isn't enough")
+        self.assertNotIn("Turbo on:", board.today_html(reg))
+
+        board.project_settings(self.root, {"turbo_deeper": "on"})
+        self.read_at(self.now + 60, used=80)
+        turbo.tick(self.now + 60)
+        self.assertNotIn(tag, self.project(), "catching up ends the band")
+        self.read_at(self.now + 120)
+        turbo.tick(self.now + 120)
+        self.assertIn(tag + " open", self.project(), "a new episode opens the tile again")
+
+    def test_cross_band_uses_the_build_programs_week_until_the_builds_leave(self):
+        from colony import hand, pool
+        board.project_settings(self.root, {"turbo_research": "on", "turbo_topic": "seeds < pots & beds"})
+        self.patch(providers, "of", lambda root: providers.get("codex"))
+        self.patch(hand, "caught", lambda prov, root=None: True)
+        self.resets = self.now + 10 * HOUR
+        self.read_at(self.now, used=84)
+        self.patch(turbo, "rate", lambda key, now: 0.4)
+        goes = {"program": "claude"}
+        self.patch(pool, "choose", lambda root, tier, now=None: dict(goes))
+        turbo.tick(self.now)
+        page = self.project()
+        self.assertIn("Claude Code has used 84% of its week. At its recent rate it is on course for 88%", page)
+        self.assertIn("going deeper, research on seeds &lt; pots &amp; beds", page)
+        self.assertNotIn("turned up for stronger models", page)
+        goes["program"] = "codex"
+        turbo.tick(self.now + 60)
+        self.assertNotIn("id='notice-turbo'", self.project())
+
+    def test_off_choices_have_live_links_back_and_stop_turbo(self):
+        self.readings["codex"] = self.readings["claude"]
+        other = self.second_project()
+        board.project_settings(other, {"provider": "codex"})
+        self.patch(turbo, "picks", lambda root: {"main": {"model": "strong"}})
+        self.patch(bench, "write_helpers", lambda root: None)
+        turbo.tick(self.now)
+        self.assertTrue(turbo.pick(self.root, "claude", "main"))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def visit(path, fields=None):
+            body = urllib.parse.urlencode(fields).encode() if fields is not None else None
+            with urllib.request.urlopen(base + path, data=body) as response:
+                return response.read().decode()
+
+        page = visit("/work-notice", self.form("off-project"))
+        self.assertIn("Turbo is off for this project.", page)
+        self.assertNotIn("id='notice-turbo'", page)
+        self.assertIn("href='/?n=plants&amp;settings=turbo#project-turbo'>Project Settings › Turbo", page)
+        settings = visit("/?n=plants&settings=turbo#project-turbo")
+        self.assertIn("class='psettings' open", settings)
+        self.assertIn("name='turbo_enabled' value='on'><input type='hidden' name='turbo_enabled' value='off'>", settings)
+        self.assertEqual(turbo.wanted(self.root), {})
+        self.assertIsNone(turbo.pick(self.root, "claude", "main"))
+        turbo.tick(self.now + 60)
+        self.assertFalse(self.mine())
+        self.assertIn("id='notice-turbo'", self.project(other), "the other project stays turned up")
+
+        visit("/project-settings", {"p": 0, "turbo_enabled": "on"})
+        self.assertTrue(turbo.wanted(self.root))
+        page = visit("/work-notice", self.form("off-until"))
+        self.assertIn("Turbo is off for Claude Code until", page)
+        self.assertIn("href='/settings#turbo-claude'>Settings › Usage › Turbo", page)
+        self.assertIn("Turn Turbo back on now", visit("/settings#turbo-claude"))
+        turbo.tick(self.now + 120)
+        self.assertFalse(turbo.load()["claude"]["on"])
+        self.assertTrue(turbo.load()["codex"]["on"])
+        self.assertEqual(turbo.off_until("claude", board.registry()["settings"], self.now), self.resets)
+        visit("/turbo/resume", {"program": "claude"})
+        self.assertIsNone(turbo.off_until("claude", board.registry()["settings"], self.now))
+        turbo.tick(self.now + 180)
+        page = visit("/work-notice", self.form("off-program"))
+        self.assertIn("Turbo is off for Claude Code on every project.", page)
+        self.assertIn("href='/settings#turbo-claude'>Settings › Usage › Turbo", page)
+        self.assertIn("id='turbo-claude'><input form='opts' type='checkbox' name='turbo_claude' value='on'>",
+                      visit("/settings#turbo-claude"))
+        turbo.tick(self.now + 240)
+        self.assertFalse(turbo.load()["claude"]["on"])
+        self.assertTrue(turbo.load()["codex"]["on"])
+
+    def test_off_until_expires_at_the_reset_without_changing_the_program_switch(self):
+        turbo.tick(self.now)
+        self.choose("off-until")
+        reset = self.resets
+        # Take a reading that qualifies the new week immediately (for example, a reset delayed in the UI).
+        self.resets = reset + 3 * DAY
+        self.read_at(reset - 1)
+        turbo.tick(reset - 1)
+        self.assertFalse(turbo.load()["claude"]["on"])
+        self.read_at(reset)
+        turbo.tick(reset)
+        self.assertTrue(turbo.load()["claude"]["on"])
+        self.assertTrue(board.registry()["settings"]["turbo_by"].get("claude", True))
+
+    def test_silences_are_scoped_and_hide_the_tile_without_hiding_the_band(self):
+        other = self.second_project()
+        turbo.tick(self.now)
+        tag = "id='notice-turbo'"
+        self.choose("tell-project")
+        self.assertIn(tag + ">", self.project())
+        self.assertIn(tag + " open", self.project(other))
+        self.choose("tell-all")
+        self.assertIn(tag + ">", self.project(other))
+        settings = board.registry()["settings"]
+        self.assertEqual(notices.silences(settings, "turbo", self.now), {str(self.root): self.resets, "": self.resets})
+        self.assertEqual(notices.silences(settings, "turbo", self.resets), {})
+        self.assertIn("pots</a> turned up", board.today_html(board.registry()))
+        page = board.settings_page(board.registry())
+        self.assertIn("id='set-notices'", page)
+        self.assertIn("Turbo for plants · until", page)
+        self.assertIn("Turbo for all projects · until", page)
+        self.assertIn("Turn notices back on", page)
+
+        self.choose("never")
+        self.assertEqual(notices.silences(board.registry()["settings"], "turbo", self.resets), {"": None})
+        self.assertEqual(notices.silences(board.registry()["settings"], "throttle", self.now), {})
+        notices.resume("turbo", "")
+        self.assertIn(tag + " open", self.project(other))
+        self.assertIn(tag + ">", self.project())
+        self.choose("each")
+        self.assertEqual(notices.silences(board.registry()["settings"], "turbo", self.now), {})
+        self.assertIn(tag + ">", self.project(), "Each time answers the current episode too")
 
 
 class ShortTest(TurboBase):
