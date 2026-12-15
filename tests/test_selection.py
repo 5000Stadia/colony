@@ -290,6 +290,115 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class December14TargetsTest(BoardBase):
+    # The runnable Dec 14 AA scores and USD per task, from low through max.
+    market = {
+        'claude': {
+            'claude-fable-5-2': [(54, 3.10), (56, 3.80), (62, 9.08), (62, 14.83), (65, 26.54)],
+            'claude-haiku-5-5': [(19, 0.12), (25, 0.34), (30, 0.66), (35, 1.09), (37, 1.87)],
+            'claude-opus-5-5': [(35, 0.98), (48, 2.45), (52, 3.46), (58, 6.05), (59, 10.04)],
+            'claude-sonnet-5-5': [(26, 0.51), (31, 0.78), (41, 1.64), (50, 4.09), (55, 10.02)],
+        },
+        'codex': {
+            'gpt-6-luna': [(10, 0.0056), (18, 0.0459), (21, 0.0845), (23, 0.14), (28, 0.20)],
+            'gpt-6.1-terra': [(29, 0.0713), (38, 0.17), (43, 0.26), (45, 0.40), (51, 0.96)],
+            'gpt-6.2-sol': [(41, 0.18), (52, 0.41), (55, 0.56), (56, 0.65), (57, 1.01)],
+            'gpt-6.3-astra': [(43, 0.39), (57, 1.01), (61, 1.95), (62, 2.74), (64, 6.13)],
+        },
+    }
+
+    def setUp(self):
+        super().setUp()
+        from colony import bench, usage
+        levels = ('low', 'medium', 'high', 'xhigh', 'max')
+        self.entries = [dict(model=model, pair=dict(model=model, effort=effort, family=family,
+                                                   score=score, cost=cost, version='v5'))
+                        for family, models in self.market.items() for model, results in models.items()
+                        for effort, (score, cost) in zip(levels, results)]
+        for obj, name, value in (
+                (bench, 'standings', lambda: self.entries),
+                (providers, 'available', lambda p: [(m, m) for m in self.market[providers.key(p)]]),
+                (providers, 'efforts_of', lambda p, m: levels),
+                (providers, 'usable', lambda p: True),
+                (usage, 'scarce', lambda f: {'claude-fable-5-2': 'Fable'} if f == 'claude' else {})):
+            patcher = patch.object(obj, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_balanced_auto_uses_the_shared_knee_and_role_ceilings(self):
+        state = selection.reconcile()
+        expected = {
+            'claude': {'main': ('claude-opus-5-5', 'xhigh', 58), 'routine': ('claude-opus-5-5', 'xhigh', 58),
+                       'chores': ('claude-opus-5-5', 'high', 52), 'rote': ('claude-haiku-5-5', 'low', 19),
+                       'step-up': ('claude-fable-5-2', 'max', 65), 'consultant': ('claude-fable-5-2', 'max', 65)},
+            'codex': {'main': ('gpt-6.3-astra', 'high', 61), 'routine': ('gpt-6.2-sol', 'xhigh', 56),
+                      'chores': ('gpt-6.2-sol', 'high', 55), 'rote': ('gpt-6-luna', 'low', 10),
+                      'step-up': ('gpt-6.3-astra', 'max', 64), 'consultant': ('gpt-6.3-astra', 'max', 64)},
+        }
+        targets = {'main': 59.5, 'routine': 57.25, 'chores': 55, 'rote': None, 'step-up': 65, 'consultant': 65}
+        for family, roles in expected.items():
+            for role, pair_and_score in roles.items():
+                with self.subTest(family=family, role=role):
+                    chosen = state['accepted'][selection.key(family, role)]
+                    evidence = chosen['evidence']
+                    self.assertEqual((chosen['model'], chosen['effort'], evidence['score']), pair_and_score)
+                    self.assertEqual(evidence['target'], targets[role])
+                    self.assertEqual(evidence['floor'], 55)
+                    self.assertEqual(evidence['ceiling'], 65 if role in selection.TOP else 64)
+        self.assertIn('Target 57.25, floor 55.00, ceiling 64.00', selection.auto('codex', 'routine')['why'])
+
+    def test_one_step_on_either_side_of_balanced_moves_the_targets_by_a_sixth_of_the_span(self):
+        state = selection.empty()
+        by_role = selection.pools(state)
+        expected = {
+            2: {'main': (61, 'gpt-6.3-astra', 'high'), 'routine': (58.75, 'gpt-6.2-sol', 'max'),
+                'chores': (56.5, 'gpt-6.2-sol', 'high')},
+            4: {'main': (58, 'gpt-6.2-sol', 'xhigh'), 'routine': (55.75, 'gpt-6.2-sol', 'high'),
+                'chores': (53.5, 'gpt-6.2-sol', 'medium')},
+        }
+        for balance, roles in expected.items():
+            for role, want in roles.items():
+                with self.subTest(balance=balance, role=role):
+                    pick = selection.recommended('codex', role, balance, by_role, ())
+                    self.assertEqual((pick['evidence']['target'], pick['model'], pick['effort']), want)
+            for role in selection.TOP:
+                pick = selection.recommended('codex', role, balance, by_role, ())
+                self.assertEqual(pick['evidence']['target'], 65)
+
+    def test_main_keeps_its_best_buy_in_the_spread_and_moves_when_it_leaves(self):
+        # Balanced would pick Opus xhigh from scratch. Opus max remains in the spread after the slider moves back.
+        board.set_setting('auto_balance', '2')
+        self.assertEqual(selection.auto('claude', 'main')['effort'], 'max')
+        before = [row for row in selection.read()['history'] if row['role'] == 'claude:main']
+        board.set_setting('auto_balance', '3')
+        main = selection.auto('claude', 'main')
+        self.assertEqual((main['effort'], main['evidence']['target']), ('max', 59.5))
+        self.assertEqual([row for row in selection.read()['history'] if row['role'] == 'claude:main'], before)
+        board.set_setting('auto_balance', '6')
+        self.assertEqual(selection.auto('claude', 'main')['effort'], 'high')
+
+    def test_main_replaces_a_dominated_pair_even_inside_the_spread(self):
+        board.set_setting('auto_balance', '2')
+        self.assertEqual(selection.auto('claude', 'main')['effort'], 'max')
+        sonnet = next(e['pair'] for e in self.entries if e['model'] == 'claude-sonnet-5-5' and e['pair']['effort'] == 'max')
+        sonnet.update(score=60, cost=5)
+        selection.reconcile()
+        self.assertEqual(selection.auto('claude', 'main')['model'], 'claude-sonnet-5-5')
+
+    def test_auto_reconciles_the_previous_policy_through_the_accepted_ledger(self):
+        selection.reconcile()
+        ident = selection.key('codex', 'routine')
+        with selection.transaction() as state:
+            state.pop('policy')
+            state['accepted'][ident].update(effort='high', policy='intelligence-goal-v2',
+                                             evidence={'score': 55, 'cost': 0.56, 'target': 53})
+        self.assertEqual(selection.auto('codex', 'routine')['effort'], 'xhigh')
+        [change] = selection.read()['history'][-1:]
+        self.assertEqual(change['role'], ident)
+        self.assertEqual(change['before']['effort'], 'high')
+        self.assertEqual(change['after']['effort'], 'xhigh')
+
+
 class GoalSliderTest(BoardBase):
     def setUp(self):
         super().setUp()
@@ -313,26 +422,27 @@ class GoalSliderTest(BoardBase):
         selection.reconcile()
 
     def test_project_slider_changes_main_helpers_only_for_that_project(self):
-        self.assertEqual(selection.main(self.root)['effort'],'max')
+        self.assertEqual(selection.main(self.root)['effort'],'xhigh')
         board.project_settings(self.root, {'auto_balance':'6'})
-        self.assertEqual(selection.main(self.root)['effort'],'medium')
-        self.assertEqual(selection.main(self.other)['effort'],'max')
+        self.assertEqual(selection.main(self.root)['effort'],'high')
+        self.assertEqual(selection.main(self.other)['effort'],'xhigh')
         ident=selection.key('codex','main',self.root)
         affected=selection.affected(ident, None, selection.main(self.root))
         self.assertEqual([s['root'] for s in affected],[str(self.root)])
         board.project_settings(self.root, {'auto_balance':''})
-        self.assertEqual(selection.main(self.root)['effort'],'max')
+        self.assertEqual(selection.main(self.root)['effort'],'xhigh')
 
     def test_slider_keeps_pins_and_scopes_effort_rollback(self):
-        board.project_settings(self.root, {'model':'gpt-6-astra','effort':'max','auto_balance':'6'})
-        self.assertEqual(selection.main(self.root)['model'],'gpt-6-astra')
+        board.project_settings(self.root, {'model':'gpt-6-astra','effort':'high','auto_balance':'2'})
+        self.assertEqual(selection.pair(selection.main(self.root)), {'model': 'gpt-6-astra', 'effort': 'high'})
         board.project_settings(self.root, {'model':'','effort':''})
+        self.assertEqual(selection.main(self.root)['effort'], 'max')
         ident=selection.key('codex','main',self.root)
         event=next(e for e in reversed(selection.read()['history']) if e['role']==ident)
         selection.rollback(event['id'])
-        self.assertNotEqual(selection.main(self.root)['effort'],'medium')
-        self.assertEqual(selection.main(self.other)['effort'],'max')
-        self.assertIn({'model':'gpt-6.1-sol','effort':'medium'},selection.read()['blocked'][ident])
+        self.assertEqual(selection.main(self.root)['effort'], 'xhigh')
+        self.assertEqual(selection.main(self.other)['effort'], 'xhigh')
+        self.assertIn({'model':'gpt-6-astra','effort':'max'},selection.read()['blocked'][ident])
 
     def test_preview_has_seven_positions_and_does_not_change_accepted_choices(self):
         before=selection.read()
@@ -347,7 +457,7 @@ class GoalSliderTest(BoardBase):
         self.assertEqual(selection.read(),before)
         models=board.models_page(board.registry())
         self.assertNotIn('By domain',models)
-        self.assertIn('Intelligence ceiling Auto sets every goal from',models)
+        self.assertIn('The shared Intelligence ceiling is',models)
         for value in ('-1','7','1.5','nan'):
             with self.assertRaises(KeyError):board.set_setting('auto_balance',value)
 
@@ -357,17 +467,20 @@ class GoalSliderTest(BoardBase):
             board.set_setting('auto_balance','6')
         write.assert_called_once_with(self.other)
         self.assertEqual(selection.main(self.root)['effort'],'max')
-        self.assertEqual(selection.main(self.other)['effort'],'medium')
+        self.assertEqual(selection.main(self.other)['effort'],'high')
         self.assertEqual(selection.read()['accepted']['codex:main']['evidence']['balance'],6)
 
     def test_chart_highlights_the_auto_pair_at_every_stop_with_role_restrictions(self):
         from colony import intelligence, usage
         with patch.object(usage, 'scarce', return_value=['gpt-6-astra']):
+            initial = selection.read()
             page = board.auto_balance_fields(self.other)
             points = [p for p in intelligence.pairs(self.bench.standings()) if p['family'] == 'codex' and p['cost']]
             panels = re.split(r"<div data-balance='\d'", page)[1:]
             self.assertEqual(len(panels), 7)
             for level, panel in enumerate(panels):
+                with selection.transaction() as state:
+                    state.update(copy.deepcopy(initial))
                 board.set_setting('auto_balance', str(level))
                 for role in ('main', *self.bench.TIERS):
                     dot = re.search(rf"<tr data-family='codex' data-role='{role}' data-pick='(\d+)'", panel)
@@ -413,21 +526,23 @@ class GoalSliderTest(BoardBase):
         board.set_setting('model_adoption','ask')
         board.project_settings(self.root, {'provider':'claude'})
         with selection.transaction() as state:
-            state['approved'].remove('claude-sonnet-5-5')
+            state['approved'] = [m for m in state['approved'] if m != 'claude-sonnet-5-5']
             held=state['accepted']['claude:main']
             for ident,value in list(state['accepted'].items()):
                 if value['model']=='claude-sonnet-5-5':state['accepted'][ident]=copy.deepcopy(held)
         board.project_settings(self.root, {'auto_balance':'6'})
         state=selection.read()
         proposal=state['pending']['claude-sonnet-5-5']
-        ident=selection.key('claude','main',self.root)
+        ident=selection.key('claude','routine',self.root)
         self.assertIn(ident,proposal['roles'])
-        self.assertEqual(selection.main(self.root)['model'],'claude-opus-5-5')
+        routine = selection.helper(self.root, 'routine')
+        self.assertEqual(routine['model'], 'claude-opus-5-5')
+        self.assertEqual(routine['target'], proposal['roles'][ident]['after']['evidence']['target'])
         old=proposal['id']
         board.project_settings(self.root, {'auto_balance':'5'})
         with self.assertRaisesRegex(ValueError,'changed'):
             selection.decide('claude-sonnet-5-5',old,'approve')
-        self.assertEqual(selection.main(self.other)['effort'],'max')
+        self.assertEqual(selection.main(self.other)['effort'],'xhigh')
 
 
 class FourthTierTest(BoardBase):
@@ -481,7 +596,7 @@ class FourthTierTest(BoardBase):
                          'one start each, never a detour through another seat')
         self.assertEqual(after['blocked']['codex:rote'], [self.returned], 'what the person returned from stays returned from')
         self.assertEqual(selection.pair(selection.auto('codex', 'rote')), selection.pair(self.before['codex:chores']))
-        self.assertEqual(selection.pair(after['accepted']['claude:chores']), {'model': 'claude-opus-5-5', 'effort': 'low'},
+        self.assertEqual(selection.pair(after['accepted']['claude:chores']), {'model': 'claude-opus-5-5', 'effort': 'medium'},
                          'chores moves to its own goal, by the adoption policy')
         self.assertNotEqual(selection.pair(self.before['claude:chores']), selection.pair(after['accepted']['claude:chores']))
         self.assertEqual(selection.reconcile()['history'], after['history'], 'once: a second look changes nothing')
@@ -547,13 +662,12 @@ class FourthTierTest(BoardBase):
         self.assertEqual(models()[0], 0)
 
     def test_turbo_leaves_rote_and_chores_unboosted(self):
-        from colony import intelligence, turbo
+        from colony import turbo
         selection.reconcile()
         entries = self.bench.standings()
-        ceiling = max(p['score'] for p in intelligence.pairs(entries))
         up = turbo.picks(self.root)
         self.assertIn('main', up, 'turbo raises this project two positions toward Intelligence')
         self.assertLessEqual(set(up), {'main', 'routine'})
         held = selection.read()['accepted'][selection.key('claude', 'chores', self.root)]
-        raised = self.bench.role_pick('claude', 'chores', entries, balance=turbo.raised(5), ceiling=ceiling)
+        raised = selection.recommended('claude', 'chores', turbo.raised(5), selection.pools(selection.read(), entries), ())
         self.assertNotEqual(selection.pair(raised), selection.pair(held), 'raised, chores would have moved; it stays')

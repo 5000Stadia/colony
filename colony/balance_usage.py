@@ -110,7 +110,7 @@ def _targets(reg, root, state, by_role, sample, local):
         blocked = state["blocked"].get(ident, [])
         picks = []
         for level in range(len(intelligence.POSITIONS)):
-            pick = selection.recommended(program, role, level, by_role, blocked)
+            pick = selection.recommended(program, role, level, by_role, blocked, held=held)
             if not pick or (settings["model_adoption"] == "ask" and pick["model"] not in state["approved"]):
                 pick = held
             picks.append((pick["model"], pick.get("effort")) if pick else None)

@@ -14,7 +14,7 @@ import secrets
 import threading
 from pathlib import Path
 
-from . import board, bench, providers
+from . import board, bench, intelligence, providers
 
 ROLES = ('main', 'routine', 'step-up', 'chores', 'rote', 'consultant')
 TOP = ('consultant', 'step-up')          # the roles at the top of the scale: a model with a small week of its own is theirs
@@ -133,25 +133,28 @@ def opened(role, model):
 
 
 def pools(state, entries=None):
-    """Each role's evidence now, and the ceiling its goal is set from: {role: (entries, ceiling)}. A model whose own
-    limit is spent is no choice until it lifts: Auto picks the best of the rest, with the ceiling theirs, so each role
-    keeps its place in the balance (Nov 16: Fable's own week ran out, and every project on it stopped). A model with a
-    small week of its own is open to the top roles only (open_to), so the others' ceiling is the best of the rest. The
-    Models page shows the same, so it never shows a pick or a ceiling nothing runs on (Nov 24 it showed Fable's)."""
-    from . import intelligence, usage
+    """Each role's eligible entries, ceiling point and shared floor. Spent models leave the market until their
+    limit lifts. Rejections remove choices for Auto while the targets still describe the market open to that role."""
+    from . import usage
     spent = {m for k in providers.PROVIDERS for m in usage.spent(k)}
     every = [e for e in (bench.standings() if entries is None else entries) if e['model'] not in spent]
-    out = {}
-    for role in ROLES:
-        mine = open_to(role, every)
-        out[role] = ([e for e in mine if e['model'] not in state['rejected']],
-                     max((p['score'] for p in intelligence.pairs(mine)), default=None))
-    return out
+    everyday = open_to('main', every)
+    floor = intelligence.knee(intelligence.pairs(everyday))
+
+    def pool(market):
+        top = max(intelligence.pairs(market), key=lambda p: p['score'], default=None)
+        return [e for e in market if e['model'] not in state['rejected']], top, floor
+
+    top, rest = pool(every), pool(everyday)
+    return {role: top if role in TOP else rest for role in ROLES}
 
 
-def recommended(family, role, balance, by_role, blocked):
-    entries, ceiling = by_role[role]
-    chosen = concrete(family, bench.role_pick(family, role, entries, balance=balance, ceiling=ceiling, blocked=blocked))
+def recommended(family, role, balance, by_role, blocked, *, held=None):
+    entries, top, floor = by_role[role]
+    bounds = floor, top['score'] if top else None
+    held = concrete(family, held) if role == 'main' else None
+    chosen = concrete(family, bench.role_pick(family, role, entries, balance=balance, bounds=bounds,
+                                            blocked=blocked, held=held))
     return chosen if chosen and pair(chosen) not in blocked else None
 
 
@@ -172,7 +175,8 @@ def recommendations(state):
                     continue
                 ident = key(family, role, root)
                 blocked = state['blocked'].get(ident, [])
-                chosen = recommended(family, role, balance, by_role, blocked)
+                held = state['accepted'].get(ident) or state['accepted'].get(key(family, role))
+                chosen = recommended(family, role, balance, by_role, blocked, held=held)
                 if chosen:
                     out[ident] = dict(chosen, scope=str(root)) if root else chosen
     return out
@@ -197,8 +201,9 @@ def price_change(before, after):
         return bench.token_price(value['model']) if value else None
     old, new = price(before), price(after)
     result = {'before': list(old) if old is not None else None, 'after': list(new) if new is not None else None}
-    if any((v or {}).get('policy') == 'intelligence-goal-v2' for v in (before, after)):
-        result['task'] = {label: (value or {}).get('evidence', {}).get('cost') for label, value in (('before', before), ('after', after))}
+    task = {label: (value or {}).get('evidence', {}).get('cost') for label, value in (('before', before), ('after', after))}
+    if any(cost is not None for cost in task.values()):
+        result['task'] = task
     return result
 
 
@@ -308,13 +313,16 @@ def reconcile():
             previous = state['pending'].get(model)
             proposal['id'] = previous['id'] if previous and previous['roles'] == proposal['roles'] else secrets.token_hex(6)
         state['pending'] = pending
+        state['policy'] = intelligence.POLICY
         return copy.deepcopy(state)
 
 
 def auto(family, role, root=None):
     state = read()
     ident = key(family, role, scope(root))
-    if state.get('recovery') or ident not in state['accepted'] or not concrete(family, state['accepted'].get(ident)):
+    # Reconcile a new ranking policy once through the same adoption rules as a change in scores.
+    if (state.get('recovery') or state.get('policy') != intelligence.POLICY
+            or not concrete(family, state['accepted'].get(ident))):
         state = reconcile()
     chosen = concrete(family, state['accepted'].get(ident))
     if not chosen:
@@ -324,8 +332,15 @@ def auto(family, role, root=None):
     from . import usage
     if (up and up['model'] not in state['rejected'] and pair(up) not in state['blocked'].get(ident, [])
             and up['model'] not in usage.spent(family) and opened(role, up['model'])):
-        chosen = concrete(family, up) or chosen          # turbo's stronger pick, latched for its episode
-    return dict(chosen, own=False, why=chosen.get('why') or 'Benchmark recommendation')
+        up = concrete(family, up)          # turbo's stronger pick, latched for its episode
+    else:
+        up = None
+    chosen = up or chosen
+    # A pending adoption holds the launch pair while placement can still compare against the current target.
+    aim = up or next((p['roles'][ident]['after'] for p in state['pending'].values()
+                     if ident in p['roles'] and not p.get('emergency')), chosen)
+    target = (aim.get('evidence') or {}).get('target') if aim.get('policy') == intelligence.POLICY else None
+    return dict(chosen, own=False, target=target, why=chosen.get('why') or 'Benchmark recommendation')
 
 
 def resolve(family, role, pin=None, root=None):

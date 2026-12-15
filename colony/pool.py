@@ -11,8 +11,8 @@ their resets, and neither runs out early.
 
 Only work that starts afresh anyway crosses: a helper rebuilds its context whichever program runs it (measured: about
 40% of a build helper's run goes before its first edit, on either), so its program costs no extra handoff. A
-project's agent never moves: its conversation would be read again in full, without the cache. The small tiers stay
-home too: their tasks are small against the cost of starting a run elsewhere.
+project's agent stays with its program during its work, with its conversation and cache. Rote stays home because
+its tasks are small against the cost of starting a run elsewhere.
 
 This is the one place a build's program is chosen (R183): a project starts its builds by colony's tier names and
 picks no program itself. Room is kept on each week for second opinions until its last day; there the week is used
@@ -29,7 +29,7 @@ import time
 
 from . import board, providers
 
-CROSS = ("routine", "step-up")      # the tiers whose tasks are big enough to run on another program
+CROSS = ("routine", "step-up", "chores")
 RESERVE = 90                        # percent of a week past which no helper goes to that program, until its last day:
                                     # consultations keep it
 FLOOR = 10                          # percent of a week used before what it holds is estimated afresh
@@ -439,28 +439,9 @@ def _measured(value):
     return ev.get("score"), ev.get("cost")
 
 
-def _as_smart(key, tier, score):
-    """Where a program's own pick for a tier is less smart than the home pick, its cheapest pair for the tier that is
-    not (within Auto's tolerance): what a build crossing to it runs on. Auto picks each program's everyday pair by its
-    own balance, so Codex's routine pick scored 55 to Claude's 58 while Codex's GPT-6.3 Astra at high scored 61 for a
-    third of the price (Dec 14: the pool kept every Claude project's builds home, Claude's week on course to run out
-    days early and Codex's a third unused). {model, effort, evidence: {score, cost}}, or None where it has none."""
-    from . import intelligence, selection
-    state = selection.read()
-    entries, _ = selection.pools(state).get(tier, ([], None))
-    blocked = state.get("blocked", {}).get(selection.key(key, tier), [])
-    fits = [p for p in intelligence.pairs(entries) if p["family"] == key and p.get("cost")
-            and p["score"] >= score - intelligence.TOLERANCE and {"model": p["model"], "effort": p["effort"]} not in blocked]
-    if not fits:
-        return None
-    best = min(fits, key=lambda p: (p["cost"], -p["score"], p["model"], str(p["effort"])))
-    return dict(model=best["model"], effort=best["effort"], evidence=dict(score=best["score"], cost=best["cost"]))
-
-
 def choose(root, tier, now=None):
-    """The program and pair a project's helper tier runs on this time: its own program's pick, unless another program's
-    pair for the tier is at least as smart (within Auto's tolerance: its own pick, else its cheapest pair that is) and
-    takes less of its week, pace weighed in.
+    """Place a helper on another program's pick when it reaches the target's spread or the home score and takes
+    less of its week at its current pace.
     {program, model, effort, why}; at home, `passed` says why each other program wasn't taken ({program: words}). A
     tier the project chose its own model for stays its own. Its own program past the project's week limit for it
     (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
@@ -495,6 +476,8 @@ def choose(root, tier, now=None):
     score, cost = _measured(mine)
     if score is None:
         return out
+    target = mine.get("target")
+    minimum = score if target is None else min(score, target - intelligence.SPREAD)
     if preferred := priority(root, now):
         name, key = preferred
         if not _shut(root, key, now) and not usage.builds_stop(key, now):
@@ -503,7 +486,7 @@ def choose(root, tier, now=None):
             except selection.Unavailable:
                 candidate = None
             rating, _ = _measured(candidate)
-            if rating is not None and rating >= score - intelligence.TOLERANCE:
+            if rating is not None and rating >= minimum:
                 return dict(program=key, model=candidate["model"], effort=candidate.get("effort"),
                             why=f"{name}'s temporary provider preference")
     capacity, pace = holds(home, now), pressure(home, now)
@@ -525,12 +508,9 @@ def choose(root, tier, now=None):
         if s is None:
             out["passed"][key] = "its pick isn't measured yet"
             continue
-        if s < score - intelligence.TOLERANCE:
-            up = _as_smart(key, tier, score)
-            if up is None:
-                out["passed"][key] = f"its pick for the tier is less smart ({s:.1f} to {score:.1f})"
-                continue
-            theirs, (s, c) = up, _measured(up)
+        if s < minimum:
+            out["passed"][key] = f"its pick scores {s:.2f}, below {minimum:.2f} for this tier"
+            continue
         label = providers.get(key).label
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
                      f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)

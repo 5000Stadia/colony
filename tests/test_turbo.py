@@ -973,9 +973,11 @@ class StrongerModelsTest(TurboBase):
         super().setUp()
         from colony import intelligence
         rows = intelligence.records(json.loads(Path(bench.__file__).with_name("data").joinpath("aa-pairs.json").read_text()))
-        models, levels = ["claude-opus-5-5", "claude-sonnet-5-5"], ["low", "medium", "high", "xhigh", "max"]
-        for obj, name, value in ((bench, "records", lambda: rows), (bench, "lineup", lambda: [("claude", m, m, levels) for m in models]),
-                                 (providers, "available", lambda p: [(m, m) for m in models] if providers.key(p) == "claude" else []),
+        models = {"claude": ["claude-opus-5-5", "claude-sonnet-5-5"], "codex": ["gpt-6.1-sol"]}
+        levels = ["low", "medium", "high", "xhigh", "max"]
+        for obj, name, value in ((bench, "records", lambda: rows),
+                                 (bench, "lineup", lambda: [(f, m, m, levels) for f, ms in models.items() for m in ms]),
+                                 (providers, "available", lambda p: [(m, m) for m in models[providers.key(p)]]),
                                  (providers, "efforts_of", lambda p, m: levels)):
             self.patch(obj, name, value)
         claude = providers.get("claude")
@@ -1002,15 +1004,16 @@ class StrongerModelsTest(TurboBase):
     def test_they_come_once_through_the_idle_reload_and_leave_the_same_way(self):
         self.assertIn((self.root, "stronger models"), turbo.tick(self.now))
         up = self.seats()
-        ceiling = max(x["score"] for x in intelligence.pairs(bench.standings()))
+        by_role = selection.pools(selection.read())
         for role in ("main", "routine"):
             self.assertNotEqual(up[role], self.base[role], f"{role}: stronger")
-            want = bench.role_pick("claude", role, bench.standings(), balance=1, ceiling=ceiling)
+            want = selection.recommended("claude", role, 1, by_role, (), held=self.base[role])
             self.assertEqual(up[role], selection.pair(want), f"{role}: Auto two positions toward Intelligence")
         self.assertEqual({r: up[r] for r in ("step-up", "chores", "rote")}, {r: self.base[r] for r in ("step-up", "chores", "rote")},
                          "step-up is already at the ceiling; chores and rote are left unboosted")
         self.assertIn(f"model: {up['routine']['model']}", self.routine_file())
         self.assertTrue(selection.main(self.root)["why"].startswith("Turbo: Intelligence +2 while "))
+        self.assertEqual(selection.helper(self.root, "routine")["evidence"]["balance"], 1)
         self.assertEqual(console.stale(self.root), "its settings or helper tiers changed",
                          "one reload is due, which the watcher makes only once the console sits idle and untouched")
         self.assertEqual(self.turbo_notes(), [], "the deeper work waits for the stronger models")
@@ -1063,6 +1066,7 @@ class StrongerModelsTest(TurboBase):
             for m, e, sc, c in ((fable, "max", 64.6, 26.5), (fable, "high", 61.0, 11.0), (fable, "low", 53.9, 3.1),
                                 ("claude-opus-5-5", "max", 59.1, 10.0), ("claude-opus-5-5", "xhigh", 57.4, 6.0),
                                 ("claude-opus-5-5", "medium", 48.2, 2.5), ("claude-sonnet-5-5", "high", 50.0, 2.0),
+                                ("claude-sonnet-5-5", "xhigh", 53.0, 4.4),
                                 ("claude-sonnet-5-5", "low", 40.0, 0.8))])
         self.patch(usage, "scarce", lambda key: {fable: "Fable 5.2"} if key == "claude" else {})
         selection.reconcile()
@@ -1197,7 +1201,7 @@ class StrongerModelsTest(TurboBase):
         self.assertNotEqual((asked["model"], asked["effort"]), ("claude-sonnet-5-5", "low"))
         ceiling = max(x["score"] for x in intelligence.pairs(bench.standings()) if x["family"] == "claude")
         best = [x for x in intelligence.pairs(bench.standings()) if (x["model"], x["effort"]) == (auto["model"], auto["effort"])]
-        self.assertGreaterEqual(best[0]["score"], ceiling - 1, "the ceiling, within Auto's one-point tolerance")
+        self.assertGreaterEqual(best[0]["score"], ceiling - intelligence.SPREAD)
 
     def test_a_rejected_model_is_never_turbos_pick(self):
         turbo.tick(self.now)

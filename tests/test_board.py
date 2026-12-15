@@ -9252,7 +9252,7 @@ class UsageTest(BoardBase):
             picks = selection.recommendations(selection.empty())
             ceiling = html.unescape(board.ceiling_line(selection.pools(selection.empty())))
         self.assertEqual({p["model"] for p in picks.values()}, {"claude-opus-5-5"}, "Fable is no choice while it is spent")
-        self.assertIn("Intelligence ceiling Auto sets every goal from, the same for every program: <strong>57.40</strong> (Opus 5.5 at xhigh)", ceiling)
+        self.assertIn("The shared Intelligence ceiling is <strong>57.40</strong> (Opus 5.5 at xhigh)", ceiling)
         self.assertIn(f"Left out until its own week resets: Fable 5.2 ({usage.when(until)})", ceiling)
 
     def test_a_model_with_a_week_of_its_own_goes_to_the_top_roles_only(self):

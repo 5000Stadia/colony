@@ -346,26 +346,26 @@ def picks(root):
     """Stronger models for a project: its main agent and routine helpers as Auto picks them two positions toward
     Intelligence, from the same evidence and rules, never a model the person rejected or one awaiting their approval.
     Only the seats that change; the person's pins stay theirs."""
-    from . import bench, intelligence, selection
+    from . import intelligence, selection
     family = providers.key(providers.of(root))
     base = intelligence.position(board.project_settings(root)[0]["auto_balance"])
-    if raised(base) == base:
+    balance = raised(base)
+    if balance == base:
         return {}
     state = selection.read()
-    ask_first = board.registry()["settings"]["model_adoption"] == "ask"
+    if board.registry()["settings"]["model_adoption"] == "ask":
+        state["rejected"] += [m for m, _ in providers.available(providers.get(family)) if m not in state["approved"]]
+    by_role = selection.pools(state)
     out = {}
     for role in ("main", "routine"):
         if (selection.pin_of(root, role) or {}).get("model"):
             continue                                            # the person's pin is theirs, turbo or not
-        every = selection.open_to(role, bench.standings())
-        ceiling = max((x["score"] for x in intelligence.pairs(every)), default=None)
-        entries = [x for x in every if x["model"] not in state["rejected"] and (not ask_first or x["model"] in state["approved"])]
         ident = selection.key(family, role, selection.scope(root))
-        chosen = selection.concrete(family, bench.role_pick(family, role, entries, balance=raised(base), ceiling=ceiling,
-                                                            blocked=state["blocked"].get(ident, [])))
-        if chosen and not selection.same(chosen, state["accepted"].get(ident)):
-            out[role] = dict(selection.pair(chosen), why=f"Turbo: {intelligence.POSITIONS[raised(base)]} while "
-                             f"{providers.get(family).label} has spare weekly capacity")
+        held = state["accepted"].get(ident)
+        chosen = selection.recommended(family, role, balance, by_role, state["blocked"].get(ident, []), held=held)
+        if chosen and not selection.same(chosen, held):
+            out[role] = dict(chosen, why=f"Turbo: {intelligence.POSITIONS[balance]} while "
+                             f"{providers.get(family).label} has spare weekly capacity. {chosen['why']}")
     return out
 
 
@@ -439,8 +439,7 @@ def background(fn, *args):
 
 
 def advice(root, key, now):
-    """One project's research advice, apart from its agent: its program's consultant as colony's Auto picks it (within
-    a point of the ceiling; the person's own consultant choice is for their decisions), fresh and read-only in an
+    """One project's research advice, apart from its agent: its program's Auto consultant, fresh and read-only in an
     empty folder, reading the project only by path, on a brief colony writes. Its answer is left in the project as a
     report with one quiet note pointing at it: nothing is typed into its console, and the agent decides what to do
     with it. Each is logged with its cost; never raises."""

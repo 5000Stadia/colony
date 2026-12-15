@@ -431,16 +431,18 @@ def unmeasured(key, entries=None):
 
 
 def tiers_for(key, entries=None):
-    entries = standings() if entries is None else entries
-    return {role: choice for role in TIERS if (choice := role_pick(key, role, entries))}
+    from . import selection
+    by_role = selection.pools(selection.empty(), entries)
+    balance = board.registry()['settings'].get('auto_balance', 3)
+    return {role: choice for role in TIERS if (choice := selection.recommended(key, role, balance, by_role, ()))}
 
 
-def role_pick(key, role, entries=None, *, balance=None, ceiling=None, blocked=()):
+def role_pick(key, role, entries=None, *, balance=None, bounds=None, blocked=(), held=None):
     from . import intelligence
     entries = standings() if entries is None else entries
     if balance is None:
         balance = board.registry()['settings'].get('auto_balance', 3)
-    return intelligence.pick(key, role, intelligence.pairs(entries), balance, ceiling, blocked)
+    return intelligence.pick(key, role, intelligence.pairs(entries), balance, bounds=bounds, blocked=blocked, held=held)
 
 
 def effective(root):

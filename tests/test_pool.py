@@ -12,11 +12,8 @@ from unittest.mock import MagicMock, patch
 from colony import board, hand, pool, providers, selection, tokens, usage
 
 
-AS_SMART = pool._as_smart                                # the real one: each test stands in for it
-
-
-def pick(model, effort, score, cost):
-    return {"model": model, "effort": effort, "evidence": {"score": score, "cost": cost}}
+def pick(model, effort, score, cost, target=None):
+    return {"model": model, "effort": effort, "target": target, "evidence": {"score": score, "cost": cost}}
 
 
 class PoolTest(unittest.TestCase):
@@ -35,7 +32,6 @@ class PoolTest(unittest.TestCase):
         self.holds = {"claude": 3000.0, "codex": 680.0}
         self.home = pick("claude-opus-5-5", "high", 51.8, 3.47)
         self.other = pick("gpt-6.2-sol", "medium", 52.7, 0.41)
-        self.smarter = None                              # the other program's cheapest pair as smart as home's, if any
         for target, name, value in (
                 (providers, "of", lambda root: providers.PROVIDERS["claude"]),
                 (providers, "usable", lambda p: True),
@@ -44,8 +40,7 @@ class PoolTest(unittest.TestCase):
                 (usage, "week_limits", lambda root: {}),
                 (selection, "helper", lambda root, tier: dict(self.home, own=False)),
                 (selection, "pin_of", lambda root, role: None),
-                (selection, "auto", lambda family, role, root=None: self.other),
-                (pool, "_as_smart", lambda key, tier, score: self.smarter)):
+                (selection, "auto", lambda family, role, root=None: self.other)):
             p = patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -55,35 +50,31 @@ class PoolTest(unittest.TestCase):
         self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "medium"))
         self.assertIn("as much of its week", got["why"])
 
-    def test_a_build_crosses_on_the_other_programs_pair_as_smart_as_home_where_its_own_pick_is_not(self):
-        # Dec 14: Codex's routine pick scored 55 to Claude's 58, so no Claude project's build crossed, while Codex
-        # had pairs as smart for a sixth of the price and a third of its week would go unused
-        self.home = pick("claude-opus-5-5", "xhigh", 58.0, 6.05)
+    def test_a_build_crosses_on_the_other_programs_own_pick_within_the_target_spread(self):
+        self.home = pick("claude-opus-5-5", "xhigh", 58.0, 6.05, target=57.25)
         self.other = pick("gpt-6.2-sol", "high", 55.0, 0.56)
-        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "none as smart: home")
-        self.smarter = pick("gpt-6.2-sol", "max", 57.0, 1.01)
         got = pool.choose(self.root, "routine", self.now)
-        self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "max"))
-        self.assertIn("gpt-6.2-sol at max scores 57.0 to 58.0", got["why"])
-        self.holds["codex"] = 50.0                       # as smart, but dearer by its week: home
+        self.assertEqual(got["program"], "claude")
+        self.assertIn("below 55.25", got["passed"]["codex"])
+        self.other = pick("gpt-6.2-sol", "xhigh", 56.0, 0.65)
+        got = pool.choose(self.root, "routine", self.now)
+        self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "xhigh"))
+        self.assertIn("gpt-6.2-sol at xhigh scores 56.0 to 58.0", got["why"])
+        self.holds["codex"] = 50.0
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
 
-    def test_the_cheapest_pair_as_smart_comes_from_the_programs_measured_pairs_open_to_the_tier(self):
-        from colony import intelligence
-        points = [dict(family="codex", model="gpt-6.2-sol", effort="high", score=55.0, cost=0.56),
-                  dict(family="codex", model="gpt-6.2-sol", effort="max", score=57.0, cost=1.01),
-                  dict(family="codex", model="gpt-6.3-astra", effort="high", score=61.0, cost=1.95),
-                  dict(family="codex", model="gpt-6.3-astra", effort="medium", score=57.0, cost=1.10),
-                  dict(family="claude", model="claude-fable-5-2", effort="medium", score=56.0, cost=0.5)]
-        state = dict(blocked={})
-        with patch.object(selection, "read", lambda: state), \
-                patch.object(selection, "pools", lambda st: {"routine": ([{"pair": p} for p in points], 65)}), \
-                patch.object(intelligence, "pairs", lambda entries: [e["pair"] for e in entries]):
-            got = AS_SMART("codex", "routine", 58.0)
-            self.assertEqual((got["model"], got["effort"], got["evidence"]), ("gpt-6.2-sol", "max", {"score": 57.0, "cost": 1.01}))
-            state["blocked"] = {selection.key("codex", "routine"): [{"model": "gpt-6.2-sol", "effort": "max"}]}
-            self.assertEqual(AS_SMART("codex", "routine", 58.0)["model"], "gpt-6.3-astra", "a blocked pair is no choice")
-            self.assertIsNone(AS_SMART("codex", "routine", 63.0), "none as smart")
+    def test_chores_can_cross_when_the_other_pick_reaches_either_the_target_spread_or_home_score(self):
+        self.home = pick("claude-opus-5-5", "high", 52.0, 3.46, target=55)
+        for effort, score, cost in (("high", 55, 0.56), ("medium", 52, 0.41)):
+            with self.subTest(effort=effort):
+                self.other = pick("gpt-6.2-sol", effort, score, cost)
+                got = pool.choose(self.root, "chores", self.now)
+                self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", effort))
+        self.other = pick("gpt-6.1-terra", "max", 51, 0.20)
+        self.assertEqual(pool.choose(self.root, "chores", self.now)["program"], "claude")
+        self.other = pick("gpt-6.2-sol", "high", 55, 0.56)
+        self.holds["codex"] = 100
+        self.assertEqual(pool.choose(self.root, "chores", self.now)["program"], "claude")
 
     def test_a_nest_preference_routes_eligible_helpers_only_in_that_nest_until_its_deadline(self):
         from colony import nest

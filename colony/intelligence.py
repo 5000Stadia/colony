@@ -10,11 +10,11 @@ import re
 from pathlib import Path
 
 LEVELS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
-# Each role's goal: this far below the shared ceiling at Balanced. Rote alone has none: mechanical work takes
-# the most points per task-dollar (the person's call).
-OFFSETS = {'main': 4, 'routine': 10, 'chores': 20, 'step-up': 0, 'consultant': 0}
+SHARES = {'main': 0.5, 'routine': 0.25, 'chores': 0}
 POSITIONS = ('Intelligence +3', 'Intelligence +2', 'Intelligence +1', 'Balanced', 'Economy +1', 'Economy +2', 'Economy +3')
-TOLERANCE = 1
+POLICY = 'intelligence-targets-v3'
+SPREAD = 2
+TOLERANCE = 1             # comparing second opinions and plan reviewers
 PRICE = 'Price per 1M tokens (blended 3:1)'             # 3 input tokens to 1 output
 
 
@@ -109,35 +109,68 @@ def pairs(entries):
     return [e['pair'] for e in entries if e.get('pair')]
 
 
-def pick(family, role, points, balance=3, ceiling=None, blocked=()):
+def best_buys(points):
+    """Keep priced pairs with no strictly smarter, cheaper pair in the same set."""
+    priced = [p for p in points if p['cost'] is not None and p['cost'] > 0]
+    return [p for p in priced if not any(q['cost'] < p['cost'] and q['score'] > p['score'] for q in priced)]
+
+
+def knee(points):
+    """The score furthest above the cheapest-to-top chord on the log task-cost frontier."""
+    frontier = best_buys(points)
+    if not frontier:
+        return None
+    cheapest = min(frontier, key=lambda p: (p['cost'], -p['score']))
+    top = max(frontier, key=lambda p: (p['score'], -p['cost']))
+    start = math.log10(cheapest['cost'])
+    width = math.log10(top['cost']) - start
+    if not width:
+        return top['score']
+    rise = top['score'] - cheapest['score']
+
+    def distance(p):
+        chord = cheapest['score'] + rise * ((math.log10(p['cost']) - start) / width)
+        return p['score'] - chord, -p['cost']
+
+    return max(frontier, key=distance)['score']
+
+
+def pick(family, role, points, balance=3, *, bounds=None, blocked=(), held=None):
+    """Pick from the role's eligible points at the shared (floor, ceiling)."""
     balance = position(balance)
-    ceiling = max((p['score'] for p in points), default=None) if ceiling is None else ceiling
     mine = [p for p in points if p['family'] == family and
             {'model': p['model'], 'effort': p['effort']} not in blocked]
-    if not mine or ceiling is None:
-        return None
     priced = [p for p in mine if p['cost'] is not None and p['cost'] > 0]
     if not priced:
         return None
-    best = max(p['score'] for p in mine)
-    shift = 0 if role in ('consultant', 'step-up') else 2 * (balance - 3)
-    goal = None if role == 'rote' else max(0, ceiling - max(0, OFFSETS[role] + shift))
+    floor, ceiling = bounds if bounds is not None else (knee(points), max(p['score'] for p in points))
+
+    def cheapest(p):
+        return p['cost'], -p['score'], p['model'], p['effort'] or ''
+
     if role == 'rote':
-        chosen = min(priced, key=lambda p: (-p['score'] / p['cost'], p['cost'], p['model'], p['effort']))
+        chosen = min(priced, key=lambda p: (-p['score'] / p['cost'], *cheapest(p)))
         reason = 'Most Intelligence Index points per task-dollar'
         target = None
     else:
-        target = min(goal, best) - TOLERANCE
-        fits = [p for p in priced if p['score'] >= target]
-        if not fits:
-            return None                   # unknown cost cannot justify a cheaper/weaker substitution
-        chosen = min(fits, key=lambda p: (p['cost'], -p['score'], p['model'], p['effort']))
-        reason = f"Goal {goal:.2f}; ceiling {ceiling:.2f}; one-point tolerance"
-        if chosen['score'] < goal:
-            reason += f"; {goal - chosen['score']:.2f} below goal"
-    evidence = dict(chosen, ceiling=ceiling, goal=goal, target=target, family_best=best, balance=balance, tolerance=TOLERANCE)
-    return dict(model=chosen['model'], effort=chosen['effort'], policy='intelligence-goal-v2', evidence=evidence,
-                why=f"{reason}; Index {chosen['score']:.2f}, ${chosen['cost']:.4g}/task ({chosen['version']})")
+        target = ceiling
+        if role in SHARES:
+            span = ceiling - floor
+            shift = (3 - balance) * (span / 6)
+            target = min(ceiling, floor + SHARES[role] * span + shift)
+        buys = best_buys(priced)
+        fits = [p for p in buys if abs(p['score'] - target) <= SPREAD]
+        if role == 'main' and held:
+            current = next((p for p in fits if p['model'] == held['model'] and p['effort'] == held.get('effort')), None)
+        else:
+            current = None
+        chosen = current or (min(fits, key=cheapest) if fits else
+                             min(buys, key=lambda p: (abs(p['score'] - target), *cheapest(p))))
+        floor_text = 'unavailable' if floor is None else f'{floor:.2f}'
+        reason = f'Target {target:.2f}, floor {floor_text}, ceiling {ceiling:.2f}'
+    evidence = dict(chosen, ceiling=ceiling, floor=floor, target=target, balance=balance)
+    return dict(model=chosen['model'], effort=chosen['effort'], policy=POLICY, evidence=evidence,
+                why=f"{reason}. Index {chosen['score']:.2f}, ${chosen['cost']:.4g}/task ({chosen['version']})")
 
 
 def health(entries=None, today=None):

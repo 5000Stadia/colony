@@ -11134,7 +11134,7 @@ def auto_balance_fields(root=None):
         for family in families:
             for role in roles:
                 for scope, blocked, held in sources(family, role):
-                    pick = selection.recommended(family, role, level, by_role, blocked)
+                    pick = selection.recommended(family, role, level, by_role, blocked, held=held)
                     waiting = bool(pick and settings['model_adoption'] == 'ask' and pick['model'] not in state['approved'])
                     text = (describe(pick) + (' · approval required' if waiting else '') + '. ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted pick.'
                     dot = dot_ids.get((family, pick['model'], pick['effort']), '') if pick else ''
@@ -11162,9 +11162,9 @@ def auto_balance_fields(root=None):
             "balance.querySelector('output').textContent=label;this.setAttribute('aria-valuetext',label)}}\">"
             f"<output>{selected_label}</output></label>"
             + toggle + workload + balance_chart.chart(points, families, roles, settings['provider'])
-            + "<p class='muted'>Numbers count steps from Balanced. Higher intelligence keeps goals near the shared ceiling. "
-            "Economy lowers the goals so cheaper pairs qualify. "
-            "Usage never moves this slider; turbo, while a program's week runs behind pace, picks two positions toward "
+            + "<p class='muted'>Each step from Balanced moves the main, routine and chores targets by a sixth of the span "
+            "between the floor and ceiling. A main agent keeps its pair while it is still a best buy within two points of its target. "
+            "Turbo, while a program's week runs behind pace, picks two positions toward "
             "Intelligence for projects that tick stronger models. Rote keeps its value pick at every position. Explicit model pins stay in effect.</p>"
             "<details><summary>What each position picks today</summary>" + ''.join(panels) +
             "</details><p class='muted'>Preview only until saved; new models follow your adoption setting. Missing evidence keeps the accepted choice.</p>"
@@ -12771,25 +12771,22 @@ def needs_you(reg):
 
 
 def ceiling_line(by_role):
-    """The ceiling Auto sets each role's goal from now, in a sentence: the best-scoring setting that role may have, one
-    for every program. Where the top roles' differs (a model with a small week of its own is theirs alone), both; a
-    model left out because its own week is spent is named, with when it comes back."""
-    from . import bench, intelligence, selection, usage
+    """The shared ceilings and any models left out until their own weeks reset."""
+    from . import bench, selection, usage
     def best(role):
-        entries, ceiling = by_role[role]
-        if ceiling is None:
+        _, top, _ = by_role[role]
+        if top is None:
             return None
-        top = next(p for p in intelligence.pairs(entries) if p['score'] == ceiling)
-        return f"<strong>{ceiling:.2f}</strong> ({e(bench.name(top['model']))} at {e(str(top['effort']))})"
+        return f"<strong>{top['score']:.2f}</strong> ({e(bench.name(top['model']))} at {e(str(top['effort']))})"
     high, rest = best(selection.TOP[0]), best('main')
+    unavailable = '<strong>unavailable</strong>'
     if high is None and rest is None:
-        return "Intelligence ceiling: <strong>unavailable</strong>."
-    if high == rest:
-        out = f"Intelligence ceiling Auto sets every goal from, the same for every program: {high}."
+        out = f"The Intelligence ceiling is {unavailable}."
+    elif high == rest:
+        out = f"The shared Intelligence ceiling is {high}."
     else:
-        out = (f"Intelligence ceiling Auto sets goals from, the same for every program: {high} for consultants and the "
-               f"step-up helper; {rest} for the other roles, since a model with a small week of its own is kept for "
-               "those two.")
+        out = (f"The shared Intelligence ceiling is {high} for consultants and the step-up helper, and "
+               f"{rest or unavailable} for the other roles. Models with a small week of their own go to the top roles.")
     gone = {m: t for k in providers.PROVIDERS for m, t in usage.spent(k).items()}
     if gone:
         out += " Left out until its own week resets: " + ", ".join(
@@ -12803,14 +12800,14 @@ def models_page(reg):
     families = [k for k, provider in providers.PROVIDERS.items() if providers.usable(provider)]
     from . import selection
     state = selection.read()
-    by_role = selection.pools(state, entries)      # what Auto weighs now: the same pools and ceilings its picks use
+    by_role = selection.pools(state, entries)
+    balance = reg['settings'].get('auto_balance', 3)
     rows = []
     for family in families:
         for role in selection.ROLES:
-            eligible, ceiling = by_role[role]
-            pick = bench.role_pick(family, role, eligible, ceiling=ceiling,
-                                   blocked=state['blocked'].get(selection.key(family, role), []))
-            held = state['accepted'].get(selection.key(family, role))
+            ident = selection.key(family, role)
+            held = state['accepted'].get(ident)
+            pick = selection.recommended(family, role, balance, by_role, state['blocked'].get(ident, []), held=held)
             desc = (pick['model'] + ' at ' + str(pick['effort']) + ': ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted choice.'
             accepted = (held['model'] + ' at ' + str(held['effort'])) if held else 'No accepted choice yet'
             rows.append(f"<tr><th>{e(family)} · {e(role)}</th><td>{e(desc)}<div class='muted'>Accepted: {e(accepted)}</div></td></tr>")
@@ -12829,9 +12826,9 @@ def models_page(reg):
                "stronger models runs two positions toward Intelligence while its program's turbo is on.</p>") if families else ''
     return shell(reg, -2, model_changes() + "<header><h1>Models</h1><p>Artificial Analysis Intelligence Index and cost per benchmark task. "
                  f"{title} "
-                 "Scores within one point count as equal; the cheaper pair wins. Every index and cost per task is "
-                 "Artificial Analysis's own measurement; a setting they don't measure isn't weighed. "
-                 "Usage never lowers an Auto goal. <a href='/settings'>Change the Auto slider in Settings</a>.</p>" + runs + health + "</header>"
+                 "Auto looks for the cheapest best buy within two points of the target, then picks the nearest best buy if needed. "
+                 "Each score and task cost comes from Artificial Analysis. "
+                 "<a href='/settings'>Change the Auto slider in Settings</a>.</p>" + runs + health + "</header>"
                  "<h2>Auto roles</h2><div class='card'><table class='bench'>" + ''.join(rows) + "</table></div>"
                  "<h2>Intelligence against task cost</h2><div class='card'>" + effort_chart(entries, bench.market()) + "</div>"
                  "<h2>Model evidence</h2>" + cards)

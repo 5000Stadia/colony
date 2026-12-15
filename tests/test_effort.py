@@ -11,28 +11,22 @@ class EffortPolicyTest(unittest.TestCase):
                                              ('codex','gpt-6-astra'), ('codex','gpt-6.1-sol')]]
         self.points = policy.candidates(self.rows, self.lineup)
 
-    def test_shared_goal_and_one_tolerance_choose_sol_max_instead_of_astra(self):
-        main = policy.pick('codex', 'main', self.points)
-        self.assertEqual((main['model'],main['effort']), ('gpt-6.1-sol','max'))
-        self.assertAlmostEqual(main['evidence']['ceiling'],57.6223698102963)
-        self.assertAlmostEqual(main['evidence']['goal'],53.6223698102963)
-        self.assertAlmostEqual(main['evidence']['target'],51.673669395513)
-        self.assertIn('below goal',main['why'])
-        claude = policy.pick('claude', 'main', self.points)
-        self.assertEqual((claude['model'],claude['effort']), ('claude-opus-5-5','high'))
-        self.assertEqual(policy.pick('claude','consultant',self.points)['effort'],'max')
-
-    def test_missing_cost_never_uses_token_price_or_weaker_bargain(self):
+    def test_missing_cost_keeps_a_pair_out_of_the_price_comparison(self):
         points=copy.deepcopy(self.points)
         for p in points:
             if p['family']=='codex' and p['score']>=51.67:p['cost']=None
-        self.assertIsNone(policy.pick('codex','main',points))
+        main = policy.pick('codex', 'main', points)
+        self.assertEqual((main['model'], main['effort']), ('gpt-6.1-sol', 'xhigh'))
+        for p in points:
+            if p['family'] == 'codex':
+                p['cost'] = None
+        self.assertIsNone(policy.pick('codex', 'main', points))
 
-    def test_slider_goals_monotone_and_no_usage_input(self):
-        goals=[policy.pick('codex','main',self.points,i)['evidence']['goal'] for i in range(7)]
-        self.assertEqual(goals,sorted(goals,reverse=True))
-        self.assertEqual(goals[0],57.6223698102963)
-        self.assertEqual(goals[6],47.6223698102963)
+    def test_main_slider_targets_run_from_ceiling_to_floor(self):
+        targets = [policy.pick('codex', 'main', self.points, i)['evidence']['target'] for i in range(7)]
+        self.assertEqual(targets, sorted(targets, reverse=True))
+        self.assertAlmostEqual(targets[0], 57.6223698102963)
+        self.assertAlmostEqual(targets[-1], 50.2377777519769)
 
     def test_economy_keeps_judgement_at_the_ceiling(self):
         for role in ('consultant', 'step-up'):
@@ -40,10 +34,10 @@ class EffortPolicyTest(unittest.TestCase):
             for position in range(7):
                 pick = policy.pick('claude', role, self.points, position)
                 self.assertEqual((pick['model'], pick['effort']), (balanced['model'], balanced['effort']))
-                self.assertEqual(pick['evidence']['goal'], pick['evidence']['ceiling'])
+                self.assertEqual(pick['evidence']['target'], pick['evidence']['ceiling'])
         for role in ('main', 'routine', 'chores'):
-            self.assertLess(policy.pick('claude', role, self.points, 6)['evidence']['goal'],
-                            policy.pick('claude', role, self.points, 3)['evidence']['goal'])
+            self.assertLess(policy.pick('claude', role, self.points, 6)['evidence']['target'],
+                            policy.pick('claude', role, self.points, 3)['evidence']['target'])
 
     def test_rote_takes_the_most_points_per_task_dollar_whatever_the_balance(self):
         for family in ('claude', 'codex'):
@@ -52,43 +46,30 @@ class EffortPolicyTest(unittest.TestCase):
             for position in range(7):
                 rote = policy.pick(family, 'rote', self.points, position)
                 self.assertEqual((rote['model'], rote['effort']), (best['model'], best['effort']), f'{family} at {position}')
-                self.assertIsNone(rote['evidence']['goal'], 'no goal: value alone')
+                self.assertIsNone(rote['evidence']['target'])
                 self.assertTrue(rote['why'].startswith('Most Intelligence Index points per task-dollar'))
         self.assertEqual(policy.pick('codex', 'rote', self.points)['effort'], 'low')
 
-    def test_chores_takes_the_cheapest_pair_within_twenty_points_and_moves_with_the_balance(self):
-        ceiling = max(p['score'] for p in self.points)
-        claude = [p for p in self.points if p['family'] == 'claude' and p['cost']]
-        picks = {}
-        for position in range(7):
-            chores = policy.pick('claude', 'chores', self.points, position)
-            goal = ceiling - max(0, 20 + 2 * (position - 3))
-            self.assertAlmostEqual(chores['evidence']['goal'], goal)
-            fits = [p for p in claude if p['score'] >= min(goal, max(x['score'] for x in claude)) - 1]
-            cheapest = min(fits, key=lambda p: p['cost'])
-            self.assertEqual((chores['model'], chores['effort']), (cheapest['model'], cheapest['effort']), f'at {position}')
-            picks[position] = (chores['model'], chores['effort'])
-        self.assertEqual(picks[3], ('claude-opus-5-5', 'low'), 'Balanced: twenty points below the ceiling, cheapest first')
-        self.assertEqual(picks[0], ('claude-sonnet-5-5', 'high'), 'toward Intelligence the goal rises')
-        self.assertEqual(picks[6], ('claude-opus-5-5', 'low'), 'toward Economy it falls, to the same cheapest pair here')
+    def test_the_floor_without_a_cost_span_uses_the_best_priced_score(self):
+        points = [dict(score=39, cost=1), dict(score=55, cost=1), dict(score=60, cost=None)]
+        self.assertEqual(policy.knee(points), 55)
+        self.assertIsNone(policy.knee([points[-1]]))
 
-    def test_minor_discernment_gets_a_smarter_pair_than_the_value_pick_and_a_cheaper_one_than_before(self):
-        # Today's shape: the value pick lands on Haiku low; chores on Haiku high, above the Sonnet low the old
-        # value pick once held, and a fraction of its cost.
+    def test_minor_discernment_uses_the_floor_instead_of_the_value_pick(self):
         points = [dict(model=m, effort=e, score=s, cost=c, family='claude', version='v4.3.2', estimated=False, evidence={})
                   for m, e, s, c in [('claude-opus-5-5', 'max', 57.62, 5.982), ('claude-sonnet-5-5', 'low', 35.87, 0.417),
                                      ('claude-haiku-5-5', 'low', 29.45, 0.0245), ('claude-haiku-5-5', 'medium', 34.46, 0.047),
                                      ('claude-haiku-5-5', 'high', 37.82, 0.0794), ('claude-haiku-5-5', 'xhigh', 41.25, 0.1238)]]
         rote, chores = (policy.pick('claude', role, points) for role in ('rote', 'chores'))
         self.assertEqual((rote['model'], rote['effort']), ('claude-haiku-5-5', 'low'))
-        self.assertEqual((chores['model'], chores['effort']), ('claude-haiku-5-5', 'high'))
-        self.assertAlmostEqual(chores['evidence']['goal'], 37.62)
+        self.assertEqual((chores['model'], chores['effort']), ('claude-haiku-5-5', 'xhigh'))
+        self.assertEqual(chores['evidence']['target'], 41.25)
 
-    def test_tolerance_does_not_chain_through_intermediate_pairs(self):
+    def test_spread_does_not_chain_through_intermediate_pairs(self):
         points=[dict(model=str(i),effort='high',score=50-i*.8,cost=10-i,family='codex',version='v1',estimated=False,evidence={}) for i in range(4)]
         pick=policy.pick('codex','consultant',points)
-        self.assertEqual(pick['model'],'1')
-        self.assertEqual(policy.pick('codex','consultant',points,blocked=[{'model':'1','effort':'high'}])['model'],'0')
+        self.assertEqual(pick['model'],'2')
+        self.assertEqual(policy.pick('codex','consultant',points,blocked=[{'model':'2','effort':'high'}])['model'],'1')
 
     def test_ultra_and_unsupported_efforts_do_not_raise_ceiling(self):
         rows=self.rows+[dict(self.rows[0],effort='ultra',value=99)]
@@ -128,8 +109,8 @@ class RefreshEvidenceTest(unittest.TestCase):
         pick=policy.pick('codex','main',points,blocked=[{'model':'top','effort':'high'}])
         self.assertEqual(pick['model'],'other')
         self.assertEqual(pick['evidence']['ceiling'],60)
-        self.assertEqual(pick['evidence']['family_best'],50)
-        self.assertIn('6.00 below goal',pick['why'])
+        self.assertEqual(pick['evidence']['target'], 55)
+        self.assertIn('Target 55.00, floor 50.00, ceiling 60.00', pick['why'])
 
 
 # ---------------------------------------------------------------- Artificial Analysis' free list
@@ -218,7 +199,7 @@ class FreeListTest(BoardBase):
         self.assertEqual(sol['evidence']['cost']['source'], bench.API_SOURCE)
         price = next(r for r in bench.api_records() if r['model'] == 'claude-opus-5-5' and r['benchmark'] == policy.PRICE)
         self.assertEqual(price['value'], (3 * 4 + 20) / 4, 'the 3:1 blend, from the input and output prices')
-        self.assertEqual(policy.pick('codex', 'main', list(points.values()))['why'].split('; ')[-1], 'Index 54.60, $1.27/task (v5)')
+        self.assertTrue(policy.pick('codex', 'main', list(points.values()))['why'].endswith('Index 54.60, $1.27/task (v5)'))
         self.assertEqual(bench.market(), [('GPT-6 Sol (Max)', 'OpenAI', 44.2, 2.47), ('GLM-5.3 (Max)', 'Z AI', 50.1, 5.01)],
                          'the field beyond what colony weighs, a model left out among it: scored and costed')
 
