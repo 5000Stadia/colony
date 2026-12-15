@@ -17,10 +17,11 @@ look, then the plan:
   LEVEL dollars: what the items finished since then used (R196's item use: the
   agent's own share and its helpers', every program), plus the open items it has not seen (not on hold) at the
   project's median per finished item (the colony's where the project has fewer than FEW). It looks back at what was
-  finished since and forward at the open plan, against the vision; with nothing open, it reads the plan as built. A
-  rewritten vision makes the open plan unseen again; new unseen items settle first, as a fresh plan does. After the
-  first, at most one plan reading a project every SPACED, whatever closes in between (the person's pick, Dec 13: one
-  project closing a milestone every 25 minutes had $177 of readings in a day, against a few dollars of its own work);
+  finished since and forward at the open plan, against the vision, and lists items to merge, split or write out (R289).
+  With nothing open, it reads the plan as built. A rewritten vision makes the open plan unseen again; new unseen items
+  settle first, as a fresh plan does. After the first, at most one plan reading a project every SPACED, whatever
+  closes in between (the person's pick, Dec 13: one project closing a milestone every 25 minutes had $177 of readings
+  in a day, against a few dollars of its own work);
 - a look: each plan reading ends naming at most NAMED open items it wants to see before they are built
   (`Before building: R4, R7`, or none); as each goes in progress, one look at it alone: go, or what to change. Once
   an item; a pick stands through later readings until its item starts or closes;
@@ -82,6 +83,7 @@ OPEN = ("todo", "doing")
 TROUBLE = ("failure", "corrected", "costly")
 NOTHING = "nothing to change"
 BEFORE = re.compile(r"^\W*before building\W*:\s*(.*)$", re.I)
+NO_UPKEEP = re.compile(r"^[\W_]*plan upkeep[\W_]*:[\s`*_]*none[\s`*_]*$", re.I)
 NONE_TAKEN = re.compile(r"^\W*taken up\s+0\b", re.I)
 
 _busy = threading.Lock()                # one visit at a time across the colony
@@ -672,12 +674,23 @@ def brief(root, what):
         elif what.get("closed"):
             task.append(f"- {', '.join(what['closed'])} closed since your last reading, so the next milestone is being "
                         "chosen: what should it serve, and what should it leave out?")
+    no_points = ("If nothing is worth changing, answer with the single line `Nothing to change.`: that is a full "
+                 "answer, and padding one costs the project more than silence." if built else
+                 "If you have no points, write `Nothing to change.` on its own line.")
     task += ["Answer with at most five points, the most consequential first. Each: what to change, why (the evidence, "
              "naming the file where it rests on one), and what taking it up would cost. Say plainly where you are unsure, "
-             "and what fact would settle it. If nothing is worth changing, answer with the single line `Nothing to "
-             "change.`: that is a full answer, and padding one costs the project more than silence. Don't praise, don't "
-             "restate the plan, and don't advise on how the agent should work day to day."]
+             f"and what fact would settle it. {no_points} Don't praise, don't restate the plan, and don't advise on how "
+             "the agent should work day to day."]
     if not built:
+        task.append("After the points, add a list headed `Plan upkeep:`, one line per change naming the items. "
+                    "These lines do not count against the five points.\n"
+                    "- **merge** items that say the same thing or would be built in one pass over the same code. "
+                    "Merge only what would be built back to back anyway. A merged item waits for its slowest part, "
+                    "and a Not yet holds all of it.\n"
+                    "- **split** an item whose line holds more than one build or more than one thing for the person to try.\n"
+                    "- **write out** an open item likely to start soon whose line and details file say too little to "
+                    "build it from.\n"
+                    "If there is no upkeep, write the single line `Plan upkeep: none`.")
         task.append(f"End with one line of its own: `Before building: R4, R7`, naming at most {NAMED} open items you want "
                     "to see once more before they are built (colony brings you in for one look as each is started), or "
                     "`Before building: none`.")
@@ -813,10 +826,11 @@ def nothing(text):
 
 
 def named(text, road):
-    """A plan reading's answer without its `Before building:` line, and the items that line names: those on the
-    roadmap and open, at most NAMED, in its order."""
+    """A plan reading's answer without `Plan upkeep: none` and its `Before building:` line, with the items the latter
+    names: those on the roadmap and open, at most NAMED, in its order."""
     states = {i["id"]: i["state"] for m in road["milestones"] for i in m["items"]}
-    lines, out = (text or "").splitlines(), []
+    lines = [line for line in (text or "").splitlines() if not NO_UPKEEP.match(line)]
+    out = []
     for k in range(len(lines) - 1, -1, -1):
         m = BEFORE.match(lines[k])
         if m:
@@ -842,7 +856,8 @@ def note_text(what, model, path, nid, names=()):
     """The lead's note: what was read, by which model, where the notes are, and how to answer it, in a form that can
     be counted."""
     who = f"{_model_label(model)}, the strongest model here, in one fresh read-only session"
-    answer = (f"Then `colony noted {nid} \"taken up N of M: …; left: … because …\"` (N of its M points; `taken up 0 of "
+    tally = "points and upkeep lines" if what["kind"] == "plan" and what.get("open") else "points"
+    answer = (f"Then `colony noted {nid} \"taken up N of M: …; left: … because …\"` (N of its M {tally}; `taken up 0 of "
               "M` where none). It is a model's reading, not the person's word.")
     iid = what["items"][0] if what["items"] else ""
     if what["kind"] in TROUBLE:
