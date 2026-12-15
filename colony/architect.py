@@ -160,6 +160,8 @@ def _rank(program, model, effort=None):
 def strongest(root=None):
     """The strongest model here for one read-only reading: each program's step-up pick, as `colony models` shows it,
     and of those the one that ranks highest. {"program", "model", "effort"}, or None where no program can give one.
+    Within the score tolerance, prefer the lowest share of a week at its current pace, or the cheapest per task
+    when any of those shares is unknown.
     With root, a program past that project's own week limit for it is left out: the person's word that nothing new
     starts there for it (Dec 14: a project told to use Codex only would have had its readings on Claude)."""
     from . import intelligence, pool, providers, selection
@@ -177,8 +179,20 @@ def strongest(root=None):
                       {"program": key, "model": chosen["model"], "effort": chosen.get("effort") or ""}))
     if not picks:
         return None
-    top = max(rank for rank, _, _ in picks)          # a point apart is a tie, as for the tiers: then the cheaper per task
+    top = max(rank for rank, _, _ in picks)
     near = [x for x in picks if x[0] >= top - intelligence.TOLERANCE]
+    if len(near) == 1:
+        return near[0][2]
+    now = time.time()
+    prices = []
+    for rank, cost, pick in near:
+        key = pick["program"]
+        capacity, pace = pool.holds(key, now), pool.pressure(key, now)
+        if not capacity or None in (cost, pace):
+            break
+        prices.append((cost / capacity * pace, -rank, pick))
+    else:
+        return min(prices, key=lambda x: x[:2])[2]
     return min(near, key=lambda x: (x[1] is None, x[1] or 0, -x[0]))[2]
 
 

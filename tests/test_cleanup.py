@@ -1476,6 +1476,25 @@ class ArchitectTest(unittest.TestCase):
         self.assertIn("not the person's word", said)
         self.assertNotIn("act on it as theirs", said)
 
+    def test_the_seat_weighs_near_picks_by_week_capacity_and_pace(self):
+        from colony import pool
+        picks = {"claude": {"model": "tall", "effort": "max", "evidence": {"cost": 8}},
+                 "codex": {"model": "taller", "effort": "high", "evidence": {"cost": 4}}}
+        scored = {"claude": {"tall": [{"index": 64, "effort": "max"}]},
+                  "codex": {"taller": [{"index": 63, "effort": "high"}]}}
+        capacity = {"claude": 1500, "codex": 1000}
+        pace = {"claude": 1, "codex": 1}
+        with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
+                patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
+                patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})), \
+                patch.object(pool, "holds", side_effect=lambda key, now: capacity[key]), \
+                patch.object(pool, "pressure", side_effect=lambda key, now: pace[key]):
+            self.assertEqual(self.a.strongest()["program"], "codex", "at equal pace, the cheaper pick wins here")
+            pace["codex"] = 1.5
+            self.assertEqual(self.a.strongest()["program"], "claude", "the cheaper pick takes more of its week at this pace")
+            pace["codex"] = None
+            self.assertEqual(self.a.strongest()["program"], "codex", "with pressure missing, the cheaper pick wins")
+
     def test_a_paused_project_the_setting_off_or_a_spent_strongest_model_give_none(self):
         self.plan(self.items(1, 6))
         self.mark("R1", "~")
