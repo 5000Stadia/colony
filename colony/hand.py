@@ -148,12 +148,17 @@ def hook(stdin=None, stdout=None, console=None):
             notes = worknotes.for_start(root, tier, given.get("description"), given.get("prompt"))
             if notes and readable:
                 given = dict(given, prompt=worknotes.brief_with(given["prompt"], notes))
-            redirect = choice["program"] != providers.key(home) and caught(home, root)
+            away = choice["program"] != providers.key(home)
+            redirect = away and caught(home, root)
             # Dec 10: when the pool already picked home, short-circuiting left the override for the next helper.
             if not redirect:
                 _explicit_home(root, tier)
             if not redirect or excused(root, tier):
-                noted(root, payload, tier, given, home, notes=notes and notes[0])
+                kept = None
+                if away:
+                    kept = ("kept home by request or after a refusal" if redirect else
+                            "this project's permissions prevent a handoff")
+                noted(root, payload, tier, given, home, choice, notes=notes and notes[0], kept=kept)
                 if notes and readable:
                     # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
                     out = home.helper_brief(payload, given["prompt"]) or quiet
@@ -216,9 +221,10 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
 
 
-def noted(root, payload, tier, given, home, notes=None):
+def noted(root, payload, tier, given, home, choice, notes=None, kept=None):
     """A helper starting at home, noted for its record (R191): the pair it runs at, which its transcript doesn't say
-    in full (Claude Code writes no effort there), and the item whose running notes it was given (R206)."""
+    in full (PROVIDER: Claude Code writes no effort there), the pool's placement, and the item whose running notes
+    it was given (R206)."""
     from . import selection
     try:
         pair = selection.helper(root, tier) or {}
@@ -227,6 +233,8 @@ def noted(root, payload, tier, given, home, notes=None):
     board.append(root, "job-starts.jsonl", {"use": payload.get("tool_use_id"), "at": board.now(), "tier": tier,
                                             "program": providers.key(home), "model": pair.get("model"),
                                             "effort": pair.get("effort"), "description": given.get("description") or "",
+                                            "why": choice["why"], "passed": choice.get("passed", {}),
+                                            "zones": choice.get("zones", {}), **({"kept": kept} if kept else {}),
                                             **({"notes": notes} if notes else {})})
 
 
@@ -419,6 +427,7 @@ def start(root, tier, choice, given, cwd, popen=None):
     """Keep the job and start its run, detached: it outlives the hook and the agent's turn."""
     job = dict(id="h" + secrets.token_hex(4), at=board.now(), tier=tier, cwd=str(cwd), program=choice["program"],
                model=choice["model"], effort=choice.get("effort"), why=choice["why"],
+               passed=choice.get("passed", {}), zones=choice.get("zones", {}),
                description=given.get("description") or "", prompt=given["prompt"], state="running")
     own = tree(root, job["id"], cwd) if given.get("isolation") == "worktree" else None
     if own:

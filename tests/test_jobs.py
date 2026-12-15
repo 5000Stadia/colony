@@ -515,15 +515,18 @@ class StartNoteTest(unittest.TestCase):
     def test_a_helper_starting_at_home_is_noted_with_the_pair_it_runs_at(self):
         payload = {"cwd": str(self.root), "tool_use_id": "toolu_9",
                    "tool_input": {"subagent_type": "colony-routine", "prompt": "Build it", "description": "Build it"}}
+        placement = {"why": "its own program", "zones": {"claude": 1, "codex": 2},
+                     "passed": {"codex": "its week is over Throttle's line"}}
         with patch.object(board, "root_of", lambda cwd=".": self.root), \
                 patch.object(providers, "of", lambda root: providers.PROVIDERS["claude"]), \
-                patch("colony.pool.choose", lambda root, tier: {"program": "claude", "model": "m", "why": "home"}), \
+                patch("colony.pool.choose", return_value=dict(placement, program="claude", model="claude-opus-5-5")), \
                 patch("colony.selection.helper", lambda root, tier: {"model": "claude-opus-5-5", "effort": "high"}):
             out = io.StringIO()
             hand.hook(io.StringIO(json.dumps(payload)), out)
         self.assertEqual(out.getvalue(), "", "it starts as usual")
         [note] = [json.loads(x) for x in (self.root / ".board" / "job-starts.jsonl").read_text().splitlines()]
         self.assertEqual((note["use"], note["tier"], note["model"], note["effort"]), ("toolu_9", "routine", "claude-opus-5-5", "high"))
+        self.assertEqual({k: note[k] for k in placement}, placement)
 
 
 class TrialTest(unittest.TestCase):

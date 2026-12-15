@@ -64,10 +64,15 @@ class PoolTest(unittest.TestCase):
             return pool.choose(self.root, "routine", self.now)
 
         with patch.object(usage, "reading", reading), patch.object(turbo, "rate", lambda key, now, span=None: rate[key]):
-            self.assertEqual(choose()["program"], "codex", "in the middle zone, price wins")
+            got = choose()
+            self.assertEqual(got["program"], "codex", "in the middle zone, price wins")
+            self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
+            self.assertEqual(got["passed"], {})
             rate["codex"] = 1
-            self.assertEqual(choose()["program"], "claude", "the cheap pick is over the line")
-            self.assertIn("over Throttle's line", choose()["passed"]["codex"])
+            got = choose()
+            self.assertEqual(got["program"], "claude", "the cheap pick is over the line")
+            self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
+            self.assertIn("over Throttle's line", got["passed"]["codex"])
             rate["claude"] = 1
             self.assertEqual(choose()["program"], "codex", "both over the line, price wins")
             board.set_setting("throttle_enabled", "off")
@@ -85,10 +90,17 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(choose()["program"], "codex", "Turbo off for the program does not get priority")
             rate["claude"] = 1
             turbo.save({"codex": spare})
+            got = choose()
+            self.assertEqual(got["program"], "codex")
+            self.assertEqual(got["zones"], {"claude": 2, "codex": 0})
             self.other = pick("gpt-6.2-sol", "low", 49.0, 0.2)
-            self.assertEqual(choose()["program"], "claude", "neither zone can make a low score eligible")
-            self.assertIn("below 51.80", choose()["passed"]["codex"])
-            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude")
+            got = choose()
+            self.assertEqual(got["program"], "claude", "neither zone can make a low score eligible")
+            self.assertEqual(got["zones"], {"claude": 2})
+            self.assertIn("below 51.80", got["passed"]["codex"])
+            got = pool.choose(self.root, "rote", self.now)
+            self.assertEqual(got["program"], "claude")
+            self.assertEqual(got["zones"], {})
 
     def test_a_build_crosses_on_the_other_programs_own_pick_within_the_target_spread(self):
         self.home = pick("claude-opus-5-5", "xhigh", 58.0, 6.05, target=57.25)
@@ -1055,6 +1067,8 @@ class CodexLedTest(unittest.TestCase):
             started.assert_not_called()
             [noted] = board.read(self.root, "job-starts.jsonl")
             self.assertEqual((noted["tier"], noted["program"]), ("routine", "codex"))
+            self.assertEqual(noted["why"], self.goes["why"])
+            self.assertIn("permissions", noted["kept"])
             said, started = hand.begin(self.root, "routine", "Build it.", str(self.root), popen=MagicMock())
             self.assertFalse(started)
             self.assertIn("keeps this routine helper on Codex", said)
@@ -1079,11 +1093,13 @@ class CodexLedTest(unittest.TestCase):
         self.assertIn("keeps this routine helper on Codex", said)
         self.assertIn("started nothing", said)
         started.assert_not_called()
-        self.goes = dict(self.AWAY)
+        self.goes = dict(self.AWAY, zones={"codex": 2, "claude": 0}, passed={})
         code, said, started = start("colony-routine", "--description", "r12 export")
         self.assertEqual(code, 0, said)
         [path] = hand.folder(self.root).glob("h*.json")
         job = json.loads(path.read_text())
+        self.assertEqual({k: job[k] for k in ("why", "zones", "passed")},
+                         {k: self.goes[k] for k in ("why", "zones", "passed")})
         self.assertEqual((job["program"], job["model"], job["effort"], job["tier"]), ("claude", "claude-opus-5-5", "high", "routine"))
         self.assertEqual(job["prompt"], brief, "word for word")
         self.assertEqual((job["description"], job["cwd"]), ("r12 export", os.getcwd()))

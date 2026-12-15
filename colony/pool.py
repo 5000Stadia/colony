@@ -504,15 +504,15 @@ def _zone(key, state, settings, now):
 
 def choose(root, tier, now=None):
     """Place a helper on another program's comparable pick by its pace zone, then its pace-weighted cost.
-    {program, model, effort, why}; at home, `passed` says why each other program wasn't taken ({program: words}). A
-    tier the project chose its own model for stays its own. Its own program past the project's week limit for it
-    (the person's word that nothing new starts there) gives the tier to another program with room, price aside.
+    {program, model, effort, why, passed, zones}; `passed` records reasons for skipping programs, and `zones` records
+    each program ranked by pace. A tier the project chose its own model for stays its own. Its own program past the
+    project's week limit for it gives the tier to another program with room, price aside.
     A week marked for early reset can take a comparable helper before the weeks' costs are measured."""
     from . import selection, turbo, usage
     now = time.time() if now is None else now
     home = providers.key(providers.of(root))
     mine = selection.helper(root, tier)
-    out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={})
+    out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={}, zones={})
     if not _crossable(root, tier, mine):
         return out
     limited = _limited(root, home)
@@ -532,7 +532,7 @@ def choose(root, tier, now=None):
             if why:
                 out["passed"][key] = why
                 continue
-            return dict(program=key, model=theirs["model"], effort=theirs.get("effort"),
+            return dict(out, program=key, model=theirs["model"], effort=theirs.get("effort"),
                         why=f"{providers.get(home).label}'s {limited.replace('its week', 'week')}, so nothing new starts there")
         return out
     score, cost = _measured(mine)
@@ -548,12 +548,13 @@ def choose(root, tier, now=None):
                 candidate = None
             rating, _ = _measured(candidate)
             if rating is not None and rating >= minimum:
-                return dict(program=key, model=candidate["model"], effort=candidate.get("effort"),
+                return dict(out, program=key, model=candidate["model"], effort=candidate.get("effort"),
                             why=f"{name}'s temporary provider preference")
     capacity, pace = holds(home, now), pressure(home, now)
     price = cost / capacity * pace if capacity and None not in (cost, pace) else None
     state, settings = turbo.load(), board.registry()["settings"]
     home_zone = _zone(home, state, settings, now)
+    out["zones"][home] = home_zone
     best = None
     for key in providers.PROVIDERS:
         if key == home:
@@ -569,6 +570,7 @@ def choose(root, tier, now=None):
         s, c = _measured(theirs)
         label = providers.get(key).label
         zone = _zone(key, state, settings, now)
+        out["zones"][key] = zone
         if zone > home_zone:
             out["passed"][key] = ("its week is over Throttle's line" if zone == 2
                                   else "its own program has spare weekly capacity (Turbo)")
@@ -598,7 +600,7 @@ def choose(root, tier, now=None):
         rank = zone, p if p is not None else float("inf")
         if best is None or rank < best[0]:
             best = rank, dict(choice, why=early_why or why)
-    return best[1] if best else out
+    return dict(out, **best[1]) if best else out
 
 
 def choose_second_review(root, usual, first_provider, now=None):
