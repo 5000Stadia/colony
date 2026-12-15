@@ -850,13 +850,23 @@ def project_pace(root, state, settings, now):
 
 
 def project_status(root, state, settings, now):
-    """The current episode and ticks for a project being turned up, for the board's band and Overview."""
+    """The program whose Turbo has turned a project up, and what it does there now, for the board's band and Overview:
+    the stronger models it gave, while ticked (pick hands them out), and going deeper or research once its note is sent,
+    while there is still work for it. Dec 15: a paused project with queued work showed as turned up though the watcher
+    leaves it be, and one given stronger models with no queued work left showed nothing."""
     if not any((state.get(k) or {}).get("on") for k in providers.PROVIDERS):
         return None
     key, rec, cross = project_pace(root, state, settings, now)
-    want = project_wanted(root, cross) if rec else {}
-    if want:
-        return key, rec, want
+    mine = (rec.get("projects") or {}).get(str(root)) or {}
+    opts = options(root)
+    if not (mine and opts.get("turbo_enabled", True)):
+        return None
+    want = project_wanted(root, cross, opts) if mine.get("note") else {}
+    acts = {k: v for k, v in want.items() if k != "models"}
+    if mine.get("boost") and opts["turbo_models"] and not cross:
+        acts = {"models": True, **acts}
+    if acts:
+        return key, rec, acts
 
 
 def project_line(root):

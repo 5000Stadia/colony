@@ -759,7 +759,8 @@ class NoticeTest(TurboBase):
         pace = turbo.load()["claude"]
         self.assertIn(f"20% of its week. 57% is expected by now. On day {pace['day']}, "
                       f"Turbo starts at {pace['threshold']} points", page)
-        self.assertIn("stronger models, going deeper", page)
+        self.assertIn("this project is turned up for going deeper.", page,
+                      "it says what Turbo did: a note sent, and no stronger models to give")
         self.assertIn(tag + " open", self.project(), "leaving it unanswered keeps the tile open")
         self.assertEqual(board.card_counts(self.root), before)
         self.assertIn("<b>Turbo on:</b> <a href='/?n=plants&amp;view=overview#notice-turbo'>plants</a> turned up",
@@ -781,6 +782,23 @@ class NoticeTest(TurboBase):
         self.read_at(self.now + 120)
         turbo.tick(self.now + 120)
         self.assertIn(tag + " open", self.project(), "a new episode opens the tile again")
+
+    def test_the_band_shows_what_turbo_did_not_what_it_would_do(self):
+        tag = "id='notice-turbo'"
+        board.pause_project(self.root)
+        turbo.tick(self.now)
+        self.assertNotIn(tag, self.project(), "paused, it is left be: no band")
+        self.assertNotIn("Turbo on:", board.today_html(board.registry()))
+        board.resume_project(self.root)
+        self.patch(turbo, "picks", lambda root: {"main": {"model": "strong"}})
+        self.patch(bench, "write_helpers", lambda root: None)
+        self.state = dict(self.state, state="busy")                     # it takes no note while at work
+        turbo.tick(self.now + 60)
+        self.assertIn("this project is turned up for stronger models.", self.project())
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2", "- [x] R2").replace("- [ ] R3", "- [x] R3"))
+        self.assertFalse(turbo.wanted(self.root))
+        self.assertIn("this project is turned up for stronger models.", self.project(),
+                      "its stronger models stay for the episode with no queued work left")
 
     def test_cross_band_uses_the_build_programs_week_until_the_builds_leave(self):
         from colony import hand, pool
@@ -835,6 +853,8 @@ class NoticeTest(TurboBase):
 
         visit("/project-settings", {"p": 0, "turbo_enabled": "on"})
         self.assertTrue(turbo.wanted(self.root))
+        self.assertNotIn("id='notice-turbo'", self.project(), "no band until Turbo turns it up again")
+        turbo.tick(self.now + 90)
         page = visit("/work-notice", self.form("off-until"))
         self.assertIn("Turbo is off for Claude Code until", page)
         self.assertIn("href='/settings#turbo-claude'>Settings › Usage › Turbo", page)
