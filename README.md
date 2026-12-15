@@ -81,8 +81,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   a `!` shell command, as soon as that ends. A message its console can't take at that moment (a choice on its
   screen, something left in its box) waits at the end of the conversation with why and a Take back button, and goes
   in by itself, first sent first. It reads
-  the session's own transcript, so it costs nothing, and the Console tab is a tap away. Under each reply, copy, reply
-  and play, and beside its time how much context the turn left in use ("58k context"), as the agent's own program
+  the session's own transcript, so it costs nothing, and the Console tab is a tap away. Typing @ in the message box
+  (Chat's or the player's) opens the project list: as the first character it picks who the message goes to; anywhere
+  else it names a project, and the receiving agent is told which project and agent is meant and how to reach it.
+  Under each reply, copy, reply, play and queue (it puts the reply at the end of what Auto reads, in the order of
+  the taps; in All and History too), and beside its time how much context the turn left in use ("58k context"), as the agent's own program
   counted it, read from the same transcript: play reads everything since your message aloud (Auto-speak reads each new reply as it arrives), at the
   speed you pick. ⏭ steps to the next part of a reply (the prose between its runs of commands), and past the last
   to the next reply; ⏮ restarts a part, or early in one goes back a part, across replies too; the phone's lock
