@@ -7,6 +7,14 @@ from . import board, pool, providers, turbo, usage
 from .jsonfiles import read_dict
 
 RUN_FOR = 6 * turbo.HOUR
+LOG = "throttle.jsonl"          # in each project's .board: each hold as it began and ended, for the live reading
+
+
+def _log(root, record):
+    try:
+        board.append(root, LOG, record)
+    except OSError:
+        pass
 
 
 def over_line(key, now):
@@ -83,7 +91,8 @@ def let_run(root, episode, now):
         del state["projects"][scope]
         state.setdefault("run_until", {})[scope] = now + RUN_FOR
         board.save_json(path(), state)
-        return True
+    _log(root, {"type": "released", "episode": episode, "at": now, "waited": round(now - hold["since"]), "by": "person"})
+    return True
 
 
 def tick(now=None):
@@ -129,3 +138,12 @@ def tick(now=None):
             updated = dict(projects=projects, run_until=grace)
             if updated != state:
                 board.save_json(path(), updated)
+    for root, hold in previous.items():
+        if (projects.get(root) or {}).get("episode") != hold["episode"]:
+            _log(root, {"type": "released", "episode": hold["episode"], "at": now,
+                        "waited": round(now - hold["since"]), "by": "check"})
+    for root, hold in projects.items():
+        if (previous.get(root) or {}).get("episode") != hold["episode"]:
+            _log(root, {"type": "held", "episode": hold["episode"], "at": now,
+                        "weeks": {k: {"used": w["used"], "early": round(w["early"], 1), "line": round(w["line"], 1)}
+                                  for k, w in hold["weeks"].items()}})

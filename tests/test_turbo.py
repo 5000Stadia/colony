@@ -1058,6 +1058,13 @@ class ThrottleTest(TurboBase):
         self.assertIsNone(self.status(self.now + throttle.RUN_FOR - 1))
         throttle.tick(self.now + throttle.RUN_FOR)
         self.assertNotEqual(self.status(self.now + throttle.RUN_FOR)["episode"], episode)
+        self.spend["claude"] = .1
+        throttle.tick(self.now + throttle.RUN_FOR + 60)
+        log = [json.loads(l) for l in (self.root / ".board" / throttle.LOG).read_text().splitlines()]
+        self.assertEqual([(r["type"], r.get("by"), r.get("waited")) for r in log],
+                         [("held", None, None), ("released", "person", 0), ("held", None, None),
+                          ("released", "check", 60)], "each hold's start and end, for the live reading")
+        self.assertEqual(set(log[0]["weeks"]), {"claude", "codex"})
 
     def test_off_for_project_and_off_everywhere_have_settings_links(self):
         other = self.root.parent / "pots"
