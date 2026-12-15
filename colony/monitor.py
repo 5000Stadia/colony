@@ -546,15 +546,15 @@ class Watcher:
             usage.log_weeks()                       # each week's use as it moves: a job's week at its start (R191)
         except Exception:
             pass
-        winding = [p for p, what in changed if what == "paused"]
+        held = usage.paused() if changed else {}
+        winding = [p for p, what in changed if what == "paused" and not held.get(str(p), {}).get("moving")]
         if winding:
             board.notice(f"Winding down at a usage limit: {', '.join(p.name for p in winding)}. Each agent says where "
                          "things stand on its next turn; colony wakes them at the reset.",
                          winding=[str(p) for p in winding])
         if any(what == "resumed" for _, what in changed):
-            held = set(usage.paused())              # woken, it comes down by itself: left up, it read as still paused
             for n in board.notices():               # (Dec 8: up four hours past a reset, until the person dismissed it)
-                if n.get("winding") and not held & set(n["winding"]):
+                if n.get("winding") and held.keys().isdisjoint(n["winding"]):
                     board.dismiss_notice(n["id"], by="colony")
         try:
             turbo.tick()

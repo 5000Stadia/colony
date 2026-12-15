@@ -9458,6 +9458,134 @@ class UsageTest(BoardBase):
             with self.assertRaises(KeyError):
                 board.project_settings(self.root, {"week_pause": wrong})
 
+    def held_week_moves(self, weeks, **settings):
+        from colony import context, providers, selection, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"week_pause": "claude=90", **settings})
+        self.enterContext(patch.object(usage, "reading", side_effect=lambda key: {
+            "at": time.time(), "windows": weeks[key]
+        } if key in weeks else None))
+        self.enterContext(patch.object(providers, "usable", return_value=True))
+        self.enterContext(patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}))
+
+        def session(root):
+            key = providers.key(providers.of(root))
+            return {"id": key, "provider": key}
+
+        self.enterContext(patch.object(context, "session", side_effect=session))
+        self.enterContext(patch.object(context, "transcript", return_value={"tokens": None}))
+        self.enterContext(patch.object(selection, "main", return_value={"evidence": {"score": 58}, "target": 57}))
+        destination = {"evidence": {"score": 57}}
+        self.enterContext(patch.object(selection, "resolve", return_value=destination))
+        return self.enterContext(patch.object(context, "move", wraps=context.move)), destination
+
+    def test_a_week_that_holds_a_project_moves_its_agent_to_a_program_with_room_instead_of_halting_it(self):
+        from colony import context, usage
+        now = time.time()
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": now + 3 * 86400}},
+                 "codex": {"weekly": {"used": 10, "resets_at": now + 7200}}}
+        move, _ = self.held_week_moves(weeks, program_mode="auto")
+        self.assertEqual(usage.check(), [(self.root, "paused")])
+        move.assert_called_once()
+        job = context.read(context.file(self.root))["job"]
+        self.assertEqual((job["move_to"], job["automatic_kind"]), ("codex", "spent"))
+        self.assertEqual(usage.paused()[str(self.root)]["moving"], "codex")
+        [note] = [n for n in board.notes(self.root) if n["text"].startswith("Week pause")]
+        for words in ("past 90% of its week, the limit the person set", "Codex has room", "moves you to Codex",
+                      "don't cancel them", "end your turn", "Nothing for the person to decide"):
+            self.assertIn(words, note["text"])
+        self.assertTrue(note.get("quiet"), "the carry-over request wakes the agent")
+        self.assertEqual(usage.check(), [])
+        move.assert_called_once()
+        self.assertEqual(len([n for n in board.notes(self.root) if n["text"].startswith("Week pause")]), 1)
+        weeks["codex"]["weekly"]["used"] = 100
+        usage.check()
+        self.assertNotIn("moving", usage.paused()[str(self.root)])
+        move.assert_called_once()
+        weeks["codex"]["weekly"]["used"] = 10
+        board.project_settings(self.root, {"provider": "codex"})      # the move landed
+        self.assertEqual(usage.check(), [(self.root, "resumed")])
+        self.assertEqual(board.program_mode(self.root), "auto")
+
+        context.file(self.root).unlink()
+        board.project_settings(self.root, {"provider": "claude", "week_pause": "off"})
+        weeks["claude"] = {"weekly": {"used": 50, "resets_at": now + 3600},
+                           "5-hour": {"used": 100, "resets_at": now + 600}}
+        self.assertEqual(usage.check(), [(self.root, "paused")])
+        self.assertNotIn("moving", usage.paused()[str(self.root)])
+        move.assert_called_once()
+
+    def test_a_move_is_tactical_at_a_week_spent_where_it_pays_and_never_back_and_forth(self):
+        from colony import context, usage
+        start = time.time()
+        clock = [start]
+        self.enterContext(patch.object(time, "time", side_effect=lambda: clock[0]))
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": start + 4 * 3600}},
+                 "codex": {"weekly": {"used": 10, "resets_at": start + 5 * 86400}}}
+        move, destination = self.held_week_moves(weeks)
+        usage.check()
+        move.assert_not_called()
+        self.assertNotIn("moving", usage.paused()[str(self.root)], "four hours to reset: wait on Claude")
+
+        # A recent pace move whose departed week already reset. It still counts against pace moves.
+        last_pace = start - 3600
+        (usage.folder() / "moves.json").write_text(json.dumps({str(self.root): {"left": {}, "auto_at": last_pace}}))
+        reset = start + 12 * 3600
+        weeks["claude"]["weekly"]["resets_at"] = reset
+        weeks["codex"]["weekly"]["used"] = 85
+        usage.check()
+        move.assert_not_called()
+        weeks["codex"]["weekly"]["used"] = 70
+        destination["evidence"]["score"] = 54
+        usage.check()
+        move.assert_not_called()
+        destination["evidence"]["score"] = 57
+        usage.check()
+        self.assertEqual(usage.paused()[str(self.root)]["moving"], "codex")
+        move.assert_called_once()
+        kept = usage.moves()[str(self.root)]
+        self.assertEqual((kept["from"], kept["to"], kept["why"]), ("claude", "codex", "spent"))
+        self.assertEqual(kept["left"], {"claude": reset})
+        self.assertEqual(kept["auto_at"], last_pace)
+
+        context.file(self.root).unlink()                       # the move landed and the carry-over was taken up
+        board.project_settings(self.root, {"provider": "codex", "week_pause": "claude=100,codex=90"})
+        weeks["claude"]["weekly"]["used"] = 70                  # room on the same Claude week
+        weeks["codex"]["weekly"]["used"] = 90
+        usage.check()
+        move.assert_called_once()
+        self.assertNotIn("moving", usage.paused()[str(self.root)])
+        clock[0] = reset + 1
+        weeks["claude"]["weekly"].update(used=0, resets_at=reset + 7 * 86400)
+        usage.check()
+        self.assertEqual(move.call_count, 2)
+        self.assertEqual(usage.paused()[str(self.root)]["moving"], "claude")
+
+    def test_a_project_pinned_to_its_program_halts_at_its_week_limit(self):
+        from colony import usage
+        now = time.time()
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": now + 3 * 86400}},
+                 "codex": {"weekly": {"used": 10, "resets_at": now + 7200}}}
+        move, _ = self.held_week_moves(weeks, program_mode="claude")
+        self.assertEqual(usage.check(), [(self.root, "paused")])
+        move.assert_not_called()
+        self.assertNotIn("moving", usage.paused()[str(self.root)])
+        self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
+
+    def test_the_persons_pause_prevents_a_move_at_the_week_limit(self):
+        from colony import usage
+        now = time.time()
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": now + 3 * 86400}},
+                 "codex": {"weekly": {"used": 10, "resets_at": now + 7200}}}
+        move, _ = self.held_week_moves(weeks, program_mode="auto")
+        self.assertEqual(board.pause_project(self.root), "paused")
+        self.assertEqual(usage.check(), [(self.root, "paused")])
+        move.assert_not_called()
+        self.assertNotIn("moving", usage.paused()[str(self.root)])
+        board.resume_project(self.root)
+        self.assertEqual(usage.check(), [], "the week still holds it until the move lands")
+        move.assert_called_once()
+
     def test_program_placement_in_settings_is_independent_of_the_current_provider(self):
         import threading
         import urllib.parse

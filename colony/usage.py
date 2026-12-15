@@ -496,6 +496,15 @@ def check():
                            "windows": blocking, "active": previous.get("active", True) if previous else True,
                            "since": (previous or {}).get("since", clock), "credits": spends,
                            **({"interrupted": True} if (previous or {}).get("interrupted") else {})}
+            to, why = elsewhere(p, now[str(p)], clock)
+            to = to if to and go(p, to, why) else None
+            word = move_word(prov, to, blocking) if to else stop_word(prov, window, v, spends)
+            if to:
+                now[str(p)]["moving"] = to          # the outgoing program still holds it until the move lands
+                if (previous or {}).get("moving") != to:
+                    board.add_note(p, None, word, author="colony", quiet=True)
+            if previous and previous.get("moving") != to and word_path(p).exists():
+                tell(p, word)
             if not previous or previous['provider'] != key:
                 # Only a project at work is told to wind down, and later to carry on: one idle when the limit came is
                 # held all the same (nothing starts it), but told nothing, so it isn't woken to say again that nothing
@@ -505,13 +514,14 @@ def check():
                 active = console.snapshot(p).get("state") == "working"
                 now[str(p)]["active"] = active
                 past = {w: x for w, x in blocking.items() if x.get('program')}
-                if past and not any(w for w in blocking if w not in past):
-                    # the person asked to be told: idle, it is woken to tell them where things stand
-                    board.add_note(p, None, week_down(p, week, past), author="colony", quiet=active)
-                elif active:
-                    board.add_note(p, None, wind_down(p, prov, window, v, spends), author="colony", quiet=True)
+                if not to:
+                    if past and len(blocking) == len(past):
+                        # the person asked to be told: idle, it is woken to tell them where things stand
+                        board.add_note(p, None, week_down(p, week, past), author="colony", quiet=active)
+                    elif active:
+                        board.add_note(p, None, wind_down(p, prov, window, v, spends), author="colony", quiet=True)
                 if active:
-                    tell(p, stop_word(prov, window, v, spends))
+                    tell(p, word)
                 changed.append((p, "paused"))
             elif spends and not now[str(p)].get("interrupted") and (
                     any((x.get("used") or 0) >= 100 for x in blocking.values())
@@ -522,17 +532,19 @@ def check():
                 board.add_note(p, None, f"Colony stopped your turn: {prov.label} reached its usage limit with you still "
                                "at work, and past it, it would draw on the person's credits, which they have set "
                                "colony not to spend. Your conversation is kept, and so is everything you changed; what "
-                               "was running at that moment was cut off. At the reset you're woken to carry on.",
+                               "was running at that moment was cut off. " +
+                               (f"You'll carry on after the move to {providers.get(to).label}." if to else
+                                "At the reset you're woken to carry on."),
                                author="colony", quiet=True)
         elif previous:
             turned = held and all(reset(v) or reset(raw.get(w, {})) for w, v in held.items())
             weekly = [v for v in held.values() if v.get('program')]
-            why = (("this project no longer pauses at a share of the week" if not week
+            why = (f"this project now uses {prov.label}" if previous['provider'] != key
+                   else ("this project no longer pauses at a share of the week" if not week
                     else "the week it paused at has reset" if all(
                         reset(v) or reset(read(v['program'], raw=True).get('weekly') or {}) for v in weekly)
                     else week_lifted(prov, week, weekly, raw.get('weekly') or {})) if weekly
                    else "this project no longer pauses at a usage limit" if not t
-                   else f"this project now uses {prov.label}" if previous['provider'] != key
                    else f"{prov.label}'s usage limit has reset" if turned
                    else f"{prov.label}'s blocking usage windows have reset or fallen below their pause thresholds")
             calm = any(n.get("kind") == "turbo-end" and not n["delivered_at"] for n in board.open_notes(p))
@@ -872,6 +884,8 @@ def moving(p, mine, clock, changed):
 
 
 MOVE_INTERVAL = 86400      # at most one pace move in any 24 hours
+WAIT_OUT = 6 * 3600        # a shorter hold is waited out in the current conversation
+LASTING = 20               # points left before the destination would hold the project
 
 
 def moves():
@@ -909,9 +923,20 @@ def left_weeks(record):
 
 def pace_move(root, now=None, *, pending=False):
     """A lead's destination and reason at a break, or (None, reason). Does not queue a handoff."""
+    if str(root) in paused():
+        return None, "the project is paused"
+    return _automatic_move(root, now, pending=pending)
+
+
+def elsewhere(root, hold, now=None):
+    """A lead's destination and reason when its week holds it, or (None, reason)."""
+    return _automatic_move(root, now, hold=hold)
+
+
+def _automatic_move(root, now, *, pending=False, hold=None):
     from . import pool, providers, selection, turbo
     now = time.time() if now is None else now
-    if board.paused(root) or str(root) in paused():
+    if board.paused(root):
         return None, "the project is paused"
     key = providers.key(providers.of(root))
     mode = board.program_mode(root)
@@ -925,20 +950,39 @@ def pace_move(root, now=None, *, pending=False):
     record = moves().get(str(root), {})
     if left_weeks(record).get(other, 0) > now:
         return None, f"the {destination} week it left has not reset"
-    auto_at = record.get("auto_at")
-    if not pending and auto_at is not None and now - auto_at < MOVE_INTERVAL:
-        return None, "an automatic move was already requested in the last 24 hours"
-
-    for k in (key, other):
-        at = (reading(k) or {}).get("at")
-        if not at or now - at > turbo.STALE:
-            return None, f"no recent reading for {providers.get(k).label}"
-    home, away = pool.pressure(key, now), pool.pressure(other, now)
-    if home is None or home <= 1:
-        return None, f"{label}'s week is not on course to run out before reset"
-    if away is None or away >= 1:
-        return None, f"{destination}'s week is not on course to leave room at reset"
-    shut = builds_stop(other, now) or pool._shut(root, other, now) or pool.agent_room(other, root)
+    if hold is None:
+        auto_at = record.get("auto_at")
+        if not pending and auto_at is not None and now - auto_at < MOVE_INTERVAL:
+            return None, "an automatic move was already requested in the last 24 hours"
+        for k in (key, other):
+            at = (reading(k) or {}).get("at")
+            if not at or now - at > turbo.STALE:
+                return None, f"no recent reading for {providers.get(k).label}"
+        home, away = pool.pressure(key, now), pool.pressure(other, now)
+        if home is None or home <= 1:
+            return None, f"{label}'s week is not on course to run out before reset"
+        if away is None or away >= 1:
+            return None, f"{destination}'s week is not on course to leave room at reset"
+        reason = (f"{label}'s week is on course to run out (pressure {home:.2f}) while "
+                  f"{destination}'s has room ({away:.2f})")
+    else:
+        if hold.get("provider") != key:
+            return None, f"{label}'s week no longer holds the project"
+        blocking = hold.get("windows") or {hold.get("window"): hold}
+        if any(w != "weekly" and not v.get("program") for w, v in blocking.items()):
+            return None, "a shorter usage window also holds the project"
+        ends = max(v.get("resets_at") or 0 for v in blocking.values())
+        if ends and ends - now < WAIT_OUT:
+            return None, f"{label}'s week resets soon"
+        used, _ = pool.week(other)
+        cap = week_limits(root).get(other, 100)
+        if used is None or cap - used < LASTING:
+            return None, f"{destination} has fewer than {LASTING} points before it would hold the project"
+        reason = f"{label}'s week holds the project and {destination} has room"
+    shut = builds_stop(other, now)
+    if not shut and hold is None:
+        shut = pool._shut(root, other, now)
+    shut = shut or pool.agent_room(other, root)
     if shut:
         return None, f"{destination}: {shut}"
 
@@ -956,8 +1000,34 @@ def pace_move(root, now=None, *, pending=False):
         return None, "the main picks are not both measured"
     if score < minimum:
         return None, f"{destination}'s main pick scores {score:g}, below {minimum:g}"
-    return other, (f"{label}'s week is on course to run out (pressure {home:.2f}) while "
-                   f"{destination}'s has room ({away:.2f}). Its main pick scores {score:g} (needs {minimum:g})")
+    return other, f"{reason}. Its main pick scores {score:g} (needs {minimum:g})"
+
+
+def go(root, to, why):
+    """Queue a held-week move, or retry at the next usage check if a refresh is underway."""
+    from . import context
+    job = context.read(context.file(root)).get("job") or {}
+    if (job.get("move_to") == to and job.get("phase") in context.LIVE + ("moving",)
+            and (not job.get("automatic") or job.get("automatic_kind") == "spent")):
+        return True
+    try:
+        context.move(root, to, automatic=why, automatic_kind="spent")
+    except ValueError:
+        return False
+    return True
+
+
+def move_word(prov, to, blocking):
+    """What the project hears when its week holds it and work can go on elsewhere."""
+    from . import providers
+    there = providers.get(to).label
+    week = next((v for v in blocking.values() if v.get("program")), blocking.get("weekly", {}))
+    why = (f"past {week['limit']:g}% of its week, the limit the person set" if week.get("limit")
+           else f"at {week['used']:g}% of its week" if week.get("used") is not None else "held at its week limit")
+    return (f"Week pause: {prov.label} is {why}. {there} has room, so colony moves you to {there} at your next break "
+            "and your work goes on there. Let work already running finish, helpers included (don't cancel them). "
+            "Commit what works, start nothing new here and end your turn. Colony carries over your work. "
+            "Nothing for the person to decide.")
 
 
 def week_down(root, pct, past):

@@ -901,12 +901,18 @@ def tick(root):
                 mute = silent(root, job, s, now)
             except ValueError:
                 pass                   # another handoff or refresh took this break
-    if job.get('automatic') and job.get('phase') in ('due', 'ready'):
+    if job.get('automatic') and job.get('phase') in ('due', 'requested', 'ready'):
         from . import usage
-        if board.paused(root) or str(root) in usage.paused():
+        if board.paused(root):
             return defer(root, job, 'A pause holds the automatic move.')
         if board.program_mode(root) != 'auto':
             return defer(root, job, 'The project has pinned its program.')
+        held = usage.paused().get(str(root), {})
+        if job.get('automatic_kind') == 'spent':
+            if held.get('provider') != s['provider']:
+                return defer(root, job, 'The week no longer holds the project.')
+        elif held:
+            return defer(root, job, 'A usage pause holds the pace move.')
     if mute:
         return _unasked(root, job, s, mute)          # R189, out of room: moved with no call to the program it leaves
     if job.get('phase') not in ('due', 'ready'):
@@ -993,7 +999,7 @@ def tick(root):
             defer(root, job, str(err), unknown=dispatched)
 
 
-def move(root, to, *, automatic=None):
+def move(root, to, *, automatic=None, automatic_kind='pace'):
     """Move the project's own agent to another program at a break (R189): its agent writes a
     carry-over as at a refresh; then its console stops, the project's program becomes `to`, and that program starts a
     fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
@@ -1015,7 +1021,8 @@ def move(root, to, *, automatic=None):
                          before=transcript(s)['tokens'])
         if automatic:
             st['job']['automatic'] = automatic
-            usage.remember(root, s['provider'], to, 'pace')
+            st['job']['automatic_kind'] = automatic_kind
+            usage.remember(root, s['provider'], to, automatic_kind)
         st.pop('retry_after', None)
         atomic_json(file(root), st)
     return st['job']
@@ -1143,8 +1150,12 @@ def _unasked(root, job, s, why):
 def _move(root, job, s):
     from . import pool, selection, usage
     to = job['move_to']
+    kind = job.get('automatic_kind', 'pace')
     if job.get('automatic'):
-        target, why = usage.pace_move(root, pending=True)
+        if kind == 'spent':
+            target, why = usage.elsewhere(root, usage.paused().get(str(root), {}))
+        else:
+            target, why = usage.pace_move(root, pending=True)
         if target != to:
             return defer(root, job, f'Automatic move deferred: {why}')
     why = pool.agent_room(to, root)                     # looked at again as it goes: a week can fill while the carry is written
@@ -1164,12 +1175,12 @@ def _move(root, job, s):
         changes.update(model=None, effort=None)         # a different program cannot launch that project's old pair
     board.project_settings(root, changes)
     if job.get('automatic'):
-        usage.remember(root, s['provider'], to, 'pace')  # measure the day from the landing if the carry took a while
+        usage.remember(root, s['provider'], to, kind)  # pace moves measure the day from landing
     board.deploy(root)
     console.reload(root)
     reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
     if job.get('automatic'):
-        reason += f" by pace ({job['automatic']})"
+        reason += f" ({job['automatic']})" if kind == 'spent' else f" by pace ({job['automatic']})"
     if 'model' in changes:
         reason += f". Using the destination's main pick because it cannot run {own['model']}"
     log(root, job, 'moved', reason,

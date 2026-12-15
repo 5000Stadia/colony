@@ -829,9 +829,9 @@ class ContextTest(unittest.TestCase):
         """A Codex-led project whose program answers no call any more (its console takes the words and answers
         nothing), Claude Code's week with room, and the watcher's passes a minute apart on a clock of the test's own:
         returns (passes, typed), passes(n) running n of them and saying whether the agent has moved."""
-        from colony import providers, usage
+        from colony import providers, selection, usage
         board.save_registry({'projects': [str(self.root)], 'settings': {'provider': 'codex', 'messaging': False}})
-        board.project_settings(self.root, {'provider': 'codex'})
+        board.project_settings(self.root, {'provider': 'codex', 'program_mode': 'auto'})
         clock = [time.time()]
         weeks = {'codex': {'weekly': dict(codex, resets_at=clock[0] + 3 * 86400)},
                  'claude': {'weekly': {'used': 20, 'resets_at': clock[0] + 5 * 86400}}}
@@ -840,6 +840,7 @@ class ContextTest(unittest.TestCase):
                   patch.object(usage, 'reading', side_effect=lambda k: {
                       'at': clock[0], 'windows': weeks[k], 'credits': credits and k == 'codex'} if k in weeks else None),
                   patch.object(providers, 'usable', return_value=True),
+                  patch.object(selection, 'resolve', return_value={'evidence': {'score': 58}}),
                   patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False),
                   patch.object(console, 'drafting', return_value=False), patch.object(console, 'busy', return_value=None),
                   patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}),
@@ -847,8 +848,6 @@ class ContextTest(unittest.TestCase):
                   patch.object(console, 'reload'), patch.object(console, 'forget_conversation'),
                   patch.object(board, 'deploy')):
             q.start(); self.addCleanup(q.stop)
-
-        context.move(self.root, 'claude')      # explicitly requested; auto never wakes a held seat
 
         def passes(n):
             for _ in range(n):
@@ -892,6 +891,8 @@ class ContextTest(unittest.TestCase):
         self.assertFalse([t for t in typed if 'Context carry-over' in t], 'nothing asked of a program that answers nothing')
         [moved] = [e for e in board.read(self.root, 'context-history.jsonl') if e['status'] == 'moved']
         self.assertIn("Codex's weekly usage limit is spent (100%)", moved['unasked'])
+        from colony import usage
+        self.assertEqual(usage.moves()[str(self.root)]['why'], 'spent')
         text = self.new_session()
         self.assertLessEqual(len(text.encode()), context.OUTPUT_BUDGET)
         for words in ('moved from Codex to Claude Code', 'Written by colony, not by the agent',
