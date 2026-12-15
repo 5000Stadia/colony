@@ -18,8 +18,8 @@ its outcome is read from the programs' own records, so nothing is asked of the a
 Its outcome is the agent's word (colony job ID accepted|corrected|redone --by builder|review|live|person): a job left
 unsaid is unknown, never taken as accepted.
 
-An item's cost is its jobs', with the project's own agent's share shown apart: the agent's turns while the item was in
-progress (by the roadmap's committed marks, and its marks now), each split evenly among the items in progress then.
+An item's report shows its helpers' cost and the lead usage linked by nearby commits naming the item. Lead usage
+without a commit naming an item is shown separately as project usage.
 """
 import bisect
 import collections
@@ -985,41 +985,37 @@ def _named_at(commits, known, b):
 
 
 def lead_share(root, iid, since, now=None, cache=None, split=False):
-    """The project's own agent's cost spent on an item: each ten minutes' cost goes to the items the agent's next commit
-    names as its own (named_in), where it comes within LINK and names any, else split evenly among the items in
-    progress then. By what was in progress alone, a standing item at [~] took the work committed under other items'
-    names while they weren't marked (one project's follow-through item, Dec 7: $51 of its lead's $52, over the line
-    for a reading of a costly item; by the names, $35). (dollars, how many of its ten-minute stretches it shared with
-    other items, of how many); split, the dollars by program: ({program: dollars}, shared, spans)."""
+    """Estimate the lead usage linked to an item by nearby commits naming it (named_in).
+    Return (dollars, unallocated project dollars) for the window. With split, the first value is by program."""
     now = time.time() if now is None else now
     roots = _roots()
     own = cache is None
     cache = _load_cache(root) if own else cache
-    costs = _lead_costs(Path(root), roots, cache, since, split=split)
-    marks, now_doing = _marks(root, cache)
+    costs = _lead_costs(Path(root), roots, cache, since // BUCKET * BUCKET, split=split)
     commits = _commits(root, cache)
     known = set(board.items(board.roadmap(root))) if commits else set()
     if own:
         _save_cache(root, cache)
-    total, shared, seen = collections.Counter() if split else 0.0, 0, set()
+    total, unallocated = collections.Counter() if split else 0.0, 0.0
     for k, v in costs.items():
         b = k[0] if split else k
-        doing = _named_at(commits, known, b) or _doing_at(marks, now_doing, b + BUCKET / 2)
-        if iid in doing:
+        if b > now:
+            continue
+        named = _named_at(commits, known, b)
+        # A roadmap mark can last through unrelated work. Only a nearby commit gives a link to an item.
+        if not named:
+            unallocated += v
+        elif iid in named:
             if split:
-                total[k[1]] += v / len(doing)
+                total[k[1]] += v / len(named)
             else:
-                total += v / len(doing)
-            shared += b not in seen and len(doing) > 1
-            seen.add(b)
-    return (dict(total) if split else total), shared, len(seen)
+                total += v / len(named)
+    return (dict(total) if split else total), unallocated
 
 
-def item_use(root, iids, now=None):
-    """What finished items used (R196): {iid: {"lead": {program: dollars}, "helpers": {program: dollars}, "weeks":
-    {program: percent of a week}}}: its helpers by their briefs or the agent's word, and the project's own agent's
-    turns while it was in progress, each ten minutes' split evenly among the items in progress then; a week as each
-    program's whole week holds at API prices, as estimated now."""
+def item_use(root, iids, now=None, *, include_lead=True):
+    """Item use (R196): {iid: {"lead": {program: dollars}, "helpers": {program: dollars}, "weeks":
+    {program: percent of a week}}}. The lead estimate uses nearby commits naming the item when included."""
     from . import pool
     now = time.time() if now is None else now
     times = board.item_times(root) or {}
@@ -1027,13 +1023,15 @@ def item_use(root, iids, now=None):
     if not starts:
         return {}
     every = jobs(root, since=min(starts.values()) - 86400, now=now)
-    cache, holds, out = _load_cache(root), {}, {}
+    cache, holds, out = _load_cache(root) if include_lead else None, {}, {}
     for iid in iids:
         helpers = collections.Counter()
         for j in every:
             if j.get("item") == iid and j.get("program"):
                 helpers[j["program"]] += j["dollars"]
-        lead = lead_share(root, iid, starts[iid], now, cache, split=True)[0]
+        rec = times.get(iid) or {}
+        end = (rec.get("at") or now) if rec.get("state") in ("verify", "done") else now
+        lead = lead_share(root, iid, starts[iid], min(end, now), cache, split=True)[0] if include_lead else {}
         weeks = {}
         for k in set(helpers) | set(lead):
             if k not in holds:
@@ -1042,7 +1040,8 @@ def item_use(root, iids, now=None):
                 weeks[k] = round(100 * (helpers[k] + lead.get(k, 0)) / holds[k], 3)
         out[iid] = {"lead": {k: round(v, 4) for k, v in lead.items()}, "helpers": {k: round(v, 4) for k, v in helpers.items()},
                     "weeks": weeks}
-    _save_cache(root, cache)
+    if include_lead:
+        _save_cache(root, cache)
     return out
 
 
@@ -1148,8 +1147,7 @@ def line(j):
 
 
 def report(root, iid=None, days=DAYS, now=None):
-    """`colony jobs`: the last days' jobs, or one item's, with their cost and outcomes, and for an item the project's
-    own agent's share apart."""
+    """`colony jobs`: recent or per-item helper costs and outcomes, with lead usage shown apart for an item."""
     now = time.time() if now is None else now
     if iid:
         its = board.items(board.roadmap(root))
@@ -1165,17 +1163,20 @@ def report(root, iid=None, days=DAYS, now=None):
     else:
         total = sum(j["dollars"] for j in found)
         tally = collections.Counter(j["outcome"].get("outcome") or "unsaid" for j in found)
-        out = [head, f"{len(found)} job{'s' if len(found) != 1 else ''}, ${total:.2f} at API prices: "
+        out = [head, f"{len(found)} job{'s' if len(found) != 1 else ''}, ${total:.2f} in helper work at API prices: "
                + ", ".join(f"{n} {k}" for k, n in tally.most_common())]
         out += ["  " + line(j) for j in found]
     if iid:
-        first = min([j["at"] for j in found] + [now - FAR])
         rec = (board.item_times(root) or {}).get(iid) or {}
-        since = min(first, rec.get("first") or now)
-        dollars, shared, spans = lead_share(root, iid, since, now)
-        out.append(f"The project's own agent: ${dollars:.2f} of its turns while {iid} was in progress"
-                   + (f" ({spans * BUCKET // 60} minutes with any cost, {shared * BUCKET // 60} of them shared with "
-                      "other items in progress, split evenly)" if spans else " (none on record)"))
+        first_job = min((j["at"] for j in found), default=now)
+        since = min(first_job, rec.get("first") or (first_job if found else rec.get("created")) or now)
+        end = (rec.get("at") or now) if rec.get("state") in ("verify", "done") else now
+        if since < end:
+            dollars, unallocated = lead_share(root, iid, since, min(end, now))
+            if dollars >= 0.01:
+                out.append(f"Estimated lead usage linked to {iid} by nearby commits: ${dollars:.2f} at API prices")
+            if unallocated >= 0.01:
+                out.append(f"Unallocated project lead usage over the same period: ${unallocated:.2f} at API prices")
         kept = item_uses(root).get(iid)
         if kept and not kept.get("settled", kept.get("read", 0) - kept.get("finished", 0) >= SETTLED):
             out.append(f"Counted now. The figure kept in .board/item-use.json was read at {board.local_day(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(kept['read'])), clock=True)}, as "

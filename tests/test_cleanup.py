@@ -973,14 +973,15 @@ class ArchitectTest(unittest.TestCase):
         other = self.base / "grove"
         (other / ".board").mkdir(parents=True)
         (other / ".board" / "item-use.json").write_text(json.dumps(
-            {f"R{k}": {"lead": {"claude": 40.0}, "helpers": {}} for k in range(1, 6)}))
+            {f"R{k}": {"lead": {"claude": 30.0}, "helpers": {"codex": 10.0}} for k in range(1, 6)}))
         board.save_registry(dict(roots=[], projects=[str(self.root), str(other)],
                                  settings={"messaging": False, "architect": True}))
         self.plan(self.items(1, 2, "x"))
         self.use(R1=10, R2=0)
-        self.assertEqual(self.a.median(self.root), 40.0, "one here at $10, one kept at nothing: the colony's")
+        self.assertEqual(self.a.median(self.root), 10.0, "the colony's median counts helper costs only")
+        self.assertEqual(self.a.median(self.root, include_lead=True), 40.0, "plan stake uses the recorded total")
         self.use(R2=12, R3=14)
-        self.assertEqual(self.a.median(self.root), 12.0)
+        self.assertEqual(self.a.median(self.root), 6.0)
 
     def test_an_unsettled_plan_waits_until_one_of_its_items_starts(self):
         self.plan(self.items(1, 8))
@@ -1186,27 +1187,49 @@ class ArchitectTest(unittest.TestCase):
         self.assertIsNone(self.a.due(self.root, self.t0 + 62), "once an item for this cause")
         self.assertEqual(self.a.state(self.root)["troubled"], {"corrected": ["R5"]})
 
-    def test_an_item_in_progress_at_five_times_the_median_gives_one_looked_at_hourly(self):
+    def test_unallocated_project_lead_usage_does_not_make_an_item_costly(self):
+        from colony import jobs
+
+        self.plan(self.items(1, 3, "x") + self.items(4, 5))
+        board.save_json(jobs.use_path(self.root), {
+            f"R{i}": {"lead": {}, "helpers": {"codex": 6.0}} for i in range(1, 4)
+        })
+        self.seen_all()
+        self.mark("R4", "~")
+        st = self.a.state(self.root)
+        board.save_json(self.a.state_path(self.root), dict(st, costly_at=self.t0 - 60, costly_seen={"R4": 155.0}))
+        buckets = {(int(self.t0) - days * 86400, "claude"): 47.0 for days in (1, 3, 6)}
+        times = {"R4": {"state": "doing", "first": self.t0 - 7 * 86400}}
+        helpers = [{"item": "R4", "program": "codex", "dollars": 0.7} for _ in range(20)]
+        with patch.object(jobs, "_lead_costs", return_value=buckets), patch.object(jobs, "jobs", return_value=helpers), \
+                patch.object(board, "item_times", return_value=times):
+            self.assertIsNone(self.a.due(self.root, self.t0))
+        self.assertEqual(self.a.state(self.root)["costly_helpers"]["totals"], {"R4": 14.0})
+
+    def test_helper_cost_above_the_median_and_floor_triggers_one_reading_checked_hourly(self):
+        from colony import jobs
+
         self.plan(self.items(1, 3, "x") + self.items(4, 6))
-        self.use(R1=10, R2=10, R3=12)
+        self.use(R1=20, R2=20, R3=24)
         self.seen_all()
         self.mark("R5", "~")
-        spent = {"R5": {"lead": {"claude": 40.0}, "helpers": {"codex": 20.0}}}
-        with patch("colony.jobs.item_use", return_value={"R5": {"lead": {"claude": 45.0}, "helpers": {}}}) as read:
+        helpers = [{"item": "R5", "program": "codex", "dollars": 45.0}]
+        with patch.object(jobs, "jobs", return_value=helpers), patch.object(jobs, "item_use", wraps=jobs.item_use) as read:
             self.assertIsNone(self.a.due(self.root, self.t0), "past four times the median, under the floor ($50): none")
         self.assertEqual(read.call_args[0][1], ["R5"], "only what is in progress is read")
         self.assertEqual(self.a.state(self.root)["wake"], self.t0 + self.a.HOURLY, "looked at again within the hour")
         with patch("colony.jobs.item_use", side_effect=AssertionError("read again within the hour")):
             self.assertIsNone(self.a.due(self.root, self.t0 + 600))
-        with patch("colony.jobs.item_use", return_value=spent):
+        helpers.append({"item": "R5", "program": "claude", "dollars": 15.0})
+        with patch.object(jobs, "jobs", return_value=helpers):
             what = self.a.due(self.root, self.t0 + self.a.HOURLY)
         self.assertEqual((what["kind"], what["items"], what["use"], what["median"]), ("costly", ["R5"], 60.0, 10.0))
         rec, ask = self.visit(self.t0 + self.a.HOURLY)
         brief = ask.call_args[0][1]
-        for part in ("one item costing far more than this project's others", "R5 is in progress and has used $60 so far",
-                     "past 4 times the $10 a finished item here takes at the median", "Why is it costing this much"):
+        for part in ("one item costing far more than this project's others", "R5 is in progress and has used $60 in helper work",
+                     "exceeds 4 times the median helper cost of $10", "Why is it costing this much"):
             self.assertIn(part, brief)
-        with patch("colony.jobs.item_use", return_value=spent):
+        with patch.object(jobs, "jobs", return_value=helpers):
             self.assertIsNone(self.a.due(self.root, self.t0 + 3 * self.a.HOURLY), "once an item for this cause")
         self.mark("R5", "x")
         self.mark("R6", "~")
@@ -1217,10 +1240,10 @@ class ArchitectTest(unittest.TestCase):
         self.plan(self.items(1, 3, "x") + [("R4", "~", " — built; on hold: its reading, Dec 2"), ("R5", "~", "")])
         self.use(R1=10, R2=10, R3=12)
         self.seen_all()
-        with patch("colony.jobs.item_use", return_value={"R5": {"lead": {"claude": 1.0}, "helpers": {}}}) as read:
+        with patch("colony.jobs.item_use", return_value={"R5": {"lead": {}, "helpers": {"claude": 1.0}}}) as read:
             self.assertIsNone(self.a.due(self.root, self.t0 + self.a.HOURLY))
-        self.assertEqual(read.call_args[0][1], ["R5"], "the one on hold is not even read: what it gathers is other work")
-        with patch("colony.jobs.item_use", return_value={"R4": {"lead": {"claude": 130.0}, "helpers": {}}}):
+        self.assertEqual(read.call_args[0][1], ["R5"], "the one on hold is not even read")
+        with patch("colony.jobs.item_use", return_value={"R4": {"lead": {}, "helpers": {"claude": 130.0}}}):
             self.assertIsNone(self.a.due(self.root, self.t0 + 3 * self.a.HOURLY), "held past the line: no reading")
 
     def test_trouble_comes_before_a_look_and_a_look_before_the_plan(self):

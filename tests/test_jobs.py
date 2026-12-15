@@ -1,5 +1,5 @@
 """Each helper job's cost and how it turned out (R191): read from the programs' own records, the outcome the agent's
-word, and an item's cost its jobs' with its agent's own share apart."""
+word, and an item's helper costs with lead usage shown separately."""
 import io
 import json
 import os
@@ -375,64 +375,46 @@ class JobsTest(unittest.TestCase):
         self.thread("lead", rollout, T0, "cli", self.root)
         cache = {}
         with patch.object(jobs, "PRICED", jobs.PRICED - 1):
-            self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
-        self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
+            self.assertEqual(jobs.lead_share(self.root, "R1", T0, now=T0 + 3600, cache=cache), (0, 1))
+        self.assertEqual(jobs.lead_share(self.root, "R1", T0, now=T0 + 3600, cache=cache), (0, 1))
         with rollout.open("a") as fh:
             fh.write(json.dumps(call) + "\n")
-        self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 1)
+        self.assertEqual(jobs.lead_share(self.root, "R1", T0, now=T0 + 3600, cache=cache), (0, 1))
 
-    def test_the_agents_own_turns_are_split_among_the_items_in_progress_then(self):
+    def test_item_use_and_report_leave_unallocated_lead_usage_out_of_the_item(self):
+        from colony import pool
+
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
-        road = self.root / "ROADMAP.md"
 
-        def commit(text, t):
-            road.write_text(text)
+        def commit(mark, at):
+            (self.root / "ROADMAP.md").write_text("# Plan\n\n## M1 — First\n"
+                                                  f"- [{mark}] R1 The first part\n- [~] R2 The second part\n")
             subprocess.run(git + ["add", "ROADMAP.md"], check=True)
             subprocess.run(git + ["commit", "-q", "-m", "plan"], check=True,
-                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{int(t)} +0000", GIT_AUTHOR_DATE=f"@{int(t)} +0000"))
-        commit("# Plan\n\n## M1 — First\n- [~] R1 The first part\n- [ ] R2 The second part\n", T0)
-        commit("# Plan\n\n## M1 — First\n- [~] R1 The first part\n- [~] R2 The second part\n", T0 + 3600)
-        lead = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
-        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),          # $4, R1 alone
-                           reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0))])         # $4, R1 and R2
-        cache = {"lead": {str(lead): {"at": lead.stat().st_size, "buckets": {str(int(T0 + 1200) // 600 * 600): 99.0},
-                                      "seen": [], "model": None}}}           # kept before R203's prices: read again
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 7200, cache=cache)[0], 4 + 2)
-        dollars, shared, spans = jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 7200)
-        self.assertAlmostEqual(dollars, 4 + 2)
-        self.assertEqual((shared, spans), (1, 2))
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 7200)[0], 2)
-        # R1 built and on hold, waiting on a reading: the turns after are R2's alone, and none is R1's
-        commit("# Plan\n\n## M1 — First\n- [~] R1 The first part; on hold: its reading\n- [~] R2 The second part\n",
-               T0 + 7200)
-        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),
-                           reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0)),
-                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0))])         # $4, R2 alone
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R1", T0 - 60, now=T0 + 9000)[0], 4 + 2)
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 9000)[0], 2 + 4)
-        # and a version is judged by its own words: R2 held today in its details file keeps the days it was built
-        (self.root / "roadmap").mkdir(exist_ok=True)
-        (self.root / "roadmap" / "R2.md").write_text("# R2\n\nParked: waits on the person's try.\n")
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 9000)[0], 2,
-                               msg="its share while built stands; the turn after, with it held today, is no one's")
-        # a hold written only in its details file, committed alone, held it then; released later, it holds no more
-        def details(text, t):
-            (self.root / "roadmap" / "R2.md").write_text(text)
-            subprocess.run(git + ["add", "roadmap"], check=True)
-            subprocess.run(git + ["commit", "-q", "-m", "details"], check=True,
-                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{int(t)} +0000", GIT_AUTHOR_DATE=f"@{int(t)} +0000"))
-        details("# R2\n\nParked: waits on the person's try.\n", T0 + 9600)
-        details("# R2\n\nBack to building it. The sample test is on hold: wait for rain.\n", T0 + 10800)
-        self.assertEqual(jobs._working_then(self.root, "HEAD"), {"R2"})
-        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),
-                           reply(T0 + 4800, "l2", [], usage=(1_000_000, 0, 0, 0)),
-                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0)),          # R2's: not yet held then
-                           reply(T0 + 10200, "l4", [], usage=(1_000_000, 0, 0, 0))])        # no one's: R2 held then
-        self.assertAlmostEqual(jobs.lead_share(self.root, "R2", T0 - 60, now=T0 + 11000)[0], 2 + 4,
-                               msg="the version with its details file parked gives it no share")
+                           env=dict(os.environ, GIT_COMMITTER_DATE=f"@{int(at)} +0000",
+                                    GIT_AUTHOR_DATE=f"@{int(at)} +0000"))
 
-    def test_the_agents_turns_go_to_the_items_its_next_commit_names_before_the_items_in_progress(self):
+        commit("~", T0)
+        lead = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
+        write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(25_000_000, 0, 0, 0)),  # $100 during both items
+                           reply(T0 + 7800, "l2", [], usage=(1_000_000, 0, 0, 0))])  # $4 after R1 finishes
+        self.claude_helper("b1b2c3d4e5f6a7b8c", [claude_line(T0 + 1200, "user", "Build R1"),
+                                                 reply(T0 + 1205, "m1", [], usage=(1_000_000, 0, 0, 0))],
+                           {"agentType": "colony-routine", "description": "Build R1", "finished": True})
+        times = {"R1": {"state": "doing", "first": T0}}
+        with patch.object(board, "item_times", return_value=times), patch.object(pool, "holds", return_value=200.0):
+            expected = {"lead": {}, "helpers": {"claude": 4.0}, "weeks": {"claude": 2.0}}
+            self.assertEqual(jobs.item_use(self.root, ["R1"], T0 + 3600)["R1"], expected)
+            times["R1"].update(state="done", at=T0 + 3600)
+            commit("x", T0 + 3600)
+            self.assertEqual(jobs.keep_use(self.root, T0 + 9000)["R1"], expected)
+            report = jobs.report(self.root, "R1", now=T0 + 9000)
+        self.assertIn("1 job, $4.00 in helper work at API prices", report)
+        self.assertIn("Unallocated project lead usage over the same period: $100.00 at API prices", report)
+        self.assertNotIn("Estimated lead usage linked to R1", report)
+
+    def test_the_agents_turns_are_linked_only_to_items_its_next_commit_names(self):
         # a standing item at [~] took the work committed under other items' names while they weren't marked (Dec 7)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -451,14 +433,12 @@ class JobsTest(unittest.TestCase):
         commit("The second part's last piece (R2)", T0 + 11700)
         lead = self.claude_home / "projects" / jobs._mangled(self.root) / "session-1.jsonl"
         write_jsonl(lead, [reply(T0 + 1200, "l1", [], usage=(1_000_000, 0, 0, 0)),          # $4: R2 and R3, named
-                           reply(T0 + 4200, "l2", [], usage=(1_000_000, 0, 0, 0)),          # $4: none named, R1's
-                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0)),          # $4: R1's
+                           reply(T0 + 4200, "l2", [], usage=(1_000_000, 0, 0, 0)),          # $4: none named
+                           reply(T0 + 7800, "l3", [], usage=(1_000_000, 0, 0, 0)),          # $4: none named here
                            reply(T0 + 11400, "l4", [], usage=(1_000_000, 0, 0, 0)),         # $4: R2, named after
-                           reply(T0 + 14400, "l5", [], usage=(1_000_000, 0, 0, 0))])        # $4: no commit yet, R1's
-        share = {i: jobs.lead_share(self.root, i, T0 - 60, now=T0 + 15000)[0] for i in ("R1", "R2", "R3")}
-        self.assertAlmostEqual(share["R1"], 4 + 4 + 4)
-        self.assertAlmostEqual(share["R2"], 2 + 4)
-        self.assertAlmostEqual(share["R3"], 2)
+                           reply(T0 + 14400, "l5", [], usage=(1_000_000, 0, 0, 0))])        # $4: no commit yet
+        share = {i: jobs.lead_share(self.root, i, T0 - 60, now=T0 + 15000) for i in ("R1", "R2", "R3")}
+        self.assertEqual(share, {"R1": (0, 12), "R2": (6, 12), "R3": (2, 12)})
         self.assertEqual(jobs.named_in("R18, R39: the runs still owed"), {"R18", "R39"})
         self.assertEqual(jobs.named_in("Register: Bookflow's R204 part 1 started"), set())
         # a project with no repository of its own reads none of the one it sits in
@@ -466,19 +446,19 @@ class JobsTest(unittest.TestCase):
         (inner / ".board").mkdir(parents=True)
         self.assertEqual(jobs._commits(inner, {}), [])
 
-    def test_a_second_look_reads_no_commit_of_the_plan_read_before(self):
-        # a dev report, Dec 12: one item's jobs took 100s, 70 of them reading every version of a plan of 1,640 commits
-        # again, as each look dropped what the last had read
+    def test_a_second_look_reuses_roadmap_versions_and_named_commits(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(git + ["add", "ROADMAP.md"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", "R1: the plan"], check=True)
-        jobs.report(self.root, "R1", now=T0)                  # the item's jobs, then the agent's own share
-        kept = json.loads(jobs._cache_path(self.root).read_text())
-        self.assertEqual({"item_versions", "commits_named"} <= set(kept), True)
-        with patch.object(jobs, "_working_then", side_effect=AssertionError("read a version again")):
-            self.assertIn("No helper jobs", jobs.report(self.root, "R1", now=T0))
-        self.assertIn("commits_named", json.loads(jobs._cache_path(self.root).read_text()))
+        times = {"R1": {"state": "doing", "first": T0 - 3600}}
+        with patch.object(board, "item_times", return_value=times), patch.object(board, "git", wraps=board.git) as git:
+            jobs.report(self.root, "R1", now=T0)
+            self.assertTrue(any("--first-parent" in c.args for c in git.call_args_list))
+            git.reset_mock()
+            with patch.object(jobs, "_working_then", side_effect=AssertionError("read a version again")):
+                self.assertIn("No helper jobs", jobs.report(self.root, "R1", now=T0))
+            self.assertFalse(any("--first-parent" in c.args for c in git.call_args_list))
 
     def test_the_next_commit_gets_the_agents_cost_even_if_a_descendant_has_an_earlier_date(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -494,8 +474,8 @@ class JobsTest(unittest.TestCase):
         old_cache = {"commits_named": {"head": head, "rows": [[b + 25, ["R2"]], [b - 25, []]]}}
         for cache in ({}, old_cache):
             with self.subTest(cached="commits_named" in cache):
-                self.assertEqual(jobs.lead_share(self.root, "R2", T0, cache=cache)[0], 4)
-                self.assertEqual(jobs.lead_share(self.root, "R1", T0, cache=cache)[0], 0)
+                self.assertEqual(jobs.lead_share(self.root, "R2", T0, now=b + 60, cache=cache)[0], 4)
+                self.assertEqual(jobs.lead_share(self.root, "R1", T0, now=b + 60, cache=cache)[0], 0)
 
 
 class WeeksTest(unittest.TestCase):

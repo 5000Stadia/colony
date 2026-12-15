@@ -26,7 +26,7 @@ look, then the plan:
   an item; a pick stands through later readings until its item starts or closes;
 - trouble, one diagnosis of one item, once an item for each cause: back from finished RETURNS or more times (each later
   return, one more: board.moved counts them); its helper jobs said corrected or redone CORRECTED or more times
-  (jobs.outcomes); in progress and its use so far past COSTLY times the median finished item (looked at at most
+  (jobs.outcomes); in progress and its helper use so far past COSTLY times the median finished item (looked at at most
   hourly while items are in progress: reading the transcripts takes seconds). It leaves the plan's bookkeeping (what
   is seen, what is counted) as it was: it read one item, not the plan.
 
@@ -251,34 +251,35 @@ def _member_roots(root):
         return [Path(root)]
 
 
-def _total(rec):
-    """Dollars an item used, its agent's share and its helpers', every program."""
-    return sum((rec.get("lead") or {}).values()) + sum((rec.get("helpers") or {}).values())
+def _total(rec, *, include_lead=False):
+    """Dollars an item's helpers used, or the recorded total for the plan's stake."""
+    helpers = sum((rec.get("helpers") or {}).values())
+    return helpers + sum((rec.get("lead") or {}).values()) if include_lead else helpers
 
 
-def uses(root):
+def uses(root, *, include_lead=False):
     """What each finished item of this plan used, in dollars, as kept (jobs.item_uses), its members' folders summed."""
     from . import jobs
     out = {}
     for r in _member_roots(root):
         try:
             for iid, rec in jobs.item_uses(r).items():
-                out[iid] = out.get(iid, 0.0) + _total(rec)
+                out[iid] = out.get(iid, 0.0) + _total(rec, include_lead=include_lead)
         except Exception:
             continue
     return out
 
 
-def median(root, own=None):
-    """The median dollars a finished item used: the project's, or the colony's where it has fewer than FEW on record
-    (an item kept at nothing is a record that missed its transcripts, not a free item). None with none anywhere."""
+def median(root, own=None, *, include_lead=False):
+    """Median finished-item helper dollars, with lead estimates included for the plan's stake.
+    Use the colony's records if fewer than FEW project records have positive costs. Return None if none do."""
     from . import jobs
-    own = [v for v in (uses(root) if own is None else own).values() if v > 0]
+    own = [v for v in (uses(root, include_lead=include_lead) if own is None else own).values() if v > 0]
     if len(own) < FEW:
         own = []
         for p in board.projects():
             try:
-                own += [t for rec in jobs.item_uses(p).values() if (t := _total(rec)) > 0]
+                own += [t for rec in jobs.item_uses(p).values() if (t := _total(rec, include_lead=include_lead)) > 0]
             except Exception:
                 continue
     return statistics.median(own) if own else None
@@ -291,8 +292,8 @@ def stake(root, road, st, unseen=None):
     every = [i for m in road["milestones"] for i in m["items"]]
     counted = set(st.get("counted") or [])
     done = [i["id"] for i in every if i["state"] in FINISHED and i["id"] not in counted]
-    used = uses(root)
-    med = median(root, used)
+    used = uses(root, include_lead=True)
+    med = median(root, used, include_lead=True)
     unseen = (st.get("unseen") or []) if unseen is None else unseen
     spent = sum(used.get(i, 0.0) for i in done)
     return {"dollars": round(spent + len(unseen) * (med or 0), 2), "spent": round(spent, 2), "unseen": len(unseen),
@@ -335,7 +336,7 @@ def _fill(root, st, road=None):
             st.update(moved=False, start=states, had_done=bool(st.get("had_done")) or any(
                 s in FINISHED for s in states.values()))
     for k, v in (("named", {}), ("looked", []), ("troubled", {}), ("plans", []), ("plan_note", None),
-                 ("costly_at", 0), ("costly_seen", {}), ("diagnosed", {})):
+                 ("diagnosed", {})):
         st.setdefault(k, v)
     return st
 
@@ -387,11 +388,10 @@ def _corrected(root, ids, st):
 
 
 def _costly(root, ids, st, now, wakes):
-    """(item id, its use so far, the median) where an item in progress has used more than COSTLY times the median
+    """(item id, its helper use so far, the median) where an item in progress has used more than COSTLY times the median
     finished item, not read for this cause. Its use is read at most HOURLY (jobs.item_use reads transcripts: due()
     runs in its own thread, never the watcher's pass); between, what was read stands, and a wake is set for the next.
-    One on hold is no one's work now: what it gathers is the lead's other work, and a reading of it finds nothing
-    (Nov 30: one held since Nov 3 was read at $4, five more held ones past the line next)."""
+    A held item is excluded until work resumes."""
     from . import jobs
     done = set((st.get("troubled") or {}).get("costly") or [])
     doing = [i["id"] for i in ids if i["state"] == "doing" and not i.get("held") and i["id"] not in done]
@@ -400,18 +400,23 @@ def _costly(root, ids, st, now, wakes):
     med = median(root)
     if not med:
         return None
-    if now - (st.get("costly_at") or 0) >= HOURLY:
+    # Lead transcript buckets can span several items and upkeep. Compare helper dollars on both sides,
+    # including for older finished records, and use a new cache key to discard mixed hourly totals.
+    sample = st.get("costly_helpers")
+    if not sample or now - sample["at"] >= HOURLY:
         seen = {}
         for r in _member_roots(root):
             try:
-                for iid, rec in jobs.item_use(r, doing, now).items():
+                for iid, rec in jobs.item_use(r, doing, now, include_lead=False).items():
                     seen[iid] = round(seen.get(iid, 0.0) + _total(rec), 2)
             except Exception:
                 continue
-        st.update(costly_at=now, costly_seen=seen)
-    wakes.append(st["costly_at"] + HOURLY)
-    hit = [(i, st["costly_seen"][i], round(med, 2)) for i in doing
-           if (st.get("costly_seen") or {}).get(i, 0) > max(COSTLY * med, FLOOR)]
+        sample = st["costly_helpers"] = {"at": now, "totals": seen}
+        st.pop("costly_at", None)
+        st.pop("costly_seen", None)
+    wakes.append(sample["at"] + HOURLY)
+    hit = [(i, sample["totals"][i], round(med, 2)) for i in doing
+           if sample["totals"].get(i, 0) > max(COSTLY * med, FLOOR)]
     return hit[0] if hit else None
 
 
@@ -757,9 +762,8 @@ def diagnosis(root, what):
         why = "- Why does its work keep needing correction, as far as the evidence shows?"
     elif kind == "costly":
         about = "one item costing far more than this project's others"
-        cause = (f"{iid} is in progress and has used ${what.get('use', 0):,.0f} so far (the agent's own share and its "
-                 f"helpers', at API prices), past {COSTLY} times the ${what.get('median') or 0:,.0f} a finished item here "
-                 "takes at the median.")
+        cause = (f"{iid} is in progress and has used ${what.get('use', 0):,.0f} in helper work so far at API prices. "
+                 f"That exceeds {COSTLY} times the median helper cost of ${what.get('median') or 0:,.0f} for a finished item here.")
         why = "- Why is it costing this much, as far as the evidence shows, and is the way it is being built the right one?"
     else:
         n, last = returns(root, iid)
@@ -832,7 +836,8 @@ def note_text(what, model, path, nid, names=()):
                 if what["kind"] == "failure" else
                 f"helper work on {iid} has been said corrected or redone {what.get('count') or CORRECTED} times"
                 if what["kind"] == "corrected" else
-                f"{iid} has used ${what.get('use', 0):,.0f} so far, past {COSTLY} times this project's median finished item")
+                f"{iid} has used ${what.get('use', 0):,.0f} in helper work, past {COSTLY} times this project's median "
+                "helper cost for a finished item")
         return (f"{said[0].upper() + said[1:]}, so colony's architect read it once: {who}. Its diagnosis: {path}. Take up "
                 f"the next step it names, or say what it lacked. {answer}")
     if what["kind"] == "look":
