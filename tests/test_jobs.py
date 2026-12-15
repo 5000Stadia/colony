@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import balance_chart, balance_usage, board, hand, jobs, providers, selection, tokens, usage
+from colony import balance_chart, balance_usage, bench, board, console, hand, jobs, providers, selection, tokens, usage
 
 T0 = 1795600000.0                                   # Nov 25, 2026
 
@@ -503,6 +503,9 @@ class WeeksTest(unittest.TestCase):
 
 
 class StartNoteTest(unittest.TestCase):
+    base = {"model": "claude-sonnet-5-5", "effort": "xhigh"}
+    boost = {"model": "claude-opus-5-5", "effort": "high"}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -512,21 +515,58 @@ class StartNoteTest(unittest.TestCase):
         self.root = Path(self.tmp.name) / "proj"
         (self.root / ".board").mkdir(parents=True)
 
-    def test_a_helper_starting_at_home_is_noted_with_the_pair_it_runs_at(self):
+    def note_start(self):
         payload = {"cwd": str(self.root), "tool_use_id": "toolu_9",
                    "tool_input": {"subagent_type": "colony-routine", "prompt": "Build it", "description": "Build it"}}
         placement = {"why": "its own program", "zones": {"claude": 1, "codex": 2},
                      "passed": {"codex": "its week is over Throttle's line"}}
         with patch.object(board, "root_of", lambda cwd=".": self.root), \
                 patch.object(providers, "of", lambda root: providers.PROVIDERS["claude"]), \
-                patch("colony.pool.choose", return_value=dict(placement, program="claude", model="claude-opus-5-5")), \
-                patch("colony.selection.helper", lambda root, tier: {"model": "claude-opus-5-5", "effort": "high"}):
+                patch("colony.pool.choose", return_value=dict(placement, program="claude", **self.boost)):
             out = io.StringIO()
             hand.hook(io.StringIO(json.dumps(payload)), out)
         self.assertEqual(out.getvalue(), "", "it starts as usual")
-        [note] = [json.loads(x) for x in (self.root / ".board" / "job-starts.jsonl").read_text().splitlines()]
-        self.assertEqual((note["use"], note["tier"], note["model"], note["effort"]), ("toolu_9", "routine", "claude-opus-5-5", "high"))
+        note = board.read(self.root, "job-starts.jsonl")[-1]
+        self.assertEqual((note["use"], note["tier"]), ("toolu_9", "routine"))
         self.assertEqual({k: note[k] for k in placement}, placement)
+        return note
+
+    def test_an_old_console_record_falls_back_to_the_current_pair(self):
+        console._started(console.session_name(self.root), "legacy", "claude")
+        with patch.object(selection, "helper", return_value=self.boost):
+            note = self.note_start()
+        self.assertEqual(selection.pair(note), self.boost)
+        self.assertNotIn("pick", note)
+        self.assertNotIn("kept", note)
+
+    def test_a_helper_start_uses_the_loaded_pair_until_the_console_restarts(self):
+        with patch.object(console, "COMMAND", None), patch.object(console, "running", return_value=False), \
+                patch.object(providers, "installed", return_value=True), \
+                patch.object(providers, "of", return_value=providers.get("claude")), \
+                patch.object(console, "command", return_value="claude"), patch.object(console, "contained", return_value="claude"), \
+                patch.object(console, "catch_up"), patch.object(console.subprocess, "run") as tmux, \
+                patch.object(selection, "main", return_value=self.base), \
+                patch.object(selection, "helper", return_value=self.base) as pick:
+            name = console.ensure(self.root)
+            record = json.loads(console._started_path().read_text())[name]
+            expected = {tier: self.base for tier in bench.TIERS}
+            self.assertEqual(record["helpers"], expected)
+            args = next(call.args[0] for call in tmux.call_args_list if "new-session" in call.args[0])
+            self.assertIn(f"{console.HELPER_PAIRS_ENV}={json.dumps(expected)}", args)
+            definition = self.root / ".claude" / "agents" / "colony-routine.md"
+            self.assertIn(f"model: {self.base['model']}", definition.read_text())
+            pick.return_value = self.boost
+            bench.write_helpers(self.root)
+            self.assertIn(f"model: {self.boost['model']}", definition.read_text())
+            before = self.note_start()
+            console.ensure(self.root, name)
+            after = self.note_start()
+        self.assertEqual(selection.pair(before), self.base)
+        self.assertEqual(before["pick"], self.boost)
+        self.assertEqual(before["kept"], "takes hold at the console's next reload")
+        self.assertEqual(selection.pair(after), self.boost)
+        self.assertNotIn("pick", after)
+        self.assertNotIn("kept", after)
 
 
 class TrialTest(unittest.TestCase):

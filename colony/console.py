@@ -39,6 +39,7 @@ def token():
 # How a session starts is its provider's (colony/providers.py): with Claude Code, Remote Control named for the
 # project, so the person can reach it from the Claude app anywhere; an idle session costs nothing.
 COMMAND = os.environ.get("COLONY_CONSOLE_CMD")      # set only to replace the provider's CLI (tests, demos)
+HELPER_PAIRS_ENV = "COLONY_CONSOLE_HELPER_PAIRS"
 
 
 def command(label, root=None, *, main=None):
@@ -316,21 +317,32 @@ def ensure(root, name=None, settle=0):
     it had to be started, seconds to watch that it stays (a message for it waits that long rather than be lost)."""
     name = name or session_name(root)
     if not running(name):
-        from . import board, providers
-        if not COMMAND and not providers.installed(providers.of(root)):
+        from . import bench, board, providers, selection
+        provider = providers.of(root)
+        if not COMMAND and not providers.installed(provider):
             return name                             # its program isn't here: no console that would only die
         # what an earlier one died of no longer counts from here (died() reads only what came after this start)
         began = time.time()
         # COLONY_CONSOLE marks the session as the board's, so its hooks record its conversation and no other.
         # COLONY_PROJECT says which project it is, where two share a folder; it works in that project's folder.
-        extra = [a for k, v in providers.of(root).console_env.items() for a in ("-e", f"{k}={v}")]
+        extra = [a for k, v in provider.console_env.items() for a in ("-e", f"{k}={v}")]
         # TMPDIR: a temp folder of its own, so what its tools leave in temp is known as the project's, counted to it
         # and swept by the daily check (R210); where it can't be had, the system's
         from . import maintenance
         tmp = maintenance.temp_dir(root, make=True)
         extra += ["-e", f"TMPDIR={tmp}"] if tmp else []
-        from . import selection
         main = None if COMMAND else selection.main(root)
+        helpers = None
+        if not COMMAND:
+            try:
+                tiers = bench.effective(root)
+                provider.write_helpers(board.workdir(root), tiers)
+                helpers = {tier: selection.pair(pick) for tier, pick in tiers.items() if pick}
+            except (OSError, selection.Unavailable):
+                pass  # Keep starting with the existing files if the helper definitions can't be refreshed.
+        if helpers is not None:
+            # Launchers that build their own helper files use the same pairs as the start record.
+            extra += ["-e", f"{HELPER_PAIRS_ENV}={json.dumps(helpers)}"]
         launch = command(Path(root).name, root, main=main)
         fp = fingerprint(root, launch=launch)
         models = model_fingerprint(root, main) if main else None
@@ -341,8 +353,8 @@ def ensure(root, name=None, settle=0):
                         ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"],
                        check=True)
         subprocess.run(["tmux", "set-option", "-t", name, "status", "off"], capture_output=True)
-        _started(name, fp, providers.key(providers.of(root)), at=began, models=models)
-        scrollable(name, providers.of(root))
+        _started(name, fp, providers.key(provider), at=began, models=models, helpers=helpers)
+        scrollable(name, provider)
         from . import hibernate
         hibernate.clear(root)                       # started again for whatever reached it: awake (R142)
         try:
@@ -424,13 +436,23 @@ def _record(change):
         tmp.replace(path)
 
 
-def _started(name, fp, program=None, at=None, models=None):
+def _started(name, fp, program=None, at=None, models=None, helpers=None):
     record = {"fingerprint": fp, "at": at or time.time()}
     if program:
         record["program"] = program
     if models:
         record["models"] = models
+    if helpers is not None:
+        record["helpers"] = helpers
     _record(lambda have: have.__setitem__(name, record))
+
+
+def loaded_helper(root, tier, program):
+    """The pair from the console's last launch, when a start record kept it for this program."""
+    from .jsonfiles import read_dict
+    record = read_dict(_started_path()).get(session_name(root)) or {}
+    if record.get("program") in (None, program):
+        return (record.get("helpers") or {}).get(tier)
 
 
 def model_rollout(roots):

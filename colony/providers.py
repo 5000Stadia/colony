@@ -3055,7 +3055,7 @@ class Codex(Provider):
             return shlex.join(parts)
         return self.local_command(label, s, resume, root)
 
-    def local_command(self, label, s, resume=None, root=None):
+    def local_command(self, label, s, resume=None, root=None, *, register_helpers=True):
         """The person's own `codex`: inline, so its console keeps scrollback, without the update question at
         start; the project's permissions, model and effort. Remote lifecycle lives in codex_remote."""
         from .board import home
@@ -3087,7 +3087,7 @@ class Codex(Provider):
         # the helper tiers, registered for this session (a project file would need the project trusted first);
         # each overlay holds its tier's model and effort (write_helpers)
         from .board import workdir
-        for tier in (self.HELPER_BRIEF if root else ()):
+        for tier in (self.HELPER_BRIEF if root and register_helpers else ()):
             overlay = workdir(root) / ".codex" / "agents" / f"{self.helper_name(tier)}.toml"
             if overlay.exists():
                 name = self.helper_name(tier)

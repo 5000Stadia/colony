@@ -225,16 +225,23 @@ def noted(root, payload, tier, given, home, choice, notes=None, kept=None):
     """A helper starting at home, noted for its record (R191): the pair it runs at, which its transcript doesn't say
     in full (PROVIDER: Claude Code writes no effort there), the pool's placement, and the item whose running notes
     it was given (R206)."""
-    from . import selection
+    from . import console, selection
+    program = providers.key(home)
+    loaded = console.loaded_helper(root, tier, program) if given.get("name") == home.helper_name(tier) else None
     try:
-        pair = selection.helper(root, tier) or {}
+        pick = selection.pair(selection.helper(root, tier))
     except Exception:
-        pair = {}
+        pick = None
+    pair = loaded or pick or {}
+    pending = pick if loaded and pick and not selection.same(loaded, pick) else None
+    if pending:
+        kept = "takes hold at the console's next reload"
     board.append(root, "job-starts.jsonl", {"use": payload.get("tool_use_id"), "at": board.now(), "tier": tier,
-                                            "program": providers.key(home), "model": pair.get("model"),
+                                            "program": program, "model": pair.get("model"),
                                             "effort": pair.get("effort"), "description": given.get("description") or "",
                                             "why": choice["why"], "passed": choice.get("passed", {}),
                                             "zones": choice.get("zones", {}), **({"kept": kept} if kept else {}),
+                                            **({"pick": pending} if pending else {}),
                                             **({"notes": notes} if notes else {})})
 
 

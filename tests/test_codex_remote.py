@@ -924,6 +924,36 @@ class RemoteLaunchTest(unittest.TestCase):
         (self.root / '.board' / 'settings.json').write_text('{"provider":"codex"}')
         self.settings = dict(model='fixture', effort='high', permissions='all', remote=True)
 
+    def test_the_host_and_local_launches_use_the_console_start_pairs(self):
+        import tomllib
+        loaded = {'routine': {'model': 'launch-model', 'effort': 'xhigh'}}
+        newer = {'routine': {'model': 'new-model', 'effort': 'high'}}
+        self.codex.write_helpers(self.root, newer)
+        home = remote.home_for(self.root)
+        with patch.dict(os.environ, {console.HELPER_PAIRS_ENV: json.dumps(loaded)}), \
+                patch.object(self.codex, 'version', return_value='codex-cli ' + remote.TESTED_VERSIONS[-1]), \
+                patch.object(bench, 'effective', return_value=newer), patch.object(remote, 'alive', return_value=False), \
+                patch.object(remote, 'trust_hooks'), patch.object(remote, 'offer_pairing'), \
+                patch.object(remote, 'start'), patch.object(remote, 'Client') as client, \
+                patch.object(remote.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                patch.object(remote.os, 'execvpe') as execute:
+            rpc = client.return_value.__enter__.return_value
+            for mode, status, expected_home in (('source', None, self.source), ('app', 'connected', home),
+                                                ('fallback', 'errored', home)):
+                with self.subTest(mode=mode):
+                    rpc.call.return_value = {'status': status}
+                    with patch('sys.stderr'):
+                        remote.launch(self.root, dict(self.settings, remote=mode != 'source'))
+                    _, args, env = execute.call_args.args
+                    self.assertEqual(env['CODEX_HOME'], str(expected_home))
+                    self.assertEqual('--remote' in args, mode == 'app')
+                    [path] = [Path(json.loads(arg.split('=', 1)[1])) for arg in args
+                              if arg.startswith('agents.colony-routine.config_file=')]
+                    self.assertTrue(path.is_relative_to(home / 'colony-helpers'))
+                    overlay = tomllib.loads(path.read_text())
+                    self.assertEqual({'model': overlay['model'], 'effort': overlay['model_reasoning_effort']},
+                                     loaded['routine'])
+
     def test_launch_passes_permissions_only_to_a_fresh_remote_console(self):
         class Exec(BaseException):
             pass

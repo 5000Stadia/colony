@@ -451,7 +451,7 @@ def prepare_home(root, home, source):
         file.write(text)
 
 
-def overrides(root, home, settings):
+def overrides(root, home, settings, *, tiers=None):
     from . import board, bench, providers
     provider = providers.get('codex')
     config = {'features.hooks': True, 'check_for_update_on_startup': False, 'sqlite_home': str(home)}
@@ -466,10 +466,9 @@ def overrides(root, home, settings):
     config['sandbox_mode'] = {'all': 'danger-full-access', 'plan': 'read-only'}.get(permission, 'workspace-write')
     config['sandbox_workspace_write.writable_roots'] = [str(board.home())]
     from . import lead
-    project = root
-    if project and str(Path(root).resolve()) == lead.info(root)['lead']:
+    if root and str(Path(root).resolve()) == lead.info(root)['lead']:
         config['sandbox_workspace_write.writable_roots'].append(str(lead.plan_root(root)))
-    if project:
+    if root:
         config['sandbox_workspace_write.writable_roots'] += [str(p) for p in lead.workspaces(root)]
     for event, entries in providers.hook_entries(provider).items():
         config['hooks.' + event] = entries
@@ -477,13 +476,20 @@ def overrides(root, home, settings):
     for event in ('PreToolUse', 'PostToolUse'):
         config['hooks.' + event] = config.get('hooks.' + event, []) + [
             {'matcher': '.*request_user_input.*', 'hooks': [{'type': 'command', 'command': hook}]}]
-    tiers = bench.effective(project)
+    config.update(helper_overrides(root, home, bench.effective(root) if tiers is None else tiers))
+    return config
+
+
+def helper_overrides(root, home, tiers):
+    from . import providers, selection
+    provider = providers.get('codex')
     # Immutable helper generations: preparing a pending launch cannot change the
     # overlays still used by an active app turn.
-    pairs = {k: {f: v.get(f) for f in ('model', 'effort')} for k, v in tiers.items()}
+    pairs = {tier: selection.pair(pick) for tier, pick in tiers.items()}
     generation = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()[:12]
     helper_root = home / 'colony-helpers' / generation
     provider.write_helpers(helper_root, tiers, project=root)
+    config = {}
     for tier in tiers:
         name = provider.helper_name(tier)
         overlay = helper_root / '.codex' / 'agents' / (name + '.toml')
@@ -683,12 +689,13 @@ def attach(client, root, config, resume):
 
 
 def launch(root, settings, resume=None):
-    from . import providers
+    from . import console, providers
     provider = providers.get('codex')
     source = Path(os.environ.get('COLONY_CODEX_SOURCE_HOME') or provider.config_home()).resolve()
     home = home_for(root)
     owned = read_json(home / 'colony-transfer.json').get('state') == 'published' or (home / 'colony-owned').exists()
     remote = settings.get('remote', True)
+    tiers = json.loads(os.environ.get(console.HELPER_PAIRS_ENV, 'null'))
     try:
         version = provider.version()
         if not sys.platform.startswith('linux') or not supported_version(version):
@@ -699,8 +706,8 @@ def launch(root, settings, resume=None):
             if not drain(home):
                 raise RemoteError('Remote off is pending until the running app turn finishes')
             report(home, root, 'off')
-            return local(root, settings, resume, home if owned else source)
-        config = overrides(root, home, settings)
+            return local(root, settings, resume, home if owned else source, tiers=tiers)
+        config = overrides(root, home, settings, tiers=tiers)
         if alive(home):
             previous = read_json(home / 'colony-daemon.json')
             if previous.get('fingerprint') != fingerprint(config, source):
@@ -752,20 +759,25 @@ def launch(root, settings, resume=None):
                 return 1
         report(home, root, 'local', reason, thread=resume)
         owned = owned or read_json(home / 'colony-transfer.json').get('state') == 'published'
-        return local(root, settings, resume, home if owned else source)
+        return local(root, settings, resume, home if owned else source, tiers=tiers)
 
 
-def local(root, settings, resume, home):
+def local(root, settings, resume, home, *, tiers=None):
     from . import providers
     provider = providers.get('codex')
-    args = shlex.split(provider.local_command(label(root), settings, resume, root))
     source = Path(os.environ.get('COLONY_CODEX_SOURCE_HOME') or provider.config_home()).resolve()
     project_home = home_for(root)
+    args = shlex.split(provider.local_command(label(root), settings, resume, root,
+                                              register_helpers=home != project_home and tiers is None))
+    config = {}
     if home == project_home:
         # Same persistent hook/helper configuration in embedded mode after remote off.
-        extra = flags(overrides(root, home, settings))
+        config = overrides(root, home, settings, tiers=tiers)
+    elif tiers is not None:
+        config = helper_overrides(root, project_home, tiers)
+    if config:
         index = args.index('resume') if 'resume' in args else len(args)
-        args[index:index] = extra
+        args[index:index] = flags(config)
     help_text = subprocess.run(['codex', '--help'], capture_output=True, text=True).stdout
     if '--no-daemon' in help_text:
         args.insert(1, '--no-daemon')
