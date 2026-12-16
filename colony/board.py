@@ -7148,7 +7148,7 @@ def sent_on(src, text, copied=(), words="", began=None):
     on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does.
     `began`: when they began writing it (answered_line)."""
     answer_asks(src, "in the console")
-    answered_line(src, began)
+    answered_line(src, began, text)
     append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
     for root in copied:
         add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words, author="person")
@@ -8128,15 +8128,31 @@ def mark_line(plist, how, keys, dev="", view=""):
     return out
 
 
-def answered_line(root, began=None):
+def replied_to(rec, text):
+    """The part of the line a message answers with Chat's ↩ (REPLY: that part's first words): the latest of the agent's
+    whose words begin so. None where it answers none, or none matches."""
+    to = REPLY.search(text or "")
+    want = re.findall(r"\w+", to.group(1).lower()) if to else []
+    hit = None
+    for k in rec["order"] if want else ():
+        if k not in rec["notices"] and re.findall(r"\w+", str(rec["rows"][k]["w"])[:600].lower())[:len(want)] == want:
+            hit = k
+    return hit
+
+
+def answered_line(root, began=None, text=""):
     """The person answered in a project's console: what its agent had said until then leaves the line, marked answered,
     so the player never reads them a reply they have dealt with; each can still be played from its Chat (the person's
     answer to gate g05f9b846, Nov 24). `began`: when they began writing it, where the page said; what landed after that
     was held for their writing, never heard, and stays to be read (Dec 14: a reply that landed while they typed was
-    skipped by their send). How many parts left."""
+    skipped by their send). A message answering one reply with ↩ (`text` begins with its words) answers it and what came
+    before it: the replies after it stay to be read (Dec 15: a ↩ to an hour-old reply took the hour's replies they had
+    not heard out of the line, and the player read colony's notices among them alone). How many parts left."""
     upto, at = min(time.time(), began or time.time()), now()
     with _RECLOCK:
         rec, hs = line_rows(root), heard_state(root)
+        if (k := replied_to(rec, text)) is not None:
+            upto = min(upto, rec["rows"][k]["e"])
         rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
                 if k not in rec["notices"] and rec["rows"][k]["e"] <= upto and not _gone(hs, k)
                 and not rec["rows"][k].get("queue_only")]

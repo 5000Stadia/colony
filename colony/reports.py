@@ -244,7 +244,7 @@ def run(trigger, writer=None):
 def write(brief, here):
     """PROVIDER: one fresh, stateless call on colony's routine tier, handed the brief alone: in an empty folder,
     none of the person's settings, connectors or hooks, and nothing to edit or run."""
-    from . import providers, room, tokens
+    from . import providers, room
     p = providers.of(None)
     family = providers.key(p)
     model, effort = room.tier(family, "routine")
@@ -252,7 +252,6 @@ def write(brief, here):
         said = p.consult(brief, model, effort or "medium", here)
     except NotImplementedError:
         return {"text": "", "error": f"{p.label} can't write a report here", "model": model, "family": family}
-    tokens.note(family, said.get("usage"), "report")
     return dict(said, model=model, effort=effort, family=family)
 
 

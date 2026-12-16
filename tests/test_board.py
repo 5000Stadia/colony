@@ -8263,6 +8263,23 @@ class ReaderTest(BoardBase):
         self.assertEqual([r["k"] for r in board.read(self.root, "heard.jsonl")], ["before"])
         self.assertEqual(board.answered_line(self.root), 1, "with no start given, all of it up to now")
 
+    def test_a_reply_to_an_earlier_reply_leaves_the_later_ones_in_the_line(self):
+        # Dec 15: the person's ↩ to an hour-old reply marked the hour's replies they had not heard answered, and the
+        # player read the colony notices among them alone
+        board.track(self.root)
+        start = time.time()
+        said = (("old", 3600, "The seed list is ready for a look"),
+                ("answered", 3000, "Yes, and the tomatoes go in first."),
+                ("later", 600, "I watered the beds and checked the soil."))
+        for k, ago, text in said:
+            board.append(self.root, "line.jsonl", {"k": k, "t": k, "text": text, "author": "agent",
+                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - ago))})
+        msg = '(Replying to: "Yes, and the tomatoes go…")\nPeppers first instead.'
+        self.assertEqual(board.answered_line(self.root, text=msg), 2)
+        self.assertEqual([r["k"] for r in board.read(self.root, "heard.jsonl")], ["old", "answered"])
+        self.assertEqual(board.answered_line(self.root, text='(Replying to: "Words nobody said")\nHm.'), 1,
+                         "a reply matching none answers all, as a message with no ↩ does")
+
     def test_pin_notice_is_heard_once_and_library_mark_clears_on_a_persons_look(self):
         board.track(self.root)
         self.serve()
@@ -11343,6 +11360,28 @@ class ConsultCallTest(unittest.TestCase):
                          {"hooks", "apps", "plugins", "image_generation", "goals", "multi_agent"})
         self.assertIn('web_search="disabled"', cmd)
         self.assertFalse(Path(cmd[cmd.index("-C") + 1]).exists(), "its empty folder goes with it")
+
+    def test_what_a_consult_spent_counts_as_colonys_own_with_cached_input_as_reads(self):
+        """Run --ephemeral, a Codex consult leaves no transcript: unnoted, colony's own asks on Codex never showed on
+        the Usage page, and their share fell to the projects'."""
+        import io
+        from colony import tokens
+
+        class Proc:
+            def __init__(self, cmd, **kw):
+                self.stdin = io.StringIO()
+                self.stdout = iter([json.dumps({"type": "turn.completed", "usage": {
+                    "input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 50}}) + "\n"])
+
+            def kill(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+        providers.get("codex").consult("brief", "gpt-6-astra", "high", Path("/x"), popen=lambda cmd, **kw: Proc(cmd))
+        [(key, counts)] = [(k, v) for k, v in tokens.load()["hours"].items() if k.endswith("|codex|colony:consult")]
+        self.assertEqual(counts, [400, 600, 0, 50])
+        self.assertEqual(tokens.windows()[0][("colony", "Consultants, judges and audits")]["4 h"], 1050)
 
     def test_claude_code_runs_in_an_empty_folder_with_no_settings_and_its_own_cap(self):
         seen = {}

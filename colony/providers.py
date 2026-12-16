@@ -2583,8 +2583,11 @@ class Codex(Provider):
         project's files by path, as Claude Code's consult does. Codex reports tokens, not dollars: price (per 1M tokens
         in, out) turns its usage into what it cost."""
         import tempfile
+        from . import tokens
         with tempfile.TemporaryDirectory(prefix="colony-consult-") as here:
-            return self._consult_in(here, brief, model, effort, price, popen)
+            said = self._consult_in(here, brief, model, effort, price, popen)
+        tokens.note("codex", said.get("usage"), "consult")   # --ephemeral keeps no transcript for the count to read
+        return said
 
     def _consult_in(self, here, brief, model, effort, price, popen):
         import subprocess

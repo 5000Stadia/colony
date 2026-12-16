@@ -355,8 +355,10 @@ def note(prog, usage, kind="scout"):
         if prog == "claude":
             _add(state, hour, prog, f"colony:{kind}", usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
                  usage.get("cache_creation_input_tokens"), usage.get("output_tokens"))
-        else:
-            _add(state, hour, prog, f"colony:{kind}", usage.get("input_tokens"), 0, 0, usage.get("output_tokens"))
+        else:                                         # Codex counts cached input inside input_tokens, as _codex reads it
+            cached = usage.get("cached_input_tokens") or 0
+            _add(state, hour, prog, f"colony:{kind}", (usage.get("input_tokens") or 0) - cached, cached, 0,
+                 usage.get("output_tokens"))
         _save(state)
 
 
