@@ -162,6 +162,12 @@ def wanted(root, *, handoff=False, waits=None):
     return not talking(root)
 
 
+# R201: a version waiting only on the person's review is set aside, and the next starts beside it; the items listed
+# name nothing waiting on the person (roadmap_work leaves out what rests on an item at their try or a gate)
+REVIEW_ASIDE = ("A version waiting on the person's review is set aside: none of these rests on it, so the next version "
+                "can start meanwhile. ")
+
+
 def tick(now=None):
     """Called by the watcher: wake each project that has sat idle long enough with work it can start."""
     if board.restore_held():
@@ -233,7 +239,8 @@ def tick(now=None):
         text = (f"[colony] Idle, with roadmap items that can start: {', '.join(items[:6])}"
                 f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
                 f"The project lead starts the next approved checkpoint with colony progress --start ID, defining it if needed. "
-                f"During review, only take work already approved to run alongside it. "
+                # Dec 16 (dev report): "only work already approved to run alongside it" named nothing a lead could check
+                f"{REVIEW_ASIDE if not version and progress.reviews(root) else ''}"
                 # a hold said only in the reply is read by no one: the next commit would wake it for the same item
                 f"If something holds one, record it where it lasts: a decision for the person as a gate on it "
                 f"(colony gate ... --item {items[0]}), anything else as \"on hold: why\" in its text.")

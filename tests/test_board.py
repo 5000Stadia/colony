@@ -2893,6 +2893,10 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(its["R4"]["after"], ["R1"])
         self.assertEqual(its["R7"]["after"], [], "nor does the part after a menu follow its last option")
         self.assertEqual((its["R5"]["lane"], its["R5"]["text"]), ("hair", "hair one"))
+        # Dec 16 (dev report): `(after …)` before a `(piece: …)` tag was read as following the line above
+        tagged = board.items(board.roadmap(None, "## M1 — Build\n- [ ] R1 a\n- [ ] R2 b\n"
+                                                 "- [ ] R3 c (after R1, R9) (piece: kit)\n"))
+        self.assertEqual((tagged["R3"]["after"], tagged["R3"]["pieces"], tagged["R3"]["text"]), (["R1", "R9"], ["kit"], "c"))
         drawn = {i: f"<row {i}>" for i in ("R5", "R6")}
         lanes = board.part_body(ms["M3"], drawn)
         self.assertIn("<b>hair</b> <span class='muted'>0/1</span>", lanes)
@@ -3820,6 +3824,7 @@ class CarryOnTest(BoardBase):
             self.assertIn("roadmap items that can start: R2, R9.", typed[0], "not R3 (after R2 in its sequence), not Later's")
             self.assertIn("a gate on it (colony gate ... --item R2)", typed[0], "a hold only said in reply is asked again")
             self.assertIn('"on hold: why" in its text', typed[0])
+            self.assertNotIn("review", typed[0], "no version waits on the person's review: nothing said of one")
             carryon.tick(now=1000 + 3 * carryon.IDLE)
             self.assertEqual(len(typed), 1, "once: nothing has changed")
             board.said(self.root, "carry on with R9 please")
@@ -3880,6 +3885,17 @@ class CarryOnTest(BoardBase):
         r = subprocess.run([sys.executable, "-m", "colony", "notes", "--deliver"], cwd=self.root, input=json.dumps(payload),
                            capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
         self.assertEqual((r.returncode, board.asks(self.root)), (0, []), "the person's own words answer it")
+
+    def test_a_version_waiting_on_review_is_said_to_be_set_aside_and_the_next_may_start(self):
+        # Dec 16 (dev report): "only work already approved to run alongside it" named nothing a lead could check (R201)
+        from colony import carryon, progress
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [x] R1 a\n- [ ] R2 b\n")
+        typed = []
+        with self.carrying_on(typed), patch.object(progress, "reviews", return_value=[{"id": "M1", "items": ["R1"]}]):
+            carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+        self.assertEqual(len(typed), 1)
+        self.assertIn(carryon.REVIEW_ASIDE, typed[0])
 
     def test_an_item_naming_a_prerequisite_at_the_persons_try_waits_with_it_and_the_wake_says_so(self):
         # the architect's reading, Dec 7: the wake said "build nothing that rests on it" and offered R3 (after R1) beside it

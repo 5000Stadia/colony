@@ -41,6 +41,7 @@ KIND = re.compile(r"^(.*?)\s*·\s*(" + "|".join(KINDS) + r")\s*$", re.I)
 LANE = re.compile(r"\s*\(lane:\s*([^)]+?)\s*\)")
 # An item may name the 0-3 others that bear on it, before any `(after ...)`: `(related: R5, R9)`. Nothing waits on them.
 RELATED = re.compile(r"\s*\(related:\s*(R\d+(?:\s*,\s*R\d+)*)\s*\)")
+AFTER = re.compile(r"\s*\(after\s+(R\d+(?:[,\s]+R\d+)*)\s*\)")      # `(after R2, R3)` among an item's tags
 # Its agent may flag it for research beside that, `(research)`, with a `## Research` section in its details (R159, research.py).
 RESEARCH = re.compile(r"\s*\(research\)", re.I)
 # Work where a mistake travels, tagged as it is planned (R192's trial): `(risk: money)`, its class in a word or two.
@@ -1332,18 +1333,23 @@ def _roadmap(text, shared, *, order_only=False):
                 continue
             # In a sequence an item builds on the one before it unless it says otherwise: `(after R2, R3)` branches.
             # In a menu, lanes, findings or sections nothing waits on anything it doesn't name, so they may run at once.
-            links = re.findall(r"R\d+", m.group(4) or "")
+            body, named = m.group(3), m.group(4)
+            if named is None and (a := AFTER.search(body)):
+                # among its other tags, not last: Dec 16, a project's 23 items with `(after …)` before a `(piece: …)`
+                # were read as following the line above, and one was offered ahead of what it waits on
+                named, body = a.group(1), body[:a.start()] + body[a.end():]
+            links = re.findall(r"R\d+", named or "")
             seq = current.get("kind", "sequence") == "sequence"
             after = links or ([prev] if prev and seq else [])
-            lane, related, risk = LANE.search(m.group(3)), RELATED.search(m.group(3)), RISK.search(m.group(3))
-            pieces = [k.strip() for g in PIECE.findall(m.group(3)) for k in g.split(",") if k.strip()]
+            lane, related, risk = LANE.search(body), RELATED.search(body), RISK.search(body)
+            pieces = [k.strip() for g in PIECE.findall(body) for k in g.split(",") if k.strip()]
             last = {"id": m.group(2), "state": STATE[m.group(1)],
-                    "text": PIECE.sub("", RISK.sub("", RESEARCH.sub("", RELATED.sub("", LANE.sub("", m.group(3)))))).strip(),
+                    "text": PIECE.sub("", RISK.sub("", RESEARCH.sub("", RELATED.sub("", LANE.sub("", body))))).strip(),
                     "pieces": pieces,
                     "risk": ((risk.group(1) or "").strip() or "risky") if risk else None,
                     "after": after, "links": links, "desc": "", "milestone": current["id"], "lane": lane.group(1) if lane else None,
                     "related": re.findall(r"R\d+", related.group(1)) if related else [],
-                    "research": bool(RESEARCH.search(m.group(3)))}
+                    "research": bool(RESEARCH.search(body))}
             if shared:
                 last['owner'] = shared['owners'].get(last['id']) or shared['lead']
             current["items"].append(last)

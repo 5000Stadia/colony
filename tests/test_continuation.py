@@ -169,6 +169,20 @@ class ContinuationTest(unittest.TestCase):
         self.assertEqual(continuation.session_line(self.root, 'old-session'), '')
         self.assertEqual(self.client.setters(), [])
 
+    def test_colonys_own_pause_for_a_review_does_not_say_wait_while_the_next_version_may_start(self):
+        # Dec 16 (dev report): told to wait for the goal to resume, while the idle wake offered work beside the review
+        self.own(state='paused', paused_by='version waiting for human review')
+        def review(g):
+            next(c for c in g['checkpoints'] if c['id'] == 'M1')['state'] = 'review'
+        lead.update(self.root, review)
+        line = continuation.session_line(self.root, self.tid)
+        self.assertIn('checkpoint M1 is review', line)
+        self.assertIn('Colony paused it while the version waits on the person', line)
+        self.assertIn('colony progress --start ID', line)
+        self.assertNotIn('Wait for the goal to resume', line)
+        progress.pause(self.root, True, by=self.root, why='Waiting for the release test')     # a pause still says wait
+        self.assertIn('Wait for the goal to resume', continuation.session_line(self.root, self.tid))
+
     def test_does_not_adopt_foreign_goal_even_with_matching_objective(self):
         for objective in ('A different personal goal', self.objective()):
             with self.subTest(objective=objective):

@@ -60,8 +60,16 @@ def session_line(root, tid):
     line += f' The native goal is {state}.'
     if state == 'paused':
         receipt = g['goals'].get(str(Path(root).resolve()), {})
-        if owned(goal, receipt, tid) and receipt.get('paused_by') == 'context refresh':
+        by = receipt.get('paused_by') if owned(goal, receipt, tid) else None
+        if by == 'context refresh':
             line += ' Colony paused it for a context refresh. Colony checks for other holds before resuming it at idle.'
+        elif by and c['state'] == 'review' and not (board.paused(root) or g.get('paused')):
+            # Dec 16 (dev report): colony's own pause while a version waits on review read as "wait", while the idle
+            # wake offered the next version beside it, as R201 lets it start
+            return (line + ' Colony paused it while the version waits on the person, and sets the next goal when '
+                    'the next version starts. ' + progress.review_handoff(root) + ' Approved work that does not rest '
+                    'on the version in review may start meanwhile: plan its version and start it with colony progress '
+                    '--start ID.')
         line += ' Wait for the goal to resume before starting automatic work. Respond to new messages and check any results you were waiting for.'
     return line
 

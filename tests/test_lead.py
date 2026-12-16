@@ -386,6 +386,23 @@ class LeadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Only .*the lead'):
             lead.deployed(self.root, actor=self.helper)
 
+    def test_a_file_shown_with_deployed_records_the_receipt_and_is_not_stale_at_once(self):
+        # Dec 16 (dev report): a local review linking a deployed board, shown with --deployed, was accepted, then read
+        # as changed the moment it was shown: only a URL recorded the receipt, while stale() checked it for either
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[?] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        lead.tested(self.root, commit, 'fixture passed', actor=self.root)
+        artifact = self.base / 'review.html'
+        artifact.write_text('<a href="https://example.invalid/board">the deployed board</a>')
+        shown = progress.ready(self.root, str(artifact), commit, 'fixture passed', deployed=True, actor=self.root,
+                               ask='Does the board show the water log?')
+        self.assertEqual(lead.info(self.root)['deployed_commit'], commit)
+        self.assertIsNone(progress.stale(self.root, shown))
+
     def test_one_plan_owner_inheritance_and_generation(self):
         self.pair()
         active = lead.start_item(self.root, 'R2', actor=self.root)
