@@ -16,10 +16,14 @@ manifest.jsonl. The rules, so that nothing later leaks in:
     else from the moment's commit if git tracked it (an earlier version, never a later one); else from what the
     conversation itself recorded of it (Claude Code's instructions attachments); else it is left out;
   - colony's registry comes from its own kept copies (backups/board), the copy replaced first after the moment;
-  - no key: colony's secrets, the connections' keys, the programs' sign-ins and other homes stay out.
+  - no key: colony's secrets, the connections' keys, the programs' sign-ins and other homes stay out;
+  - every file and folder in the copy is dated before the moment.
+`moment` ends by listing the paths the original turn's tool calls named that the copy doesn't hold, and why: a turn
+that leaned on files that can't be set back replays something else.
 
 `run` copies the moment, puts colony at REV where colony lives, lets that colony wire the project (its CLAUDE.md block
-and hooks), and replays the turn once: the same program and model, the same prompt, resumed in the conversation as cut.
+and hooks), and replays the turn once: the same program and model, the same prompt, resumed in the conversation as cut,
+on a clock set back to the moment (a preload library over the program's clock calls).
 The sandbox (bubblewrap) sees only the copy: no other folder of the person's, no live board, tmux, D-Bus or user
 services, and no network but an outside proxy that lets through the model's API alone and logs every attempt. MCP
 servers, connectors and the tools that reach outside through the model's own host (web search, push, remote triggers)
@@ -66,6 +70,22 @@ HOME_BULK = {"trash", "voice", "backups", "archive", "context-cache", "line-scra
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".cache",
              "worktrees", ".next", "dist"}
 OTHER_BOARD_BULK = {"hands", "kept", "replay"}               # helpers' logs and kept runs in other projects' boards
+# Keys a project keeps beside its code (its own sign-ins, service accounts, .env): left out of the copy by name,
+# tracked or not, and any key value still found in a text file is blanked. The replayed agent can reach no service
+# anyway (the seal), but no key of the person's is put in front of it.
+KEY_FILES = re.compile(r"^(\.env(\..+)?|.+\.(pem|key|p12|pfx|jks|keystore|ppk|age)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|"
+                       r"\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.?credentials.*|client_secret.*\.json|"
+                       r"service[-_]account.*\.json|token\.json|.*\.secret)$", re.I)
+KEY_FILES_KEPT = re.compile(r"^\.env\.(example|sample|template|dist)$|\.(py|mjs|js|ts|md|rs|go)$", re.I)
+KEY_DIRS = {"secrets", ".secrets", ".credentials", ".ssh", ".gnupg", ".aws", ".azure", ".gcloud", ".kube", ".docker",
+            ".password-store"}
+KEY_VALUES = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|GOCSPX-[\w-]{10,}|"
+                        rb"sk-ant-[a-z]{3}\d\d-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+                        rb"\bxox[abprs]-[\w-]{10,}|\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}|\bAIza[\w-]{35}|"
+                        rb"(?P<name>\"(?:refresh_token|client_secret|access_token|api_key|apiKey|private_key|password)"
+                        rb"\":\s*\")[^\"\s]{16,}", re.S)
+KEY_BLANK = b"[a key, left out of the replay's copy]"
+KEY_SCAN_MOST = 20 << 20
 TARGET_FILE_MOST, OTHER_FILE_MOST = 50 << 20, 5 << 20
 RESULT_GRACE = 3                                             # seconds after the turn's result before the sandbox ends
 
@@ -397,7 +417,47 @@ class Snapshot:
                     continue
                 self.take(path, most=most)
 
+    def unkey(self):
+        """The last pass over the whole copy: key files out by name, key values blanked where they are written into
+        text git doesn't track (a record, a log, a conversation). A tracked file stays as committed: its history in
+        the copy holds the same text, and a working tree that differs from it would show the agent changes no one
+        made."""
+        tracked, repos = {}, []
+        for dirpath, dirnames, filenames in os.walk(self.fs):
+            if ".git" in dirnames or ".git" in filenames:
+                listed = subprocess.run(["git", "-C", dirpath, "ls-files", "-z"], capture_output=True).stdout
+                tracked[dirpath] = set(os.fsdecode(x) for x in listed.split(b"\0") if x)
+                repos.append(dirpath)
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for d in [d for d in dirnames if d.lower() in KEY_DIRS]:
+                dirnames.remove(d)
+                shutil.rmtree(os.path.join(dirpath, d))
+                self.leave("/" + os.path.relpath(os.path.join(dirpath, d), self.fs), "a folder of keys (by its name)")
+            for name in filenames:
+                f = os.path.join(dirpath, name)
+                if os.path.islink(f):
+                    continue
+                if KEY_FILES.match(name) and not KEY_FILES_KEPT.search(name):
+                    os.unlink(f)
+                    self.leave("/" + os.path.relpath(f, self.fs), "a key file (by its name)")
+                    continue
+                repo = max((r for r in repos if f.startswith(r + "/")), key=len, default=None)
+                if os.path.getsize(f) > KEY_SCAN_MOST or (repo and os.path.relpath(f, repo) in tracked[repo]):
+                    continue
+                with open(f, "rb") as h:
+                    data = h.read()
+                if b"\0" in data[:8192]:
+                    continue
+                blanked, n = KEY_VALUES.subn(lambda m: (m.group("name") or b"") + KEY_BLANK, data)
+                if n:
+                    st = os.stat(f)
+                    with open(f, "wb") as h:
+                        h.write(blanked)
+                    os.utime(f, (st.st_atime, st.st_mtime))
+                    self.note("/" + os.path.relpath(f, self.fs), "keys blanked", keys=n)
+
     def close(self):
+        self.unkey()
         date_back(self.fs, self.at)
         self.manifest.close()
 

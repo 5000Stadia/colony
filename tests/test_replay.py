@@ -1,5 +1,7 @@
 """The replay bench's own rules (R300): what a moment keeps of a record and a conversation, and what the seal lets out."""
 import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
 
@@ -100,6 +102,27 @@ class SealTest(unittest.TestCase):
         self.assertEqual(replay.turn_paths(rows, "/p/Proj"),
                          ["/p/Other One/ROADMAP.md", "/p/Other One/roadmap/R14.md", "/p/Proj/ROADMAP.md",
                           "/p/Proj/notes/a.md", "/p/Proj/b.md"])
+
+    def test_keys_are_left_out_by_name_and_blanked_in_text(self):
+        for name in (".env", ".env.local", "google-calendar.key", "credentials.json", "id_ed25519", "token.json"):
+            self.assertTrue(replay.KEY_FILES.match(name) and not replay.KEY_FILES_KEPT.search(name), name)
+        for name in (".env.example", "credentials.py", "keys.md", "monkey.txt", "README.md"):
+            self.assertFalse(replay.KEY_FILES.match(name) and not replay.KEY_FILES_KEPT.search(name), name)
+        with tempfile.TemporaryDirectory() as d:
+            snap = replay.Snapshot(d, at("2026-12-05T20:18:08Z"))
+            (snap.fs / "p" / "secrets").mkdir(parents=True)
+            (snap.fs / "p" / "secrets" / "a.txt").write_text("x")
+            (snap.fs / "p" / ".env").write_text("TOKEN=abc")
+            fake = "GOCSPX-" + "a" * 20
+            (snap.fs / "p" / "log.jsonl").write_text(
+                '{"client_secret": "%s", "refresh_token": "%s", "note": "client_secret is a field"}' % (fake, "r" * 30))
+            snap.close()
+            self.assertEqual(sorted(os.listdir(snap.fs / "p")), ["log.jsonl"])
+            text = (snap.fs / "p" / "log.jsonl").read_text()
+            self.assertNotIn(fake, text)
+            self.assertNotIn("r" * 30, text)
+            self.assertIn('"refresh_token": "[a key', text)
+            self.assertIn("client_secret is a field", text)
 
     def test_a_left_out_file_is_named_exactly_in_the_sparse_checkout(self):
         self.assertEqual(replay.sparse_pattern("data/a*b[1].csv"), "!/data/a\\*b\\[1\\].csv")
