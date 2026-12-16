@@ -87,7 +87,7 @@ research then, before you design (`fresh-eyes.md`).
 
 ## Starting an item
 
-First decide the item's brief: its details file and its related items' — read those, nothing more.
+First decide the item's brief: its details file and its related items' — read those first, then what they point to that the work needs.
 
 As you mark the item in progress, put a `## Summary` near the top of its details file. In one or two sentences,
 say what the whole item delivers and why it matters. This paragraph shows on the project's Roadmap, under
