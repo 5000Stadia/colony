@@ -394,8 +394,12 @@ def tick(root, target, members, now):
         standing = rule_evidence(root, now - WINDOW, now)
         reading, measure, complete = model_read(target, cases, standing, known, now=now)
         counts = {k["kind"]: len(k["cases"]) for k in reading["kinds"]} if reading else None
+        # each correction's own time and project: the replay bench keeps the take of the turn before it (R300)
+        seats = {Path(m).name: str(m) for m in members}
+        found = [{"at": c["at"], "root": seats.get(c.get("seat"))} for k in reading["kinds"] for c in k["cases"]] \
+            if reading else None
         board.append(root, "corrections.jsonl", {"at": ws.iso(now), "cases": len(cases), "complete": complete,
-                                                "counts": counts, **measure})
+                                                "counts": counts, "found": found, **measure})
         if reading is None:
             return
         # Resume the same decisions if a note, card or lesson write fails after the model has answered.

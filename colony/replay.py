@@ -2,15 +2,25 @@
 sealed off, under a chosen version of colony. A developer tool for colony's own agent, not a colony command: a script
 run with `python3 -I`, standard library only, so it never imports the colony it is testing.
 
-    python3 -I colony/replay.py moment --project ROOT --at TIME --out MOMENT
+    python3 -I colony/replay.py moment --project ROOT --at TIME --out MOMENT [--store STORE]
     python3 -I colony/replay.py run MOMENT --colony REV --out RUN [--steps N] [--minutes N]
     python3 -I colony/replay.py show RUN
+    python3 -I colony/replay.py keep ROOT --at TIME [--why TEXT]      (a hand mark: keep that turn's take)
+    python3 -I colony/replay.py moments [ROOT] [--all]                (the takes kept, store by store)
+    python3 -I colony/replay.py take FOLDER ...                       (colony's hook runs it at each turn)
+
+Takes (below, "takes: each turn's files as they stood"): colony keeps each project's files exactly as each of its own
+agent's turns starts, keeps the takes of the turns before what went wrong (a correction, a helper job corrected or
+redone, a dev report, a hand mark) and drops the rest after KEEP_DAYS; `moment` sets a turn's project files back from
+its take where there is one, and moment.json says, project by project, where the files came from.
 
 `moment` snapshots once what the turn stood on, read only from the live machine: the turn's conversation cut at its
 prompt, every registered project's files at the commit checked out then, their board records cut at that time, colony's
 home and the program's settings as they stood. Each file's source, and each file left out and why, is in MOMENT's
 manifest.jsonl. The rules, so that nothing later leaks in:
-  - tracked files come from the commit HEAD pointed at then (the reflog), with the history up to it and nothing after;
+  - the replayed project's files come from its turn's take where colony made one (exact: its uncommitted work, its
+    private files and its board's state as they stood), over its history up to the commit checked out then;
+  - else tracked files come from the commit HEAD pointed at then (the reflog), with the history up to it and nothing after;
   - a .jsonl record keeps only its rows dated before the moment;
   - any other file is taken from the live machine only if it was last written before the moment (unchanged since);
     else from the moment's commit if git tracked it (an earlier version, never a later one); else from what the
@@ -36,6 +46,7 @@ PROVIDER: Claude Code only for now (its transcripts, flags and settings folder);
 of rollouts and its own seal (its model host also serves its apps and web search).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -49,6 +60,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -304,6 +316,7 @@ class Snapshot:
         self.fs = self.out / "fs"
         self.manifest = open(self.out / "manifest.jsonl", "w")
         self.count = {"files": 0, "bytes": 0, "left": 0}
+        self.never = {str(p) for p in (store_root(),) if p}  # the takes' store holds the projects' future: never copied
 
     def dest(self, path):
         return self.fs / str(Path(path)).lstrip("/")
@@ -401,7 +414,7 @@ class Snapshot:
             for d in sorted(dirnames):
                 from_root = (here / d).relative_to(root or top).parts
                 if d in SKIP_DIRS or (from_root[:1] == (".board",) and len(from_root) == 2 and d in board_skip) or \
-                        (not hidden and d.startswith(".") and d not in (".board", ".claude")):
+                        (not hidden and d.startswith(".") and d not in (".board", ".claude")) or str(here / d) in self.never:
                     self.leave(here / d, "folder the snapshot doesn't take")
                     continue
                 if os.path.islink(here / d):
@@ -458,6 +471,9 @@ class Snapshot:
                     self.note("/" + os.path.relpath(f, self.fs), "keys blanked", keys=n)
 
     def close(self):
+        for never in self.never:
+            if os.path.lexists(self.dest(never)):
+                raise SystemExit(f"the copy holds the takes' store {never}: refused")
         self.unkey()
         date_back(self.fs, self.at)
         self.manifest.close()
@@ -558,7 +574,349 @@ def export_tree(snap, root, tree, skip, stamp):
 GIT_MOST = 600 << 20                                         # another project's git copied whole up to this size
 
 
-def snapshot_project(snap, root, at, target, colony_program):
+# ---------------------------------------------------------------- takes: each turn's files as they stood
+
+# colony's hook starts a take of a project's folder as each turn of its own agent starts (a prompt, a session's start),
+# detached and niced; `moment` sets a turn's files back from its take where there is one. Takes are kept in a bare git
+# store of the folder's own, outside every project, colony's home and what the nightly copy takes, and never placed
+# in a replay's copy: it holds the project's future. A take holds what git sees of the folder (the .gitignore files
+# honoured, the folder's own .git untouched and its local excludes not honoured: the private files a project keeps out
+# of its git, a roadmap or running notes, are the ones only a take holds), every file the folder's git tracks, its
+# board's state files (not its .jsonl records, which a moment cuts by time from the live ones, nor helpers' logs, kept
+# runs, uploads or caches), and colony's own tree beside them, uncommitted work included. Left out, and named in the
+# take's row: a file the folder's git doesn't track past TAKE_FILE_MOST, a folder that is a repository of its own (a
+# nest, a worktree), and keys by name.
+TAKE_FILE_MOST = 20 << 20
+TAKE_LEFT = ["/.board/", "**/.claude/worktrees/", *sorted(d + "/" for d in KEY_DIRS)]
+BOARD_LEFT = {"hands", "kept", "replay", "uploads", "__pycache__"}
+BOARD_CACHES = {"jobs-cache.json"}
+KEEP_DAYS = 14                                               # an unkept take older than this is dropped
+TAKE_SLACK = 120          # a turn's take comes after its prompt's time by the hook's own time (0.4 to 3 s seen)
+
+
+def store_root(given=None):
+    """Where takes are kept: COLONY_MOMENTS (a folder, or off), else colony's machine state, which stays on this
+    machine: neither the nightly copy nor a move to another machine takes it (board.machine_state)."""
+    value = given or os.environ.get("COLONY_MOMENTS") or ""
+    if value == "off":
+        return None
+    return Path(value or Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "colony" / "moments")
+
+
+def store_of(folder, store):
+    return Path(store) / (slug(Path(folder).resolve()) + ".git")
+
+
+def records(path):
+    out = []
+    try:
+        with open(path, errors="surrogateescape") as h:
+            for line in h:
+                row = loads(line)
+                if isinstance(row, dict):
+                    out.append(row)
+    except OSError:
+        pass
+    return out
+
+
+def zsplit(out):
+    return [os.fsdecode(x) for x in out.split(b"\0") if x]
+
+
+def plain_env(**more):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_LITERAL_PATHSPECS="1", **more)
+    return env
+
+
+def sgit(repo, *args, top=None, index=None, data=None, check=True):
+    """git on a store: its objects, the index named, top as the work tree it reads."""
+    env = plain_env(GIT_DIR=str(repo), **({"GIT_WORK_TREE": str(top)} if top else {}),
+                    **({"GIT_INDEX_FILE": str(index)} if index else {}))
+    return subprocess.run(["git", *args], env=env, input=data, capture_output=True, check=check,
+                          cwd=str(top or repo)).stdout
+
+
+def pgit(top, *args):
+    """git reading a folder's own repository, never writing it."""
+    return subprocess.run(["git", "-C", str(top), *args], env=plain_env(), capture_output=True).stdout
+
+
+@contextmanager
+def store_lock(repo, wait):
+    """One take of a folder at a time (and no take while a moment reads its store): yields whether it is held."""
+    with open(str(repo) + ".lock", "a") as h:
+        try:
+            fcntl.flock(h, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def key_name(name):
+    return bool(KEY_FILES.match(name)) and not KEY_FILES_KEPT.search(name)
+
+
+def take_holds(rel):
+    """Whether a take holds a path by its rules (its size, and repositories inside the folder, aside)."""
+    parts = rel.split("/")
+    if parts[0] == ".board":
+        name = parts[-1]
+        return not ((len(parts) > 2 and parts[1] in BOARD_LEFT) or "__pycache__" in parts
+                    or name.endswith((".jsonl", ".lock", ".tmp")) or name in BOARD_CACHES)
+    if "/.claude/worktrees/" in "/" + rel:
+        return False
+    return not (any(p.lower() in KEY_DIRS for p in parts[:-1]) or key_name(parts[-1]))
+
+
+def board_files(top):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(Path(top) / ".board"):
+        rel = Path(dirpath).relative_to(top).as_posix()
+        dirnames[:] = [d for d in dirnames if take_holds(f"{rel}/{d}/x")]
+        out += [f"{rel}/{f}" for f in filenames if take_holds(f"{rel}/{f}")]
+    return out
+
+
+def anchored(rel):
+    """An exclude line naming exactly this path."""
+    line = sparse_pattern(rel)[1:]
+    return line[:-1] + "\\ " if line.endswith(" ") else line
+
+
+def fill(repo, top, index, board):
+    """top's files into the store's index by a take's rules: (tree id, what was left out and why)."""
+    exclude = repo / "info" / "exclude"
+    exclude.write_text("\n".join(TAKE_LEFT) + "\n")
+    left, seen = [], []
+    for entry in zsplit(sgit(repo, "ls-files", "-z", "-t", "-o", "-m", "--exclude-standard", top=top, index=index)):
+        tag, rel = entry[0], entry[2:]
+        if rel.endswith("/"):
+            left.append({"path": rel, "why": "a repository of its own"})
+        elif tag == "?" and key_name(rel.rsplit("/", 1)[-1]):
+            left.append({"path": rel, "why": "a key, by its name"})
+        else:
+            seen.append(rel)
+    forced = []
+    if (top / ".git").exists():                     # tracked files the .gitignore files match: a take holds them too
+        forced = [rel for rel in zsplit(pgit(top, "ls-files", "-z", "-c", "-i", "--exclude-standard"))
+                  if take_holds(rel) and os.path.isfile(top / rel)]
+    if board:
+        forced += board_files(top)
+    big = {}
+    for rel in seen + forced:
+        try:
+            st = os.lstat(top / rel)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size > TAKE_FILE_MOST:
+            big[rel] = st.st_size
+    if big:
+        tracked = set(zsplit(pgit(top, "ls-files", "-z", "-c", "--", *big))) if (top / ".git").exists() else set()
+        left += [{"path": rel, "bytes": size, "why": "larger than a take keeps, not tracked"}
+                 for rel, size in big.items() if rel not in tracked]
+    out = {x["path"] for x in left}
+    if out:
+        with open(exclude, "a") as h:
+            h.write("".join(anchored(p) + "\n" for p in sorted(out)))
+        sgit(repo, "update-index", "--force-remove", "-z", "--stdin", top=top, index=index,
+             data=b"\0".join(os.fsencode(p) for p in sorted(out) if not p.endswith("/")))
+    for attempt in range(3):          # a file gone as it was read; then an index a change of shape confused
+        try:
+            sgit(repo, "add", "-A", top=top, index=index)
+            forced = [rel for rel in forced if rel not in out and os.path.lexists(top / rel)]
+            if forced:
+                sgit(repo, "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", top=top, index=index,
+                     data=b"\0".join(os.fsencode(p) for p in forced))
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            if attempt == 1:
+                Path(index).unlink(missing_ok=True)
+    return sgit(repo, "write-tree", top=top, index=index).decode().strip(), left
+
+
+def head_of(top):
+    if not (Path(top) / ".git").exists():
+        return None, None
+    return (pgit(top, "rev-parse", "-q", "--verify", "HEAD").decode().strip() or None,
+            pgit(top, "symbolic-ref", "-q", "--short", "HEAD").decode().strip() or None)
+
+
+def take(folder, store, root=None, colony=None, at=None, **record):
+    """One take of a folder into its store: the row kept for it, or None while another take of it runs."""
+    began = time.time()
+    folder = Path(folder).resolve()
+    colony = Path(colony or Path(__file__).resolve().parents[1]).resolve()
+    at = began if at is None else float(at)
+    repo = store_of(folder, store)
+    for top in (folder, colony):
+        if top == repo.resolve().parent or top in repo.resolve().parents:
+            raise SystemExit(f"the store {repo.parent} is inside {top}: a take would hold itself")
+    repo.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with store_lock(repo, wait=False) as held:
+        if not held:
+            return None
+        if not (repo / "HEAD").exists():
+            subprocess.run(["git", "init", "-q", "--bare", "--template=", str(repo)], env=plain_env(), check=True,
+                           capture_output=True)
+            for key, value in (("gc.auto", "0"), ("core.untrackedCache", "true"), ("core.autocrlf", "false")):
+                sgit(repo, "config", key, value)
+            (repo / "info").mkdir(exist_ok=True)
+            # the bytes as they stand: no line-end conversion, filter or keyword expansion a folder's attributes ask
+            (repo / "info" / "attributes").write_text("* -text -filter -ident -working-tree-encoding\n")
+        try:
+            tree, left = fill(repo, folder, repo / "index", board=True)
+            ctree = tree if colony == folder else fill(repo, colony, repo / "colony.index", board=False)[0]
+            both = sgit(repo, "mktree", data=f"040000 tree {ctree}\tcolony\n040000 tree {tree}\tproject\n".encode())
+            d = datetime.fromtimestamp(at, timezone.utc)
+            ref = d.strftime("%Y%m%dT%H%M%S") + f"{d.microsecond // 1000:03d}Z"
+            sgit(repo, "update-ref", f"refs/takes/{ref}", both.decode().strip())
+        except (subprocess.CalledProcessError, OSError) as err:
+            why = (getattr(err, "stderr", None) or b"").decode(errors="replace").strip() or str(err)
+            row = {"at": iso(datetime.fromtimestamp(at, timezone.utc)), "t": round(at, 3), "folder": str(folder),
+                   "error": why[-500:]}
+        else:
+            head, branch = head_of(folder)
+            row = {"ref": ref, "at": iso(d), "t": round(at, 3), "took": round(time.time() - began, 3),
+                   "lag": round(time.time() - at, 3), "folder": str(folder), "root": str(root or folder),
+                   "tree": tree, "head": head, "branch": branch, "colony": str(colony),
+                   "colony_head": head_of(colony)[0], "colony_tree": ctree, **record, "left": left}
+        with open(repo / "takes.jsonl", "a") as h:
+            h.write(json.dumps(row) + "\n")
+        kept_at = repo / "kept-at"
+        if not kept_at.exists():
+            kept_at.touch()
+        elif time.time() - kept_at.stat().st_mtime > 86400:   # once a day, the retention pass, after a take
+            retain(repo, time.time())
+            kept_at.touch()
+    return row
+
+
+def take_for(takes, at, until=None):
+    """The take of the turn prompted at `at` (epoch seconds): the first made from then to TAKE_SLACK after, before the
+    next prompt (until). Only that one is exact: the take before it is the turn before's."""
+    end = at + TAKE_SLACK if until is None else min(at + TAKE_SLACK, until)
+    found = [r for r in takes if r.get("ref") and at - 1 <= r["t"] < end]
+    return min(found, key=lambda r: r["t"]) if found else None
+
+
+def triggers(roots):
+    """When something went wrong for the projects whose turns a store holds: (time, why, root) for each correction the
+    weekly read found (R299), each helper job said corrected or redone (at the job's start: the turn that briefed it),
+    and each dev report a project sent."""
+    out = []
+    for root in roots:
+        board = Path(root) / ".board"
+        for row in records(board / "corrections.jsonl"):
+            for case in row.get("found") or []:
+                t = when(case.get("at"))
+                if t and os.path.realpath(case.get("root") or root) == os.path.realpath(root):
+                    out.append((t.timestamp(), "a correction the weekly read found", root))
+        said = {row["job"]: row for row in records(board / "job-outcomes.jsonl") if row.get("job")}
+        for job, row in said.items():
+            t = when(row.get("began"))
+            if t and row.get("outcome") in ("corrected", "redone"):
+                out.append((t.timestamp(), f"helper job {job} {row['outcome']}", root))
+        for row in records(board / "mail.jsonl"):
+            t = when(row.get("at"))
+            if t and row.get("type") == "message" and row.get("dev") and \
+                    os.path.realpath(row.get("source_root") or "/") == os.path.realpath(root):
+                out.append((t.timestamp(), f"dev report {row.get('id')}", root))
+    return out
+
+
+def keeps(takes, found, marks):
+    """{take: [why]}: the take of the turn before each trigger (its project's last before it), and the take of each
+    turn colony's agent marked by hand."""
+    kept = {}
+    for t, why, root in found:
+        before = [r for r in takes if r.get("ref") and r["t"] < t and r.get("root") == root]
+        if before:
+            kept.setdefault(max(before, key=lambda r: r["t"])["ref"], []).append(why)
+    for mark in marks:
+        r = take_for(takes, mark["t"])
+        if r:
+            kept.setdefault(r["ref"], []).append(mark.get("why") or "marked by hand")
+    return {ref: sorted(set(whys)) for ref, whys in kept.items()}
+
+
+def retain(repo, now):
+    """The retention pass: keep the takes a trigger or a hand mark names, drop the rest past KEEP_DAYS, clean the
+    store. Returns (kept rows, dropped rows)."""
+    takes = records(repo / "takes.jsonl")
+    kept = keeps(takes, triggers(sorted({r["root"] for r in takes if r.get("root")})), records(repo / "marks.jsonl"))
+    stay, gone = [], []
+    for r in takes:
+        r.pop("kept", None)
+        if r.get("ref") in kept:
+            r["kept"] = kept[r["ref"]]
+        (stay if r.get("kept") or now - r["t"] <= KEEP_DAYS * 86400 else gone).append(r)
+    refs = [r["ref"] for r in gone if r.get("ref")]
+    if refs:
+        sgit(repo, "update-ref", "--stdin", data="".join(f"delete refs/takes/{ref}\n" for ref in refs).encode())
+    temp = repo / "takes.jsonl.tmp"
+    temp.write_text("".join(json.dumps(r) + "\n" for r in stay))
+    temp.replace(repo / "takes.jsonl")
+    sgit(repo, "gc", "-q", "--prune=now")
+    return stay, gone
+
+
+def from_take(snap, root, repo, took, tree):
+    """The project's files as its turn's take holds them, over the checkout of the commit (tree): tracked files deleted
+    then deleted, files changed or made since the commit written as they stood (copied live where unchanged since,
+    which keeps their dates). Returns the paths settled, for the walk to skip."""
+    held = tree_sizes(repo, took["tree"])
+    left = [x["path"] for x in took.get("left") or []]
+    settled = set(held)
+    for rel in tree:
+        if rel not in held and take_holds(rel) and not any(rel == p or rel.startswith(p.rstrip("/") + "/")
+                                                           for p in left):
+            d = snap.dest(root / rel)
+            if os.path.lexists(d):
+                d.unlink()
+            snap.note(root / rel, "deleted in the working tree then (its turn's take)")
+            settled.add(rel)
+    want = []
+    for rel, (mode, b, size) in held.items():
+        if tree.get(rel, (None, None))[:2] == (mode, b):
+            continue                                         # as checked out
+        live = root / rel
+        if mode != "120000" and live.is_file() and not live.is_symlink() and mtime(live) < snap.at and \
+                file_sha(live) == b:
+            snap.copy_live(live, "live, unchanged since its turn's take")
+        else:
+            want.append((rel, mode, b))
+    proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, env=plain_env())
+    for rel, mode, b in want:
+        proc.stdin.write(b.encode() + b"\n")
+        proc.stdin.flush()
+        header = proc.stdout.readline().split()
+        data = proc.stdout.read(int(header[2]))
+        proc.stdout.read(1)
+        d = snap.dest(root / rel)
+        if d.is_dir() and not d.is_symlink():
+            shutil.rmtree(d)                                 # a folder at the commit, a file by the turn
+        elif os.path.lexists(d):
+            d.unlink()
+        if mode == "120000":
+            d.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(os.fsdecode(data), d)
+            snap.note(root / rel, "its turn's take (a link)")
+        else:
+            snap.write(root / rel, data, "its turn's take", mode=0o755 if mode == "100755" else None,
+                       stamp=took["t"] - 1)
+    proc.stdin.close()
+    proc.wait()
+    proc.stdout.close()
+    return settled
+
+
+def snapshot_project(snap, root, at, target, colony_program, took=None):
     """One project's folder as it stood: its git history up to the moment's commit, checked out (another project's
     large data files left out of its checkout, and its history too where its git is very large), tracked files edited
     before the moment and never since as they were, its board's records cut at the moment, and its untracked files
@@ -573,18 +931,31 @@ def snapshot_project(snap, root, at, target, colony_program):
         # colony's own repository is the program; the version under test is put there at run time. Its board stays
         # as it stood.
         info["kind"] = "colony (program supplied at run time)"
+        info["files_from"] = "the colony under test, placed at run time; its board's files live, unchanged since"
         if (root / ".board").is_dir():
             snap.walk(root / ".board", **walk)
         return info
+    repo, took = took or (None, None)
+    if took:
+        info["take"] = {k: took.get(k) for k in ("ref", "at", "lag", "tree", "head", "branch", "colony_head",
+                                                 "colony_tree", "session")}
+        info["take"]["store"] = str(repo)
+        info["files_from"] = "its turn's take (exact), over the history up to the commit checked out then"
+    else:
+        info["files_from"] = "the commit checked out then, and live files unchanged since" + \
+            (" (no take of its turn)" if target else "")
+    sha, tree = None, {}
     if not (root / ".git").exists():
         info["kind"] += ", no git"
-        snap.walk(root, **walk)
-        return info
-    sha, branch, how = head_at(root, at)
-    info.update(commit=sha, branch=branch, commit_from=how)
+    else:
+        sha, branch, how = (took["head"], took.get("branch") or "main", "its turn's take") \
+            if took and took.get("head") else head_at(root, at)
+        info.update(commit=sha, branch=branch, commit_from=how)
+        if not sha:
+            info["kind"] += ", no commit before the moment"
     if not sha:
-        info["kind"] += ", no commit before the moment"
-        snap.walk(root, **walk)
+        settled = from_take(snap, root, repo, took, {}) if took else set()
+        snap.walk(root, skip=settled, **walk)
         return info
     info["commit_time"] = git(root, "show", "-s", "--format=%cI", sha).strip()
     stamp = int(git(root, "show", "-s", "--format=%ct", sha).strip())
@@ -617,6 +988,9 @@ def snapshot_project(snap, root, at, target, colony_program):
         export_tree(snap, root, tree, skip, stamp)
         info["kind"] += ", files without history (its git is too large to copy)"
         snap.note(root, "the moment's commit's files, without history", commit=sha, branch=branch, files=len(tree))
+    if took:
+        snap.walk(root, skip=from_take(snap, root, repo, took, tree), **walk)
+        return info
     # tracked files: live where written before the moment and different from the commit (work not yet committed
     # then, untouched since); a tracked .jsonl record is cut from the live one, which runs past the commit
     for rel, (mode, b, size) in tree.items():
@@ -777,17 +1151,30 @@ def cmd_moment(a):
     at = when(prompt_row["timestamp"])                       # the moment: the prompt's own time, to the millisecond
     snap = Snapshot(out, at)
     registry, how = registry_at(at)
+    # the project's files from its turn's take, where colony made one (before the next prompt)
+    following = next((row_time(loads(x)) for x in lines[end:] if prompt_of(loads(x)) is not None), None)
+    store = store_root(a.store)
+    if store:
+        snap.never.add(str(store))
+    repo = store_of(root, store) if store else None
+    took = repo and take_for(records(repo / "takes.jsonl"), at.timestamp(), following and following.timestamp())
     projects = []
-    for p in projects_at(registry, at, snap):
-        projects.append(snapshot_project(snap, p, at, target=p.resolve() == root,
-                                         colony_program=p.resolve() == LIVE_COLONY.resolve()))
-    if root not in [Path(p["root"]).resolve() for p in projects]:
-        projects.append(snapshot_project(snap, root, at, target=True, colony_program=False))
+    with store_lock(repo, wait=True) if took else nullcontext():
+        for p in projects_at(registry, at, snap):
+            projects.append(snapshot_project(snap, p, at, target=p.resolve() == root,
+                                             colony_program=p.resolve() == LIVE_COLONY.resolve(),
+                                             took=(repo, took) if took and p.resolve() == root else None))
+        if root not in [Path(p["root"]).resolve() for p in projects]:
+            projects.append(snapshot_project(snap, root, at, target=True, colony_program=False,
+                                             took=(repo, took) if took else None))
     snapshot_colony_home(snap, at, registry, how)
     snapshot_claude(snap, root, transcript, lines, cut, facts, at)
-    # the project's instructions as the conversation last loaded them, where its file changed since
+    # the project's instructions as the conversation last loaded them, where its file changed since (and its turn's
+    # take doesn't hold it as it stood)
     for path, v in facts["instructions"].items():
         p = Path(path)
+        if took and root in p.parents and os.path.lexists(snap.dest(p)):
+            continue
         if v.get("type") == "Project" and v.get("content") is not None and (not p.exists() or mtime(p) >= at):
             snap.write(p, v["content"], "as the conversation last loaded it", loaded=v["at"])
     gitconfig = HOME / ".gitconfig"
@@ -809,7 +1196,9 @@ def cmd_moment(a):
     moment["original_paths"] = paths_in_copy(out, turn_paths([loads(x) for x in lines[cut:end]], cwd))
     (out / "moment.json").write_text(json.dumps(moment, indent=1))
     absent = [x for x in moment["original_paths"] if x["copy"] != "present"]
+    files_from = next((p.get("files_from") for p in projects if Path(p["root"]).resolve() == root), None)
     print(json.dumps({**{k: moment[k] for k in ("project", "at", "session", "cut_line", "colony_then", "snapshot")},
+                      "files_from": files_from,
                       "original_paths": f"{len(moment['original_paths'])} named by the original turn, "
                                         f"{len(absent)} not in the copy", "absent": absent}, indent=1))
 
@@ -1121,7 +1510,8 @@ def sandbox_env(moment, token=None, extra=None):
            # the program's own outside calls that aren't the model: updates, telemetry, error reports, connectors
            "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
-           "CLAUDE_CODE_ENABLE_TELEMETRY": "0"}
+           "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+           "COLONY_MOMENTS": "off"}                  # the colony under test takes no takes of the copy
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     if moment.get("at"):
@@ -1483,6 +1873,57 @@ def cmd_show(a):
     print(render(rows))
 
 
+def cmd_take(a):
+    """The hook's take (colony notes --deliver starts it, detached): niced, its row printed when run by hand."""
+    os.nice(10)
+    if shutil.which("ionice"):
+        subprocess.run(["ionice", "-c", "2", "-n", "7", "-p", str(os.getpid())], capture_output=True)
+    store = store_root(a.store)
+    if store is None:
+        return 0
+    row = take(a.folder, store, root=a.root, colony=a.colony, at=a.at,
+               **{k: v for k, v in (("session", a.session), ("transcript", a.transcript), ("event", a.event),
+                                    ("provider", a.provider)) if v})
+    print(json.dumps(row if row else {"skipped": "another take of this folder is running"}))
+    return 0
+
+
+def cmd_keep(a):
+    """A hand mark: the take of the turn prompted at --at is kept past the retention pass."""
+    at = when(a.at)
+    if not at:
+        raise SystemExit("--at takes an ISO time")
+    repo = store_of(a.project, store_root(a.store))
+    if not (repo / "HEAD").exists():
+        raise SystemExit(f"no takes of {a.project} in {repo.parent}")
+    with open(repo / "marks.jsonl", "a") as h:
+        h.write(json.dumps({"t": at.timestamp(), "at": iso(at), "why": a.why or "marked by hand",
+                            "made": iso(datetime.now(timezone.utc))}) + "\n")
+    r = take_for(records(repo / "takes.jsonl"), at.timestamp())
+    print(json.dumps({"marked": iso(at), "take": r and {k: r.get(k) for k in ("ref", "at", "session", "event")}}
+                     if r else {"marked": iso(at), "take": None, "note": "no take of a turn prompted then (yet)"}))
+    return 0
+
+
+def cmd_moments(a):
+    """Each store: its folder, its takes and their span, its size, and the takes kept and why (--all: every take)."""
+    store = store_root(a.store)
+    for repo in sorted(store.glob("*.git")) if store and store.is_dir() else []:
+        rows = records(repo / "takes.jsonl")
+        if a.project and repo != store_of(a.project, store):
+            continue
+        good = [r for r in rows if r.get("ref")]
+        size = sum(f.stat().st_size for f in repo.rglob("*") if f.is_file())
+        shown = good if a.all else [r for r in good if r.get("kept")]
+        print(json.dumps({"folder": good[-1]["folder"] if good else None, "store": str(repo), "takes": len(good),
+                          "failed": len(rows) - len(good), "first": good[0]["at"] if good else None,
+                          "last": good[-1]["at"] if good else None, "bytes": size,
+                          "marks": len(records(repo / "marks.jsonl")),
+                          "listed": [{k: r.get(k) for k in ("ref", "at", "event", "session", "lag", "kept")}
+                                     for r in shown]}, indent=1))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="replay.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1491,7 +1932,28 @@ def main(argv=None):
     p.add_argument("--at", required=True, help="the turn's prompt time, as the conversation dates it")
     p.add_argument("--session", help="the conversation (its file or session id), if not found by the time")
     p.add_argument("--out", required=True)
+    p.add_argument("--store", help="where takes are kept (default: COLONY_MOMENTS, else colony's machine state)")
     p.set_defaults(fn=cmd_moment)
+    p = sub.add_parser("take", help="keep a folder's files as they stand (colony's hook runs it at each turn)")
+    p.add_argument("folder")
+    p.add_argument("--store")
+    p.add_argument("--root", help="the project on the board, where it isn't the folder")
+    p.add_argument("--colony", help="colony's own folder (default: this script's)")
+    p.add_argument("--at", type=float, help="the hook's time, epoch seconds")
+    for name in ("--session", "--transcript", "--event", "--provider"):
+        p.add_argument(name)
+    p.set_defaults(fn=cmd_take)
+    p = sub.add_parser("keep", help="keep the take of the turn prompted at --at past the retention pass")
+    p.add_argument("project")
+    p.add_argument("--at", required=True)
+    p.add_argument("--why")
+    p.add_argument("--store")
+    p.set_defaults(fn=cmd_keep)
+    p = sub.add_parser("moments", help="the takes kept, store by store")
+    p.add_argument("project", nargs="?")
+    p.add_argument("--all", action="store_true", help="every take, not only the kept ones")
+    p.add_argument("--store")
+    p.set_defaults(fn=cmd_moments)
     p = sub.add_parser("run", help="replay the moment's turn once, sealed, under colony at REV")
     p.add_argument("moment")
     p.add_argument("--colony", required=True, help="a colony commit, branch or tag")
