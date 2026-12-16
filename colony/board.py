@@ -14131,7 +14131,7 @@ def settings_page(reg):
                   f"strongest model reads each project's plan once, then again as each milestone closes (or, for one that "
                   f"runs long, once about $600 of work is at stake since), looks at the items it asks to see as each starts, and diagnoses an item in trouble; its notes "
                   f"go to the project's agent <span class='muted'>(no next reading of a plan while its last note is "
-                  f"unanswered, none after two in a row taken up nowhere; every third also goes to the workhorse, to "
+                  f"unanswered; every third also goes to the workhorse, to "
                   f"compare; on the step-up model, waiting while that model's own week has run out)</span></label>"
                   + "<button>Save</button></form>")
     claude = pv.get("claude")
