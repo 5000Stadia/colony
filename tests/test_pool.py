@@ -703,6 +703,31 @@ class PoolTest(unittest.TestCase):
                         self.assertIn("SendMessage", err.getvalue())
                     self.assertEqual(json.loads(path.read_text())["tells"], [])
 
+    def test_a_server_the_program_opens_with_is_no_command_of_the_run(self):
+        # a project's report, Dec 16: three helpers were carried on for a plugin's server their program had started
+        # as it opened (npm, then a shell), which ended with the program as a command left running would
+        import subprocess, sys, time
+        script = ("import subprocess, time\n"
+                  "subprocess.Popen(['timeout', '30', 'sh', '-c', 'sleep 30 # opened'])\n"
+                  "time.sleep(1.0)\n"
+                  "subprocess.Popen(['sh', '-c', 'sleep 30 # ran'])\n"
+                  "subprocess.Popen(['timeout', '30', 'sh', '-c', 'sleep 30 # ran later'])\n"
+                  "time.sleep(30)\n")
+        program = subprocess.Popen([sys.executable, "-c", script])
+        try:
+            time.sleep(1.8)
+            with patch.object(hand, "OPENING", 0.5):
+                seen = [c["command"] for c in hand.commands(program.pid)]
+            self.assertEqual(sorted(seen), ["sh -c sleep 30 # ran", "sh -c sleep 30 # ran later"],
+                             "what it opened with is passed over; a command it ran, at once or through another process, is not")
+        finally:
+            for pid in [program.pid] + hand.descendants(program.pid):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+            program.wait()
+
     def test_a_run_that_ends_inside_its_own_command_is_carried_on_once_what_lives_on_of_it_has_ended(self):
         # a project's report, Dec 12: a chores helper twice ended its run while its own test run still waited for
         # cores, its work unchecked and uncommitted; its program ended the queued run with it

@@ -44,6 +44,8 @@ GO_ON = ("Colony paused you mid-task at your program's usage limit, and the limi
 LINGER = 60                         # a command running this long when its run ends was one the run had waited on
 TICK = 1                            # how often the commands a run is inside are looked at for their end
 GRACE = 2                           # a command gone this close to its run's end went with it (a report takes longer)
+OPENING = 10                        # a process its program starts this soon, under another name, is one it opens with:
+                                    # a plugin's server, run through npm and a shell (Dec 16), never a command of the run
 CARRY = 2                           # how many times one run is carried on past such an end
 OUTLAST = 2 * 3600                  # the longest colony waits for what lives on of it, before it carries the run on
 LEFT_RUNNING = ("Your run ended while a command you started was still running: `{command}` ({minutes} min in). "
@@ -808,7 +810,8 @@ def _lives(pid, start):
 
 def commands(pid):
     """The commands a run is inside now: each shell under its program that no shell started (a test it ran, a wait
-    for a test slot; the program's own long-lived helpers, an MCP server or a host, are no shell), with its command
+    for a test slot; the program's own long-lived helpers, an MCP server or a host, are no shell, and nothing under
+    a process it opened with counts: OPENING), with its command
     line, how long it has run (seconds), and every process under it by start: [{pid, command, age, tree: {pid:
     start}}], the longest running first."""
     kids, info = {}, {}
@@ -822,13 +825,17 @@ def commands(pid):
         tick, up = os.sysconf("SC_CLK_TCK"), float(Path("/proc/uptime").read_text().split()[0])
     except (OSError, ValueError):
         return []
+    born, own = (info[pid][1], info[pid][0]) if pid in info else (None, None)
     out, todo = [], list(kids.get(pid, []))
     while todo:
         kid = todo.pop()
         if kid not in info:
             continue
         if info[kid][0] not in SHELLS:
-            todo.extend(kids.get(kid, []))
+            opened = (born is not None and info[kid][3] == pid and info[kid][0] != own
+                      and (info[kid][1] - born) / tick < OPENING)
+            if not opened:
+                todo.extend(kids.get(kid, []))
             continue
         tree, under = {}, [kid]
         while under:
