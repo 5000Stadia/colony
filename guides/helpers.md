@@ -23,7 +23,9 @@ the second. They can run together. Colony prefers a comparable model on a differ
 the project's model choices, permissions and usage allow it.
 
 For a blind review, start a fresh general-purpose helper and give it only the material it should judge. The ordinary
-Colony tiers share the item's running notes, which may already contain the result.
+Colony tiers share the item's running notes, which may already contain the result. One that must not see the
+project at all starts with `colony hand --start` from an empty scratch folder, its brief naming no roadmap item: it
+then sees only its brief and the paths it names.
 
 A brief says who runs which tests: the helper runs those for what it changed, and the shared set (a full suite, a
 browser set) runs once, by whoever merges; two agents running the same set pay for it twice. It also settles where

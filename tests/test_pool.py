@@ -591,6 +591,23 @@ class PoolTest(unittest.TestCase):
         hand.hook(io.StringIO("garbage"), out)
         self.assertEqual(out.getvalue(), "", "any error lets the helper start")
 
+    def test_a_general_purpose_helper_gets_no_running_notes(self):
+        # a project's report, Dec 16: blind readers given an item's running notes met the hypothesis under test in
+        # their head, and added notes to a reply asked to be exact; the guides' blind reader is the all-purpose helper
+        from colony import worknotes
+        said = ("R7", self.root / ".board" / "worknotes" / "R7.md", "Running notes for R7: read them.")
+        for name, expect in (("general-purpose", False), ("colony-routine", True)):
+            with self.subTest(name=name):
+                for f in hand.folder(self.root).glob("*.json"):
+                    f.unlink()
+                payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_input": {
+                    "subagent_type": name, "description": "R7 blind read", "prompt": "Answer in JSON only."}}
+                with patch.object(board, "root_of", lambda path=".": self.root), patch("subprocess.Popen", MagicMock()), \
+                        patch.object(worknotes, "for_start", return_value=said):
+                    hand.hook(io.StringIO(json.dumps(payload)), io.StringIO())
+                job = json.loads(next(hand.folder(self.root).glob("*.json")).read_text())
+                self.assertEqual("Running notes for R7" in job["prompt"], expect)
+
     def test_a_handed_run_reports_to_the_agent_as_a_note(self):
         choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
         job = hand.start(self.root, "routine", choice, {"prompt": "Build it.", "description": "Build"}, str(self.root),

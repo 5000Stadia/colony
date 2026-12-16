@@ -150,7 +150,11 @@ def hook(stdin=None, stdout=None, console=None):
                 and given.get("isolation") != "remote"):
             from . import pool, worknotes
             choice = _review_choice(root, tier, given.get("description"), pool.choose(root, tier))
-            notes = worknotes.for_start(root, tier, given.get("description"), given.get("prompt"))
+            # The guides' fresh reader for a blind review is the program's all-purpose helper, given only its brief:
+            # it is placed as a tier but gets no item's running notes (Dec 16, a project's report: blind readers
+            # opened notes headed by the hypothesis under test, and added notes to an exact-output reply).
+            notes = (None if given.get("name") in home.GENERIC_HELPERS else
+                     worknotes.for_start(root, tier, given.get("description"), given.get("prompt")))
             if notes and readable:
                 given = dict(given, prompt=worknotes.brief_with(given["prompt"], notes))
             away = choice["program"] != providers.key(home)
