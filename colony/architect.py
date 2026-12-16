@@ -159,18 +159,22 @@ def _rank(program, model, effort=None):
     return at[0] if at else max((e["index"] for e in entries), default=None)
 
 
-def strongest(root=None):
-    """Choose among each program's step-up picks within SPREAD points of the highest score. Prefer the lowest pool
+def strongest(root=None, *, tier="step-up", available_at=None):
+    """Choose among each program's picks at the given tier within SPREAD points of the highest score. Prefer the lowest pool
     zone, then the lowest pace-weighted share of a week in that zone. Use the cheapest per task if any of those
     shares is unknown. With root, exclude programs past the project's own week limit.
-    Return {"program", "model", "effort"}, or None if no program has an eligible pick."""
-    from . import intelligence, pool, providers, selection, turbo
+    With available_at, skip stopped programs and spent models at that time. Return the pick, or None."""
+    from . import intelligence, pool, providers, selection, turbo, usage
     picks = []
     for key, p in providers.PROVIDERS.items():
         try:
             if not (providers.usable(p) and providers.supplies(p, "consult")) or (root and pool._limited(root, key)):
                 continue
-            chosen = selection.resolve(key, "step-up")
+            if available_at is not None and stopped(key, available_at):
+                continue
+            chosen = selection.resolve(key, tier)
+            if available_at is not None and chosen["model"] in usage.spent(key, available_at):
+                continue
         except Exception:
             continue
         rank = _rank(key, chosen["model"], chosen.get("effort"))
@@ -181,7 +185,7 @@ def strongest(root=None):
         return None
     top = max(rank for rank, _, _ in picks)
     near = [x for x in picks if x[0] >= top - intelligence.SPREAD]
-    now = time.time()
+    now = time.time() if available_at is None else available_at
     if len(near) > 1:
         state, settings = turbo.load(), board.registry()["settings"]
         zones = {pick["program"]: pool._zone(pick["program"], state, settings, now) for _, _, pick in near}

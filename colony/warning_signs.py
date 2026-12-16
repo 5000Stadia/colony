@@ -1216,8 +1216,12 @@ def check(now=None):
         except Exception:
             pass
         finally:
-            with _lock:
-                _running = False
+            try:
+                from . import corrections
+                corrections.check()
+            finally:
+                with _lock:
+                    _running = False
     threading.Thread(target=work, daemon=True).start()
     return True
 

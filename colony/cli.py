@@ -1198,7 +1198,7 @@ def cmd_lesson(a):
     for r in lessons.load():
         if r["state"] in ("adopted", "proposed", "suspect"):
             where = "every project" if r["scope"] == "colony" else name_of(r["scope"])
-            print(f"{r['id']} [{r['state']}] colony {r['action']} · {where} · shown {r.get('shown', 0)}: {r['text']}")
+            print(f"{r['id']} [{r['state']}] {lessons.action_label(r)} · {where} · shown {r.get('shown', 0)}: {r['text']}")
     return 0
 
 
@@ -1395,7 +1395,7 @@ def cmd_notes(a):
             from . import codex_remote
             if not codex_remote.accepts_hook(root, payload):
                 return 0
-        from . import vision, context, lead, nest, rules, continuation
+        from . import vision, context, lead, nest, rules, continuation, lessons
         payload.setdefault("hook_event_name", "SessionStart" if a.session else "UserPromptSubmit")
         registered = context.register(root, a.console or providers.key(context.program(root)), payload)
         if a.session and payload.get('source') != 'compact':
@@ -1462,6 +1462,7 @@ def cmd_notes(a):
             board.open_gates_line(root) if spoke else "",
             lead.role_text(root) if a.session else '',
             rules_text,
+            lessons.session_text(root, a.session) if not held_back else '',
             nest_text,
             nest_line,
             engagement,
