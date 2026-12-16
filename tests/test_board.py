@@ -3735,7 +3735,8 @@ class CarryOnTest(BoardBase):
             carryon.tick(now=1000 + carryon.IDLE + 1)
             [wake] = typed
             self.assertIn("your helpers still running, R4, R5 look free to start", wake)
-            self.assertIn('Recheck the roadmap and start one, or record why each waits with "on hold: why"', wake)
+            self.assertIn('Start each you are confident runs alongside without trouble', wake)
+            self.assertIn('or record why each waits with "on hold: why"', wake)
             [record] = board.read(self.root, "carryon.jsonl")
             self.assertEqual((record["kind"], record["items"]), ("alongside", ["R4", "R5"]))
 

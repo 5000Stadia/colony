@@ -241,8 +241,9 @@ def tick(now=None):
             running_work = "your helpers" if current.handed_jobs or current.screen_helpers else "your background work"
             listed = ", ".join(items[:6]) + (" and more" if len(items) > 6 else "")
             text = (f"[colony] With {running_work} still running, {listed} {'look' if len(items) > 1 else 'looks'} "
-                    "free to start if a slot is free. Recheck the roadmap and start one, or record why each "
-                    'waits with "on hold: why" in its item text or a gate on the item.')
+                    "free to start. Start each you are confident runs alongside without trouble (no shared files, no result "
+                    "it needs first), or record why each waits with \"on hold: why\" in its item text or a gate on the "
+                    "item.")
             if waits:
                 text += " Take only work already approved to run alongside what waits for the person."
         elif version:
