@@ -3711,39 +3711,69 @@ class HintTest(BoardBase):
                          "the one on hold waits by its own words; a usual under an hour reads in minutes, not 0 h")
 
 class CarryOnTest(BoardBase):
-    def test_no_nudge_while_its_helpers_or_background_work_run(self):
-        """Its helpers tell it when they end: a carry-on nudge meanwhile only wakes it for nothing."""
-        from colony import carryon, chat, lingering
+    def handed_job(self, jid, **fields):
+        from colony import hand
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        (hand.folder(self.root) / f"{jid}.json").write_text(json.dumps(
+            dict({"id": jid, "at": board.now(), "state": "running", "program": "codex"}, **fields)))
+
+    def test_running_helpers_leave_roadmap_work_to_start_and_a_helper_commit_does_not_repeat_the_wake(self):
+        from colony import carryon
+        board.track(self.root)
+        path = self.root / "ROADMAP.md"
+        plan = ("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R1 a\n- [~] R2 b\n"
+                "- [~] R3 c\n- [ ] R4 d\n- [ ] R5 e\n")
+        path.write_text(plan)
+        self.commit("lay out the work")
+        self.handed_job("h1234abcd", description="r1_build", prompt="Also build R2.")
+        self.handed_job("h1234abce", description="Build R4", state="done")
+        snap = {"state": "working", "resting": True, "lines": [], "helpers": [{"what": "Build R3"}]}
+        typed = []
+        with self.carrying_on(typed, snap):
+            carryon.tick(now=1000)
+            self.assertEqual(typed, [])
+            carryon.tick(now=1000 + carryon.IDLE + 1)
+            [wake] = typed
+            self.assertIn("your helpers still running, R4, R5 look free to start", wake)
+            self.assertIn('Recheck the roadmap and start one, or record why each waits with "on hold: why"', wake)
+            [record] = board.read(self.root, "carryon.jsonl")
+            self.assertEqual((record["kind"], record["items"]), ("alongside", ["R4", "R5"]))
+
+            before = self.git("rev-parse", "HEAD")
+            self.commit("helper update")
+            self.assertNotEqual(self.git("rev-parse", "HEAD"), before)
+            path.write_text(plan.replace("- [ ] R4 d\n- [ ] R5 e\n", "- [ ] R5 e\n- [ ] R4 d\n"))
+            carryon._idle.clear()  # a new watcher still remembers the set it sent
+            carryon.tick(now=2000); carryon.tick(now=2000 + carryon.IDLE + 1)
+            self.assertEqual(typed, [wake], "same set after a commit and reorder")
+            path.write_text(plan.replace("- [ ] R5 e", "- [ ] R5 e on hold: needs a part"))
+            carryon.tick(now=2000 + carryon.IDLE + 2)
+            self.assertEqual(len(typed), 2)
+            self.assertIn("R4 looks free to start", typed[-1])
+
+    def test_an_idle_lead_can_carry_on_beside_a_background_command_but_not_a_hidden_turn(self):
+        from colony import carryon, lingering
         board.track(self.root)
         (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [ ] R2 b\n")
-        carryon._idle.clear()
-        typed, helping, commands = [], [True], [["sleep 600"]]
-        with patch.object(carryon.board, "projects", return_value=[self.root]), \
-                patch.object(carryon.console, "running", return_value=True), \
-                patch.object(carryon.console, "snapshot", return_value={"state": "idle", "lines": []}), \
-                patch.object(carryon.console, "drafting", return_value=False), \
-                patch.object(carryon.console, "attached", return_value=False), \
-                patch.object(chat, "helpers", side_effect=lambda snap: helping[0]), \
-                patch.object(lingering, "commands", side_effect=lambda root, name: commands[0]), \
-                patch.object(carryon.console, "type_into", side_effect=lambda name, text: typed.append(text) or True):
+        typed = []
+        with self.carrying_on(typed), patch.object(lingering, "commands", return_value=[{"what": "Run checks"}]), \
+                patch.object(console, "busy", return_value="its app host is still running a turn") as hidden:
             carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
-            self.assertEqual(typed, [], "a helper still runs")
-            helping[0] = False
+            self.assertEqual(typed, [])
+            hidden.return_value = None
             carryon.tick(now=1000 + carryon.IDLE + 2)
-            self.assertEqual(typed, [], "a background command still runs")
-            commands[0] = []
-            carryon.tick(now=1000 + carryon.IDLE + 3)
-            self.assertEqual(len(typed), 1, "nothing of its own running: told it can carry on")
+            self.assertIn("your background work still running, R2 looks free to start", typed[0])
 
     def test_a_project_held_by_a_usage_pause_is_not_told_to_carry_on(self):
         # Nov 24, a project held by its week limit: it was told it could carry on (the pause was looked up by its
         # program's name, where colony keeps it by the project's)
-        from colony import carryon, usage
+        from colony import carryon, throttle, usage
         board.track(self.root)
         (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build\n- [ ] R2 b\n")
         carryon._idle.clear()
         (usage.folder()).mkdir(parents=True, exist_ok=True)
         (usage.folder() / "paused.json").write_text(json.dumps({str(self.root): {"provider": "claude", "window": "claude weekly"}}))
+        self.handed_job("h1234abcd", description="Build R1")
         typed = []
         with patch.object(carryon.board, "projects", return_value=[self.root]), \
                 patch.object(carryon.console, "running", return_value=True), \
@@ -3754,17 +3784,20 @@ class CarryOnTest(BoardBase):
             carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
             self.assertEqual(typed, [], "held by its week limit")
             (usage.folder() / "paused.json").write_text("{}")
-            # Nov 24: a helper colony ran on Codex for it was still at work: no nudge for nothing
-            from colony import hand
-            hand.folder(self.root).mkdir(parents=True, exist_ok=True)
-            job = hand.folder(self.root) / "h1234abcd.json"
-            job.write_text(json.dumps(dict(id="h1234abcd", at=board.now(), state="running")))
-            with patch.object(carryon.time, "time", return_value=time.time()):
-                carryon.tick(now=time.time() + carryon.IDLE + 2)
-            self.assertEqual(typed, [], "its handed helper still at work")
-            job.write_text(json.dumps(dict(id="h1234abcd", at=board.now(), state="done")))
-            carryon.tick(now=1000 + carryon.IDLE + 2)
-            self.assertEqual(len(typed), 1, "the pause over: told it can carry on")
+            with patch.object(throttle, "reason", return_value="holding new automatic turns"):
+                carryon.tick(now=1000 + carryon.IDLE + 2)
+            self.assertEqual(typed, [], "throttle still holds new turns")
+            with patch.object(board, "waiting_items", return_value=[{"kind": "screen", "key": "draft:1"}]):
+                carryon.tick(now=1000 + carryon.IDLE + 3)
+            self.assertEqual(typed, [], "a draft still waits on the person's screen")
+            self.handed_job("h1234abcd", description="Build R2")
+            carryon.tick(now=1000 + carryon.IDLE + 4)
+            self.assertEqual(typed, [], "a running helper holds all startable work")
+            self.handed_job("h1234abcd", description="Build R2", state="done")
+            carryon.tick(now=1000 + carryon.IDLE + 5)
+            self.assertIn("Idle, with roadmap items that can start: R2.", typed[0])
+            [record] = board.read(self.root, "carryon.jsonl")
+            self.assertEqual(record["kind"], "idle")
 
     def test_an_idle_agent_with_work_it_can_start_is_told_once_until_something_changes(self):
         from colony import carryon
