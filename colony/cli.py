@@ -2633,8 +2633,9 @@ def main(argv=None):
     p = sub.add_parser("hand", help="a helper colony runs on another program: start one there, or stop it")
     one = p.add_mutually_exclusive_group(required=True)
     one.add_argument("--start", metavar="TIER", help="start a helper of TIER (routine, step-up, ...) on the program "
-                     "colony picks for it, its brief on stdin word for word; where colony keeps it here, it starts "
-                     "nothing and says so")
+                     "colony picks for it, its brief on stdin word for word, in the folder this runs from (run from "
+                     "an empty folder, it never sees the project's instructions; its job stays the project's); where "
+                     "colony keeps it here, it starts nothing and says so")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
