@@ -15,12 +15,14 @@ look, then the plan:
   Dec 9); and, as the backstop for a milestone that runs long, when what is at stake since its last reading passes
   LEVEL dollars: what the items finished since then used (R196's item use: the
   agent's own share and its helpers', every program), plus the open items it has not seen (not on hold) at the
-  project's median per finished item (the colony's where the project has fewer than FEW). It looks back at what was
-  finished since and forward at the open plan, against the vision, and lists items to merge, split or write out (R289).
-  With nothing open, it reads the plan as built. A rewritten vision makes the open plan unseen again; new unseen items
-  settle first, as a fresh plan does. After the first, at most one plan reading a project every SPACED, whatever
-  closes in between (the person's pick, Dec 13: one project closing a milestone every 25 minutes had $177 of readings
-  in a day, against a few dollars of its own work);
+  project's median per finished item (the colony's where the project has fewer than FEW). It shows the lead its
+  project as one thing on one screen (what the vision asks, how the plan serves it, how its parts hang together, how
+  the work has gone) and asks at most two questions, nothing owed back (R301, the person's direction of Dec 16: a
+  strong agent decides better from a clear overview than from changes to take up). With nothing open, it shows the
+  plan as built. A rewritten vision makes the open plan unseen again; new unseen items settle first, as a fresh plan
+  does. After the first, at most one plan reading a project every SPACED, whatever closes in between (the person's
+  pick, Dec 13: one project closing a milestone every 25 minutes had $177 of readings in a day, against a few dollars
+  of its own work);
 - a look: each plan reading ends naming at most NAMED open items it wants to see before they are built
   (`Before building: R4, R7`, or none); as each goes in progress, one look at it alone: go, or what to change. Once
   an item; a pick stands through later readings until its item starts or closes;
@@ -30,9 +32,9 @@ look, then the plan:
   hourly while items are in progress: reading the transcripts takes seconds). It leaves the plan's bookkeeping (what
   is seen, what is counted) as it was: it read one item, not the plan.
 
-Two brakes, on plan readings only: none while the lead has not answered the last one's note (`colony noted`; a reading
-that said `Nothing to change.` sent none); and after two answered in a row with nothing taken up (`Nothing to
-change.`, or the lead's answer begins `taken up 0`), none until a trouble reading answers or the vision is rewritten
+Two brakes, on plan readings only: none while the lead has not answered the last one's note (`colony noted`); and
+after two answered in a row with nothing changed (the lead's answer begins `changed: nothing`, or `taken up 0` to a
+note from before R301), none until a trouble reading answers or the vision is rewritten
 (the person's own call, a Strongest, now message, leaves no record per project to lift it on). Every COMPARE-th
 answered plan reading across the colony also goes, with the same brief, to the workhorse (the routine pick of the
 seat's program): its notes kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
@@ -55,6 +57,7 @@ import hashlib
 import json
 import re
 import secrets
+import shlex
 import statistics
 import threading
 import time
@@ -81,10 +84,9 @@ LOST = 3600                 # a visit marked running this long ago was lost (the
 FINISHED = ("done", "verify")
 OPEN = ("todo", "doing")
 TROUBLE = ("failure", "corrected", "costly")
-NOTHING = "nothing to change"
 BEFORE = re.compile(r"^\W*before building\W*:\s*(.*)$", re.I)
-NO_UPKEEP = re.compile(r"^[\W_]*plan upkeep[\W_]*:[\s`*_]*none[\s`*_]*$", re.I)
-NONE_TAKEN = re.compile(r"^\W*taken up\s+0\b", re.I)
+# the lead changed nothing after a plan reading: `changed: nothing` (R301), or `taken up 0` to a note sent before it
+UNCHANGED = re.compile(r"^\W*(?:changed\W*(?:nothing|none)\b|taken up\s+0\b)", re.I)
 
 _busy = threading.Lock()                # one visit at a time across the colony
 _state_lock = threading.Lock()
@@ -464,13 +466,14 @@ def _looking(ids, st, open_ids):
 
 
 def _empty(p, replies):
-    """A plan reading with nothing taken up: its answer was `Nothing to change.`, or the lead's begins `taken up 0`."""
-    return p.get("nothing") or bool(p.get("note") and NONE_TAKEN.match(replies.get(p["note"]) or ""))
+    """A plan reading after which the lead changed nothing: its answer begins `changed: nothing` (or `taken up 0`, to
+    a note sent before R301; a reading kept from then that said `Nothing to change.` sent none, and counts too)."""
+    return p.get("nothing") or bool(p.get("note") and UNCHANGED.match(replies.get(p["note"]) or ""))
 
 
 def brakes(root, st):
     """Why no plan reading starts now though one is due, or None: ("held", …) while the lead has not answered the last
-    one's note; ("stopped", …) after two answered in a row with nothing taken up."""
+    one's note; ("stopped", …) after two answered in a row with nothing changed."""
     plans, nid = st.get("plans") or [], st.get("plan_note")
     if not plans and not nid:
         return None
@@ -480,7 +483,7 @@ def brakes(root, st):
         notes = []
     replies = {n["id"]: n.get("reply") for n in notes if n.get("addressed_at")}
     if len(plans) >= 2 and all(_empty(p, replies) for p in plans[-2:]):
-        return "stopped", "two plan readings in a row with nothing taken up"
+        return "stopped", "two plan readings in a row with nothing changed"
     if nid and any(n["id"] == nid for n in notes) and nid not in replies:
         return "held", f"the lead has not answered note {nid}"
     return None
@@ -619,11 +622,11 @@ def _words(root, details, shown):
     kept += [f"their {what_} ({shown(root / '.board' / name)})" for what_, name in
              (("notes to the agent", "notes.jsonl"), ("answers to questions put to them", "gates.jsonl"))
              if (root / ".board" / name).is_file()]
-    return ((f"The person's own words are on record: {'; '.join(kept)}. Read them where a point turns on what the "
+    return ((f"The person's own words are on record: {'; '.join(kept)}. Read them where what you say turns on what the "
              "person wants. What you still lack, and the project's agent has, is its conversations with the person: "
-             "where a point may turn on something said there, say so.") if kept else
-            ("You lack one thing the project's agent has: its conversations with the person. Where a point may turn on "
-             "something said there, say so."))
+             "where what you say may turn on something said there, say so.") if kept else
+            ("You lack one thing the project's agent has: its conversations with the person. Where what you say may turn "
+             "on something said there, say so."))
 
 
 def _where(root):
@@ -638,6 +641,7 @@ def brief(root, what):
     """The architect's brief, written by colony (the lead writes none of it): the person's vision, the whole roadmap
     with what finished since the last reading and what is new to it marked, what to read, and the task. A look's and
     a trouble's are their own (look(), diagnosis())."""
+    from . import lead
     root = Path(root)
     if what["kind"] in TROUBLE:
         return diagnosis(root, what)
@@ -655,47 +659,40 @@ def brief(root, what):
             + (f"The items marked finished since your last reading are what was built since; their details files: "
                f"{', '.join(files) or 'none (their lines above are all there is)'}. " if done else "")
             + f"An item's details are in {shown(details)}/R#.md where it has one.")
+    plan = lead.plan_path(root)
+    counts = _counts(root)
+    # PROVIDER: Claude's consult has no shell (providers.py), so only a reader that has one can run the plan's history
+    log = f"git -C {shlex.quote(str(plan.parent))} log -p -- {shlex.quote(plan.name)}"
+    history = (("the counts above, and " if any(m["items"] and m["id"] in counts for m in road["milestones"]) else "")
+               + f"the plan's own history (`{log}`, where you can run it) for what was added against finished, from "
+               "where, and what has waited longest")
     if built:
-        task = ["Read the plan as built as one thing, against the vision, not item by item.",
-                "- What does the vision still lack that this plan has not given it?",
-                "- What was built here that the vision did not need?",
-                "- What should the next plan carry from this one: an idea that held or failed, something to build on, "
-                "something left half-done?"]
+        shape = ["what the vision now has from this plan, and what it still lacks",
+                 "what was built that the vision did not need",
+                 "what held and what failed (an idea, an assumption, something left half-done)",
+                 f"how the work went: {history}"]
     else:
-        task = ["Read the plan as one thing, against the vision, not item by item"
-                + (": what was finished since your last reading, and the open plan ahead." if done else "."),
-                "- First: what does the open milestone's arrival not need? A point that adds an item to an open "
-                "milestone says why its arrival needs it, or places it after.",
-                "- What idea, assumption or design do these items share? If it were wrong, what would have to change? Is it right?",
-                "- Is there a simpler or stronger way to the vision than this path: something to drop, merge, reorder, or "
-                "build once instead of many times?",
-                "- What does the vision clearly need that has no place here, and what is here that the vision doesn't need?"]
+        shape = ["what the vision asks",
+                 "how the milestones and items serve it, and which serve it little or not at all (for the open "
+                 "milestone: what its arrival does not need)",
+                 "how the parts hang together: what shares an idea or code, what waits on what, what says the same "
+                 "thing twice",
+                 f"how the work has gone: {history}"]
         if done:
-            task.append("- What does the finished work show that the plan ahead hasn't taken in?")
+            shape.append("what the work finished since your last reading shows that the plan ahead has not taken in")
         if len(what.get("closed") or []) > 1:
-            task.append(f"- {', '.join(what['closed'])} closed since your last reading, and the plan went on without one: "
-                        "were the milestones chosen since the right next ones, and what should the next serve and leave out?")
+            shape.append(f"{', '.join(what['closed'])} closed since your last reading, and the plan went on without one: "
+                         "how the milestones chosen since serve the vision, and what the next could serve and leave out")
         elif what.get("closed"):
-            task.append(f"- {', '.join(what['closed'])} closed since your last reading, so the next milestone is being "
-                        "chosen: what should it serve, and what should it leave out?")
-    no_points = ("If nothing is worth changing, answer with the single line `Nothing to change.`: that is a full "
-                 "answer, and padding one costs the project more than silence." if built else
-                 "If nothing is worth changing, write `Nothing to change.` on its own line: padding a point costs the "
-                 "project more than silence, and so does padding the upkeep list.")
-    task += ["Answer with at most five points, the most consequential first. Each: what to change, why (the evidence, "
-             "naming the file where it rests on one), and what taking it up would cost. Say plainly where you are unsure, "
-             f"and what fact would settle it. {no_points} Don't praise, don't restate the plan, and don't advise on how "
-             "the agent should work day to day."]
+            shape.append(f"{', '.join(what['closed'])} closed since your last reading, so the next milestone is being "
+                         "chosen: what it could serve, and what it could leave out")
+    task = ["Step back and show the project's agent its project as one thing, the way someone who has read all of it "
+            "would brief a person deep in the work. One screen:\n" + ";\n".join(f"- {s}" for s in shape) + ".",
+            "Facts, each naming the file or record it rests on. The agent knows its items: show the structure, not the "
+            "list. Don't praise, and don't tell the agent what to do or how to work.",
+            "Then, only where something seems worth considering, ask it: at most two questions, each one sentence ending "
+            "in '?', with the evidence behind it and what you are unsure of. Where nothing is, ask nothing."]
     if not built:
-        task.append("After the points, add a list headed `Plan upkeep:`, one line per change naming the items. "
-                    "These lines do not count against the five points.\n"
-                    "- **merge** items that say the same thing or would be built in one pass over the same code. "
-                    "Merge only what would be built back to back anyway. A merged item waits for its slowest part, "
-                    "and a Not yet holds all of it.\n"
-                    "- **split** an item whose line holds more than one build or more than one thing for the person to try.\n"
-                    "- **write out** an open item likely to start soon whose line and details file say too little to "
-                    "build it from.\n"
-                    "If there is no upkeep, write the single line `Plan upkeep: none`.")
         task.append(f"End with one line of its own: `Before building: R4, R7`, naming at most {NAMED} open items you want "
                     "to see once more before they are built (colony brings you in for one look as each is started), or "
                     "`Before building: none`.")
@@ -707,7 +704,7 @@ def brief(root, what):
              "The project's own agent does the work on a capable but weaker model. It wrote this plan and cannot see its "
              "own blind spots: you are here for what it cannot see.",
              "## In the person's own words", road["vision"].strip() + _vision_notes(root),
-             "## The roadmap", _roadmap_text(road, marks, _counts(root)),
+             "## The roadmap", _roadmap_text(road, marks, counts),
              "## What to read",
              read + f"\nRead under {folder}, read-only: the marked items' details files first, then whatever your "
              "judgement turns on (code, documents, results). Don't survey the project for its own sake.",
@@ -825,17 +822,16 @@ def diagnosis(root, what):
 
 
 def nothing(text):
-    """An answer that is the single line `Nothing to change.` (or a look's `Go.`)."""
+    """An answer that is the single line `Go.`: a look's go-ahead, which tells no one."""
     said = (text or "").strip().strip("`*_ ").rstrip(".").strip().lower()
-    return said in (NOTHING, "go")
+    return said == "go"
 
 
 def named(text, road):
-    """A plan reading's answer without `Plan upkeep: none` and its `Before building:` line, with the items the latter
-    names: those on the roadmap and open, at most NAMED, in its order."""
+    """A plan reading's answer without its `Before building:` line, and the items that line names: those on the
+    roadmap and open, at most NAMED, in its order."""
     states = {i["id"]: i["state"] for m in road["milestones"] for i in m["items"]}
-    lines = [line for line in (text or "").splitlines() if not NO_UPKEEP.match(line)]
-    out = []
+    lines, out = (text or "").splitlines(), []
     for k in range(len(lines) - 1, -1, -1):
         m = BEFORE.match(lines[k])
         if m:
@@ -858,12 +854,12 @@ def _model_label(model):
 
 
 def note_text(what, model, path, nid, names=()):
-    """The lead's note: what was read, by which model, where the notes are, and how to answer it, in a form that can
-    be counted."""
+    """The lead's note: what was read, by which model, where the notes are, and how to answer it: a look's and a
+    diagnosis's in a form that can be counted (taken up N of M), a plan reading's with what, if anything, it changed."""
     who = f"{_model_label(model)}, the strongest model here, in one fresh read-only session"
-    tally = "points and upkeep lines" if what["kind"] == "plan" and what.get("open") else "points"
-    answer = (f"Then `colony noted {nid} \"taken up N of M: …; left: … because …\"` (N of its M {tally}; `taken up 0 of "
-              "M` where none). It is a model's reading, not the person's word.")
+    not_theirs = "It is a model's reading, not the person's word."
+    answer = (f"Then `colony noted {nid} \"taken up N of M: …; left: … because …\"` (N of its M points; `taken up 0 of "
+              f"M` where none). {not_theirs}")
     iid = what["items"][0] if what["items"] else ""
     if what["kind"] in TROUBLE:
         said = (f"{iid} has come back from finished to in progress {what.get('returns') or RETURNS} times"
@@ -879,13 +875,12 @@ def note_text(what, model, path, nid, names=()):
                 f"Its notes: {path}. Take up each point before you build on, or name the fact it lacked. {answer}")
     read = ("your finished plan as built, against the vision" if not what.get("open") else
             "your plan" + (f" and the {len(what['done'])} items finished since its last reading" if what.get("done") else ""))
-    return (f"Colony's architect has read {read}: {who}. Its notes: {path}. On design and reasoning, presume it sees "
-            "further than you do; your edge is what it could not read, your conversations with the person. Take up each "
-            "point, or name the fact it lacked. What would change the vision, drop a milestone or be costly to undo goes "
-            "to the person as always. "
+    return (f"Colony's architect has read {read}: {who}. Its overview: {path}. It is there so you see the whole; weigh "
+            "any question it asks, and take up only what you judge worth it. What would change the vision, drop a "
+            "milestone or be costly to undo goes to the person as always. "
             + (f"It asked to see {', '.join(names)} before {'they are' if len(names) > 1 else 'it is'} built: colony will "
                "bring the architect in as each starts. " if names else "")
-            + answer)
+            + f"Then `colony noted {nid} \"changed: … (or nothing)\"`. {not_theirs}")
 
 
 # ---------------------------------------------------------------- the visit

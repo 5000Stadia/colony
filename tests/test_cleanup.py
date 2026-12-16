@@ -844,17 +844,17 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual(rec["kind"], "plan")
         brief = ask.call_args[0][1]
         for part in ("architect · orchard · one reading", "a plan before it is built", "An orchard that feeds the street.",
-                     "### M1 — Part 1 (sequence)", "R1 [todo] Step R1", "Read the plan as one thing, against the vision",
-                     "at most five points", "`Nothing to change.`", "Plan upkeep:",
+                     "### M1 — Part 1 (sequence)", "R1 [todo] Step R1",
+                     "Step back and show the project's agent its project as one thing", "at most two questions",
                      "End with one line of its own: `Before building: R4, R7`",
                      "`Before building: none`", "its conversations with the person"):
             self.assertIn(part, brief)
-        self.assertNotIn("What does the finished work show", brief, "nothing finished since a reading")
+        self.assertNotIn("what the work finished since your last reading shows", brief, "nothing finished since a reading")
         self.assertNotIn("← new to you", brief, "a first reading: all of it is new")
         self.assertEqual(ask.call_args[0][0], "claude")
         self.assertEqual(ask.call_args[0][2:4], ("claude-opus-5-5", "high"))
         [note] = self.notes()
-        self.reply(note["id"], "taken up 1 of 1: merged")
+        self.reply(note["id"], "changed: merged R3 into R4")
         later = self.t0 + 30 * 86400
         self.assertIsNone(self.a.due(self.root, later), "read: nothing at stake, however long since")
         [line] = self.a.visits(self.root)
@@ -874,7 +874,7 @@ class ArchitectTest(unittest.TestCase):
         brief = ask.call_args[0][1]
         for part in ("what was finished since your last reading, and what is still to build",
                      "R1 [done] Step R1   ← finished since your last reading",
-                     "What does the finished work show that the plan ahead hasn't taken in?"):
+                     "- what the work finished since your last reading shows that the plan ahead has not taken in."):
             self.assertIn(part, brief)
         self.assertIn("the 2 items finished since its last reading", self.notes()[-1]["text"])
 
@@ -904,10 +904,10 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual((what["kind"], what["done"], what["closed"], what["stake"]["dollars"]),
                          ("plan", ["R1", "R2"], ["M1"], 10.0), "M1 closed: read now, whatever is at stake")
         rec, ask = self.visit(self.t0 + 2)
-        self.assertIn("- M1 closed since your last reading, so the next milestone is being chosen: what should it "
-                      "serve, and what should it leave out?", ask.call_args[0][1])
+        self.assertIn("- M1 closed since your last reading, so the next milestone is being chosen: what it could "
+                      "serve, and what it could leave out.", ask.call_args[0][1])
         [note] = self.notes()
-        self.reply(note["id"], "taken up 1 of 1")
+        self.reply(note["id"], "changed: M2 now leaves the jam out")
         self.assertIsNone(self.a.due(self.root, self.t0 + 3), "read: a milestone closed before counts once")
 
     def test_after_a_reading_the_next_waits_the_spacing_and_then_reads_everything_finished_since(self):
@@ -921,7 +921,7 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual(self.a.due(self.root, self.t0 + 2)["closed"], ["M1"], "the last reading was a day ago: read now")
         self.visit(self.t0 + 2)
         [note] = self.notes()
-        self.reply(note["id"], "taken up 1 of 1")
+        self.reply(note["id"], "changed: nothing")
         answered = self.a.state(self.root)["answered_at"]
         for iid in ("R3", "R4", "R5", "R6"):
             self.mark(iid, "x")
@@ -933,7 +933,8 @@ class ArchitectTest(unittest.TestCase):
         brief = ask.call_args[0][1]
         for iid in ("R3", "R4", "R5", "R6"):
             self.assertIn(f"{iid} [done] Step {iid}   ← finished since your last reading", brief)
-        self.assertIn("M2, M3 closed since your last reading, and the plan went on without one", brief)
+        self.assertIn("- M2, M3 closed since your last reading, and the plan went on without one: how the milestones "
+                      "chosen since serve the vision, and what the next could serve and leave out.", brief)
 
     def test_a_milestones_own_lines_and_its_count_reach_the_page_and_the_brief(self):
         (self.root / "ROADMAP.md").write_text(
@@ -967,8 +968,9 @@ class ArchitectTest(unittest.TestCase):
                                         "first": True})
         self.assertIn("### M1 — First harvest (sequence)\nPurpose: a first basket someone takes home.\nShown by: a "
                       "neighbour's basket.\n(colony's nightly count) Open items: 2 weeks ago 1", text)
-        self.assertIn("- First: what does the open milestone's arrival not need? A point that adds an item to an open "
-                      "milestone says why its arrival needs it, or places it after.", text)
+        self.assertIn("(for the open milestone: what its arrival does not need)", text)
+        self.assertIn("- how the work has gone: the counts above, and the plan's own history (`git -C", text,
+                      "a count is shown: the overview reads it")
 
     def test_with_fewer_than_three_finished_the_colonys_median_stands_in(self):
         other = self.base / "grove"
@@ -1037,7 +1039,7 @@ class ArchitectTest(unittest.TestCase):
         [note] = self.notes()
         self.assertIn("It asked to see R4, R7 before they are built: colony will bring the architect in as each starts.",
                       note["text"])
-        self.assertIn(f'colony noted {note["id"]} "taken up N of M: …; left: … because …"', note["text"])
+        self.assertIn(f'colony noted {note["id"]} "changed: … (or nothing)"', note["text"])
         self.assertIsNone(self.a.due(self.root, self.t0 + 4000))
         self.mark("R5", "~")
         self.assertIsNone(self.a.due(self.root, self.t0 + 4001), "not named: no look")
@@ -1054,8 +1056,8 @@ class ArchitectTest(unittest.TestCase):
                      "Look: build nothing", "`Go.`", "At most three points", "An orchard that feeds the street."):
             self.assertIn(part, brief)
         self.assertNotIn("## The roadmap", brief)
-        self.assertNotIn("Plan upkeep:", brief)
         self.assertIn("You started R4, which colony's architect asked to see before it is built", self.notes()[-1]["text"])
+        self.assertIn("taken up N of M", self.notes()[-1]["text"], "a look's note keeps its tally")
         self.assertIsNone(self.a.due(self.root, self.t0 + 4004), "once")
         self.mark("R4", " ")
         self.mark("R4", "~")
@@ -1266,7 +1268,7 @@ class ArchitectTest(unittest.TestCase):
         self.visit(at + 1)
         self.assertEqual(self.a.due(self.root, at + 2)["kind"], "plan")
 
-    def test_brakes_an_unanswered_note_holds_two_with_nothing_taken_up_stop_and_trouble_lifts(self):
+    def test_brakes_an_unanswered_note_holds_two_with_nothing_changed_stop_and_trouble_lifts(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 5))
         self.use(R1=75, R2=75, R3=75)
         self.seen_all()
@@ -1286,11 +1288,14 @@ class ArchitectTest(unittest.TestCase):
         [note] = self.notes()
         self.assertIsNone(more(15, 23), "the last note unanswered: held")
         self.assertEqual(self.a.state(self.root)["wake"], clock[0] + self.a.HELD, "and looked at again")
-        self.reply(note["id"], "taken up 0 of 1: left: merging because the index differs")
+        self.reply(note["id"], "changed: nothing; the overview matched the plan as I had it")
         clock[0] += 1
         self.assertEqual(self.a.due(self.root, clock[0])["kind"], "plan", "answered: it goes")
-        self.visit(clock[0], dict(self.answer, text="Nothing to change."))
-        self.assertIsNone(more(24, 32), "two in a row with nothing taken up: stopped")
+        self.visit(clock[0])
+        second = self.notes()[-1]
+        self.assertNotEqual(second["id"], note["id"], "an overview always goes to the lead")
+        self.reply(second["id"], "Changed: none.")
+        self.assertIsNone(more(24, 32), "two in a row with nothing changed: stopped")
         self.assertIsNone(self.a.due(self.root, clock[0] + 30 * 86400), "however long")
         self.mark("R6", "~")
         self.said("j1", "R6", "corrected")
@@ -1377,13 +1382,14 @@ class ArchitectTest(unittest.TestCase):
         rec, ask = self.visit(self.t0 + 60)
         brief = ask.call_args[0][1]
         for part in ("a finished plan, looked back on as built", "Every item is finished: the roadmap above is the plan as built",
-                     "Read the plan as built as one thing, against the vision",
-                     "What does the vision still lack that this plan has not given it?",
-                     "What was built here that the vision did not need?", "What should the next plan carry from this one",
-                     "at most five points"):
+                     "Step back and show the project's agent its project as one thing",
+                     "- what the vision now has from this plan, and what it still lacks;",
+                     "- what was built that the vision did not need;",
+                     "- what held and what failed (an idea, an assumption, something left half-done);",
+                     "- how the work went: the plan's own history", "at most two questions"):
             self.assertIn(part, brief)
-        self.assertNotIn("Before building", brief, "nothing left to build")
-        self.assertNotIn("Plan upkeep:", brief)
+        for part in ("Before building", "Plan upkeep", "Nothing to change", "five points"):
+            self.assertNotIn(part, brief)
         self.assertIn("your finished plan as built, against the vision", self.notes()[-1]["text"])
 
     def test_a_reading_is_never_handed_the_messages_the_person_left_for_the_agents_next_turn(self):
@@ -1392,14 +1398,14 @@ class ArchitectTest(unittest.TestCase):
         parked.add(self.root, "Should the orchard sell its apples?", now=self.t0 - 3600)
         self.plan(self.items(1, 8))
         self.a.due(self.root, self.t0)
-        rec, ask = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="Nothing to change.\nBefore building: none"))
+        rec, ask = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="The plan serves one street.\n"
+                                                                                  "Before building: none"))
         brief = ask.call_args[0][1]
         for part in ("Should the orchard sell its apples?", "To the person", "The person's messages to you"):
             self.assertNotIn(part, brief)
-        self.assertTrue(rec["nothing"], "the Before building line is not part of the answer")
         self.assertEqual(rec["named"], [])
         self.assertNotIn("parked", rec)
-        self.assertEqual(self.notes(), [], "nothing to change: no note, whatever waits for the agent")
+        self.assertEqual(len(self.notes()), 1, "its overview goes to the agent, whatever waits for it")
         self.assertEqual([m["text"] for m in parked.waiting(self.root)], ["Should the orchard sell its apples?"])
 
     def test_the_brief_names_where_the_persons_words_are_kept_only_where_they_are(self):
@@ -1560,36 +1566,65 @@ class ArchitectTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.a.asked(self.root, "phase")
 
-    def test_nothing_to_change_tells_no_one(self):
+    def test_a_plan_reading_asks_for_an_overview_and_at_most_two_questions_with_no_plan_upkeep(self):
+        # R301, the person's direction of Dec 16: the plan reading shows the whole and at most asks; nothing is owed
+        self.plan(self.items(1, 2, "x") + self.items(3, 6))
+        what = {"kind": "plan", "items": ["R3", "R4", "R5", "R6"], "done": [], "open": ["R3", "R4", "R5", "R6"],
+                "first": True}
+        brief = self.a.brief(self.root, what)
+        task = brief.split("## Your task")[1]
+        for part in ("Step back and show the project's agent its project as one thing, the way someone who has read all "
+                     "of it would brief a person deep in the work. One screen:\n- what the vision asks;\n",
+                     "- how the parts hang together: what shares an idea or code, what waits on what, what says the same "
+                     "thing twice;",
+                     f"`git -C {self.root} log -p -- ROADMAP.md`, where you can run it",
+                     "Facts, each naming the file or record it rests on.", "show the structure, not the list",
+                     "don't tell the agent what to do or how to work",
+                     "at most two questions, each one sentence ending in '?'", "Where nothing is, ask nothing.",
+                     "`Before building: none`"):
+            self.assertIn(part, task)
+        for part in ("Plan upkeep", "five points", "Nothing to change", "the counts above"):
+            self.assertNotIn(part, brief)
+        built = self.a.brief(self.root, dict(what, open=[]))
+        self.assertIn("at most two questions", built)
+        for part in ("Plan upkeep", "five points", "Nothing to change", "Before building"):
+            self.assertNotIn(part, built)
+
+    def test_a_plan_readings_note_carries_no_tally_while_a_looks_and_a_diagnosis_s_do(self):
+        plan = self.a.note_text({"kind": "plan", "items": ["R1"], "open": ["R1"], "done": []}, "m", "a1.md", "n1", ["R1"])
+        for part in ("Its overview: a1.md", "weigh any question it asks, and take up only what you judge worth it",
+                     "goes to the person as always", "It asked to see R1 before it is built",
+                     'Then `colony noted n1 "changed: … (or nothing)"`.', "It is a model's reading, not the person's word."):
+            self.assertIn(part, plan)
+        for part in ("taken up", "N of M", "sees further", "Take up each point"):
+            self.assertNotIn(part, plan)
+        self.assertNotIn("taken up", self.a.note_text({"kind": "plan", "items": ["R1"], "open": []}, "m", "a1.md", "n1"))
+        look = self.a.note_text({"kind": "look", "items": ["R1"]}, "m", "a2.md", "n2")
+        trouble = self.a.note_text({"kind": "failure", "items": ["R1"], "returns": 2}, "m", "a3.md", "n3")
+        for note in (look, trouble):
+            self.assertIn('colony noted', note)
+            self.assertIn("taken up N of M: …; left: … because …", note)
+            self.assertIn("N of its M points", note)
+
+    def test_a_plan_reading_always_sends_its_overview(self):
+        # `Nothing to change.` was the answer to a list of changes (before R301); an overview always has something
         self.plan(self.items(1, 8))
         self.a.due(self.root, self.t0)
         rec, _ = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text="`Nothing to change.`\n"))
-        self.assertTrue(rec["nothing"])
-        self.assertEqual(self.notes(), [])
-        self.assertTrue(Path(rec["notes"]).is_file(), "logged and kept, not said")
-        self.assertIsNotNone(self.a.state(self.root)["answered_at"])
-
-    def test_plan_upkeep_none_leaves_nothing_to_change(self):
-        self.plan(self.items(1, 4))
-        for upkeep in ("Plan upkeep: none", "**PLAN UPKEEP:** `None`"):
-            with self.subTest(upkeep=upkeep):
-                text = f"Nothing to change.\n{upkeep}\nBefore building: none"
-                with patch("colony.consult.ask", return_value=dict(self.answer, text=text)):
-                    rec = self.a.visit(self.root, "plan", now=self.t0)
-                self.assertTrue(rec["nothing"])
-                self.assertEqual(self.notes(), [])
-
-    def test_plan_upkeep_without_points_sends_a_note(self):
-        self.plan(self.items(1, 4))
-        self.a.due(self.root, self.t0)
-        change = "- merge R3, R4: same backup step"
-        text = f"Nothing to change.\nPlan upkeep:\n{change}\nBefore building: none"
-        rec, _ = self.visit(self.t0 + self.a.SETTLE + 1, dict(self.answer, text=text))
         self.assertFalse(rec["nothing"])
         [note] = self.notes()
         self.assertEqual(rec["note"], note["id"])
-        self.assertIn("N of its M points and upkeep lines", note["text"])
-        self.assertIn(change, Path(rec["notes"]).read_text())
+        self.assertIsNotNone(self.a.state(self.root)["answered_at"])
+
+    def test_what_the_lead_changed_after_a_plan_reading_is_read_for_the_stop(self):
+        empty = lambda reply, **p: bool(self.a._empty(dict(p, note="n1"), {"n1": reply}))
+        for reply in ("changed: nothing", "Changed: none.", "`changed: nothing` (the overview matched)",
+                      "taken up 0 of 3: left: all because …"):
+            self.assertTrue(empty(reply), reply)
+        for reply in ("changed: split R5 in two", "changed: R5 now waits on R3; nothing else", "taken up 2 of 3",
+                      "nothing", None):
+            self.assertFalse(empty(reply), reply)
+        self.assertTrue(empty(None, nothing=True), "a reading kept from before R301 that said Nothing to change.")
 
     def test_a_failed_answer_retries_later_and_one_on_its_own_limit_waits_for_it(self):
         self.plan(self.items(1, 8))
