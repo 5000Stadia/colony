@@ -1,6 +1,5 @@
-"""The architect (R211, R213, R215): the strongest model here reads a project's work where a mistake doesn't show by
-itself and its reading is small beside the work it steers, in one fresh read-only session, and its notes go to the
-project's lead.
+"""The architect (R211, R213, R215) reads a project's work in a fresh read-only session where a mistake doesn't show
+by itself and the reading is small beside the work it steers. Its notes go to the project's lead.
 
 Why: the top models now pass the level the work was shaped around, yet every way to them is the lead's own call (a
 failure it sees, a decision it judges large), and a lab's costliest misses are the ones it cannot see: an approach that
@@ -38,11 +37,12 @@ change.`, or the lead's answer begins `taken up 0`), none until a trouble readin
 answered plan reading across the colony also goes, with the same brief, to the workhorse (the routine pick of the
 seat's program): its notes kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
 
-The visit runs on the strongest step-up seat across the programs here (strongest()), so a successor model takes it by
-rank, whichever program the project's own agent runs on, of those its own week limit leaves open; within the tiers' one-point tolerance the cheaper per task
-takes it (one pool by cost and intelligence; the person's question, Dec 14). Where that model's own limit is spent,
-the visit waits: a weaker one never stands in; so too where its program's week stands at the point its builds pause, so a reading never
-draws the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
+The pool places the visit among step-up picks within two points of the strongest pick the project's own week limits
+allow (R294). Turbo weeks come first, then normal weeks, then weeks over Throttle's line. Within a zone, the lowest
+pace-weighted share of a week wins, falling back to the cheapest per task if a share is unknown. A pick more than
+two points ahead takes the seat outright. The visit waits if the selected model is spent or a spent model scores
+more than two points above it. It also waits where the selected program's builds pause, so a reading never draws
+the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
 project, off unless the person turns the `architect` setting on. A roadmap shared by several projects is read once,
 its state kept beside the plan and its note sent to the declared lead (lead.py).
 
@@ -160,13 +160,11 @@ def _rank(program, model, effort=None):
 
 
 def strongest(root=None):
-    """The strongest model here for one read-only reading: each program's step-up pick, as `colony models` shows it,
-    and of those the one that ranks highest. {"program", "model", "effort"}, or None where no program can give one.
-    Within the score tolerance, prefer the lowest share of a week at its current pace, or the cheapest per task
-    when any of those shares is unknown.
-    With root, a program past that project's own week limit for it is left out: the person's word that nothing new
-    starts there for it (Dec 14: a project told to use Codex only would have had its readings on Claude)."""
-    from . import intelligence, pool, providers, selection
+    """Choose among each program's step-up picks within SPREAD points of the highest score. Prefer the lowest pool
+    zone, then the lowest pace-weighted share of a week in that zone. Use the cheapest per task if any of those
+    shares is unknown. With root, exclude programs past the project's own week limit.
+    Return {"program", "model", "effort"}, or None if no program has an eligible pick."""
+    from . import intelligence, pool, providers, selection, turbo
     picks = []
     for key, p in providers.PROVIDERS.items():
         try:
@@ -182,10 +180,15 @@ def strongest(root=None):
     if not picks:
         return None
     top = max(rank for rank, _, _ in picks)
-    near = [x for x in picks if x[0] >= top - intelligence.TOLERANCE]
+    near = [x for x in picks if x[0] >= top - intelligence.SPREAD]
+    now = time.time()
+    if len(near) > 1:
+        state, settings = turbo.load(), board.registry()["settings"]
+        zones = {pick["program"]: pool._zone(pick["program"], state, settings, now) for _, _, pick in near}
+        best_zone = min(zones.values())
+        near = [x for x in near if zones[x[2]["program"]] == best_zone]
     if len(near) == 1:
         return near[0][2]
-    now = time.time()
     prices = []
     for rank, cost, pick in near:
         key = pick["program"]
@@ -199,9 +202,7 @@ def strongest(root=None):
 
 
 def seat(root=None):
-    """Who reads for this project: the strongest model across the programs here, whichever one the project's own
-    agent runs on (Claude and Codex are one pool), so a successor takes the seat by rank; never a program the
-    project's own week limit closes."""
+    """Who reads for this project under the pool placement and week limits in strongest()."""
     return strongest(root)
 
 
@@ -216,10 +217,9 @@ def workhorse(program):
 
 
 def waits(program, model, clock):
-    """When the strongest model's own limit lifts, where it is spent; else None. A spent model drops out of Auto's
-    picks (selection.pools), so the seat then names the best of the rest, in its own program or another: a spent
-    model of any program that outranks the seat's by more than the tolerance is the strongest one, spent, and the visit
-    waits for it too."""
+    """Return the latest reset that holds the visit, or None. Auto drops spent models from its picks, so wait for
+    a spent model in any program if it is the selected model or scores more than SPREAD points above it. If the
+    selected model is unmeasured, wait for any spent model."""
     from . import intelligence, providers, usage
     mine, until = _rank(program, model), []
     for key in providers.PROVIDERS:
@@ -229,7 +229,7 @@ def waits(program, model, clock):
             continue
         for m, lifts in spent.items():
             theirs = _rank(key, m)
-            if (key == program and m == model) or mine is None or (theirs is not None and theirs > mine + intelligence.TOLERANCE):
+            if (key == program and m == model) or mine is None or (theirs is not None and theirs > mine + intelligence.SPREAD):
                 until.append(lifts)
     return max(until) if until else None
 

@@ -1465,19 +1465,44 @@ class ArchitectTest(unittest.TestCase):
             self.assertEqual(self.a.strongest(), {"program": "codex", "model": "taller", "effort": "high"})
             scored["codex"]["taller"][0]["index"] = 61
             self.assertEqual(self.a.strongest()["model"], "tall", "ranked at the effort each would run at")
-            with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"taller": 99} if key == "codex" else {}):
-                scored["codex"]["taller"][0]["index"] = 66
-                self.assertEqual(self.a.waits("claude", "tall", 1), 99)
             picks["claude"]["evidence"], picks["codex"]["evidence"] = {"cost": 26.5}, {"cost": 6.1}
-            scored["codex"]["taller"][0]["index"] = 63
-            self.assertEqual(self.a.strongest()["model"], "taller", "a point apart is a tie: the cheaper per task reads")
-            with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"tall": 99} if key == "claude" else {}):
-                self.assertIsNone(self.a.waits("codex", "taller", 1), "nor does one a point above it, spent, hold the visit")
             scored["codex"]["taller"][0]["index"] = 62
-            self.assertEqual(self.a.strongest()["model"], "tall", "beyond the point, the stronger, whatever it costs")
+            self.assertEqual(self.a.strongest()["model"], "taller", "at two points, the cheaper per task reads")
+            with patch("colony.usage.spent", side_effect=lambda key, clock=None: {"tall": 99} if key == "claude" else {}):
+                self.assertIsNone(self.a.waits("codex", "taller", 1), "a spent model two points ahead leaves the visit due")
+                scored["codex"]["taller"][0]["index"] = 61
+                self.assertEqual(self.a.waits("codex", "taller", 1), 99, "a spent model three points ahead holds the visit")
+            self.assertEqual(self.a.strongest()["model"], "tall", "beyond two points, the stronger reads at any cost")
         said = board.render_notes([{"id": "n1", "author": "colony", "kind": "architect", "text": "x", "anchor": None}], "h")
         self.assertIn("not the person's word", said)
         self.assertNotIn("act on it as theirs", said)
+
+    def test_the_seat_prefers_pool_zones_within_two_points(self):
+        from colony import pool, turbo
+        picks = {"claude": {"model": "tall", "effort": "max", "evidence": {"cost": 8}},
+                 "codex": {"model": "taller", "effort": "high", "evidence": {"cost": 4}}}
+        scored = {"claude": {"tall": [{"index": 64, "effort": "max"}]},
+                  "codex": {"taller": [{"index": 66, "effort": "high"}]}}
+        reset = self.t0 + 3 * DAY
+        reading = {"at": self.t0, "windows": {"weekly": {"used": 80, "resets_at": reset}}}
+        rate = {"claude": 0.1, "codex": 0.1}
+        pushing = {"claude": {"on": True, "hold": False, "at": self.t0, "resets_at": reset}}
+        with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
+                patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
+                patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})), \
+                patch("colony.architect.time.time", return_value=self.t0), \
+                patch("colony.usage.reading", return_value=reading), \
+                patch.object(turbo, "rate", side_effect=lambda key, now, span=None: rate[key]), \
+                patch.object(pool, "holds", return_value=1000), patch.object(pool, "pressure", return_value=1):
+            self.assertEqual(self.a.strongest()["program"], "codex", "with two normal weeks, the cheaper pick reads")
+            turbo.save(pushing)
+            self.assertEqual(self.a.strongest()["program"], "claude", "a Turbo week wins over a cheaper normal week")
+            turbo.save({})
+            rate["codex"] = 1
+            self.assertEqual(self.a.strongest()["program"], "claude", "a normal week wins over one over Throttle's line")
+            turbo.save(pushing)
+            scored["codex"]["taller"][0]["index"] = 67
+            self.assertEqual(self.a.strongest()["program"], "codex", "a three-point lead wins even from the worst zone")
 
     def test_the_seat_weighs_near_picks_by_week_capacity_and_pace(self):
         from colony import pool
