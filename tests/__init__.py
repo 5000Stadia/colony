@@ -28,6 +28,9 @@ from colony import maintenance as _maintenance
 _maintenance.TEMP = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-test-temp-")) / _maintenance.TEMP.name
 _atexit.register(_shutil.rmtree, _maintenance.TEMP.parent, True)
 
+# Nor a take of a test's project (R300): a hook a test runs starts none, so no background copy outlives its folder.
+os.environ["COLONY_MOMENTS"] = "off"
+
 
 def patience(seconds):
     """A wait a test allows real programs and threads, stretched while the machine is busy (up to four times): the

@@ -1284,6 +1284,25 @@ def _hook_input():
         return {}
 
 
+def _take(root, key, payload):
+    """A take of the project's files as this turn starts, for the replay bench (R300): replay.py take, detached and
+    niced, never waited on, printing nothing here. COLONY_MOMENTS names where takes are kept, or off."""
+    try:
+        from . import board
+        store = os.environ.get("COLONY_MOMENTS") or str(board.machine_state() / "moments")
+        if store == "off":
+            return
+        event = str(payload.get("hook_event_name") or "") + (f":{payload['source']}" if payload.get("source") else "")
+        subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("replay.py")), "take",
+                          str(board.workdir(root)), "--store", store, "--root", str(root), "--at", repr(time.time()),
+                          "--event", event, "--session", str(payload.get("session_id") or ""),
+                          "--transcript", str(payload.get("transcript_path") or ""), "--provider", str(key)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True, cwd="/")
+    except Exception:
+        pass                            # never a reason the turn loses its notes and mail
+
+
 def _console_hook_allowed(root, provider, payload=None):
     """Optional hook scope: a project's board console running the expected provider, never cwd alone."""
     from . import context, providers
@@ -1398,6 +1417,8 @@ def cmd_notes(a):
         from . import vision, context, lead, nest, rules, continuation, lessons
         payload.setdefault("hook_event_name", "SessionStart" if a.session else "UserPromptSubmit")
         registered = context.register(root, a.console or providers.key(context.program(root)), payload)
+        if registered:                  # the project's own agent's turn: its files kept as they stand (R300)
+            _take(root, a.console or providers.key(context.program(root)), payload)
         if a.session:                   # a start, a /clear, a compaction: a new context window; a resume carries it on
             try:
                 lessons.new_window(root, resumed=payload.get('source') == 'resume')

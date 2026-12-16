@@ -777,7 +777,7 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
         kept = before.get("item")
         word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or kept or guessed,
                 "item_sure": bool(item or (before.get("item_sure", True) if kept else sure)),
-                "why": why.strip(), "at": board.now()}
+                "why": why.strip(), "at": board.now(), "began": job.get("at")}   # began: the replay bench (R300)
         if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
             word.update(note=note or before["note"], noted_at=time.time() if note else before.get("noted_at"),
                         **{k: job.get(k) or before.get(k) for k in ("model", "effort", "program", "tier")})
