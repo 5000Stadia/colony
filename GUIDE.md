@@ -28,7 +28,7 @@ These are defaults from measured runs, not rules. Where you see a better way, ta
 ## Codex
 - Judge a model's cost by accepted work, including retries and corrections, not by its price per token.
 - Ultra effort also delegates work to subagents.
-- For a painter seat, agree visual references and iterate against them. Effort is separate from image quality; the person's eye decides done.
+- For a painter seat, agree visual references. Effort is separate from image quality; the person's eye decides done.
 
 ## Other agents
 - Handing isolated work to subagents is good. Any other added agent often costs 1.2–5× the tokens and must justify it; agents added only to check, remember or co-build one agent's well-specified work didn't.
