@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -73,6 +74,8 @@ RESULT_GRACE = 3                                             # seconds after the
 
 def when(value):
     """A record's time as a UTC datetime: ISO text (Z or offset) or epoch seconds/milliseconds; None if neither."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)) and value > 0:
         return datetime.fromtimestamp(value / 1000 if value > 1e11 else value, timezone.utc)
     if isinstance(value, str) and re.match(r"\d{4}-\d\d-\d\dT", value):
@@ -741,8 +744,73 @@ def cmd_moment(a):
               "colony_then": colony_then, "registry": how, "projects": projects, "made": iso(datetime.now(timezone.utc)),
               "snapshot": snap.count}
     snap.close()
+    cwd = (facts.get("environment") or {}).get("workingDirectory") or str(root)
+    moment["original_paths"] = paths_in_copy(out, turn_paths([loads(x) for x in lines[cut:end]], cwd))
     (out / "moment.json").write_text(json.dumps(moment, indent=1))
-    print(json.dumps({k: moment[k] for k in ("project", "at", "session", "cut_line", "colony_then", "snapshot")}, indent=1))
+    absent = [x for x in moment["original_paths"] if x["copy"] != "present"]
+    print(json.dumps({**{k: moment[k] for k in ("project", "at", "session", "cut_line", "colony_then", "snapshot")},
+                      "original_paths": f"{len(moment['original_paths'])} named by the original turn, "
+                                        f"{len(absent)} not in the copy", "absent": absent}, indent=1))
+
+
+PATHISH = re.compile(r"^[\w.~/@+-]+$")
+
+
+def turn_paths(rows, cwd):
+    """The paths a turn's tool calls name: Read, Edit, Write, Grep and Glob paths exactly, and a shell command's words
+    that look like files, resolved against its `cd` (carried to the next command while it stays in the project). Rough on purpose:
+    only the paths that exist, live or in the copy, are kept by paths_in_copy."""
+    seen, here = [], cwd
+    def add(p):
+        p = os.path.normpath(p)
+        if p not in seen:
+            seen.append(p)
+    for row in rows:
+        if not isinstance(row, dict) or row.get("type") != "assistant" or row.get("isSidechain"):
+            continue
+        for b in (row.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            inp = b.get("input") or {}
+            for key in ("file_path", "path", "notebook_path"):
+                if isinstance(inp.get(key), str):
+                    add(os.path.join(here, os.path.expanduser(inp[key])))
+            cmd = inp.get("command")
+            for line in cmd.split("\n") if isinstance(cmd, str) else []:
+                for part in re.split(r"&&|\|\||;|\|", line):
+                    try:
+                        words = shlex.split(part)
+                    except ValueError:
+                        words = part.split()
+                    if len(words) >= 2 and words[0] == "cd":
+                        here = os.path.join(here, os.path.expanduser(words[1]))
+                        continue
+                    for w in words[1:]:
+                        if not w.startswith("-") and PATHISH.match(w) and ("/" in w or "." in w.strip(".")):
+                            add(os.path.join(here, os.path.expanduser(w)))
+            if not (here + "/").startswith(cwd.rstrip("/") + "/"):
+                here = cwd                                # PROVIDER: Claude Code resets a cd that ends outside the project
+    return seen
+
+
+def paths_in_copy(out, paths):
+    """Whether the copy holds each path the original turn named (that exists live or in the copy), and if not, why
+    the snapshot left it out: a moment whose turn leaned on files that can't be set back replays something else."""
+    why = {}
+    with open(out / "manifest.jsonl") as h:
+        for line in h:
+            r = json.loads(line)
+            why[r["path"]] = r.get("source") or r.get("left_out")
+    found = []
+    for p in paths:
+        in_copy = os.path.lexists(out / "fs" / p.lstrip("/"))
+        if not in_copy and not os.path.lexists(p):
+            continue
+        reason, up = None, p
+        while up not in ("/", "") and reason is None:
+            reason, up = why.get(up), os.path.dirname(up)
+        found.append({"path": p, "copy": "present" if in_copy else "absent", "why": reason or "not taken"})
+    return found
 
 
 # ---------------------------------------------------------------- the seal: an outside proxy for the model's host

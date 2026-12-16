@@ -27,6 +27,7 @@ class CutTest(unittest.TestCase):
         self.assertEqual(replay.when("2026-12-05T20:18:09Z"), at("2026-12-05T20:18:09Z"))
         self.assertEqual(replay.when(1796500000123), replay.when(1796500000.123))
         self.assertIsNone(replay.when("soon"))
+        self.assertEqual(replay.when(at("2026-12-05T20:18:09Z")), at("2026-12-05T20:18:09Z"))
         self.assertIsNone(replay.row_time({"text": "no date"}))
 
 
@@ -89,6 +90,16 @@ class SealTest(unittest.TestCase):
         self.assertTrue(env["PATH"].startswith(replay.CTL + "/bin:"))
         self.assertEqual(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
         self.assertEqual(float(env["REPLAY_CLOCK_AT"]), at("2026-12-05T20:18:08.712Z").timestamp())
+
+    def test_the_paths_a_turn_named_follow_its_cd_and_reset_outside_the_project(self):
+        def call(**inp):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "X", "input": inp}]}}
+        rows = [call(command='cd "/p/Other One" && grep -n "R1\\|R2" ROADMAP.md; tail roadmap/R14.md'),
+                call(command="grep -n x ROADMAP.md | cut -c1-9; sed -n 1,9p notes/a.md"),
+                call(file_path="/p/Proj/b.md")]
+        self.assertEqual(replay.turn_paths(rows, "/p/Proj"),
+                         ["/p/Other One/ROADMAP.md", "/p/Other One/roadmap/R14.md", "/p/Proj/ROADMAP.md",
+                          "/p/Proj/notes/a.md", "/p/Proj/b.md"])
 
     def test_a_left_out_file_is_named_exactly_in_the_sparse_checkout(self):
         self.assertEqual(replay.sparse_pattern("data/a*b[1].csv"), "!/data/a\\*b\\[1\\].csv")
