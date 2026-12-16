@@ -268,6 +268,54 @@ class ContinuationTest(unittest.TestCase):
             continuation.tick(self.root)
         self.assertEqual(self.client.calls, [], 'its own version finished: quiet again, no look each tick')
 
+    def test_next_version_arms_after_compaction_before_the_next_prompt(self):
+        old = self.own('paused', paused_by='no bounded version selected', manual_stop=False)
+        old_scope = continuation.status(self.root)['scope']
+        next_version = dict(self.checkpoint, id='M1-R2', items=['R2'], state='planned', run=0)
+        def select(g):
+            g['checkpoints'][0]['state'] = 'accepted'
+            g['checkpoints'].append(next_version)
+        lead.update(self.root, select)
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(plan.read_text().replace('- [~] R1', '- [x] R1'))
+        progress.start(self.root, next_version['id'], actor=self.root, source=self.root)
+        new_scope = continuation.scope(lead.info(self.root), self.root)
+        with patch.object(continuation, 'safe_arm', return_value=False):
+            waiting = continuation.after_turn(self.root)
+        self.assertEqual(waiting['hold'], 'waiting for a free console to set the goal')
+        self.assertEqual(waiting['settled']['scope'], new_scope)
+        self.assertEqual(waiting['scope'], old_scope)
+        self.assertEqual(waiting['paused_by'], 'no bounded version selected')
+        self.assertFalse(waiting['manual_stop'])
+        self.assertEqual(self.client.goals[self.tid], old)
+
+        rollout = self.root / 'rollout.jsonl'
+        start = dict(type='event_msg', payload=dict(type='task_started', turn_id='compact'))
+        middle = dict(type='compacted', payload=dict(message='Native summary'))
+        end = dict(type='event_msg', payload=dict(type='task_complete', turn_id='compact'))
+        rollout.write_text(json.dumps(start) + '\n')
+        job = dict(id='0123456789abcdef', session=self.tid, phase='prepared', source=str(rollout),
+                   boundary=rollout.stat().st_size, carry='Keep the agreed scope.')
+        atomic_json(context.file(self.root), dict(job=job))
+        self.assertEqual(continuation.tick(self.root)['hold'], 'context refresh')
+        with rollout.open('a') as stream:
+            stream.write(json.dumps(middle) + '\n')
+        self.assertEqual(continuation.tick(self.root)['hold'], 'context refresh')
+        self.assertEqual(self.client.setters(), [])
+
+        with rollout.open('a') as stream:
+            stream.write(json.dumps(end) + '\n')
+        result = continuation.tick(self.root)
+        self.assertEqual(self.client.setters(),
+                         [dict(threadId=self.tid, objective=self.objective(), status='active')])
+        self.assertEqual(result['scope'], new_scope)
+        self.assertEqual(result['last_status'], 'active')
+        self.assertIsNone(result['paused_by'])
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'prepared')
+        prompt = dict(hook_event_name='SessionStart', source='compact', session_id=self.tid,
+                      transcript_path=str(rollout), cwd=str(self.root))
+        self.assertIn(job['carry'], context.on_prompt(self.root, 'codex', prompt))
+
     def test_receipt_without_native_identity_cannot_claim_existing_goal(self):
         goal = self.own()
         receipt = continuation.status(self.root)

@@ -701,7 +701,7 @@ def holds_delivery(root, prompt):
 
 
 def refreshing(root):
-    """Only a live refresh of the current conversation holds continuation; a dropped or finished one never does. A
+    """Only a live refresh of the current conversation holds continuation. A
     closed topic still waiting for its pause holds nothing until it is dispatched, unless the conversation has also
     passed the refresh size: then it stands in for the size's refresh, which would hold (R230, Dec 4: a topic closed
     at a turn's end, and Codex's goal began the next turn a second later, before colony looked)."""
@@ -711,6 +711,15 @@ def refreshing(root):
     if not (s and s['provider'] == providers.key(program(root))
             and job.get('session') == s['id'] and job.get('phase') in LIVE):
         return False
+    if (s['provider'] == 'codex' and job['phase'] in ('prepared', 'emitted') and not job.get('move_to')
+            and job.get('source') == s['path'] and 'boundary' in job):
+        # PROVIDER: Codex queues the compact SessionStart hook for its next request. Once the native compaction
+        # turn ends, let the goal start that request and leave the carry-over ready for the hook.
+        try:
+            snap = transcript(s)
+        except (OSError, ValueError, KeyError):
+            return True
+        return not (snap['turn_ended'] > snap['compact'] > job['boundary'])
     if job.get('closed') and job['phase'] == 'ready':
         try:
             tokens, window = occupancy(root, s, transcript(s))
