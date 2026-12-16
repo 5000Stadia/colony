@@ -1398,6 +1398,11 @@ def cmd_notes(a):
         from . import vision, context, lead, nest, rules, continuation, lessons
         payload.setdefault("hook_event_name", "SessionStart" if a.session else "UserPromptSubmit")
         registered = context.register(root, a.console or providers.key(context.program(root)), payload)
+        if a.session:                   # a start, a resume, a compaction: a new context window for command lessons
+            try:
+                lessons.new_window(root)
+            except Exception:
+                pass                    # never a reason the turn loses its notes and mail
         if a.session and payload.get('source') != 'compact':
             providers.discover(calls=False, only=a.console or providers.key(context.program(root)))
         vision.observe(root)
@@ -2761,7 +2766,8 @@ def main(argv=None):
     p.add_argument("--context", help="your reading of what it asks in practice")
     p.add_argument("--given", help="the day they said it, where that was before now (YYYY-MM-DD)")
     p.set_defaults(fn=cmd_rule)
-    p = sub.add_parser("lesson", help="lessons keyed to colony's actions: adopt one from evidence; it shows as agents take that action")
+    p = sub.add_parser("lesson", help="lessons keyed to colony's actions: adopt one from evidence; it shows as agents "
+                                      "take that action, once in each context window")
     p.add_argument("--adopt", "--propose", dest="propose", nargs=2, metavar=("ACTION", "TEXT"), help="the action it rides on (gate, show, ready, connect, ...) and one sentence")
     p.add_argument("--evidence", help="what happened that taught it, and where (project, note or gate id)")
     p.add_argument("--project", help="only for this project (default: every project)")

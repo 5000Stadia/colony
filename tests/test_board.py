@@ -14887,6 +14887,76 @@ class LessonsTest(BoardBase):
         self.assertIn("Lessons adopted for `colony research`", out.read_text())
         self.assertIn("--recheck 30", out.read_text())
 
+    def test_a_commands_lessons_show_once_in_each_context_window(self):
+        # what is shown stays in the agent's context until its next compaction: a repeat there only clutters it
+        from colony import lessons
+        board.track(self.root)
+        first = lessons.adopt("send", "Name the item a send is about.", "a reply asked which item", self.root)
+        self.assertIn("Name the item", lessons.remind("send", self.root))
+        self.assertIn("Name the item", lessons.remind("send", self.root),
+                      "no window marked (an older project, a missing file): every run, as before")
+        lessons.new_window(self.root)                          # the session hook: a start, a resume, a compaction
+        self.assertIn("Name the item", lessons.remind("send", self.root), "the first run in a window shows it")
+        self.assertEqual(lessons.remind("send", self.root), "", "the second run in the same window doesn't")
+        row = next(x for x in lessons.load() if x["id"] == first["id"])
+        self.assertEqual(row["shown"], 3, "each showing counted, and only showings")
+        self.assertTrue(row["last_shown"])
+        lessons.adopt("send", "Say what changed since the last one.", "a reply asked what changed", self.root)
+        said = lessons.remind("send", self.root)
+        self.assertIn("Say what changed", said, "a lesson adopted since shows on the command's next run")
+        self.assertNotIn("Name the item", said, "the one already shown in this window doesn't come with it")
+        self.assertEqual(lessons.remind("send", self.root), "")
+        lessons.new_window(self.root)
+        said = lessons.remind("send", self.root)
+        self.assertIn("Name the item", said, "a new window: shown again")
+        self.assertIn("Say what changed", said)
+        self.assertEqual(next(x for x in lessons.load() if x["id"] == first["id"])["shown"], 4)
+
+    def test_a_handed_helper_sees_a_commands_lessons_once_in_its_own_window(self):
+        from colony import lessons
+        board.track(self.root)
+        lessons.adopt("gate", "A gate carries a --default.", "three gates waited with no default", self.root)
+        with patch.dict(os.environ, COLONY_HAND="h0"):
+            self.assertIn("--default", lessons.remind("gate", self.root), "a helper's window is its job's, marked or not")
+            self.assertEqual(lessons.remind("gate", self.root), "")
+        lessons.new_window(self.root)
+        self.assertIn("--default", lessons.remind("gate", self.root))
+        with patch.dict(os.environ, COLONY_HAND="h1"):
+            self.assertIn("--default", lessons.remind("gate", self.root), "the agent saw it: a helper's first run still does")
+            self.assertEqual(lessons.remind("gate", self.root), "", "once in the helper's window")
+        self.assertEqual(lessons.remind("gate", self.root), "", "the agent's own window carries on")
+        lessons.new_window(self.root)                          # the agent's compaction is not the helper's
+        self.assertIn("--default", lessons.remind("gate", self.root))
+        with patch.dict(os.environ, COLONY_HAND="h1"):
+            self.assertEqual(lessons.remind("gate", self.root), "")
+        file = self.root / ".board" / "lessons-window.json"
+        kept = json.loads(file.read_text())
+        kept["helper h0"]["at"] = 0                            # a helper's window untouched for over a day
+        file.write_text(json.dumps(kept))
+        lessons.new_window(self.root)
+        self.assertEqual(sorted(json.loads(file.read_text())), ["agent", "helper h1"], "is dropped as the agent's turns")
+
+    def test_the_session_hook_starts_the_window_for_command_lessons(self):
+        import io
+        from colony import cli, lessons
+        board.track(self.root)
+        lessons.adopt("research", "Give --recheck 30 for prices.", "a price list went stale", self.root)
+
+        def run(*argv, payload=None):
+            out = Path(self.tmp.name) / "out.txt"
+            with patch.object(board, "root_of", return_value=self.root), open(out, "w") as f, patch("sys.stdout", f), \
+                    patch("sys.stdin", io.StringIO(json.dumps(payload or {}))):
+                cli.main(list(argv))
+            return out.read_text()
+        self.assertIn("--recheck 30", run("research", "anything"))
+        self.assertIn("--recheck 30", run("research", "anything"), "no window marked yet: every run")
+        for source in ("startup", "resume", "compact"):
+            run("notes", "--deliver", "--session", payload={"source": source, "hook_event_name": "SessionStart"})
+            self.assertIn("--recheck 30", run("research", "anything"), f"a window begins at a {source}")
+            self.assertNotIn("--recheck 30", run("research", "anything"), f"and shows it once ({source})")
+        run("notes", "--deliver", payload={"prompt": "carry on", "hook_event_name": "UserPromptSubmit"})
+        self.assertNotIn("--recheck 30", run("research", "anything"), "a turn is no new window")
+
 
 class TokensTest(BoardBase):
     def test_tokens_are_counted_once_by_the_hour_for_projects_and_colony_itself(self):

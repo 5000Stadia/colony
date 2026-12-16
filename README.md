@@ -351,8 +351,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may
-  adopt a one-sentence lesson keyed to the colony action it's about, and agents see it each time they take that
-  action (`colony lesson`); you can retire any from the foot of Needs you. Research one project did is kept for all in a
+  adopt a one-sentence lesson keyed to the colony action it's about, and agents see it as they take that action,
+  once in each context window (`colony lesson`); you can retire any from the foot of Needs you. Research one project did is kept for all in a
   shared library with a date to look again (`colony research "words"`, `--add FILE`). An agent can flag a
   roadmap item for research; as the item starts, colony tells it to look there and research what is missing. Web
   research runs in a locked room (`colony room`): prompt in, text out, with search and page reading only, in an OS sandbox that sees
