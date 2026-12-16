@@ -2570,17 +2570,17 @@ def gate_lock(root):
 
 def add_gate(root, question, item=None, why="", *, consultation=None, points=None, when=None, default=None, options=(),
              recommended=None, reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None,
-             link=None, sides=None, because=""):
+             link=None, sides=None, because="", rule_review=None):
     with gate_lock(root):
         return _add_gate(root, question, item, why, consultation=consultation, points=points, when=when, default=default,
-                         options=options, recommended=recommended, reframes=reframes, told=told, hold=hold,
+                         options=options, recommended=recommended, reframes=reframes, told=told, hold=hold, rule_review=rule_review,
                          verdict=verdict, by=by, rise=rise, not_before=not_before, link=link, sides=sides,
                          because=because)
 
 
 def _add_gate(root, question, item, why, *, consultation, points, when=None, default=None, options=(), recommended=None,
               reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None, link=None,
-              sides=None, because=""):
+              sides=None, because="", rule_review=None):
     """A decision put in the person's hands. It may carry a default: what its agent would take, shown with the
     question for them to take in a tap. It never stands by itself (the person's word, 2026-11-11: no choice is made by
     omission); one with consultant points carries none, since each point needs their decision. Its card is all they
@@ -2640,6 +2640,8 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         gate["hold"] = hold
     if verdict:                                      # colony's question at a milestone's end (warning_signs.ask_verdicts)
         gate["verdict"] = verdict
+    if rule_review:
+        gate["rule_review"] = rule_review
     if consultation:
         from . import consult
         gate.update(consult=consultation, points=consult.gate_points(root, consultation, points, item, reframes))
@@ -11149,7 +11151,7 @@ def gate_choices(pid, gate, back, root=None):
                                  + (f"<b>{shown(o)}</b>{weighed(o)}" if report and not label else e(label) if label else shown(o))
                                  + "</button></form>")
     css = "gatechoices rtaps" if report else "gatechoices"
-    if gate.get("hold"):                             # a connection's call: theirs to release, never handed back
+    if gate.get("hold") or gate.get("rule_review"):   # the person's connection or standing rule is theirs to decide
         return f"<div class='{css}'>" + "".join(one(o) for o in opts) + "</div>"
     # handed back in a tap: this once (where no answer is recommended, which would be the same tap), or this and every
     # question like it, the agent told where the line is
@@ -12921,7 +12923,7 @@ def lessons_kept():
     if not kept:
         return ""
     left = sum(r["state"] != "adopted" for r in kept)
-    items = "".join(f"<li><code>colony {e(r['action'])}</code> · {e('every project' if r['scope'] == 'colony' else name_of(r['scope']))}"
+    items = "".join(f"<li><code>{e(lessons.action_label(r))}</code> · {e('every project' if r['scope'] == 'colony' else name_of(r['scope']))}"
                     + (f" · shown {r.get('shown', 0)}" if r["state"] == "adopted" else
                        " · proposed" if r["state"] == "proposed" else " · in question: " + e(r.get("why", "")))
                     + f": {e(r['text'])}<form class='inline' method='post' action='/lesson'>"

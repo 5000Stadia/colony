@@ -125,15 +125,16 @@ def auto(key):
     return value['model'], value['effort'], value['why']
 
 
-def ask(key, text, model, effort, root):
+def ask(key, text, model, effort, root, *, tools=True):
     """One fresh consultant's answer from a family's program: {"text", "cost", "usage", "error"}. A program that
     doesn't report its cost is priced from the benchmark data (unknown: no cost shown)."""
     from . import bench
     p = providers.get(key, strict=True)
     folder = board.workdir(Path(root))       # the files it may read: a project sharing another's folder reads that one
-    if p.reports_cost:
-        return p.consult(text, model, effort, folder)
-    return p.consult(text, model, effort, folder, price=bench.token_price(model))
+    options = {} if tools else {"tools": False}
+    if not p.reports_cost:
+        options["price"] = bench.token_price(model)
+    return p.consult(text, model, effort, folder, **options)
 
 
 def own_limit(answer):
