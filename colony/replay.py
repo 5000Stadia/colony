@@ -16,7 +16,8 @@ manifest.jsonl. The rules, so that nothing later leaks in:
     else from the moment's commit if git tracked it (an earlier version, never a later one); else from what the
     conversation itself recorded of it (Claude Code's instructions attachments); else it is left out;
   - colony's registry comes from its own kept copies (backups/board), the copy replaced first after the moment;
-  - no key: colony's secrets, the connections' keys, the programs' sign-ins and other homes stay out;
+  - no key: colony's secrets, the connections' keys, the programs' sign-ins and other homes stay out, and a
+    project's own key files (.env, credentials, secrets/) are left out by name, key values blanked in untracked text;
   - every file and folder in the copy is dated before the moment.
 `moment` ends by listing the paths the original turn's tool calls named that the copy doesn't hold, and why: a turn
 that leaned on files that can't be set back replays something else.
