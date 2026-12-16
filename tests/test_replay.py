@@ -1,0 +1,93 @@
+"""The replay bench's own rules (R300): what a moment keeps of a record and a conversation, and what the seal lets out."""
+import json
+import unittest
+from datetime import datetime, timezone
+
+from colony import replay
+
+
+def at(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+class CutTest(unittest.TestCase):
+    def test_a_record_keeps_only_rows_dated_before_the_moment(self):
+        rows = [{"at": "2026-12-05T20:18:07Z", "n": 1},
+                {"n": 2},                                           # undated: goes with the row before it
+                {"at": "2026-12-05T20:18:09Z", "n": 3},
+                {"n": 4},
+                {"t": 1796500000.0, "n": 5},                        # epoch seconds, long before
+                {"at": "2026-12-05T20:18:08.700Z", "n": 6}]
+        text = "".join(json.dumps(r) + "\n" for r in rows)
+        kept, n, dropped, dated = replay.cut_jsonl(text, at("2026-12-05T20:18:08.712Z"))
+        self.assertEqual([json.loads(line)["n"] for line in kept.splitlines()], [1, 2, 5, 6])
+        self.assertEqual((n, dropped, dated), (4, 2, 4))
+
+    def test_times_read_in_the_forms_the_board_writes(self):
+        self.assertEqual(replay.when("2026-12-05T20:18:09Z"), at("2026-12-05T20:18:09Z"))
+        self.assertEqual(replay.when(1796500000123), replay.when(1796500000.123))
+        self.assertIsNone(replay.when("soon"))
+        self.assertIsNone(replay.row_time({"text": "no date"}))
+
+
+class TurnTest(unittest.TestCase):
+    def rows(self):
+        return [{"type": "user", "message": {"content": "first"}, "timestamp": "2026-12-05T20:00:00Z", "uuid": "a"},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]},
+                 "timestamp": "2026-12-05T20:00:05Z"},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]},
+                 "timestamp": "2026-12-05T20:00:06Z"},
+                {"type": "file-history-snapshot", "messageId": "b"},
+                {"type": "user", "message": {"content": "the prompt"}, "timestamp": "2026-12-05T20:18:08.712Z",
+                 "uuid": "b"},
+                {"type": "user", "isMeta": True, "message": {"content": "meta"}, "timestamp": "2026-12-05T20:18:09Z"},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "reply"}]},
+                 "timestamp": "2026-12-05T20:19:00Z"},
+                {"type": "file-history-snapshot", "messageId": "c"},
+                {"type": "user", "message": {"content": "the correction"}, "timestamp": "2026-12-05T20:21:21Z",
+                 "uuid": "c"}]
+
+    def test_the_cut_falls_before_the_prompt_and_its_snapshot_and_the_turn_ends_at_the_next_prompt(self):
+        lines = [json.dumps(r) + "\n" for r in self.rows()]
+        cut, end, prompt = replay.find_turn(lines, at("2026-12-05T20:18:08.712Z"))
+        self.assertEqual((cut, end), (3, 7))
+        self.assertEqual(replay.prompt_of(prompt), "the prompt")
+        self.assertIsNone(replay.find_turn(lines, at("2026-12-05T20:10:00Z")))
+
+    def test_a_tool_result_or_a_meta_row_is_no_prompt(self):
+        rows = self.rows()
+        self.assertIsNone(replay.prompt_of(rows[2]))
+        self.assertIsNone(replay.prompt_of(rows[5]))
+
+
+class SealTest(unittest.TestCase):
+    def test_only_a_tunnel_to_the_models_host_passes(self):
+        hosts = replay.MODEL_HOSTS["claude"]
+        self.assertTrue(replay.allowed("CONNECT api.anthropic.com:443 HTTP/1.1", hosts)[2])
+        for head in ("CONNECT example.com:443 HTTP/1.1", "CONNECT api.anthropic.com:80 HTTP/1.1",
+                     "GET http://api.anthropic.com/ HTTP/1.1", "CONNECT statsig.anthropic.com:443 HTTP/1.1",
+                     "garbage"):
+            self.assertFalse(replay.allowed(head, hosts)[2], head)
+
+    def test_the_tools_that_reach_out_through_the_models_host_are_refused(self):
+        for tool in ("WebSearch", "WebFetch", "PushNotification", "RemoteTrigger"):
+            self.assertIn(tool, replay.OUTSIDE_TOOLS)
+        cmd = replay.claude_command({"session": "s", "facts": {"model": "m", "effort": "xhigh",
+                                                               "permission_mode": "bypassPermissions",
+                                                               "environment": {}}}, 20)
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertNotIn("--remote-control", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "m")
+
+    def test_the_sandbox_starts_with_an_empty_network_and_hides_every_home(self):
+        args = replay.sandbox_args(replay.Path("/r"), {"project": "/home/k/p"})
+        self.assertIn("--unshare-all", args)
+        self.assertNotIn("--share-net", args)
+        self.assertEqual(args[args.index("--tmpfs", args.index("/var")) + 1], "/home")
+        env = replay.sandbox_env({})
+        self.assertTrue(env["PATH"].startswith(replay.CTL + "/bin:"))
+        self.assertEqual(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+
+
+if __name__ == "__main__":
+    unittest.main()
