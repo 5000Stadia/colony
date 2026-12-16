@@ -969,7 +969,7 @@ class ArchitectTest(unittest.TestCase):
         self.assertIn("### M1 — First harvest (sequence)\nPurpose: a first basket someone takes home.\nShown by: a "
                       "neighbour's basket.\n(colony's nightly count) Open items: 2 weeks ago 1", text)
         self.assertIn("(for the open milestone: what its arrival does not need)", text)
-        self.assertIn("- how the work has gone: the counts above, and the plan's own history (`git -C", text,
+        self.assertIn("- how the work has gone: the counts above, for what was added against finished", text,
                       "a count is shown: the overview reads it")
 
     def test_with_fewer_than_three_finished_the_colonys_median_stands_in(self):
@@ -1268,7 +1268,7 @@ class ArchitectTest(unittest.TestCase):
         self.visit(at + 1)
         self.assertEqual(self.a.due(self.root, at + 2)["kind"], "plan")
 
-    def test_brakes_an_unanswered_note_holds_two_with_nothing_changed_stop_and_trouble_lifts(self):
+    def test_an_unanswered_note_holds_the_next_plan_reading_and_changing_nothing_stops_none(self):
         self.plan(self.items(1, 3, "x") + self.items(4, 5))
         self.use(R1=75, R2=75, R3=75)
         self.seen_all()
@@ -1294,26 +1294,16 @@ class ArchitectTest(unittest.TestCase):
         self.visit(clock[0])
         second = self.notes()[-1]
         self.assertNotEqual(second["id"], note["id"], "an overview always goes to the lead")
-        self.reply(second["id"], "Changed: none.")
-        self.assertIsNone(more(24, 32), "two in a row with nothing changed: stopped")
-        self.assertIsNone(self.a.due(self.root, clock[0] + 30 * 86400), "however long")
-        self.mark("R6", "~")
-        self.said("j1", "R6", "corrected")
-        self.said("j2", "R6", "redone")
-        clock[0] += 1
-        self.assertEqual(self.a.due(self.root, clock[0])["kind"], "corrected", "trouble goes on")
-        self.visit(clock[0])
-        clock[0] += 1
-        self.assertEqual(self.a.due(self.root, clock[0])["kind"], "plan", "a trouble reading lifts the stop")
+        self.reply(second["id"], "changed: nothing")
+        # R301: with an overview, changing nothing is a normal answer; two in a row once stopped plan readings
+        self.assertEqual(more(24, 32)["kind"], "plan", "two in a row with nothing changed: read on as before")
+        self.assertNotIn("plans", self.a.state(self.root))
 
-    def test_a_rewritten_vision_lifts_the_stop_and_makes_the_open_plan_new_again(self):
+    def test_a_rewritten_vision_makes_the_open_plan_new_again(self):
         hold = " — built; on hold: its reading, Dec 2"
         self.plan([(f"R{k}", "~", hold) for k in range(1, 3)] + self.items(3, 5, "x") + self.items(6, 14))
         self.use(R3=75, R4=75, R5=75)                              # nine unseen at $75: past the backstop
         self.seen_all()
-        st = self.a.state(self.root)
-        st["plans"] = [{"id": "a1", "note": None, "nothing": True}, {"id": "a2", "note": None, "nothing": True}]
-        board.save_json(self.a.state_path(self.root), st)
         road = (self.root / "ROADMAP.md").read_text()
         (self.root / "ROADMAP.md").write_text(road.replace("An orchard that feeds the street.", "A vineyard that pays for itself."))
         self.assertIsNone(self.a.due(self.root, self.t0), "new to it again: it settles first")
@@ -1348,9 +1338,8 @@ class ArchitectTest(unittest.TestCase):
         self.assertIn("From claude-sonnet-5", Path(line["notes"]).read_text())
         self.assertEqual(json.loads(self.a.count_path().read_text()), {"plans": 3})
         st = self.a.state(self.root)
-        self.assertEqual(len(st["plans"]), 2)
-        self.assertEqual(st["plans"][-1]["id"], rec["id"], "the state is the strongest reading's alone")
-        self.assertNotEqual(before["plans"], st["plans"])
+        self.assertEqual(st["plan_note"], rec["note"], "the state is the strongest reading's alone")
+        self.assertNotEqual(before["plan_note"], st["plan_note"])
         # a stopped program: the comparison is skipped, and logged so
         with patch("colony.consult.ask", side_effect=ask), patch("colony.selection.resolve", return_value=workhorse), \
                 patch.object(self.a, "stopped", side_effect=[None, "at its stop"]):
@@ -1386,7 +1375,8 @@ class ArchitectTest(unittest.TestCase):
                      "- what the vision now has from this plan, and what it still lacks;",
                      "- what was built that the vision did not need;",
                      "- what held and what failed (an idea, an assumption, something left half-done);",
-                     "- how the work went: the plan's own history", "at most two questions"):
+                     "- how the work went: what was added against finished, from where, and what has waited longest, "
+                     "as far as the plan's files show.", "at most two questions"):
             self.assertIn(part, brief)
         for part in ("Before building", "Plan upkeep", "Nothing to change", "five points"):
             self.assertNotIn(part, brief)
@@ -1577,14 +1567,16 @@ class ArchitectTest(unittest.TestCase):
                      "of it would brief a person deep in the work. One screen:\n- what the vision asks;\n",
                      "- how the parts hang together: what shares an idea or code, what waits on what, what says the same "
                      "thing twice;",
-                     f"`git -C {self.root} log -p -- ROADMAP.md`, where you can run it",
+                     "- how the work has gone: what was added against finished, from where, and what has waited "
+                     "longest, as far as the plan's files show.",
                      "Facts, each naming the file or record it rests on.", "show the structure, not the list",
                      "don't tell the agent what to do or how to work",
                      "at most two questions, each one sentence ending in '?'", "Where nothing is, ask nothing.",
                      "`Before building: none`"):
             self.assertIn(part, task)
-        for part in ("Plan upkeep", "five points", "Nothing to change", "the counts above"):
-            self.assertNotIn(part, brief)
+        for part in ("Plan upkeep", "five points", "Nothing to change", "the counts above", "git ",
+                     "## How the work has gone"):
+            self.assertNotIn(part, brief, "no counts kept, no history in git")
         built = self.a.brief(self.root, dict(what, open=[]))
         self.assertIn("at most two questions", built)
         for part in ("Plan upkeep", "five points", "Nothing to change", "Before building"):
@@ -1616,15 +1608,42 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual(rec["note"], note["id"])
         self.assertIsNotNone(self.a.state(self.root)["answered_at"])
 
-    def test_what_the_lead_changed_after_a_plan_reading_is_read_for_the_stop(self):
-        empty = lambda reply, **p: bool(self.a._empty(dict(p, note="n1"), {"n1": reply}))
-        for reply in ("changed: nothing", "Changed: none.", "`changed: nothing` (the overview matched)",
-                      "taken up 0 of 3: left: all because …"):
-            self.assertTrue(empty(reply), reply)
-        for reply in ("changed: split R5 in two", "changed: R5 now waits on R3; nothing else", "taken up 2 of 3",
-                      "nothing", None):
-            self.assertFalse(empty(reply), reply)
-        self.assertTrue(empty(None, nothing=True), "a reading kept from before R301 that said Nothing to change.")
+    def test_the_brief_carries_the_plans_history_from_git_and_none_without_it(self):
+        # R301: every seat reads it in the brief (a Claude seat has no shell to read git with)
+        what = {"kind": "plan", "items": ["R5", "R6"], "done": [], "open": ["R2", "R3", "R4", "R5", "R6"], "first": False}
+        self.plan(self.items(1, 4))
+        self.assertNotIn("## How the work has gone", self.a.brief(self.root, what), "no history in git: no section")
+        now = time.time()
+        for args in (("init", "-q", "-b", "main"), ("config", "user.name", "Fixture"),
+                     ("config", "user.email", "fixture@users.noreply.github.com")):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+        def commit(days_ago, *milestones):
+            self.plan(*milestones)
+            at = f"@{int(now - days_ago * 86400)} +0000"
+            subprocess.run(["git", "-C", str(self.root), "commit", "-qam", f"{days_ago} days ago"],
+                           check=True, capture_output=True, env=dict(os.environ, GIT_AUTHOR_DATE=at, GIT_COMMITTER_DATE=at))
+        subprocess.run(["git", "-C", str(self.root), "add", "ROADMAP.md"], check=True, capture_output=True)
+        commit(20, self.items(1, 4))
+        commit(10, [("R1", "x", "")] + self.items(2, 5))
+        commit(2, [("R1", "x", ""), ("R2", "~", " — built; on hold: its reading, Dec 2")] + self.items(3, 6))
+        brief = self.a.brief(self.root, what)
+        self.assertIn("\n\n## How the work has gone\n\nAdded and finished across the whole plan, by week", brief)
+        self.assertLess(brief.index("## The roadmap"), brief.index("## How the work has gone"), "near the roadmap")
+        story = brief.split("## How the work has gone\n\n")[1].split("\n\n")[0]
+        self.assertEqual(story.splitlines()[1:], [
+            "- the last 7 days: 1 added, 0 finished",
+            "- 8 to 14 days ago: 1 added, 1 finished",
+            "- 15 to 21 days ago: 4 added, 0 finished",
+            "- 22 to 28 days ago: 0 added, 0 finished",
+            "Open items waiting longest since they were added:",
+            "- R2: added 20 days ago; doing for 2 days, on hold",
+            "- R3: added 20 days ago; todo for 20 days",
+            "- R4: added 20 days ago; todo for 20 days",
+            "- R5: added 10 days ago; todo for 10 days",
+            "- R6: added 2 days ago; todo for 2 days"])
+        self.assertIn("- how the work has gone: the history above, for what was added against finished", brief)
+        self.assertNotIn("as far as the plan's files show", brief)
 
     def test_a_failed_answer_retries_later_and_one_on_its_own_limit_waits_for_it(self):
         self.plan(self.items(1, 8))

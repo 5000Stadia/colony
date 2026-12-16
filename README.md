@@ -392,16 +392,15 @@ Accept or reject each point, with an optional comment; only accepting a change a
 the consultants' checking round. Choices and revisions stay in the decision's record.
 [How agents link consultant points to a gate](docs/consultation-gates.md).
 
-The architect (`colony settings architect on`; off by default) has the strongest model here read a project's
-plan as one, in a fresh read-only session: once at first, then as each milestone closes, or for one that runs long
-once about $600 of work is at stake since; at most one plan reading a project every six hours. A plan reading shows
-the project's agent its project as one thing on one screen (what the vision asks, how the plan serves it, how its
-parts hang together, how the work has gone) and asks at most two questions: the agent takes up only what it judges
-worth it, and two readings in a row after which it changed nothing stop the plan readings. A reading may name two
-open items to see before they are built, and an item in trouble (back twice from finished, its helpers' work
-corrected twice, or costing four times the usual) gets a diagnosis of its own; the agent takes each point of those
-up or names the fact it lacked. It runs on the strongest model of any program with room in its week, within the
-project's own week limits, and waits rather than take a weaker one.
+The architect (`colony settings architect on`; off by default) has the strongest model here read a project's plan as
+one, in a fresh read-only session: once at first, then as each milestone closes, or for one that runs long once about
+$600 of work is at stake since; at most one plan reading a project every six hours. A plan reading shows the
+project's agent its project as one thing on one screen (what the vision asks, how the plan serves it, how its parts
+hang together, how the work has gone) and asks at most two questions: nothing is owed back, and the agent takes up
+only what it judges worth it. A reading may name two open items to see before they are built, and an item in trouble
+(back twice from finished, its helpers' work corrected twice, or costing four times the usual) gets a diagnosis of
+its own; the agent takes each point of those up or names the fact it lacked. It runs on the strongest model of any
+program with room in its week, within the project's own week limits, and waits rather than take a weaker one.
 
     colony board [--lan]     start the board (this machine only; --lan: every device on your home network too)
     colony restart           reload the board after a change; consoles keep running

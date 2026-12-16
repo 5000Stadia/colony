@@ -32,12 +32,11 @@ look, then the plan:
   hourly while items are in progress: reading the transcripts takes seconds). It leaves the plan's bookkeeping (what
   is seen, what is counted) as it was: it read one item, not the plan.
 
-Two brakes, on plan readings only: none while the lead has not answered the last one's note (`colony noted`); and
-after two answered in a row with nothing changed (the lead's answer begins `changed: nothing`, or `taken up 0` to a
-note from before R301), none until a trouble reading answers or the vision is rewritten
-(the person's own call, a Strongest, now message, leaves no record per project to lift it on). Every COMPARE-th
-answered plan reading across the colony also goes, with the same brief, to the workhorse (the routine pick of the
-seat's program): its notes kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
+One brake, on plan readings only: none while the lead has not answered the last one's note (`colony noted`). What the
+lead changed after one is no brake: with an overview, changing nothing is a normal answer and says nothing of the
+reading's worth (R301; two in a row with nothing taken up once stopped them). Every COMPARE-th answered plan reading
+across the colony also goes, with the same brief, to the workhorse (the routine pick of the seat's program): its notes
+kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
 
 The pool places the visit among step-up picks within two points of the strongest pick the project's own week limits
 allow (R294). Turbo weeks come first, then normal weeks, then weeks over Throttle's line. Within a zone, the lowest
@@ -57,7 +56,6 @@ import hashlib
 import json
 import re
 import secrets
-import shlex
 import statistics
 import threading
 import time
@@ -84,9 +82,9 @@ LOST = 3600                 # a visit marked running this long ago was lost (the
 FINISHED = ("done", "verify")
 OPEN = ("todo", "doing")
 TROUBLE = ("failure", "corrected", "costly")
+WEEKS = 4                   # a plan reading's history: items added and finished in each of the last four weeks
+WAITING = 8                 # ...and at most this many open items, those waiting longest since they were added
 BEFORE = re.compile(r"^\W*before building\W*:\s*(.*)$", re.I)
-# the lead changed nothing after a plan reading: `changed: nothing` (R301), or `taken up 0` to a note sent before it
-UNCHANGED = re.compile(r"^\W*(?:changed\W*(?:nothing|none)\b|taken up\s+0\b)", re.I)
 
 _busy = threading.Lock()                # one visit at a time across the colony
 _state_lock = threading.Lock()
@@ -357,8 +355,7 @@ def _fill(root, st, road=None):
             states = {i["id"]: i["state"] for m in road["milestones"] for i in m["items"]}
             st.update(moved=False, start=states, had_done=bool(st.get("had_done")) or any(
                 s in FINISHED for s in states.values()))
-    for k, v in (("named", {}), ("looked", []), ("troubled", {}), ("plans", []), ("plan_note", None),
-                 ("diagnosed", {})):
+    for k, v in (("named", {}), ("looked", []), ("troubled", {}), ("plan_note", None), ("diagnosed", {})):
         st.setdefault(k, v)
     return st
 
@@ -465,26 +462,17 @@ def _looking(ids, st, open_ids):
     return None
 
 
-def _empty(p, replies):
-    """A plan reading after which the lead changed nothing: its answer begins `changed: nothing` (or `taken up 0`, to
-    a note sent before R301; a reading kept from then that said `Nothing to change.` sent none, and counts too)."""
-    return p.get("nothing") or bool(p.get("note") and UNCHANGED.match(replies.get(p["note"]) or ""))
-
-
 def brakes(root, st):
     """Why no plan reading starts now though one is due, or None: ("held", …) while the lead has not answered the last
-    one's note; ("stopped", …) after two answered in a row with nothing changed."""
-    plans, nid = st.get("plans") or [], st.get("plan_note")
-    if not plans and not nid:
+    one's note."""
+    nid = st.get("plan_note")
+    if not nid:
         return None
     try:
         notes = board.notes(lead_of(root))
     except Exception:
         notes = []
-    replies = {n["id"]: n.get("reply") for n in notes if n.get("addressed_at")}
-    if len(plans) >= 2 and all(_empty(p, replies) for p in plans[-2:]):
-        return "stopped", "two plan readings in a row with nothing changed"
-    if nid and any(n["id"] == nid for n in notes) and nid not in replies:
+    if any(n["id"] == nid and not n.get("addressed_at") for n in notes):
         return "held", f"the lead has not answered note {nid}"
     return None
 
@@ -516,9 +504,8 @@ def _decide(root, road, ids, st, now):
     open_ids = [i["id"] for i in ids if i["state"] in OPEN]
     ahead = [i["id"] for i in ids if i["state"] in OPEN and not i.get("held")]
     if st.setdefault("vision", _vision(road)) != _vision(road):
-        # the vision was rewritten: the plan under it is new to the reader again, whatever it saw before, and a
-        # stop on plan readings lifts
-        st.update(vision=_vision(road), seen=[i for i in st["seen"] if i not in set(open_ids)], plans=[])
+        # the vision was rewritten: the plan under it is new to the reader again, whatever it saw before
+        st.update(vision=_vision(road), seen=[i for i in st["seen"] if i not in set(open_ids)])
     # the plan's timer: the open items not yet seen that can still change (one on hold is built and waits on a
     # reading: context for the reader, never what makes a plan new), and since when that set has stood as it is
     unseen = [i for i in ahead if i not in set(st["seen"])]
@@ -610,6 +597,46 @@ def _counts(root):
         return {}
 
 
+def _days(secs):
+    n = int(secs // 86400)
+    return "under a day" if n < 1 else f"{n} day" + ("s" if n > 1 else "")
+
+
+def _history(root, road, now=None):
+    """How the work has gone, for a plan reading's brief (R301): the items added and finished in each of the last WEEKS
+    weeks, and the open items waiting longest since they were added, from the dates the board keeps for each item
+    (board.item_times: the plan's history in git, then each move as the board saw it). Every seat reads it here: a
+    Claude seat has no shell to read git with. "" where the plan has no history in git, or it can't be read."""
+    now = time.time() if now is None else now
+    try:
+        if not board.git(root, "log", "-1", "--format=%H", "--", "ROADMAP.md").strip():
+            return ""
+        recs = board.item_times(root) or {}
+    except Exception:
+        return ""
+    its = {i["id"]: i for m in road["milestones"] for i in m["items"]}
+    recs = {i: r for i, r in recs.items() if i in its and r.get("created")}
+    if not recs:
+        return ""
+    week = 7 * 86400
+    out = ["Added and finished across the whole plan, by week (colony's dates for each item: the plan's history in git, "
+           "then each move as the board saw it):"]
+    for k in range(WEEKS):
+        lo, hi = now - (k + 1) * week, now - k * week
+        added = sum(lo < r["created"] <= hi for r in recs.values())
+        finished = sum(r["state"] in FINISHED and lo < (r.get("at") or 0) <= hi for r in recs.values())
+        out.append(f"- {'the last 7 days' if not k else f'{7 * k + 1} to {7 * k + 7} days ago'}: {added} added, "
+                   f"{finished} finished")
+    waiting = sorted((r["created"], i) for i, r in recs.items() if r["state"] in OPEN)[:WAITING]
+    if waiting:
+        out.append("Open items waiting longest since they were added:")
+        for created, i in waiting:
+            r = recs[i]
+            out.append(f"- {i}: added {_days(now - created)} ago; {board.LABEL.get(r['state'], r['state'])} for "
+                       f"{_days(now - (r.get('at') or created))}" + (", on hold" if its[i].get("held") else ""))
+    return "\n".join(out)
+
+
 def _when(at):
     """A moment as the person's clock shows it."""
     return time.strftime("%a %b %-d, %H:%M", time.localtime(at)) if at else "at a time not recorded"
@@ -639,9 +666,8 @@ def _where(root):
 
 def brief(root, what):
     """The architect's brief, written by colony (the lead writes none of it): the person's vision, the whole roadmap
-    with what finished since the last reading and what is new to it marked, what to read, and the task. A look's and
-    a trouble's are their own (look(), diagnosis())."""
-    from . import lead
+    with what finished since the last reading and what is new to it marked, how the work has gone, what to read, and
+    the task. A look's and a trouble's are their own (look(), diagnosis())."""
     root = Path(root)
     if what["kind"] in TROUBLE:
         return diagnosis(root, what)
@@ -659,13 +685,12 @@ def brief(root, what):
             + (f"The items marked finished since your last reading are what was built since; their details files: "
                f"{', '.join(files) or 'none (their lines above are all there is)'}. " if done else "")
             + f"An item's details are in {shown(details)}/R#.md where it has one.")
-    plan = lead.plan_path(root)
-    counts = _counts(root)
-    # PROVIDER: Claude's consult has no shell (providers.py), so only a reader that has one can run the plan's history
-    log = f"git -C {shlex.quote(str(plan.parent))} log -p -- {shlex.quote(plan.name)}"
-    history = (("the counts above, and " if any(m["items"] and m["id"] in counts for m in road["milestones"]) else "")
-               + f"the plan's own history (`{log}`, where you can run it) for what was added against finished, from "
-               "where, and what has waited longest")
+    counts, story = _counts(root), _history(root, road)
+    shown_by = (("the counts and the history above" if story else "the counts above")
+                if any(m["items"] and m["id"] in counts for m in road["milestones"]) else
+                "the history above" if story else "")
+    history = ((f"{shown_by}, for " if shown_by else "") + "what was added against finished, from where, and what has "
+               "waited longest" + ("" if shown_by else ", as far as the plan's files show"))
     if built:
         shape = ["what the vision now has from this plan, and what it still lacks",
                  "what was built that the vision did not need",
@@ -705,6 +730,7 @@ def brief(root, what):
              "own blind spots: you are here for what it cannot see.",
              "## In the person's own words", road["vision"].strip() + _vision_notes(root),
              "## The roadmap", _roadmap_text(road, marks, counts),
+             *(["## How the work has gone", story] if story else []),
              "## What to read",
              read + f"\nRead under {folder}, read-only: the marked items' details files first, then whatever your "
              "judgement turns on (code, documents, results). Don't survey the project for its own sake.",
@@ -1048,12 +1074,11 @@ def visit(root, what=None, now=None):
         st["running"] = None
         iid = what["items"][0] if what["items"] else None
         if said and what["kind"] in TROUBLE:
-            # one item read, not the plan: what is seen and counted stand as they were; a stop on plan readings lifts
+            # one item read, not the plan: what is seen and counted stand as they were
             if what["kind"] == "failure":
                 st["diagnosed"][iid] = what.get("returns") or returns(root, iid)[0]
             else:
                 st["troubled"].setdefault(what["kind"], []).append(iid)
-            st["plans"] = []
         elif said and what["kind"] == "look":
             st["looked"].append(iid)
             st["named"].pop(iid, None)
@@ -1062,8 +1087,7 @@ def visit(root, what=None, now=None):
             st.update(answered_at=end, read=True, vision=_vision(road0), seen=[i["id"] for i in every],
                       counted=[i["id"] for i in every if i["state"] in FINISHED], unseen=[], unseen_since=end,
                       # a pick stands until its item starts: a later reading adds its own, never drops one
-                      named={**st["named"], **{i: vid for i in names if i not in set(st["looked"])}}, plan_note=nid,
-                      plans=(st["plans"] + [{"id": vid, "note": nid, "nothing": bool(quiet)}])[-2:])
+                      named={**st["named"], **{i: vid for i in names if i not in set(st["looked"])}}, plan_note=nid)
         elif not limit:
             st["failed_at"] = end
         st["sig"] = None                               # looked at afresh on the next pass
