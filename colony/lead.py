@@ -912,7 +912,10 @@ def _engage_member(root, *, mark):
         done = [iid for iid in completed if iid not in value.get('looked_items', [])
                 and g['assignments'].get(iid, {}).get('owner') != mine]
         subjects = catch_up_subjects(workspace, previous, target, mine)
-        plan_changed = value.get('looked_revision', value.get('plan_revision')) != seen_plan
+        # Dec 16: in a project of one, every plan change is the lead's own edit (or comes with its own note), and
+        # the same line reached it on up to 15 turns of one context window: only a group's other members are told
+        plan_changed = (len(g['members']) > 1
+                        and value.get('looked_revision', value.get('plan_revision')) != seen_plan)
         value.pop('sync_error', None)
         def save_look(g):
             g.setdefault('engagements', {})[mine] = value

@@ -2755,15 +2755,22 @@ def withdraw_gate(root, gate_id, why):
                                          author="agent"))
 
 
-def open_gates_line(root, cap=160):
+def open_gates_line(root, cap=160, shown=lambda ids: set()):
     """For the agent when the person speaks to it directly: the gates still open on their list here, so one their
-    words settle, or that no longer applies, leaves it rather than being raised to them again."""
+    words settle, or that no longer applies, leaves it rather than being raised to them again. Those already listed
+    in this context window (shown: of these ids, which) are named by id only (Dec 16: 249 of 305 lines were repeats)."""
     open_ = [g for g in gates(root) if due(g)]
     if not open_:
         return ""
+    seen = shown([g["id"] for g in open_])
+    new = [g for g in open_ if g["id"] not in seen]
+    earlier = [g["id"] for g in open_ if g["id"] in seen]
+    if not new:
+        return "Decisions still open on the person's list here, listed earlier: " + ", ".join(earlier) + "."
     short = lambda q: (lambda t: t if len(t) <= cap else t[:cap - 1].rstrip() + "…")(" ".join(q.split()))
     return ("Decisions still open on the person's list here; the board keeps raising them until "
-            "closed:\n" + "\n".join(f"- {g['id']}: {short(g['question'])}" for g in open_)
+            "closed:\n" + "\n".join(f"- {g['id']}: {short(g['question'])}" for g in new)
+            + (f"\n- and, listed earlier: {', '.join(earlier)}" if earlier else "")
             + "\nIf what they say now settles one: colony gate --answered ID \"their words\" --context \"your reading\". "
             "If one no longer applies: colony gate --withdraw ID \"why\".")
 

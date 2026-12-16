@@ -14945,17 +14945,50 @@ class LessonsTest(BoardBase):
         def run(*argv, payload=None):
             out = Path(self.tmp.name) / "out.txt"
             with patch.object(board, "root_of", return_value=self.root), open(out, "w") as f, patch("sys.stdout", f), \
-                    patch("sys.stdin", io.StringIO(json.dumps(payload or {}))):
+                    patch.object(cli, "_hook_input", return_value=payload or {}):
                 cli.main(list(argv))
             return out.read_text()
         self.assertIn("--recheck 30", run("research", "anything"))
         self.assertIn("--recheck 30", run("research", "anything"), "no window marked yet: every run")
-        for source in ("startup", "resume", "compact"):
-            run("notes", "--deliver", "--session", payload={"source": source, "hook_event_name": "SessionStart"})
+        session = lambda source: run("notes", "--deliver", "--session",
+                                     payload={"source": source, "hook_event_name": "SessionStart"})
+        resumed = session("resume")
+        self.assertIn("--recheck 30", run("research", "anything"), "a resume with no window marked begins one")
+        self.assertIn("helpers", resumed, "and has the session text")
+        for source in ("startup", "compact"):
+            said = session(source)
+            self.assertIn("helpers", said, f"the session text at a {source}")
             self.assertIn("--recheck 30", run("research", "anything"), f"a window begins at a {source}")
             self.assertNotIn("--recheck 30", run("research", "anything"), f"and shows it once ({source})")
+        # Dec 16: a console restart resumes the conversation whole; the session text and lessons are still in it
+        self.assertNotIn("helpers", session("resume"), "a resume repeats no session text the window holds")
+        self.assertNotIn("--recheck 30", run("research", "anything"), "a resume carries the window on")
+        lessons.new_window(self.root)
+        self.assertIn("--recheck 30", run("research", "anything"))
         run("notes", "--deliver", payload={"prompt": "carry on", "hook_event_name": "UserPromptSubmit"})
         self.assertNotIn("--recheck 30", run("research", "anything"), "a turn is no new window")
+
+    def test_open_decisions_are_listed_once_in_a_window_and_named_after(self):
+        from colony import lessons
+        board.track(self.root)
+        g1 = board.add_gate(self.root, "Which pot size?")
+        hook = lambda prompt: subprocess.run([sys.executable, "-m", "colony", "notes", "--deliver"], cwd=self.root,
+                                             input=json.dumps({"session_id": "s1", "prompt": prompt}), capture_output=True,
+                                             text=True, env=dict(os.environ, PYTHONPATH=str(ROOT))).stdout
+        self.assertIn(g1["id"] + ": Which pot size?", hook("hello"))
+        self.assertIn(g1["id"] + ": Which pot size?", hook("hello again"), "no window marked: in full, as before")
+        lessons.new_window(self.root)
+        self.assertIn(g1["id"] + ": Which pot size?", hook("first in this window"))
+        said = hook("go on")
+        self.assertIn("Decisions still open on the person's list here, listed earlier: " + g1["id"], said)
+        self.assertNotIn("Which pot size?", said, "listed once a window, then named")
+        g2 = board.add_gate(self.root, "Repot in spring?")
+        said = hook("and now")
+        self.assertIn(g2["id"] + ": Repot in spring?", said, "a new one in full")
+        self.assertIn("listed earlier: " + g1["id"], said)
+        self.assertNotIn("Which pot size?", said)
+        lessons.new_window(self.root)
+        self.assertIn(g1["id"] + ": Which pot size?", hook("after a compaction"), "a new window lists them again")
 
 
 class TokensTest(BoardBase):

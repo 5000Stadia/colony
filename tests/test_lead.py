@@ -713,6 +713,18 @@ class LeadTest(unittest.TestCase):
         lead.commit_plan(self.root, 'Record more progress', actor=self.root)
         self.assertIn('canonical plan changed', lead.engage(self.root), 'a change it never saw still reaches it')
 
+    def test_a_project_of_one_is_not_told_its_own_plan_changed(self):
+        # Dec 16: a lone lead editing its own roadmap got "canonical plan changed" on up to 15 turns of one window
+        lead.tested(self.root, self.initial, 'fixture passed', actor=self.root)
+        lead.engage(self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text() + '\nMy own progress note.\n')
+        self.assertEqual(lead.engage(self.root), '')
+        self.commit(self.root, 'Record own progress')
+        self.assertEqual(lead.engage(self.root), '')
+        self.assertEqual(lead.info(self.root)['engagements'][str(self.root.resolve())]['looked_revision'],
+                         lead.revision(self.root), 'what it has seen still advances')
+
     def test_unread_outside_plan_change_is_not_hidden_by_a_following_own_edit(self):
         self.pair()
         lead.start_item(self.root, 'R2', actor=self.root)

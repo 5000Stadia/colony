@@ -131,9 +131,11 @@ def _reader():
     return f"helper {hand}" if hand else "agent"
 
 
-def new_window(root):
-    """A new context window (the session hook: a session's start, a resume, after each compaction): each command's
-    lessons show once more. Other readers' windows carry on; a helper's untouched for a day is dropped."""
+def new_window(root, resumed=False):
+    """A new context window (the session hook: a session's start, a /clear, after each compaction): each command's
+    lessons show once more. A resume brings the conversation back whole, so its window carries on (Dec 16: a console
+    restart showed the session's text a second time in a window that still held it); it starts one only where none is
+    marked. Other readers' windows carry on; a helper's untouched for a day is dropped."""
     file = _window_file(root)
     if not file.parent.is_dir():
         return
@@ -141,8 +143,29 @@ def new_window(root):
     with edit():                                    # the lessons' lock: remind() reads and writes this file under it
         windows = {k: w for k, w in _windows(file).items()
                    if isinstance(w, dict) and (k == "agent" or w.get("at", 0) > cut)}
+        if resumed and isinstance(windows.get(_reader()), dict):
+            return
         windows[_reader()] = {"at": time.time(), "shown": []}
         board.save_json(file, windows, indent=1)
+
+
+def seen_in_window(root, kind, keys):
+    """Of the keys of something colony hands an agent (open decisions' ids, the session text's digest), those already
+    shown in the reader's current context window; the rest are marked shown now. Where no window is marked, none."""
+    file = _window_file(root) if root else None
+    if not keys or not file or not file.parent.is_dir():
+        return set()
+    with edit():
+        windows = _windows(file)
+        window = windows.get(_reader())
+        if not isinstance(window, dict):
+            return set()
+        before = window.get(kind) if isinstance(window.get(kind), list) else []
+        fresh = [k for k in keys if k not in before]
+        if fresh:
+            window[kind] = before + fresh
+            board.save_json(file, windows, indent=1)
+        return set(keys) - set(fresh)
 
 
 def _unseen(root, found):

@@ -1398,9 +1398,9 @@ def cmd_notes(a):
         from . import vision, context, lead, nest, rules, continuation, lessons
         payload.setdefault("hook_event_name", "SessionStart" if a.session else "UserPromptSubmit")
         registered = context.register(root, a.console or providers.key(context.program(root)), payload)
-        if a.session:                   # a start, a resume, a compaction: a new context window for command lessons
+        if a.session:                   # a start, a /clear, a compaction: a new context window; a resume carries it on
             try:
-                lessons.new_window(root)
+                lessons.new_window(root, resumed=payload.get('source') == 'resume')
             except Exception:
                 pass                    # never a reason the turn loses its notes and mail
         if a.session and payload.get('source') != 'compact':
@@ -1459,13 +1459,27 @@ def cmd_notes(a):
                 goal_line = continuation.session_line(root, payload['session_id'])
         rules_text = rules.session_text(root) if a.session else ''
         nest_text = nest.session_text(root) if a.session else ''
+        role_text = lead.role_text(root) if a.session else ''
+        if a.session:                   # a resume's conversation still holds the session text, unless it has changed
+            try:
+                import hashlib
+                digest = hashlib.sha256("\0".join((standing, role_text, rules_text, nest_text)).encode()).hexdigest()[:16]
+                if lessons.seen_in_window(root, "session", [digest]) and payload.get('source') == 'resume':
+                    standing = role_text = rules_text = nest_text = ''
+            except Exception:
+                pass
+        def window_shown(ids):          # open decisions already listed in this window go by id only
+            try:
+                return lessons.seen_in_window(root, "gates", ids)
+            except Exception:
+                return set()
         text = _fit(root, [
             goal_line,
             standing,
             board.PAUSED_TEXT if board.paused(root) else board.RESUMED_TEXT if resumed else "",
             _week_limit_line(root),
-            board.open_gates_line(root) if spoke else "",
-            lead.role_text(root) if a.session else '',
+            board.open_gates_line(root, shown=window_shown) if spoke else "",
+            role_text,
             rules_text,
             lessons.session_text(root, a.session) if not held_back else '',
             nest_text,
