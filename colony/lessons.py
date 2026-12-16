@@ -1,11 +1,14 @@
 """Evidence-based lessons agents adopt, kept together for the person to retire.
 
-Command lessons show when an agent takes the action. Project correction lessons show at session start and on the
-first turn after adoption, where the agent can apply their pattern with judgment.
+Command lessons show when an agent takes the action, once in each context window: what was shown stays in the agent's
+context until the next compaction, and repeats only clutter it. Project correction lessons show at session start and
+on the first turn after adoption, where the agent can apply their pattern with judgment.
 """
 import fcntl
 import json
+import os
 import secrets
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,6 +18,7 @@ ACTIONS = ("gate", "show", "ready", "connect", "consult", "vision", "send", "rep
            "progress", "nest", "noted")
 MOST = 3
 LONGEST = 240
+HELPER_KEPT = 24 * 3600   # how long a helper's window is kept untouched before the agent's next one drops it
 
 
 def path():
@@ -107,14 +111,70 @@ def _shown(row):
     row["last_shown"] = board.now()
 
 
+def _window_file(root):
+    return Path(root) / ".board" / "lessons-window.json"
+
+
+def _windows(file):
+    try:
+        value = json.loads(file.read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _reader():
+    """Whose context window a command runs in: a helper colony handed the work to (hand.py names its job in
+    COLONY_HAND), else the project's agent. A helper the agent starts inside its own program shares its environment,
+    so it reads as the agent."""
+    hand = os.environ.get("COLONY_HAND")
+    return f"helper {hand}" if hand else "agent"
+
+
+def new_window(root):
+    """A new context window (the session hook: a session's start, a resume, after each compaction): each command's
+    lessons show once more. Other readers' windows carry on; a helper's untouched for a day is dropped."""
+    file = _window_file(root)
+    if not file.parent.is_dir():
+        return
+    cut = time.time() - HELPER_KEPT
+    with edit():                                    # the lessons' lock: remind() reads and writes this file under it
+        windows = {k: w for k, w in _windows(file).items()
+                   if isinstance(w, dict) and (k == "agent" or w.get("at", 0) > cut)}
+        windows[_reader()] = {"at": time.time(), "shown": []}
+        board.save_json(file, windows, indent=1)
+
+
+def _unseen(root, found):
+    """Of an action's lessons, those not yet shown in the reader's current context window, marked shown there now.
+    Where no window is marked (an older project, no session hook yet) every one, every time, as before. A helper's
+    window is its job's, from its first command."""
+    file = _window_file(root) if root else None
+    if not file or not file.parent.is_dir():
+        return found
+    windows, reader = _windows(file), _reader()
+    window = windows.get(reader)
+    if not isinstance(window, dict):
+        if reader == "agent":
+            return found
+        window = windows[reader] = {"shown": []}
+    shown = window.get("shown") if isinstance(window.get("shown"), list) else []
+    fresh = [r for r in found if r["id"] not in shown]
+    if fresh:
+        window.update(shown=shown + [r["id"] for r in fresh], at=time.time())
+        board.save_json(file, windows, indent=1)
+    return fresh
+
+
 def remind(action, root):
-    """What an agent sees after it runs an action, with each showing counted."""
+    """What an agent sees after it runs an action: its lessons the first time in a context window, and one adopted
+    since on the next run, each showing counted."""
     if not standing(action, root):
         return ""
     with edit() as rows:
         scope = _scope(root)
-        found = [r for r in rows if r["action"] == action and r["state"] == "adopted"
-                 and r["scope"] in ("colony", scope)][:MOST]
+        found = _unseen(root, [r for r in rows if r["action"] == action and r["state"] == "adopted"
+                               and r["scope"] in ("colony", scope)][:MOST])
         if not found:
             return ""
         for row in found:
