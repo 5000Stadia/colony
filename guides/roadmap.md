@@ -34,9 +34,11 @@ and say why in its line. Only what is on their list waits on them (an item at `[
 written only into an item's line reaches no one, so make it a gate. An item at `[~]` that only waits (a reading on a
 date, another's step) says `on hold: what, when` in its line: the board shows it as waiting, not as what the project
 is working on. One that shipped a part and waits for the rest splits: the shipped part `[x]` with `(rest: R#)` in its line,
-the rest its own item, held with what it waits on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
+the rest its own item (or part of an open one it belongs in), held with what it waits on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
 the item's details if the hold was recorded there. Start the next approved checkpoint when work can proceed.
-Work outside the milestone's purpose goes under `## Later`.
+Work outside the milestone's purpose goes under `## Later`. Before adding an item, read the roadmap as a whole: where
+the new piece belongs within an open item, widen that item (its line and details) to take it in; where it doesn't,
+place it where it serves.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and
 `(related: R5, R9)` for the 0-3 items that bear on it. Everything else about an item (the person's words, readings,
