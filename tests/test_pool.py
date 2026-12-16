@@ -614,6 +614,95 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(note["kind"], "helper")
         self.assertIn("Built it; tests pass.", note["text"])
 
+    def test_tell_waits_for_a_command_and_carries_amendments_into_the_same_session(self):
+        import signal
+        import subprocess
+        from colony import cli
+
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it."}, str(self.root), popen=MagicMock())
+        ident = job["id"]
+        session = "01a20a68-bfa3-7491-aa05-2c117cd0d906"
+        lines = ["Keep the old format.", "Cover empty input.", "Check the docs as well."]
+        original = MagicMock(returncode=None, pid=4242)
+        first_resume = MagicMock(returncode=0)
+        last_resume = MagicMock(returncode=0)
+        runs = []
+
+        def wait(timeout):
+            if original.returncode is not None:
+                return original.returncode
+            if original.wait.call_count == 1:
+                self.assertEqual(cli.main(["hand", "--tell", ident, lines[0]]), 0)
+            raise subprocess.TimeoutExpired("codex", timeout)
+
+        def interrupt(pid, sig):
+            self.assertEqual((pid, sig), (original.pid, signal.SIGINT))
+            self.assertEqual(original.wait.call_count, 2, "let the running command finish before interrupting")
+            self.assertTrue(hand.tell(self.root, ident, lines[1])[1])  # during settle, before the resume is launched
+            original.returncode = 1
+
+        def launch(cmd, **kw):
+            runs.append(cmd)
+            if len(runs) == 1:
+                kw["stdout"].write(f"session id: {session}\n")
+                return original
+            if len(runs) == 2:
+                return first_resume
+            Path(cmd[cmd.index("-o") + 1]).write_text("Built it against the amended brief.")
+            return last_resume
+
+        def during_resume(brief):
+            self.assertTrue(hand.tell(self.root, ident, lines[2])[1])  # after the runner took the first two
+
+        original.wait.side_effect = wait
+        first_resume.stdin.write.side_effect = during_resume
+        with patch.object(board, "root_of", return_value=self.root), patch("sys.stdout", new_callable=io.StringIO), \
+                patch.object(hand, "watched", side_effect=[[{"gone": None}], []]) as watched, \
+                patch.object(hand.os, "kill", side_effect=interrupt) as kill:
+            done = hand.run(self.root, ident, popen=launch)
+        kill.assert_called_once()
+        self.assertTrue(watched.call_args_list[0].args[2], "scan for a command when the first tell lands")
+        self.assertEqual(len(runs), 3)
+        for cmd in runs[1:]:
+            self.assertEqual(cmd[:3], ["codex", "exec", "resume"])
+            self.assertIn(session, cmd)
+        first_resume.stdin.write.assert_called_once_with(
+            hand.AMENDED + "\n\nAmendments from the agent, in order:\n\n" + "\n\n".join(lines[:2]))
+        last_resume.stdin.write.assert_called_once_with(
+            hand.AMENDED + "\n\nAmendments from the agent, in order:\n\n" + lines[2])
+        record = json.loads((hand.folder(self.root) / f"{ident}.json").read_text())
+        self.assertEqual(record, done)
+        self.assertEqual(record["state"], "done")
+        self.assertEqual([entry["line"] for entry in record["tells"]], lines)
+        self.assertTrue(all(entry["at"] and entry["sent"] for entry in record["tells"]))
+        note = board.notes(self.root)[-1]["text"]
+        self.assertIn("Built it against the amended brief.", note)
+        for line in lines:
+            self.assertIn(line, note)
+
+    def test_tell_refuses_a_program_without_resume_and_jobs_that_are_not_running(self):
+        from colony import cli
+
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it."}, str(self.root), popen=MagicMock())
+        ident = job["id"]
+        path = hand.folder(self.root) / f"{ident}.json"
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(providers.get("codex"), "hand_resume_command", return_value=None):
+            for state, target, reason in (("running", ident, "Codex cannot resume"),
+                                          ("paused", ident, "not running (paused)"),
+                                          ("done", ident, "not running (done)"),
+                                          ("done", "hunknown", "No handed job hunknown")):
+                with self.subTest(state=state, target=target), patch("sys.stderr", new_callable=io.StringIO) as err:
+                    board.save_json(path, dict(job, state=state))
+                    self.assertEqual(cli.main(["hand", "--tell", target, "Keep going."]), 1)
+                    self.assertIn(reason, err.getvalue())
+                    self.assertIn("Stop and restart the helper", err.getvalue())
+                    if target != ident:
+                        self.assertIn("SendMessage", err.getvalue())
+                    self.assertEqual(json.loads(path.read_text())["tells"], [])
+
     def test_a_run_that_ends_inside_its_own_command_is_carried_on_once_what_lives_on_of_it_has_ended(self):
         # a project's report, Dec 12: a chores helper twice ended its run while its own test run still waited for
         # cores, its work unchecked and uncommitted; its program ended the queued run with it

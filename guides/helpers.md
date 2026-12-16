@@ -7,8 +7,9 @@ reports than you can review well). The week is colony's to guard: it places each
 program's week and holds new automatic turns when every week a project can use would run out early. Run test suites
 through `colony run --cpus N -- CMD` so the machine's cores are shared among every project's runs. Review each result
 before it lands, have each commit only its own paths, and when one lands, tell the helpers still running what changed.
-A helper's review fixes go back to it, resumed or by message, not to a fresh helper that reads the item again. Paired
-with another project's agent, keep to your agreed role and talk at hand-offs.
+A helper's review fixes go back to it, resumed or by message, not to a fresh helper that reads the item again. Tell a
+running handed helper with `colony hand --tell JOB "line"`. Paired with another project's agent, keep to your agreed
+role and talk at hand-offs.
 
 Helpers run at four tiers (routine, step-up, chores, rote), handed to you at each session start. A helper
 spends about 40% of its run getting up to speed before its first edit (measured in November 2026, on Claude Code

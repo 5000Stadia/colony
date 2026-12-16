@@ -724,7 +724,7 @@ def cmd_gate(a):
 
 
 def cmd_hand(a):
-    """Start a helper on the program colony picks for its tier, or stop one colony handed to another program."""
+    """Start a handed helper, amend its brief, or stop it."""
     from . import board, hand
     if a.start:
         root = board.root_of()
@@ -737,6 +737,10 @@ def cmd_hand(a):
                                    a.description, program=a.program, asked=a.why or "")
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
+    if a.tell:
+        said, queued = hand.tell(board.root_of(), *a.tell)
+        print(said, file=sys.stdout if queued else sys.stderr)
+        return 0 if queued else 1
     try:
         print(hand.stop(board.root_of(), a.stop, a.why))
     except KeyError:
@@ -2630,13 +2634,15 @@ def main(argv=None):
     p.add_argument("--reject", action="append", default=[], metavar="POINT", help="with --answered: a point the person rejected, e.g. P2")
     p.set_defaults(fn=cmd_gate)
     sub.add_parser("statusline", help="(Claude Code's status line) record its usage limits").set_defaults(fn=cmd_statusline)
-    p = sub.add_parser("hand", help="a helper colony runs on another program: start one there, or stop it")
+    p = sub.add_parser("hand", help="start, tell or stop a helper colony runs on another program")
     one = p.add_mutually_exclusive_group(required=True)
     one.add_argument("--start", metavar="TIER", help="start a helper of TIER (routine, step-up, ...) on the program "
                      "colony picks for it, its brief on stdin word for word, in the folder this runs from (run from "
                      "an empty folder, it never sees the project's instructions; its job stays the project's); where "
                      "colony keeps it here, it starts nothing and says so")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
+    one.add_argument("--tell", nargs=2, metavar=("JOB", "LINE"),
+                     help="give a running handed helper one more line in its current conversation")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")
