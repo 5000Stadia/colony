@@ -7163,6 +7163,8 @@ class MailWakeTest(BoardBase):
         receipts = [n for n in board.notes(source) if n.get("kind") == "mail-delivery"]
         self.assertEqual(len(receipts), 1)
         self.assertTrue(receipts[0].get("low"), "read on the sender's next turn, waking no one (Dec 9 cleaning reading)")
+        self.assertIn(f"{message['to']} waits, not your project: ", receipts[0]["text"],
+                      "the hold is the recipient's; a sender once read it as its own and capped its helpers")
         self.assertFalse(mail.inbox(self.root)[0]["delivered_at"])
         (usage.folder() / "paused.json").write_text("{}")
         monitor.Watcher().mail()

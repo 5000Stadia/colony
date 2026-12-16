@@ -399,7 +399,9 @@ def _feedback(root, message, history, original, projects, sources):
     if delayed:
         phase = ('reply delayed (the message was already handed to its session)' if event['status'] == 'reply-delayed'
                  else 'delivery delayed; message remains queued')
-        text = f"{phase}: {event['reason']}"
+        # the reason is the recipient's hold; unnamed, a sender read another project's Throttle as its own and capped
+        # its helpers for hours (a business project's dev report, Dec 16)
+        text = f"{phase}: {message['to']} waits, not your project: {event['reason']}"
     else:
         phase = (event['reason'] or
                  ('the previously reported block is no longer observed; the message was already handed to its session'
