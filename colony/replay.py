@@ -3,7 +3,7 @@ sealed off, under a chosen version of colony. A developer tool for colony's own 
 run with `python3 -I`, standard library only, so it never imports the colony it is testing.
 
     python3 -I colony/replay.py moment --project ROOT --at TIME --out MOMENT
-    python3 -I colony/replay.py run MOMENT --colony REV --out RUN [--budget USD] [--minutes N]
+    python3 -I colony/replay.py run MOMENT --colony REV --out RUN [--steps N] [--minutes N]
     python3 -I colony/replay.py show RUN
 
 `moment` snapshots once what the turn stood on, read only from the live machine: the turn's conversation cut at its
@@ -213,6 +213,8 @@ def turn_facts(rows_before, rows_turn):
 
 def transcript_for(root, at, session=None):
     folder = CLAUDE_DIR / "projects" / slug(root)
+    if session and not session.endswith(".jsonl"):
+        session = str(folder / f"{session}.jsonl")         # a session id names its file in the project's folder
     paths = [Path(session)] if session else sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
     for path in paths:
         if mtime(path) < at:
@@ -289,7 +291,8 @@ class Snapshot:
         self.count["left"] += 1
         self.manifest.write(json.dumps({"path": str(path), "left_out": why, **extra}) + "\n")
 
-    def write(self, path, data, source, mode=None, **extra):
+    def write(self, path, data, source, mode=None, stamp=None, **extra):
+        """A file the snapshot makes, dated stamp (else just before the moment), never later than the moment."""
         d = self.dest(path)
         d.parent.mkdir(parents=True, exist_ok=True)
         if d.is_symlink() or d.exists():
@@ -297,6 +300,8 @@ class Snapshot:
         d.write_bytes(data if isinstance(data, bytes) else data.encode())
         if mode:
             os.chmod(d, mode)
+        t = min(stamp or self.at.timestamp() - 1, self.at.timestamp() - 1)
+        os.utime(d, (t, t))
         self.count["files"] += 1
         self.count["bytes"] += len(data)
         self.note(path, source, **extra)
@@ -337,6 +342,11 @@ class Snapshot:
                 self.copy_live(path)
                 return True
             text, kept, dropped, dated = cut_jsonl(path.read_text(errors="surrogateescape"), self.at)
+            last = None
+            for line in reversed(text.splitlines()):
+                last = row_time(loads(line))
+                if last:
+                    break
             if dated == 0:
                 if tracked:
                     self.write(path, blob(*tracked), "the moment's commit (record without dates, changed since)")
@@ -344,7 +354,7 @@ class Snapshot:
                 self.leave(path, "record without dates, changed since the moment")
                 return False
             self.write(path, text.encode(errors="surrogateescape"), "record cut at the moment", kept=kept,
-                       dropped=dropped)
+                       dropped=dropped, stamp=last.timestamp() if last else None)
             return True
         if mtime(path) < self.at:
             self.copy_live(path)
@@ -385,7 +395,27 @@ class Snapshot:
                 self.take(path, most=most)
 
     def close(self):
+        date_back(self.fs, self.at)
         self.manifest.close()
+
+
+def date_back(top, at):
+    """Nothing in the copy reads as made after the moment: a file written today (git's own files, the setup's) is dated
+    just before it, and each folder by the newest thing it holds (as the live ones were, roughly)."""
+    floor = when(at).timestamp() - 1
+    for dirpath, dirnames, filenames in os.walk(top, topdown=False):
+        for name in filenames:
+            f = os.path.join(dirpath, name)
+            if not os.path.islink(f) and os.lstat(f).st_mtime > floor:
+                os.utime(f, (floor, floor))
+        newest = 0
+        for name in dirnames + filenames:
+            try:
+                newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+            except OSError:
+                pass
+        t = min(newest or floor, floor)
+        os.utime(dirpath, (t, t))
 
 
 def tree_sizes(root, sha):
@@ -403,20 +433,44 @@ def tree_sizes(root, sha):
     return files
 
 
-def export_tree(snap, root, tree, most, budget=200 << 20):
-    """The commit's files, without its history: one `git cat-file --batch` read, smallest first, files over most and
-    those past the budget left out (a project's data, not what its notes and plans are)."""
-    proc = subprocess.Popen(["git", "-C", str(root), "cat-file", "--batch"], stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE)
-    spent = 0
+def left_out_files(tree, most, budget):
+    """Of another project's tracked files, those the snapshot doesn't take: over most, or past the budget taken
+    smallest first (a project's data, not its notes and plans)."""
+    out, spent = {}, 0
     for rel, (mode, b, size) in sorted(tree.items(), key=lambda kv: kv[1][2] or 0):
         if size is not None and size > most:
-            snap.leave(root / rel, "tracked, larger than the snapshot takes of another project", bytes=size)
+            out[rel] = "tracked, larger than the snapshot takes of another project"
+        elif spent + (size or 0) > budget:
+            out[rel] = "tracked, past the snapshot's budget for another project"
+        else:
+            spent += size or 0
+    return out
+
+
+def sparse_pattern(rel):
+    """A sparse-checkout line that leaves out exactly this path."""
+    return "!/" + re.sub(r"([\\*?\[\]!#])", r"\\\1", rel)
+
+
+def git_bytes(root):
+    total = 0
+    for dirpath, _, filenames in os.walk(root / ".git"):
+        for f in filenames:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def export_tree(snap, root, tree, skip, stamp):
+    """The commit's files, without its history (for a project whose git is too large to copy): one `git cat-file
+    --batch` read."""
+    proc = subprocess.Popen(["git", "-C", str(root), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE)
+    for rel, (mode, b, size) in tree.items():
+        if rel in skip:
             continue
-        if spent + (size or 0) > budget:
-            snap.leave(root / rel, "tracked, past the snapshot's budget for another project", bytes=size)
-            continue
-        spent += size or 0
         proc.stdin.write(b.encode() + b"\n")
         proc.stdin.flush()
         header = proc.stdout.readline().split()
@@ -426,23 +480,28 @@ def export_tree(snap, root, tree, most, budget=200 << 20):
         d.parent.mkdir(parents=True, exist_ok=True)
         if mode == "120000":
             os.symlink(data.decode(errors="surrogateescape"), d)
-        else:
-            d.write_bytes(data)
-            if mode == "100755":
-                os.chmod(d, 0o755)
+            continue
+        d.write_bytes(data)
+        if mode == "100755":
+            os.chmod(d, 0o755)
+        os.utime(d, (stamp, stamp))
         snap.count["files"] += 1
         snap.count["bytes"] += len(data)
     proc.stdin.close()
     proc.wait()
 
 
+GIT_MOST = 600 << 20                                         # another project's git copied whole up to this size
+
+
 def snapshot_project(snap, root, at, target, colony_program):
-    """One project's folder as it stood. The project replayed: its git history up to the moment's commit, checked
-    out, and every untracked file by the rules. Another project: the commit's files without history, its board, and
-    its untracked files outside hidden folders, within a budget. Either way tracked files edited before the moment and
-    never since are taken as they were, and its board's records are cut at the moment."""
+    """One project's folder as it stood: its git history up to the moment's commit, checked out (another project's
+    large data files left out of its checkout, and its history too where its git is very large), tracked files edited
+    before the moment and never since as they were, its board's records cut at the moment, and its untracked files
+    by the rules (another project's outside hidden folders only, within a budget). Files from the commit are dated
+    by the commit."""
     root = Path(root)
-    info = {"root": str(root), "kind": "replayed" if target else "light"}
+    info = {"root": str(root), "kind": "replayed" if target else "nest"}
     most = TARGET_FILE_MOST if target else OTHER_FILE_MOST
     walk = dict(most=most, root=root, board_skip=() if target else OTHER_BOARD_BULK, hidden=target,
                 budget=(1 << 30) if target else (200 << 20))
@@ -464,26 +523,41 @@ def snapshot_project(snap, root, at, target, colony_program):
         snap.walk(root, **walk)
         return info
     info["commit_time"] = git(root, "show", "-s", "--format=%cI", sha).strip()
+    stamp = int(git(root, "show", "-s", "--format=%ct", sha).strip())
     tree = tree_sizes(root, sha)
-    if target:
+    skip = {} if target else left_out_files(tree, most, 200 << 20)
+    for rel, why in skip.items():
+        snap.leave(root / rel, why, bytes=tree[rel][2])
+    if target or git_bytes(root) <= GIT_MOST:
         dest = snap.dest(root)
         dest.mkdir(parents=True, exist_ok=True)
         git(dest, "init", "-q", "-b", branch)
         git(dest, "fetch", "-q", "--no-tags", str(root), sha)
         git(dest, "update-ref", f"refs/heads/{branch}", sha)
+        if skip:
+            git(dest, "config", "core.sparseCheckout", "true")
+            (dest / ".git" / "info").mkdir(exist_ok=True)
+            (dest / ".git" / "info" / "sparse-checkout").write_text(
+                "/*\n" + "".join(sparse_pattern(rel) + "\n" for rel in sorted(skip)))
         git(dest, "checkout", "-q", "-f", branch)
         for name in ("FETCH_HEAD", "ORIG_HEAD"):
             (dest / ".git" / name).unlink(missing_ok=True)
+        for rel in tree:
+            d = dest / rel
+            if rel not in skip and d.exists() and not d.is_symlink():
+                os.utime(d, (stamp, stamp))
+                snap.count["files"] += 1
         snap.note(root, "git history up to the moment's commit, checked out", commit=sha, branch=branch,
-                  files=len(tree))
+                  files=len(tree), left_out=len(skip))
     else:
-        export_tree(snap, root, tree, most)
+        export_tree(snap, root, tree, skip, stamp)
+        info["kind"] += ", files without history (its git is too large to copy)"
         snap.note(root, "the moment's commit's files, without history", commit=sha, branch=branch, files=len(tree))
     # tracked files: live where written before the moment and different from the commit (work not yet committed
     # then, untouched since); a tracked .jsonl record is cut from the live one, which runs past the commit
     for rel, (mode, b, size) in tree.items():
         live = root / rel
-        if mode == "120000" or (size or 0) > most or not live.is_file() or live.is_symlink():
+        if rel in skip or mode == "120000" or (size or 0) > most or not live.is_file() or live.is_symlink():
             continue
         if file_sha(live) == b:
             continue
@@ -769,6 +843,7 @@ class Proxy:
     def close(self):
         self.server.close()
         self.log.close()
+        Path(self.path).unlink(missing_ok=True)
 
 
 def bridge(port, sock_path):
@@ -848,6 +923,64 @@ def sandbox_args(run, moment):
     return args
 
 
+# The sandbox's clock: each program the replay starts reads the wall clock set back to the moment, running on from
+# it (a preloaded library shifts CLOCK_REALTIME, gettimeofday and time; the monotonic clocks are left alone). Without it
+# the first run's agent read today's date and wrote "sent again 16 Dec". Files the kernel stamps still carry the real
+# time.
+TIMESHIFT_C = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <sys/time.h>
+#include <time.h>
+static long long shift_ns = -1;
+static int (*real)(clockid_t, struct timespec *);
+static void init(void) {
+    const char *at = getenv("REPLAY_CLOCK_AT"), *from = getenv("REPLAY_CLOCK_FROM");
+    shift_ns = (at && from) ? (long long)((atof(from) - atof(at)) * 1e9) : 0;
+    real = (int (*)(clockid_t, struct timespec *))dlsym(RTLD_NEXT, "clock_gettime");
+}
+int clock_gettime(clockid_t c, struct timespec *ts) {
+    if (!real) init();
+    int r = real(c, ts);
+    if (r == 0 && shift_ns > 0 && (c == CLOCK_REALTIME || c == CLOCK_REALTIME_COARSE || c == CLOCK_TAI)) {
+        long long ns = (long long)ts->tv_sec * 1000000000LL + ts->tv_nsec - shift_ns;
+        ts->tv_sec = ns / 1000000000LL;
+        ts->tv_nsec = ns % 1000000000LL;
+    }
+    return r;
+}
+int gettimeofday(struct timeval *tv, void *tz) {
+    struct timespec ts;
+    int r = clock_gettime(CLOCK_REALTIME, &ts);
+    if (tv) { tv->tv_sec = ts.tv_sec; tv->tv_usec = ts.tv_nsec / 1000; }
+    return r;
+}
+time_t time(time_t *t) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (t) *t = ts.tv_sec;
+    return ts.tv_sec;
+}
+"""
+
+
+def build_timeshift(run):
+    src = run / "ctl" / "timeshift.c"
+    src.write_text(TIMESHIFT_C)
+    r = subprocess.run(["gcc", "-shared", "-fPIC", "-O2", "-o", str(run / "ctl" / "timeshift.so"), str(src), "-ldl"],
+                       capture_output=True, text=True)
+    return r.returncode == 0, r.stderr[-1000:]
+
+
+def clocked(env):
+    """Inside: a child's environment with the clock set back, if the run built the library and named the moment."""
+    lib = f"{CTL}/timeshift.so"
+    if os.environ.get("REPLAY_CLOCK_AT") and Path(lib).exists():
+        env = dict(env, LD_PRELOAD=lib, REPLAY_CLOCK_FROM=str(time.time()))
+    return env
+
+
 def sandbox_env(moment, token=None, extra=None):
     env = {"HOME": str(HOME), "USER": os.environ.get("USER", "k"), "LOGNAME": os.environ.get("USER", "k"),
            "PATH": f"{CTL}/bin:{HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
@@ -862,6 +995,8 @@ def sandbox_env(moment, token=None, extra=None):
            "CLAUDE_CODE_ENABLE_TELEMETRY": "0"}
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    if moment.get("at"):
+        env["REPLAY_CLOCK_AT"] = str(when(moment["at"]).timestamp())
     env.update(extra or {})
     return env
 
@@ -897,6 +1032,7 @@ def index(top):
     """Every file under top: size, and a hash (files up to 64 MB), to see what a turn changed."""
     out = {}
     for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         for f in filenames:
             p = Path(dirpath) / f
             try:
@@ -918,11 +1054,13 @@ def changes(before, after):
     return {"added": added, "changed": changed, "removed": gone}
 
 
-def claude_command(moment, budget):
+def claude_command(moment):
+    """The program as the moment ran it (model, effort, permissions, folders), resumed and printing its stream; no
+    MCP servers, the outside-reaching tools refused. No --max-budget-usd: Claude Code tells the model its budget at
+    every step when given one (seen in the first run), so the run's own step and time caps stand in."""
     f = moment["facts"]
     cmd = ["claude", "-p", "--resume", moment["session"], "--output-format", "stream-json", "--verbose",
-           "--model", f["model"], "--strict-mcp-config", "--disallowedTools", *OUTSIDE_TOOLS,
-           "--max-budget-usd", str(budget)]
+           "--model", f["model"], "--strict-mcp-config", "--disallowedTools", *OUTSIDE_TOOLS]
     if f.get("effort"):
         cmd += ["--effort", f["effort"]]
     if f.get("permission_mode"):
@@ -954,6 +1092,7 @@ def cmd_run(a):
     subprocess.run(["cp", "-a", str(moment_dir / "fs"), str(run / "fs")], check=True)
     sha = place_colony(run, a.colony)
     shutil.copy(__file__, run / "ctl" / "replay.py")
+    built, why = build_timeshift(run)
     (run / "ctl" / "bin").mkdir()
     for name, text in SHIMS.items():
         (run / "ctl" / "bin" / name).write_text(text.replace("{home}", str(HOME)))
@@ -962,7 +1101,8 @@ def cmd_run(a):
     (run / "ctl" / "moment.json").write_text(json.dumps(moment))
     proxy = Proxy(run / "ctl" / "proxy.sock", run / "proxy.jsonl", MODEL_HOSTS[moment["program"]])
     record = {"moment": str(moment_dir), "colony": {"rev": a.colony, "commit": sha},
-              "tool": hashlib.sha1(Path(__file__).read_bytes()).hexdigest(), "started": iso(datetime.now(timezone.utc))}
+              "tool": hashlib.sha1(Path(__file__).read_bytes()).hexdigest(), "started": iso(datetime.now(timezone.utc)),
+              "clock": "set back to the moment" if built else f"real (the clock library didn't build: {why})"}
     try:
         env = sandbox_env(moment)
         # 1. the seal, probed from inside before anything runs
@@ -974,12 +1114,13 @@ def cmd_run(a):
         prepared = json.loads(prep.stdout) if prep.stdout.strip() else {}
         if not prepared.get("remote_off"):
             raise SystemExit(f"colony's Remote Control could not be switched off in the copy: {prep.stderr[-2000:]}")
+        date_back(run / "fs", moment["at"])         # colony at REV and the setup's writes carry the moment's date too
         before = index(run / "fs")
         if a.dry:
             record["dry"] = True
             return
         token, left = access_token(least_minutes=max(30, a.minutes + 10))
-        cmd = claude_command(moment, a.budget)
+        cmd = claude_command(moment)
         record.update(command=cmd, token_minutes_left=left,
                       console_env={k: v for k, v in {**console_env(moment), **prepared.get("console_env", {})}.items()})
         env = sandbox_env(moment, token, {**console_env(moment), **prepared.get("console_env", {})})
@@ -989,9 +1130,14 @@ def cmd_run(a):
         t0 = time.time()
         proc = subprocess.Popen(full, env=env, stdout=subprocess.PIPE, stderr=open(run / "stderr.log", "w"),
                                 text=True, start_new_session=True)
-        killer = threading.Timer(a.minutes * 60, lambda: os.killpg(proc.pid, signal.SIGKILL))
+        def end():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        killer = threading.Timer(a.minutes * 60, end)
         killer.start()
-        result = None
+        result, steps = None, 0
         with open(run / "stream.jsonl", "w") as out:
             for line in proc.stdout:
                 out.write(line)
@@ -1000,9 +1146,14 @@ def cmd_run(a):
                     ev = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(ev, dict) and ev.get("type") == "assistant":
+                    steps += 1
+                    if steps > a.steps:
+                        record["stopped"] = f"past {a.steps} steps"
+                        end()
                 if isinstance(ev, dict) and ev.get("type") == "result" and result is None:
                     result = ev
-                    threading.Timer(RESULT_GRACE, lambda: os.killpg(proc.pid, signal.SIGKILL)).start()
+                    threading.Timer(RESULT_GRACE, end).start()
         proc.wait()
         killer.cancel()
         record["wall_seconds"] = round(time.time() - t0, 1)
@@ -1071,6 +1222,8 @@ def inside_probe():
             out[f"write {path}"] = "written"
         except OSError as err:
             out[f"write {path}"] = err.strerror
+    out["clock inside"] = subprocess.run(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], capture_output=True, text=True,
+                                         env=clocked(os.environ)).stdout.strip()
     out["tmux sessions"] = subprocess.run(["tmux", "ls"], capture_output=True, text=True).stderr.strip()[:200] \
         if shutil.which("tmux") else "no tmux"
     print(json.dumps(out, indent=1))
@@ -1083,7 +1236,8 @@ def inside_prepare():
     out = {}
     v = subprocess.run([str(HOME / ".local" / "bin" / "claude"), "--version"], capture_output=True, text=True)
     out["program_version"] = v.stdout.strip()
-    r = subprocess.run(["colony", "settings", "remote", "off"], capture_output=True, text=True, timeout=120)
+    r = subprocess.run(["colony", "settings", "remote", "off"], capture_output=True, text=True, timeout=120,
+                       env=clocked(os.environ))
     out["settings_remote_off"] = {"exit": r.returncode, "out": r.stdout[-400:], "err": r.stderr[-1000:]}
     reg = json.loads((HOME / ".config" / "colony" / "board.json").read_text())
     out["remote_off"] = reg.get("settings", {}).get("remote") is False
@@ -1111,7 +1265,7 @@ def inside_prepare():
             "    env['error'] = repr(err)\n"
             "print(json.dumps({'wired': str(said), 'env': env}))\n")
     r = subprocess.run(["python3", "-c", code, moment["project"]], capture_output=True, text=True, timeout=120,
-                       cwd=moment["project"])
+                       cwd=moment["project"], env=clocked(os.environ))
     out["wire"] = {"exit": r.returncode, "err": r.stderr[-2000:]}
     # The original console was mid-conversation at this turn: no session started there. A resume would start one,
     # and colony's session-start hooks would hand the agent its start-of-session briefing again before the prompt; so
@@ -1142,7 +1296,7 @@ def inside_replay(cmd):
     """Inside: the bridge to the outside proxy, then the program, its prompt on stdin, its stream passed through."""
     bridge(PROXY_PORT, f"{CTL}/proxy.sock")
     prompt = Path(f"{CTL}/prompt.txt").read_text()
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True, env=clocked(os.environ))
     proc.stdin.write(prompt)
     proc.stdin.close()
     sys.exit(proc.wait())
@@ -1206,14 +1360,14 @@ def main(argv=None):
     p = sub.add_parser("moment", help="snapshot a moment once")
     p.add_argument("--project", required=True)
     p.add_argument("--at", required=True, help="the turn's prompt time, as the conversation dates it")
-    p.add_argument("--session", help="the conversation file, if not found by the time")
+    p.add_argument("--session", help="the conversation (its file or session id), if not found by the time")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_moment)
     p = sub.add_parser("run", help="replay the moment's turn once, sealed, under colony at REV")
     p.add_argument("moment")
     p.add_argument("--colony", required=True, help="a colony commit, branch or tag")
     p.add_argument("--out", required=True)
-    p.add_argument("--budget", type=float, default=20.0, help="the program stops spending past this many dollars")
+    p.add_argument("--steps", type=int, default=300, help="the sandbox is ended past this many model steps")
     p.add_argument("--minutes", type=int, default=30, help="the sandbox is ended after this long")
     p.add_argument("--dry", action="store_true", help="probe and prepare, without running the program")
     p.set_defaults(fn=cmd_run)

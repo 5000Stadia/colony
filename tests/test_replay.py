@@ -74,9 +74,10 @@ class SealTest(unittest.TestCase):
             self.assertIn(tool, replay.OUTSIDE_TOOLS)
         cmd = replay.claude_command({"session": "s", "facts": {"model": "m", "effort": "xhigh",
                                                                "permission_mode": "bypassPermissions",
-                                                               "environment": {}}}, 20)
+                                                               "environment": {}}})
         self.assertIn("--strict-mcp-config", cmd)
         self.assertNotIn("--remote-control", cmd)
+        self.assertNotIn("--max-budget-usd", cmd, "a budget is told to the model at every step")
         self.assertEqual(cmd[cmd.index("--model") + 1], "m")
 
     def test_the_sandbox_starts_with_an_empty_network_and_hides_every_home(self):
@@ -84,9 +85,16 @@ class SealTest(unittest.TestCase):
         self.assertIn("--unshare-all", args)
         self.assertNotIn("--share-net", args)
         self.assertEqual(args[args.index("--tmpfs", args.index("/var")) + 1], "/home")
-        env = replay.sandbox_env({})
+        env = replay.sandbox_env({"at": "2026-12-05T20:18:08.712Z"})
         self.assertTrue(env["PATH"].startswith(replay.CTL + "/bin:"))
         self.assertEqual(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+        self.assertEqual(float(env["REPLAY_CLOCK_AT"]), at("2026-12-05T20:18:08.712Z").timestamp())
+
+    def test_a_left_out_file_is_named_exactly_in_the_sparse_checkout(self):
+        self.assertEqual(replay.sparse_pattern("data/a*b[1].csv"), "!/data/a\\*b\\[1\\].csv")
+        tree = {"notes.md": ("100644", "b1", 10), "big.bin": ("100644", "b2", 10 << 20),
+                "c.csv": ("100644", "b3", 150), "d.csv": ("100644", "b4", 100)}
+        self.assertEqual(sorted(replay.left_out_files(tree, 5 << 20, 200)), ["big.bin", "c.csv"])
 
 
 if __name__ == "__main__":
