@@ -84,10 +84,14 @@ def _asleep(root):
 def safe_arm(root):
     from . import mail
     name = console.session_name(root)
+    # mail judged to need no turn of its own waits for a later turn: waited on here too, the goal and the letter each
+    # waited on the other, and nothing started the turn (a project's report, Dec 16)
+    later = {i for i, v in mail.verdicts(root).items() if not v.get('wake', True)}
     return (console.running(name) and console.snapshot(root, lines=1)['state'] == 'idle'
             and not console.drafting(name) and not console.attached(name)
             and not any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root))
-            and not any(not m['delivered_at'] and not m.get('quiet') for m in mail.inbox(root)))
+            and not any(not m['delivered_at'] and not m.get('quiet') and m.get('id') not in later
+                        for m in mail.inbox(root)))
 
 
 def scope(g, root):

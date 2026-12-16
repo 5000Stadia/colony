@@ -640,6 +640,19 @@ class LeadTest(unittest.TestCase):
             inbox.return_value.append({'delivered_at': None})
             self.assertFalse(continuation.safe_arm(self.root))
 
+    def test_mail_judged_to_wait_for_the_next_turn_does_not_hold_the_goal_that_starts_it(self):
+        # Dec 16, a project's report: a letter held for the next turn and the goal waiting on it each waited on the other
+        with (patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
+              patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+              patch('colony.mail.inbox', return_value=[{'id': 'm1', 'delivered_at': None}]),
+              patch('colony.mail.verdicts') as verdicts):
+            verdicts.return_value = {}
+            self.assertFalse(continuation.safe_arm(self.root))                 # its verdict still on its way
+            verdicts.return_value = {'m1': {'of': 'm1', 'wake': True}}
+            self.assertFalse(continuation.safe_arm(self.root))                 # it starts a turn of its own first
+            verdicts.return_value = {'m1': {'of': 'm1', 'wake': False}}
+            self.assertTrue(continuation.safe_arm(self.root))                  # it waits for a later turn, not the goal
+
     def test_a_projects_other_agent_folds_back_into_it_leaving_one_agent(self):
         # Nov 24: the person asked for each project's per-program copy folded back in, one agent per project (R189)
         self.pair()
