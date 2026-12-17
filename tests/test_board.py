@@ -13432,6 +13432,56 @@ class PageSpeedTest(HoursBase):
             urllib.request.urlopen(url + "/roadmap/milestone?n=plants&id=M9")
         self.assertEqual(caught.exception.code, 404)
 
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_roadmap_items_pulse_with_work_and_turn_purple_while_waiting_on_you(self):
+        (self.root / 'ROADMAP.md').write_text(
+            '## M1 — First\n- [~] R1 Build the shelf\n- [~] R2 Choose the wood\n- [?] R3 Try the bench\n'
+            + ''.join(f'- [ ] R{i} Item {i}\n' for i in range(4, board.INLINE_MILESTONE_ITEMS + 2)))
+        board.add_gate(self.root, 'Which wood?', item='R2')
+        script = """
+const assert = require('node:assert/strict');
+const { chromium } = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    const page = await browser.newPage();
+    await page.goto(process.argv[1] + '/?n=plants&view=roadmap');
+    const card = page.locator('#ms-M1');
+    const active = card.locator('.mrow summary').filter({hasText: 'Build the shelf'}).locator('.jd');
+    const animation = dot => dot.evaluate(el => getComputedStyle(el).animationName);
+    assert.equal(await animation(active), 'none', 'a marked item stays still when its project is idle');
+    const list = card.locator('.mall');
+    await list.locator(':scope > summary').click();
+    const itemDot = text => list.locator('.item summary').filter({hasText: text}).locator('.jd');
+    const pulse = itemDot('Build the shelf');
+    const waits = [card.locator('.mrow summary').filter({hasText: 'Choose the wood'}).locator('.jd'),
+      itemDot('Choose the wood'), itemDot('Try the bench')];
+    await pulse.waitFor();
+    assert.equal(await animation(pulse), 'none');
+    // Update the same project dot that the regular status poll uses, without reloading the roadmap.
+    await page.route('**/status?**', route => route.fulfill({json: {projects: [{state: 'working', behind: '1 helper running'}]}}));
+    await page.waitForFunction(() => document.querySelector('#ms-M1 .msdot').classList.contains('behind'));
+    assert.equal(await animation(active), 'beat');
+    assert.equal(await animation(pulse), 'beat');
+    const purple = await list.locator('.badge.gate').evaluate(el => getComputedStyle(el).color);
+    for (const dot of waits) {
+      assert.equal(await animation(dot), 'none');
+      assert.equal(await dot.evaluate(el => getComputedStyle(el).borderTopColor), purple);
+    }
+    await page.unroute('**/status?**');
+    await page.waitForFunction(() => !document.querySelector('#ms-M1 .msdot').classList.contains('working'));
+    assert.equal(await animation(active), 'none');
+    assert.equal(await animation(pulse), 'none');
+  } finally { await browser.close(); }
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        with patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}), \
+             patch('colony.work.shown', return_value=''):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{self.server()}'],
+                                    capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_the_player_is_a_versioned_asset_with_a_gzip_variant(self):
         import gzip
         url = f"http://127.0.0.1:{self.server()}"

@@ -9950,11 +9950,12 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
         out.append("<h2 id='roadmap'>Roadmap</h2>")
         if road["milestones"]:
             times = item_times(root)
-            live = console.snapshot(root, lines=1)["state"].replace(" ", "-")
+            live = seen(console.snapshot(root, lines=4), root)["state"].replace(" ", "-")
+            waiting = item_gate_counts(gs)
             # A large folded list is loaded when opened, with the same rendering as an inline list.
             fragment = f"/roadmap/milestone?{project_query(root)}&id="
             small = [m for m in road["milestones"] if len(m["items"]) <= INLINE_MILESTONE_ITEMS]
-            inside = milestone_items(root, pid, its, all_notes, gs, times, new_entries) if small else None
+            inside = milestone_items(root, pid, its, all_notes, waiting, times, new_entries) if small else None
             def contents(m):
                 if len(m["items"]) > INLINE_MILESTONE_ITEMS:
                     url = fragment + urllib.parse.quote(m["id"], safe="")
@@ -9966,7 +9967,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
             counted = reckoning.figures(root)
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
-            out.append(journey_html(road, times, contents, live, pid, root, new_entries=new_entries))
+            out.append(journey_html(road, times, contents, live, pid, root, new_entries=new_entries, waiting=waiting))
             out.append(f"<script>{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
@@ -10732,7 +10733,21 @@ def name_items(page, root, *, links=True):
 INLINE_MILESTONE_ITEMS = 20
 
 
-def milestone_items(root, pid, its, all_notes, gs, times, new_entries=()):
+def item_gate_counts(gs):
+    counts = {}
+    for gate in gs:
+        if (iid := gate.get("item")) and due(gate):
+            counts[iid] = counts.get(iid, 0) + 1
+    return counts
+
+
+def item_dot(it, waiting=False):
+    state = "verify" if waiting else shown(it)
+    label = "waiting on you" if waiting else LABEL[state]
+    return f"<i class='jd {state}' title='{label}'></i>"
+
+
+def milestone_items(root, pid, its, all_notes, waiting_by_item, times, new_entries=()):
     """Draw the items for a milestone, with indexes shared across its rows; a new one sealed."""
     from . import jobs
     used = jobs.item_uses(root)
@@ -10740,7 +10755,7 @@ def milestone_items(root, pid, its, all_notes, gs, times, new_entries=()):
     back = f"{project_url(root)}&view=roadmap"
     when = lambda it: times.get(it["id"], {}).get("since", "")
     item_title = lambda iid: lead_clause(its[iid]["text"], 90) if iid in its else iid
-    unlocked, notes_by_item, waiting_by_item = {}, {}, {}
+    unlocked, notes_by_item = {}, {}
     for iid, it in its.items():
         for previous in it["after"]:
             unlocked.setdefault(previous, []).append(iid)
@@ -10748,9 +10763,6 @@ def milestone_items(root, pid, its, all_notes, gs, times, new_entries=()):
         anchor = note["anchor"] or {}
         if "item" in anchor and not anchor.get("gate"):
             notes_by_item.setdefault(anchor["item"], []).append(note)
-    for gate in gs:
-        if (iid := gate.get("item")) and due(gate):
-            waiting_by_item[iid] = waiting_by_item.get(iid, 0) + 1
 
     def inside(m):
         doing = sorted((i for i in m["items"] if i["state"] == "doing" and not i.get("held")), key=when, reverse=True)
@@ -10762,7 +10774,7 @@ def milestone_items(root, pid, its, all_notes, gs, times, new_entries=()):
             unlocks = unlocked.get(it["id"], ())
             drawn[it["id"]] = (
                 f"<details class='item {shown(it)}'><summary>{new_seal(it['id'] in new_entries)}"
-                f"<i class='jd {shown(it)}' title='{LABEL[shown(it)]}'></i> "
+                f"{item_dot(it, waiting)} "
                 f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
                 + (f" <span class='muted'>primary: {e(name_of(it['owner']))}</span>" if shared else '')
                 + (f" <span class='muted'>after {e(', '.join(item_title(i) for i in it['links']))}</span>" if it["links"] else "")
@@ -10789,7 +10801,7 @@ def _plan_is_later(m):
     return (m["title"] or m["id"]).strip().casefold() == "later"
 
 
-def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, new_entries=()):
+def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, new_entries=(), waiting=()):
     """Draw the next delivery, the other open milestones in plan order, and the completed group."""
     ms = road["milestones"]
     times, inside = times or {}, inside or (lambda m: ("", ""))
@@ -10804,10 +10816,10 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
     summaries = _summaries(root) if root else {}
     out = [_plan_progress(ms, lead)]
     if lead is not None:
-        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries))
+        out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries, waiting))
     rest = [m for m in open_ if m is not lead]
     if rest:
-        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries, new_entries)
+        out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries, new_entries, waiting)
                                                 for m in rest)
                    + "</div>")
     if finished:                       # the finished, folded together
@@ -10920,7 +10932,7 @@ def milestone_activity(count):
             + "".join(rows) + "</div></div>")
 
 
-def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=()):
+def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=(), waiting=()):
     """One milestone's card (journey_html): its list of items open where one of them is new."""
     its = m["items"]
     n = len(its)
@@ -10963,7 +10975,8 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_
         words = item_words(it)
         said = roadmap_summary(root, it, summaries.get(it["id"], {})) if root else ""
         body = name_items(f"<p>{_inline(said)}</p>", root) if said and said.rstrip(".") != words else ""
-        return (f"<details class='mrow'><summary>{new_seal(it['id'] in new_entries)}<i class='jd doing'></i><span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
+        return (f"<details class='mrow'><summary>{new_seal(it['id'] in new_entries)}{item_dot(it, it['id'] in waiting)}"
+                f"<span class='ititle'>{e(lead_clause(it['text'], 90))}</span>"
                 + (f" {timer(times[it['id']])}" if it["id"] in times else "") + f"</summary>{body}"
                 + (f"<p>{item_link(root, it['id'], 'Open work, decisions and notes →')}</p>" if root else "") + "</details>")
 
@@ -14831,7 +14844,7 @@ class Handler(BaseHTTPRequestHandler):
             if milestone is None:
                 return self._send(404, b"No such milestone")
             sealed = set((q.get("new") or [""])[0].split(","))      # the page's new items, read as it was loaded
-            inside = milestone_items(root, pid, items(road), notes(root), gates(root), item_times(root), sealed)
+            inside = milestone_items(root, pid, items(road), notes(root), item_gate_counts(gates(root)), item_times(root), sealed)
             return self._send(200, inside(milestone).encode())
         if url.path == '/reader/return':
             from . import opener
@@ -16625,8 +16638,9 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mcards .mcard { margin-bottom:0 } .mcards + details { margin-top:12px }
 .jabout { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
-.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--try); background:var(--try-bg) }
-.jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent); --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
+.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--needs); background:var(--needs-bg) }
+.jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent) }
+.mcard:has(.msdot.working) .jd.doing { --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
 .jd.held { border-color:color-mix(in srgb, var(--accent) 60%, var(--muted)); border-style:dotted }
 .hproj { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:6px 12px; margin:10px 0 }
 .hproj.quiet { padding:2px 12px; margin:6px 0 } .hproj .measures { border:0; margin:0; padding:0 0 4px }
