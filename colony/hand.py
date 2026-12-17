@@ -14,6 +14,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -33,14 +34,19 @@ QUIET = 25 * 60
 QUIET_LOOK = 15                     # how often a run's log and processes are looked at for it
 SHELLS = {"bash", "sh", "dash", "zsh", "fish"}
 WRAP = 15 * 60                      # how long a run stopped at LONGEST has to give it, before it is ended
-STEP = 5                            # how often a run looks for the agent's word to stop
+STEP = 5                            # how often a run looks for the agent's word to stop or carry on with an amendment
 SETTLE = 30                         # seconds a paused run has to stop its turn itself before it is ended
+TELL_WAIT = 60                      # seconds an amendment can wait for a running command to finish
+AMENDED = ("Carry on with your task in this conversation. If the pause cut off a command you still need, run it "
+           "again. Your final message is still your report to the agent.")
 GO_ON = ("Colony paused you mid-task at your program's usage limit, and the limit has since reset. Carry on with your "
          "task where you stopped: what you did before is kept, but a command that was running when you paused was "
          "cut off, so run it again if you still need it. Your final message is still your report to the agent.")
 LINGER = 60                         # a command running this long when its run ends was one the run had waited on
 TICK = 1                            # how often the commands a run is inside are looked at for their end
 GRACE = 2                           # a command gone this close to its run's end went with it (a report takes longer)
+OPENING = 10                        # a process its program starts this soon, under another name, is one it opens with:
+                                    # a plugin's server, run through npm and a shell (Dec 16), never a command of the run
 CARRY = 2                           # how many times one run is carried on past such an end
 OUTLAST = 2 * 3600                  # the longest colony waits for what lives on of it, before it carries the run on
 LEFT_RUNNING = ("Your run ended while a command you started was still running: `{command}` ({minutes} min in). "
@@ -145,7 +151,11 @@ def hook(stdin=None, stdout=None, console=None):
                 and given.get("isolation") != "remote"):
             from . import pool, worknotes
             choice = _review_choice(root, tier, given.get("description"), pool.choose(root, tier))
-            notes = worknotes.for_start(root, tier, given.get("description"), given.get("prompt"))
+            # The guides' fresh reader for a blind review is the program's all-purpose helper, given only its brief:
+            # it is placed as a tier but gets no item's running notes (Dec 16, a project's report: blind readers
+            # opened notes headed by the hypothesis under test, and added notes to an exact-output reply).
+            notes = (None if given.get("name") in home.GENERIC_HELPERS else
+                     worknotes.for_start(root, tier, given.get("description"), given.get("prompt")))
             if notes and readable:
                 given = dict(given, prompt=worknotes.brief_with(given["prompt"], notes))
             away = choice["program"] != providers.key(home)
@@ -174,9 +184,13 @@ def hook(stdin=None, stdout=None, console=None):
     return 0
 
 
-def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked=""):
+def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked="",
+          blind=False):
     """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
     for a program whose start hands colony no readable brief. (what to tell the agent, whether it started).
+    blind: a reader that must see nothing of the project gets no item's running notes, though its description names
+    the item for its record (Dec 17, a project's report: a blind reader's task name carried the item's number, and its
+    brief was sent to notes headed with the item's title).
     program: the one the person named for this helper (asked: their ask, for its record), in place of the pool's pick
     (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one)."""
     from . import pool
@@ -215,7 +229,7 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
     from . import worknotes
-    notes = worknotes.for_start(root, tier, description, brief)
+    notes = None if blind else worknotes.for_start(root, tier, description, brief)
     brief = worknotes.brief_with(brief, notes) if notes else brief
     given = {"prompt": brief, "description": description or "", "isolation": "worktree" if worktree else None}
     return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
@@ -322,6 +336,40 @@ def stop(root, ident, why=""):
             "(what it left, its last lines) comes to you as a note.")
 
 
+def tell(root, ident, line):
+    """Queue an amendment for the runner to pick up in the same poll as a stop. (message, queued)."""
+    directory = folder(root)
+    path = directory / f"{ident}.json"
+    restart = "Stop and restart the helper with the amended brief if you still need it."
+    if path.parent != directory or not path.is_file():
+        # PROVIDER: Claude Code's own Agent helpers are reached with SendMessage.
+        return (f"No handed job {ident} in this project. {restart} For a Claude Code Agent helper started at home, "
+                "use SendMessage.", False)
+    with board.board_lock(f"hand-{ident}"):
+        job = json.loads(path.read_text())
+        state = job.get("state")
+        if state != "running":
+            return f"Job {ident} is not running ({state}). {restart}", False
+        if (directory / f"{ident}.stop").exists() or pause_path(root, ident).exists():
+            return f"Job {ident} is stopping or pausing. {restart}", False
+        if time.time() - board.epoch(job.get("resumed") or job["at"]) >= LONGEST + 600:
+            return f"Job {ident} is no longer running. {restart}", False
+        p = providers.get(job["program"])
+        perms = board.project_settings(root)[0].get("permissions") or "ask"
+        session = job.get("session") or p.hand_session(_since(directory / f"{ident}.progress.log", 0))
+        # As in hold(), check support even if a new helper has yet to print its session.
+        if not p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], directory / f"{ident}.out.md",
+                                     perms, session or "s"):
+            return f"{p.label} cannot resume job {ident}. {restart}", False
+        if "tells" not in job:
+            return f"Job {ident} started with a runner that cannot take amendments. {restart}", False
+        if not line.strip():
+            return "Give the helper a nonempty line.", False
+        job["tells"].append(dict(at=board.now(), line=line))
+        board.save_json(path, job)
+    return f"Queued an amendment for job {ident} in its current conversation.", True
+
+
 def descendants(pid):
     """Every process under pid, children first found before any is ended (an orphan is re-parented and lost)."""
     kids = {}
@@ -394,19 +442,64 @@ def left(job):
             f"you need, then `git worktree remove {path}`." + (f" Its commits:\n{log}" if log else ""))
 
 
+_running_lock = threading.Lock()
+_running_reads = {}
+
+
+def _job_stamp(path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _running_records(directory):
+    with _running_lock:
+        try:
+            st = directory.stat()
+            version = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+            now = time.monotonic()
+            previous, checked, records, active = _running_reads.get(directory, (None, 0, {}, {}))
+            if (previous == version and now - checked < 1
+                    and all(_job_stamp(directory / name) == records[name][0] for name in active)):
+                return active.values()
+            updated, active = {}, {}
+            # Job state changes normally replace the file. Check running jobs on each look and other files once a
+            # second so in-place edits are seen too.
+            with os.scandir(directory) as entries:
+                for entry in sorted(entries, key=lambda entry: entry.name):
+                    if not (entry.name.startswith("h") and entry.name.endswith(".json")):
+                        continue
+                    try:
+                        stamp = _job_stamp(entry)
+                        if stamp is None:
+                            continue
+                        was, record = records.get(entry.name, (None, None))
+                        if was != stamp:
+                            job = json.loads(Path(entry.path).read_text())
+                            record = ((board.epoch(job.get("resumed") or job["at"]), job)
+                                      if isinstance(job, dict) and job.get("state") == "running" else None)
+                        updated[entry.name] = stamp, record
+                        if record is not None:
+                            active[entry.name] = record
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            _running_reads.pop(directory, None)
+            return ()
+        _running_reads[directory] = version, now, updated, active
+        while len(_running_reads) > 128:
+            _running_reads.pop(next(iter(_running_reads)))
+        return active.values()
+
+
 def running(root, now=None):
     """The project's handed helpers still at work: [job]. A run is stopped by LONGEST, so a job marked running long
     past it was cut off with its runner (a reboot) and is not counted."""
     now = time.time() if now is None else now
-    out = []
-    for path in sorted(folder(root).glob("h*.json")):
-        try:
-            job = json.loads(path.read_text())
-            if job.get("state") == "running" and now - board.epoch(job.get("resumed") or job["at"]) < LONGEST + 600:
-                out.append(job)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return out
+    return [board.plain_copy(job) for started, job in _running_records(folder(root))
+            if now - started < LONGEST + 600]
 
 
 def runners():
@@ -435,12 +528,12 @@ def start(root, tier, choice, given, cwd, popen=None):
     job = dict(id="h" + secrets.token_hex(4), at=board.now(), tier=tier, cwd=str(cwd), program=choice["program"],
                model=choice["model"], effort=choice.get("effort"), why=choice["why"],
                passed=choice.get("passed", {}), zones=choice.get("zones", {}),
-               description=given.get("description") or "", prompt=given["prompt"], state="running")
+               description=given.get("description") or "", prompt=given["prompt"], state="running", tells=[])
     own = tree(root, job["id"], cwd) if given.get("isolation") == "worktree" else None
     if own:
         job.update(cwd=str(own[0]), branch=own[1], base=own[2])
     folder(root).mkdir(parents=True, exist_ok=True)
-    (folder(root) / f"{job['id']}.json").write_text(json.dumps(job))
+    board.save_json(folder(root) / f"{job['id']}.json", job)
     with open(folder(root) / f"{job['id']}.log", "ab") as log:
         (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"]], stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=log, start_new_session=True,
@@ -491,7 +584,8 @@ def hold(now=None):
 def carry_on(root, job, popen=None):
     """Start a paused job again, resuming its conversation when it has one."""
     job.update(state="running", resumed=board.now())
-    (folder(root) / f"{job['id']}.json").write_text(json.dumps(job))
+    job.setdefault("tells", [])
+    board.save_json(folder(root) / f"{job['id']}.json", job)
     with open(folder(root) / f"{job['id']}.log", "ab") as log:
         (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"],
                                      *(["--resume"] if job.get("session") else [])],
@@ -521,6 +615,7 @@ def run(root, ident, popen=None, resume=False):
     at a usage limit, it stops in its own conversation, kept, and its next run (resume) carries that on."""
     root = Path(root)
     path = folder(root) / f"{ident}.json"
+    lock = f"hand-{ident}"
     job = json.loads(path.read_text())
     p = providers.get(job["program"])
     settings = board.project_settings(root)[0]
@@ -536,14 +631,41 @@ def run(root, ident, popen=None, resume=False):
     error, stopped, paused, late, told, hushed = None, None, None, False, False, False
     word, progress = folder(root) / f"{ident}.stop", folder(root) / f"{ident}.progress.log"
     hold_word = pause_path(root, ident)
-    start_at = progress.stat().st_size if progress.exists() else 0
+    report_at = start_at = progress.stat().st_size if progress.exists() else 0
+    tell_since = None
+
+    def save(**updates):
+        with board.board_lock(lock):
+            current = json.loads(path.read_text())
+            current.update(updates)
+            board.save_json(path, current)
+        job.update(current)
+
+    def resume_command():
+        session = job.get("session") or p.hand_session(_since(progress, start_at))
+        return session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer, perms, session)
 
     def launch(cmd, brief):
+        nonlocal report_at, tell_since
+        current = json.loads(path.read_text())
+        batch = [(i, entry["line"]) for i, entry in enumerate(current.get("tells", [])) if "sent" not in entry]
+        if batch:
+            brief += "\n\nAmendments from the agent, in order:\n\n" + "\n\n".join(line for _, line in batch)
+            # The report needs to answer the amended brief, even if the previous turn wrote one as it ended.
+            answer.unlink(missing_ok=True)
+            report_at = progress.stat().st_size if progress.exists() else 0
         with open(progress, "a") as said:
             proc = (popen or subprocess.Popen)(cmd, stdin=subprocess.PIPE, stdout=said, stderr=said, text=True,
                                                cwd=job["cwd"], env=dict(os.environ, **p.hand_env(), COLONY_HAND=ident))
         proc.stdin.write(brief)
         proc.stdin.close()
+        if batch:
+            with board.board_lock(lock):
+                current = json.loads(path.read_text())
+                for i, _ in batch:
+                    current["tells"][i]["sent"] = board.now()
+                board.save_json(path, current)
+        tell_since = None
         return proc
     try:
         proc = launch(cmd, brief)
@@ -566,7 +688,21 @@ def run(root, ident, popen=None, resume=False):
                 again = session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer,
                                                           perms, session)
                 if not again:
-                    break
+                    # A tell can land just as the helper finishes. Check the queue and close it under the same lock
+                    # so every accepted tell either gets a turn or is visible as unsent in the hand-in.
+                    with board.board_lock(lock):
+                        current = json.loads(path.read_text())
+                        if (any("sent" not in entry for entry in current.get("tells", []))
+                                and not word.exists() and not hold_word.exists() and at - began <= limit
+                                and not (proc.returncode and _cut(_since(progress, report_at)))):
+                            again = resume_command()
+                        if not again:
+                            current["state"] = "finishing"
+                            board.save_json(path, current)
+                    if not again:
+                        break
+                    proc, running = launch(again, WRAP_UP if late else AMENDED), []
+                    continue
                 if not outlast(inside, min(began + limit, time.monotonic() + OUTLAST), word, hold_word):
                     if word.exists():
                         stopped = error = f"you stopped it ({word.read_text().strip()})"
@@ -576,34 +712,44 @@ def run(root, ident, popen=None, resume=False):
                 if time.monotonic() - began > limit:
                     break                               # its time ran out meanwhile: the report it gave stands
                 carried += 1
-                job["carried"] = carried
-                path.write_text(json.dumps(job))
+                save(carried=carried)
                 proc, running = launch(again, LEFT_RUNNING.format(command=inside[0]["command"],
                                                                   minutes=max(1, round(inside[0]["age"] / 60)))), []
                 continue
             except subprocess.TimeoutExpired:
-                scan = not late and time.monotonic() - scanned >= QUIET_LOOK
-                running = [] if late else watched(running, proc.pid, scan)
-                scanned = time.monotonic() if scan else scanned
+                at = time.monotonic()
+                current = json.loads(path.read_text())
+                pending = any("sent" not in entry for entry in current.get("tells", []))
+                scan = (not late or pending) and (at - scanned >= QUIET_LOOK or (pending and tell_since is None))
+                running = watched(running, proc.pid, scan) if not late or pending else []
+                scanned = at if scan else scanned
+                if pending and tell_since is None:
+                    tell_since = at
                 if word.exists():
                     stopped = f"you stopped it ({word.read_text().strip()})"
                 elif hold_word.exists():
                     paused = hold_word.read_text().strip() or "its program reached its usage limit"
                     settle(proc)
                     break
-                elif time.monotonic() - began > limit:
+                elif at - began > limit:
                     # past its time, a run is paused in its own conversation and asked for its report, as at a usage
                     # limit: a project's run stopped here (Nov 24) had spent half of it waiting for a test slot, its
                     # work done, and its report was lost with it
-                    session = None if late else job.get("session") or p.hand_session(_since(progress, start_at))
-                    again = session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer,
-                                                              perms, session)
+                    again = not late and resume_command()
                     if again:
                         settle(proc)
                         proc, began, limit, late = launch(again, WRAP_UP), time.monotonic(), WRAP, True
+                        running = []
                         continue
                     stopped = (f"it ran past {LONGEST // 3600} hours and was stopped"
                                + (f", and gave no report in the {WRAP // 60} minutes it was given" if late else ""))
+                # Give a test near its end time to finish before SIGINT cuts it off. Bound the wait so a long
+                # command cannot keep the helper working from an outdated brief indefinitely.
+                elif (pending and (at - tell_since >= TELL_WAIT or not any(c["gone"] is None for c in running))
+                      and (again := resume_command())):
+                    settle(proc)
+                    proc, running = launch(again, WRAP_UP if late else AMENDED), []
+                    continue
                 elif not late and not told and time.monotonic() - began > CHECK_IN:
                     told = True
                     what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
@@ -641,16 +787,15 @@ def run(root, ident, popen=None, resume=False):
         error = f"it could not start ({err.__class__.__name__})"
     word.unlink(missing_ok=True)
     hold_word.unlink(missing_ok=True)
-    said = _since(progress, start_at)
+    said = _since(progress, report_at)
     p.hand_report(said, answer)                         # its final message, from a program that can't write it itself
-    session = job.get("session") or p.hand_session(said)
+    session = job.get("session") or p.hand_session(_since(progress, start_at))
     if error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
         paused, error = "its program's usage limit stopped it", None
     if paused:
         # Dec 10: an interrupt before the startup session ID left the job stopped forever. Keep its original
         # brief for the reset when startup was interrupted before a conversation could be recovered.
-        job.update(state="paused", session=session, paused=board.now(), paused_why=paused)
-        path.write_text(json.dumps(job))
+        save(state="paused", session=session, paused=board.now(), paused_why=paused)
         what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
         kept = "conversation and work so far" if session else "original brief and any work so far"
         next_run = "carries it on where it stopped" if session else "restarts it with that brief"
@@ -673,8 +818,6 @@ def run(root, ident, popen=None, resume=False):
     # refusal of the brief, was found only by digging in the run's log); one its program refused runs at home next
     cause = "" if report or stopped else _cause(said)
     refused = _refusal(cause)
-    if refused:
-        job["refused"] = True
     if report:
         text = (f"{what}, which colony ran on {label} ({job['model']}) as job {ident}, "
                 + (f"was stopped: {error}" if stopped else "has finished" + (f", though {error}" if error else ""))
@@ -693,9 +836,13 @@ def run(root, ident, popen=None, resume=False):
                 + ("." if refused else ", and" if changed else ";") + again + kept)
         if cause:
             error = f"{error or 'it wrote none'}; {label} said: {cause}"
+    save(state="stopped" if stopped else "failed" if error or not report else "done", ended=board.now(), error=error,
+         **({"refused": True} if refused else {}))
+    if job.get("tells"):
+        amendments = "\n".join(f"- {entry['at']}{' (unsent)' if 'sent' not in entry else ''} — {entry['line']}"
+                               for entry in job["tells"])
+        text += f"\n\nAmendments from the agent:\n{amendments}"
     board.add_note(root, None, text, author="colony", kind="helper")
-    job.update(state="stopped" if stopped else "failed" if error or not report else "done", ended=board.now(), error=error)
-    path.write_text(json.dumps(job))
     return job
 
 
@@ -717,7 +864,8 @@ def _lives(pid, start):
 
 def commands(pid):
     """The commands a run is inside now: each shell under its program that no shell started (a test it ran, a wait
-    for a test slot; the program's own long-lived helpers, an MCP server or a host, are no shell), with its command
+    for a test slot; the program's own long-lived helpers, an MCP server or a host, are no shell, and nothing under
+    a process it opened with counts: OPENING), with its command
     line, how long it has run (seconds), and every process under it by start: [{pid, command, age, tree: {pid:
     start}}], the longest running first."""
     kids, info = {}, {}
@@ -731,13 +879,17 @@ def commands(pid):
         tick, up = os.sysconf("SC_CLK_TCK"), float(Path("/proc/uptime").read_text().split()[0])
     except (OSError, ValueError):
         return []
+    born, own = (info[pid][1], info[pid][0]) if pid in info else (None, None)
     out, todo = [], list(kids.get(pid, []))
     while todo:
         kid = todo.pop()
         if kid not in info:
             continue
         if info[kid][0] not in SHELLS:
-            todo.extend(kids.get(kid, []))
+            opened = (born is not None and info[kid][3] == pid and info[kid][0] != own
+                      and (info[kid][1] - born) / tick < OPENING)
+            if not opened:
+                todo.extend(kids.get(kid, []))
             continue
         tree, under = {}, [kid]
         while under:

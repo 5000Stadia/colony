@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from . import board
@@ -23,6 +24,8 @@ TMP = re.compile(r"^/tmp/colony-([a-z]+)-")
 ASKS = {"consult": "Consultants, judges and audits", "models": "Model checks", "token": "Model checks", "scout": "Steward's scouts",
         "research": "Research passes", "screen": "Research screens", "qbranch": "Guide upkeep (the research department, removed)"}
 _lock = threading.Lock()
+_worker_lock = threading.Lock()
+_worker = None
 
 
 def path():
@@ -39,6 +42,23 @@ def load():
         return json.loads(path().read_text())
     except (OSError, ValueError):
         return {"files": {}, "hours": {}}
+
+
+def _reading():
+    location = path()
+    try:
+        return _reading_at(location, board.file_stamp(location))
+    except (OSError, ValueError):
+        return {"hours": {}}
+
+
+@lru_cache(maxsize=2)
+def _reading_at(location, stamp):
+    return json.loads(location.read_text())
+
+
+def looked():
+    return _reading().get("looked")
 
 
 def _save(state):
@@ -78,13 +98,23 @@ def dollars(prog, since, now=None, model=None):
     """What a program's sessions since a time would have cost at API prices (each model's from Artificial Analysis), all
     models or those whose id contains model: how much of its work a subscription's week holds. Priced as price()
     prices; a model with no price counts nothing."""
-    now, total = now or time.time(), 0.0
-    for k, v in load().get("models", {}).items():
+    return sum(hourly_dollars(prog, since, now, model).values(), 0.0)
+
+
+def hourly_dollars(prog, since, now=None, model=None):
+    """The same ledger spend, grouped by hour so a rate window can slide over a fixed sample."""
+    return _hourly_dollars(load().get("models", {}), prog, since, now or time.time(), model)
+
+
+def _hourly_dollars(models, prog, since, now, model=None):
+    totals = {}
+    for k, v in models.items():
         hour, p, m = k.split("|", 2)
-        if p != prog or int(hour) + 3600 <= since or int(hour) > now or (model and model not in m):
+        hour = int(hour)
+        if p != prog or hour + 3600 <= since or hour > now or (model and model not in m):
             continue
-        total += price(prog, m, v)
-    return total
+        totals[hour] = totals.get(hour, 0.0) + price(prog, m, v)
+    return totals
 
 
 _PRICES = {}                    # each model's price, looked up once a minute
@@ -272,15 +302,24 @@ def sources(keep=KEEP):
     return [(f, prog) for _, f, prog in sorted(found, key=lambda x: x[0], reverse=True)]    # the newest first
 
 
+def kick():
+    """The watcher keeps usage current with at most one background reader."""
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=update, name="colony-tokens", daemon=True)
+            _worker.start()
+
+
 def update(budget=BUDGET):
     """Read what the transcripts gained since the last look, within the budget; drop hours older than the week."""
     if not _lock.acquire(blocking=False):
         return False
-    held = _file_lock()
-    if held is None:                                    # another process is writing the record: the next look reads
-        _lock.release()
-        return False
+    held = None
     try:
+        held = _file_lock()
+        if held is None:                                 # another process is writing the record
+            return False
         state, end = load(), time.time() + budget
         files, done = state["files"], True
         place = _Places([Path(p) for p in board.projects(board.registry())], old_steward())
@@ -327,7 +366,8 @@ def update(budget=BUDGET):
         _save(state)
         return done
     finally:
-        held.close()
+        if held is not None:
+            held.close()
         _lock.release()
 
 
@@ -376,7 +416,8 @@ def owner(cwd, roots, steward):
     if key not in _OWNERS:
         if len(_OWNERS) > 5000:
             _OWNERS.clear()
-        _OWNERS[key] = _owner(cwd, roots, steward)
+        kind, value = _owner(cwd, roots, steward)
+        _OWNERS[key] = (kind, Path(value).name if kind == "project" else value)
     return _OWNERS[key]
 
 
@@ -388,13 +429,13 @@ def _owner(cwd, roots, steward):
     twin = re.match(re.escape(str(board.agents_home())) + r"/([^/]+?)(?:-codex)?(?:/|$)", cwd)
     if twin:                                            # a project's agent from the other program, kept in colony's folder
         mine = [r for r in roots if Path(r).name == twin[1]]
-        return ("project", twin[1]) if mine else ("colony", "Other asks")
+        return ("project", mine[0]) if mine else ("colony", "Other asks")
     best = None
     for r in roots:
         s = str(r)
         if (cwd == s or cwd.startswith(s + "/") or f"/{_mangled(s)}/" in cwd) and (not best or len(s) > len(str(best))):
             best = r
-    return ("project", Path(best).name) if best else ("outside", "Outside colony")
+    return ("project", best) if best else ("outside", "Outside colony")
 
 
 # How a program's limits weigh its tokens, as its prices do: (new input, cache read, cache write, output). Per program,
@@ -406,12 +447,38 @@ WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.1, 1, 8)}
 SPANS = {"5-hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 
 
+def project_dollars(roots, since, now):
+    """Estimate each project's dollars by program over the window, using both views of the ledger."""
+    ledger = load()
+    models = ledger.get("models", {})
+    totals, weights, owners = {}, {}, {}
+    steward = old_steward()
+    for key, counts in ledger.get("hours", {}).items():
+        hour, prog, cwd = key.split("|", 2)
+        hour = int(hour)
+        if hour + 3600 <= since or hour > now:
+            continue
+        weight = sum(a * b for a, b in zip(WEIGHTS.get(prog, (1, 0.1, 1, 5)), counts))
+        totals[prog] = totals.get(prog, 0) + weight
+        if cwd not in owners:
+            owners[cwd] = _owner(cwd, roots, steward)
+        kind, root = owners[cwd]
+        if kind == "project" and weight > 0:
+            project = weights.setdefault(str(root), {})
+            project[prog] = project.get(prog, 0) + weight
+    # Model prices give each program's dollars; folder buckets keep weighted tokens without model IDs.
+    prices = {prog: sum(_hourly_dollars(models, prog, since, now).values()) / total
+              for prog, total in totals.items() if total > 0}
+    return {root: {prog: n * prices[prog] for prog, n in row.items() if prices.get(prog)}
+            for root, row in weights.items()}
+
+
 def spent(prog, since, now=None):
     """What each owner (project, colony itself, outside) spent of a program since a time, weighed as its limits weigh
     tokens: {owner: weight}. A window's start falls within an hour: the hour it falls in counts whole."""
     roots = [Path(p) for p in board.projects(board.registry())]
     w, out, steward, mine = WEIGHTS.get(prog, (1, 0.1, 1, 5)), {}, old_steward(), {}
-    for k, v in load()["hours"].items():
+    for k, v in _reading()["hours"].items():
         hour, p, cwd = k.split("|", 2)
         if p == prog and int(hour) + 3600 > since:
             who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))   # each folder asked once
@@ -427,7 +494,7 @@ def windows(now=None, prog=None):
     roots = [Path(p) for p in board.projects(board.registry())]
     steward, mine = old_steward(), {}
     rows, reads, totals = {}, {w: 0 for w, _ in WINDOWS}, {w: 0 for w, _ in WINDOWS}
-    for k, v in load()["hours"].items():
+    for k, v in _reading()["hours"].items():
         hour, prog_, cwd = k.split("|", 2)
         if prog and prog_ != prog:
             continue

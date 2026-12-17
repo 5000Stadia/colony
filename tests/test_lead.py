@@ -386,6 +386,23 @@ class LeadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Only .*the lead'):
             lead.deployed(self.root, actor=self.helper)
 
+    def test_a_file_shown_with_deployed_records_the_receipt_and_is_not_stale_at_once(self):
+        # Dec 16 (dev report): a local review linking a deployed board, shown with --deployed, was accepted, then read
+        # as changed the moment it was shown: only a URL recorded the receipt, while stale() checked it for either
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Water log works', 'R2 works', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text().replace('[ ] R2', '[?] R2'))
+        commit = self.commit(self.root, 'Built water log')
+        lead.tested(self.root, commit, 'fixture passed', actor=self.root)
+        artifact = self.base / 'review.html'
+        artifact.write_text('<a href="https://example.invalid/board">the deployed board</a>')
+        shown = progress.ready(self.root, str(artifact), commit, 'fixture passed', deployed=True, actor=self.root,
+                               ask='Does the board show the water log?')
+        self.assertEqual(lead.info(self.root)['deployed_commit'], commit)
+        self.assertIsNone(progress.stale(self.root, shown))
+
     def test_one_plan_owner_inheritance_and_generation(self):
         self.pair()
         active = lead.start_item(self.root, 'R2', actor=self.root)
@@ -640,6 +657,19 @@ class LeadTest(unittest.TestCase):
             inbox.return_value.append({'delivered_at': None})
             self.assertFalse(continuation.safe_arm(self.root))
 
+    def test_mail_judged_to_wait_for_the_next_turn_does_not_hold_the_goal_that_starts_it(self):
+        # Dec 16, a project's report: a letter held for the next turn and the goal waiting on it each waited on the other
+        with (patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
+              patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+              patch('colony.mail.inbox', return_value=[{'id': 'm1', 'delivered_at': None}]),
+              patch('colony.mail.verdicts') as verdicts):
+            verdicts.return_value = {}
+            self.assertFalse(continuation.safe_arm(self.root))                 # its verdict still on its way
+            verdicts.return_value = {'m1': {'of': 'm1', 'wake': True}}
+            self.assertFalse(continuation.safe_arm(self.root))                 # it starts a turn of its own first
+            verdicts.return_value = {'m1': {'of': 'm1', 'wake': False}}
+            self.assertTrue(continuation.safe_arm(self.root))                  # it waits for a later turn, not the goal
+
     def test_a_projects_other_agent_folds_back_into_it_leaving_one_agent(self):
         # Nov 24: the person asked for each project's per-program copy folded back in, one agent per project (R189)
         self.pair()
@@ -682,6 +712,18 @@ class LeadTest(unittest.TestCase):
         path.write_text(path.read_text() + '\nAnother note.\n')
         lead.commit_plan(self.root, 'Record more progress', actor=self.root)
         self.assertIn('canonical plan changed', lead.engage(self.root), 'a change it never saw still reaches it')
+
+    def test_a_project_of_one_is_not_told_its_own_plan_changed(self):
+        # Dec 16: a lone lead editing its own roadmap got "canonical plan changed" on up to 15 turns of one window
+        lead.tested(self.root, self.initial, 'fixture passed', actor=self.root)
+        lead.engage(self.root)
+        path = self.root / 'ROADMAP.md'
+        path.write_text(path.read_text() + '\nMy own progress note.\n')
+        self.assertEqual(lead.engage(self.root), '')
+        self.commit(self.root, 'Record own progress')
+        self.assertEqual(lead.engage(self.root), '')
+        self.assertEqual(lead.info(self.root)['engagements'][str(self.root.resolve())]['looked_revision'],
+                         lead.revision(self.root), 'what it has seen still advances')
 
     def test_unread_outside_plan_change_is_not_hidden_by_a_following_own_edit(self):
         self.pair()

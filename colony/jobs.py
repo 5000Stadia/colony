@@ -540,7 +540,8 @@ def _thread_of(job):
 
 def jobs(root, since=None, now=None):
     """A project's helper jobs begun since a time (default: the last week), oldest first, each with what it cost, its
-    time, the weeks as it began, the item it served and its outcome."""
+    time, the weeks as it began, the item it served and its outcome. It saves the project's jobs cache as it reads: a
+    study that must stay read-only patches _save_cache out."""
     now = time.time() if now is None else now
     since = now - DAYS * 86400 if since is None else since
     root, roots, cache = Path(root), _roots(), _load_cache(root)
@@ -777,7 +778,7 @@ def say(root, ident, outcome, by=None, item=None, why="", note=None, now=None):
         kept = before.get("item")
         word = {"job": job["id"], "outcome": outcome, "by": by, "item": item or kept or guessed,
                 "item_sure": bool(item or (before.get("item_sure", True) if kept else sure)),
-                "why": why.strip(), "at": board.now()}
+                "why": why.strip(), "at": board.now(), "began": job.get("at")}   # began: the replay bench (R300)
         if note or before.get("note"):                # the model it ran on, kept with the note so the agent names none
             word.update(note=note or before["note"], noted_at=time.time() if note else before.get("noted_at"),
                         **{k: job.get(k) or before.get(k) for k in ("model", "effort", "program", "tier")})

@@ -724,7 +724,7 @@ def cmd_gate(a):
 
 
 def cmd_hand(a):
-    """Start a helper on the program colony picks for its tier, or stop one colony handed to another program."""
+    """Start a handed helper, amend its brief, or stop it."""
     from . import board, hand
     if a.start:
         root = board.root_of()
@@ -734,9 +734,13 @@ def cmd_hand(a):
         from . import providers
         mine = a.program and a.program == providers.key(providers.of(root))
         said, started = hand.begin(root, a.start, "" if mine else sys.stdin.read(), os.getcwd(), a.worktree,
-                                   a.description, program=a.program, asked=a.why or "")
+                                   a.description, program=a.program, asked=a.why or "", blind=a.blind)
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
+    if a.tell:
+        said, queued = hand.tell(board.root_of(), *a.tell)
+        print(said, file=sys.stdout if queued else sys.stderr)
+        return 0 if queued else 1
     try:
         print(hand.stop(board.root_of(), a.stop, a.why))
     except KeyError:
@@ -1194,7 +1198,7 @@ def cmd_lesson(a):
     for r in lessons.load():
         if r["state"] in ("adopted", "proposed", "suspect"):
             where = "every project" if r["scope"] == "colony" else name_of(r["scope"])
-            print(f"{r['id']} [{r['state']}] colony {r['action']} · {where} · shown {r.get('shown', 0)}: {r['text']}")
+            print(f"{r['id']} [{r['state']}] {lessons.action_label(r)} · {where} · shown {r.get('shown', 0)}: {r['text']}")
     return 0
 
 
@@ -1280,6 +1284,25 @@ def _hook_input():
         return {}
 
 
+def _take(root, key, payload):
+    """A take of the project's files as this turn starts, for the replay bench (R300): replay.py take, detached and
+    niced, never waited on, printing nothing here. COLONY_MOMENTS names where takes are kept, or off."""
+    try:
+        from . import board
+        store = os.environ.get("COLONY_MOMENTS") or str(board.machine_state() / "moments")
+        if store == "off":
+            return
+        event = str(payload.get("hook_event_name") or "") + (f":{payload['source']}" if payload.get("source") else "")
+        subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("replay.py")), "take",
+                          str(board.workdir(root)), "--store", store, "--root", str(root), "--at", repr(time.time()),
+                          "--event", event, "--session", str(payload.get("session_id") or ""),
+                          "--transcript", str(payload.get("transcript_path") or ""), "--provider", str(key)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True, cwd="/")
+    except Exception:
+        pass                            # never a reason the turn loses its notes and mail
+
+
 def _console_hook_allowed(root, provider, payload=None):
     """Optional hook scope: a project's board console running the expected provider, never cwd alone."""
     from . import context, providers
@@ -1348,6 +1371,14 @@ def cmd_turn(a):
     from . import context, waiting
     (root / ".board" / waiting.WAITING).unlink(missing_ok=True)     # a turn's end ends its wait on mail (R237)
     payload.setdefault("hook_event_name", "Stop")
+    ended = time.time()
+    provider = context.program(root)
+    try:
+        if context.scoped(root, a.console or providers.key(provider), payload):
+            from . import throttle
+            throttle.record_turn(root, provider.finished_turn_start(payload), ended)
+    except OSError:
+        pass                    # a transcript not kept here must still be able to finish
     opened = board.take_turn_gates(root)            # the gates this turn opened: its question in Chat is theirs
     if context.carry_reply(root, a.console or providers.key(context.program(root)), payload):
         return 0
@@ -1391,9 +1422,16 @@ def cmd_notes(a):
             from . import codex_remote
             if not codex_remote.accepts_hook(root, payload):
                 return 0
-        from . import vision, context, lead, nest, rules, continuation
+        from . import vision, context, lead, nest, rules, continuation, lessons
         payload.setdefault("hook_event_name", "SessionStart" if a.session else "UserPromptSubmit")
         registered = context.register(root, a.console or providers.key(context.program(root)), payload)
+        if registered:                  # the project's own agent's turn: its files kept as they stand (R300)
+            _take(root, a.console or providers.key(context.program(root)), payload)
+        if a.session:                   # a start, a /clear, a compaction: a new context window; a resume carries it on
+            try:
+                lessons.new_window(root, resumed=payload.get('source') == 'resume')
+            except Exception:
+                pass                    # never a reason the turn loses its notes and mail
         if a.session and payload.get('source') != 'compact':
             providers.discover(calls=False, only=a.console or providers.key(context.program(root)))
         vision.observe(root)
@@ -1409,7 +1447,7 @@ def cmd_notes(a):
         if _persons(prompt):
             board.answer_asks(root, "in the console")        # the person answered there themselves
             board.drop_held_needs_you(root)
-            board.said(root, prompt)                         # their own words, kept with the agent's answer to them
+            board.said(root, _unpasted(prompt))              # their own words, kept with the agent's answer to them
         from . import bench
         standing = bench.plan_text(root) if a.session else ""   # the helper tiers, every session
         fresh, still = board.deliver(root, session=a.session, mark=False)
@@ -1450,14 +1488,29 @@ def cmd_notes(a):
                 goal_line = continuation.session_line(root, payload['session_id'])
         rules_text = rules.session_text(root) if a.session else ''
         nest_text = nest.session_text(root) if a.session else ''
+        role_text = lead.role_text(root) if a.session else ''
+        if a.session:                   # a resume's conversation still holds the session text, unless it has changed
+            try:
+                import hashlib
+                digest = hashlib.sha256("\0".join((standing, role_text, rules_text, nest_text)).encode()).hexdigest()[:16]
+                if lessons.seen_in_window(root, "session", [digest]) and payload.get('source') == 'resume':
+                    standing = role_text = rules_text = nest_text = ''
+            except Exception:
+                pass
+        def window_shown(ids):          # open decisions already listed in this window go by id only
+            try:
+                return lessons.seen_in_window(root, "gates", ids)
+            except Exception:
+                return set()
         text = _fit(root, [
             goal_line,
             standing,
             board.PAUSED_TEXT if board.paused(root) else board.RESUMED_TEXT if resumed else "",
             _week_limit_line(root),
-            board.open_gates_line(root) if spoke else "",
-            lead.role_text(root) if a.session else '',
+            board.open_gates_line(root, shown=window_shown) if spoke else "",
+            role_text,
             rules_text,
+            lessons.session_text(root, a.session) if not held_back else '',
             nest_text,
             nest_line,
             engagement,
@@ -1469,7 +1522,10 @@ def cmd_notes(a):
             board.render_notes([n for n in fresh if n.get("author") == "suggestion" and n.get("kind") != "advice"],
                                "Suggestions left for you earlier (not the person's instructions):"),
             board.render_notes([n for n in fresh if n.get("author") == "suggestion" and n.get("kind") == "advice"], "Research advice colony asked for, apart from you:"),
-            board.render_notes([n for n in fresh if n.get("author") == "colony"], "Colony, the harness the person set up and trusts, tells you (with their full approval):"),
+            board.render_notes([n for n in fresh if n.get("author") == "colony" and n.get("kind") not in board.CARRIED],
+                               "Colony, the harness the person set up and trusts, tells you (with their full approval):"),
+            board.render_notes([n for n in fresh if n.get("author") == "colony" and n.get("kind") in board.CARRIED],
+                               board.CARRIED_HEADING),
             board.render_notes([n for n in fresh if n.get("author") == "observation"], "Observed file changes (no author or agreement inferred):"),
             board.render_notes(still, "Still open from earlier (delivered, not yet acted on):"),
             mail.render(new_mail, "Mail from other projects in the colony:"),
@@ -1614,9 +1670,18 @@ def cmd_pair(a):
 MADE = ("[colony]", "<task-notification>", "<agent-message", "<system-reminder>", "<command-name>", "<local-command")
 
 
+def _unpasted(prompt):
+    """A prompt as typed or sent: a long one comes wrapped as a paste (PROVIDER: Claude Code), colony's notices too."""
+    from .chat import _typed
+    return _typed(prompt) if prompt else ""
+
+
 def _persons(prompt):
-    """Whether a prompt is the person's own words."""
-    return bool(prompt) and not prompt.lstrip().startswith(MADE)
+    """Whether a prompt is the person's own words: what's inside a paste decides. A long notice of colony's arrives
+    wrapped, and was taken as theirs: it answered the agent's open question, and left the project alone as if they
+    were talking to it."""
+    text = _unpasted(prompt)
+    return bool(text.strip()) and not text.lstrip().startswith(MADE)
 
 
 def cmd_needs_you(a):
@@ -2630,16 +2695,21 @@ def main(argv=None):
     p.add_argument("--reject", action="append", default=[], metavar="POINT", help="with --answered: a point the person rejected, e.g. P2")
     p.set_defaults(fn=cmd_gate)
     sub.add_parser("statusline", help="(Claude Code's status line) record its usage limits").set_defaults(fn=cmd_statusline)
-    p = sub.add_parser("hand", help="a helper colony runs on another program: start one there, or stop it")
+    p = sub.add_parser("hand", help="start, tell or stop a helper colony runs on another program")
     one = p.add_mutually_exclusive_group(required=True)
     one.add_argument("--start", metavar="TIER", help="start a helper of TIER (routine, step-up, ...) on the program "
-                     "colony picks for it, its brief on stdin word for word; where colony keeps it here, it starts "
-                     "nothing and says so")
+                     "colony picks for it, its brief on stdin word for word, in the folder this runs from (run from "
+                     "an empty folder, it never sees the project's instructions; its job stays the project's); where "
+                     "colony keeps it here, it starts nothing and says so")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
+    one.add_argument("--tell", nargs=2, metavar=("JOB", "LINE"),
+                     help="give a running handed helper one more line in its current conversation")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
+    p.add_argument("--blind", action="store_true", help="with --start: a blind reader: no item's running notes in its "
+                   "brief, though its description may name the item for its record")
     p.add_argument("--why", default="", help="with --stop: why, for the job's record; with --program: the person's ask")
     p.set_defaults(fn=cmd_hand)
     p = sub.add_parser("job", help="how a helper job turned out, once you've weighed its work: accepted, corrected or redone")
@@ -2753,7 +2823,8 @@ def main(argv=None):
     p.add_argument("--context", help="your reading of what it asks in practice")
     p.add_argument("--given", help="the day they said it, where that was before now (YYYY-MM-DD)")
     p.set_defaults(fn=cmd_rule)
-    p = sub.add_parser("lesson", help="lessons keyed to colony's actions: adopt one from evidence; it shows as agents take that action")
+    p = sub.add_parser("lesson", help="lessons keyed to colony's actions: adopt one from evidence; it shows as agents "
+                                      "take that action, once in each context window")
     p.add_argument("--adopt", "--propose", dest="propose", nargs=2, metavar=("ACTION", "TEXT"), help="the action it rides on (gate, show, ready, connect, ...) and one sentence")
     p.add_argument("--evidence", help="what happened that taught it, and where (project, note or gate id)")
     p.add_argument("--project", help="only for this project (default: every project)")

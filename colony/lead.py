@@ -6,6 +6,7 @@ records live beside the board registry, never in a branch's .board directory.
 from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -33,21 +34,18 @@ def records():
         return {}
 
 
-_SEEN = (None, None)        # the records as last parsed, with the bytes they came from
-
-
 def _current():
-    """The records for reading, parsed again only when the file's bytes changed: a page asks for its groups hundreds
-    of times (the front page 437, each parse of the whole file: 4 s of a page's CPU, Nov 29). Not to be changed."""
-    global _SEEN
+    """The records for reading, with the disk read shared until the file changes."""
+    path = location()
     try:
-        raw = location().read_bytes()
+        return _records_at(path, board.file_stamp(path))
     except FileNotFoundError:
         return {}
-    seen = _SEEN
-    if seen[0] != raw:
-        seen = _SEEN = (raw, json.loads(raw))
-    return seen[1]
+
+
+@lru_cache(maxsize=4)
+def _records_at(path, stamp):
+    return json.loads(path.read_bytes())
 
 
 @contextmanager
@@ -69,7 +67,12 @@ def _group(root):
 
 
 def group(root):
-    return board.plain_copy(_group(str(Path(root).resolve())))
+    return board.plain_copy(read_group(root))
+
+
+def read_group(root):
+    """The shared record for callers that only inspect it."""
+    return _group(str(Path(root).resolve()))
 
 
 def info(root):
@@ -912,7 +915,10 @@ def _engage_member(root, *, mark):
         done = [iid for iid in completed if iid not in value.get('looked_items', [])
                 and g['assignments'].get(iid, {}).get('owner') != mine]
         subjects = catch_up_subjects(workspace, previous, target, mine)
-        plan_changed = value.get('looked_revision', value.get('plan_revision')) != seen_plan
+        # Dec 16: in a project of one, every plan change is the lead's own edit (or comes with its own note), and
+        # the same line reached it on up to 15 turns of one context window: only a group's other members are told
+        plan_changed = (len(g['members']) > 1
+                        and value.get('looked_revision', value.get('plan_revision')) != seen_plan)
         value.pop('sync_error', None)
         def save_look(g):
             g.setdefault('engagements', {})[mine] = value

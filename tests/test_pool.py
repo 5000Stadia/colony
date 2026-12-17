@@ -37,6 +37,8 @@ class PoolTest(unittest.TestCase):
                 (providers, "of", lambda root: providers.PROVIDERS["claude"]),
                 (providers, "usable", lambda p: True),
                 (pool, "week", lambda key: self.weeks[key]),
+                (usage, "reading", lambda key: {"at": self.now, "windows": {"weekly": {
+                    "used": self.weeks[key][0], "resets_at": self.weeks[key][1]}}}),
                 (pool, "holds", lambda key, now=None: self.holds.get(key)),
                 (usage, "week_limits", lambda root: {}),
                 (selection, "helper", lambda root, tier: dict(self.home, own=False)),
@@ -53,33 +55,35 @@ class PoolTest(unittest.TestCase):
 
     def test_pace_zones_routinely_outrank_cost_but_not_the_score_floor(self):
         reset = self.now + 3 * 86400
-        self.weeks = dict.fromkeys(("claude", "codex"), (80, reset))
-        rate = {"claude": .1, "codex": .1}
-
-        def reading(key):
-            used, reset = self.weeks[key]
-            return {"at": self.now, "windows": {"weekly": {"used": used, "resets_at": reset}}}
+        self.weeks = dict.fromkeys(("claude", "codex"), (25, reset))
 
         def choose():
             return pool.choose(self.root, "routine", self.now)
 
-        with patch.object(usage, "reading", reading), patch.object(turbo, "rate", lambda key, now, span=None: rate[key]):
+        with patch.object(turbo, "rate", side_effect=AssertionError("outside the final day, use the week's rate")):
             got = choose()
             self.assertEqual(got["program"], "codex", "in the middle zone, price wins")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
             self.assertEqual(got["passed"], {})
-            rate["codex"] = 1
+            self.weeks = {"claude": (56, reset), "codex": (58, reset)}
             got = choose()
-            self.assertEqual(got["program"], "claude", "the cheap pick is over the line")
+            self.assertEqual(got["program"], "codex", "straddling even pace by two points still lets price win")
+            self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
+            self.weeks["claude"] = (25, reset)
+            self.weeks["codex"] = (80, reset)
+            got = choose()
+            self.assertEqual(got["program"], "claude", "the cheap pick is spending too fast")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
-            self.assertIn("over Throttle's line", got["passed"]["codex"])
-            rate["claude"] = 1
-            self.assertEqual(choose()["program"], "codex", "both over the line, price wins")
+            self.assertIn("further ahead of pace", got["passed"]["codex"])
+            self.weeks["claude"] = (79, reset)
+            self.assertEqual(choose()["program"], "codex", "within tolerance, the cheaper share wins on either side of pace")
+            self.weeks["claude"] = (80, reset)
+            self.assertEqual(choose()["program"], "codex", "both over pace, price wins")
             board.set_setting("throttle_enabled", "off")
             board.project_settings(self.root, {"throttle_enabled": "off"})
-            rate["claude"] = .1
+            self.weeks["claude"] = (25, reset)
             self.assertEqual(choose()["program"], "claude", "zones do not rely on the hold switches")
-            rate["codex"] = .1
+            self.weeks["codex"] = (25, reset)
             spare = {"on": True, "hold": False, "at": self.now, "resets_at": reset}
             turbo.save({"claude": spare})
             self.assertEqual(choose()["program"], "claude", "Turbo beats a cheaper middle zone")
@@ -88,7 +92,7 @@ class PoolTest(unittest.TestCase):
             turbo.save({"claude": spare})
             board.set_setting("turbo_by", "claude=off")
             self.assertEqual(choose()["program"], "codex", "Turbo off for the program does not get priority")
-            rate["claude"] = 1
+            self.weeks["claude"] = (80, reset)
             turbo.save({"codex": spare})
             got = choose()
             self.assertEqual(got["program"], "codex")
@@ -96,7 +100,7 @@ class PoolTest(unittest.TestCase):
             self.other = pick("gpt-6.2-sol", "low", 49.0, 0.2)
             got = choose()
             self.assertEqual(got["program"], "claude", "neither zone can make a low score eligible")
-            self.assertEqual(got["zones"], {"claude": 2})
+            self.assertEqual(got["zones"], {"claude": 1})
             self.assertIn("below 51.80", got["passed"]["codex"])
             got = pool.choose(self.root, "rote", self.now)
             self.assertEqual(got["program"], "claude")
@@ -138,9 +142,9 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
             self.assertIn("Suite's temporary provider preference", pool.placing(self.root, self.now))
             self.assertEqual(pool.choose(outside, "routine", self.now)["program"], "codex")
-            stop.return_value = "Claude Code's 5-hour window is spent"
+            stop.side_effect = lambda key, now: "Claude Code's 5-hour window is spent" if key == "claude" else None
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
-            stop.return_value = None
+            stop.side_effect = None
             self.assertEqual(pool.choose(self.root, "routine", until)["program"], "codex")
         self.assertFalse(pool.early("claude", self.now))
 
@@ -328,6 +332,14 @@ class PoolTest(unittest.TestCase):
             windows["5-hour"]["resets_at"] = self.now
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
 
+    def test_the_week_behind_cannot_take_builds_at_its_short_limit(self):
+        reset = self.now + 3 * 86400
+        self.weeks = {"claude": (60, reset), "codex": (30, reset)}
+        with patch.object(usage, "builds_stop", side_effect=lambda key, now: "at its short limit" if key == "codex" else None):
+            got = pool.choose(self.root, "routine", self.now)
+        self.assertEqual(got["program"], "claude")
+        self.assertEqual(got["passed"]["codex"], "at its short limit")
+
     def test_a_week_past_its_reset_before_its_next_reading_is_a_fresh_one(self):
         # Dec 1: Codex turned over at 8:41 PM, its next reading came at 8:47; builds started at 8:45 stayed on Claude
         self.weeks = {"claude": (98, self.now + 2.75 * 86400), "codex": (0, self.now - 240)}
@@ -336,7 +348,7 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(got["program"], "codex", got.get("passed"))
 
     def test_a_fresh_early_week_takes_builds_before_its_capacity_is_estimated(self):
-        self.weeks = {"claude": (99, self.now + 2.75 * 86400), "codex": (0, self.now + pool.WEEK)}
+        self.weeks = {"claude": (61, self.now + 2.75 * 86400), "codex": (0, self.now + pool.WEEK)}
         self.holds.pop("codex")
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
         pool.mark_early("codex", now=self.now)
@@ -365,6 +377,15 @@ class PoolTest(unittest.TestCase):
         self.assertLess(pool.pressure("codex", self.now), 0.5)
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
 
+    def test_expected_and_pressure_share_the_clock_of_a_cut_week(self):
+        reset, start, base = self.now + 48 * 3600, self.now - 48 * 3600, 10
+        with patch.object(pool, "began", return_value=(start, base)):
+            expected = turbo.expected(reset, self.now, began=(start, base))
+            self.assertEqual(expected, 55)
+            for used, comparison in ((54, self.assertLess), (55, self.assertAlmostEqual), (56, self.assertGreater)):
+                self.weeks["codex"] = (used, reset)
+                comparison(pool.pressure("codex", self.now), 1.0)
+
     def test_a_weeks_last_minutes_with_room_left_are_nearly_free_and_used(self):
         # Nov 20: Claude's week 99% used, a minute from its reset; Codex's 81% used with nearly six days to go
         self.holds = {"claude": 3139.5, "codex": 1412.5}
@@ -379,16 +400,21 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex",
                          "the other week's last hour, with room it would lose")
 
-    def test_a_last_day_is_weighed_by_its_recent_rate_not_the_whole_weeks(self):
+    def test_a_finishing_week_with_room_to_lose_routes_first(self):
         from colony import turbo
         # Nov 26: Claude's week 91% used, 20 hours from its reset, its busiest projects moved off a day before (a point a
         # day since); Codex's 14% used with five days to go. By the whole week's rate Claude's ran out, and builds left it.
         self.weeks = {"claude": (91, self.now + 20 * 3600), "codex": (14, self.now + 5.4 * 86400)}
         with patch.object(turbo, "rate", lambda key, now: 0.11 if key == "claude" else 0.57):
             self.assertEqual(pool.pressure("claude", self.now), pool.ENDING, "on course for 93%: the reset takes the rest")
-            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude", "room about to expire has first call even without a Turbo record")
+            self.assertEqual(got["zones"], {"claude": 0, "codex": 1})
         with patch.object(turbo, "rate", lambda key, now: 0.42):    # on course for 99.4%: room it would use
             self.assertGreater(pool.pressure("claude", self.now), 0.9)
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "codex")
+            self.assertEqual(got["zones"], {"claude": 2, "codex": 1})
         with patch.object(turbo, "rate", lambda key, now: None):    # no recent rate: the whole week's decides, as before
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
 
@@ -503,7 +529,7 @@ class PoolTest(unittest.TestCase):
         self.weeks = {"claude": (30, self.now + 4.6 * 86400), "codex": (86, self.now + 3.36 * 86400)}
         said = pool.placing(self.root, self.now)
         self.assertTrue(said.startswith("A new build here starts on Claude Code now, not Codex (86% of its week used"), said)
-        self.assertIn("would run out before its reset", said)
+        self.assertIn("its week is further ahead of pace than the tolerance allows", said)
         self.weeks["codex"] = (86, self.now + 3600)                  # its last hour, with room it would lose
         said = pool.placing(self.root, self.now)
         self.assertTrue(said.startswith("A new build here starts on Codex now: "), said)
@@ -591,6 +617,23 @@ class PoolTest(unittest.TestCase):
         hand.hook(io.StringIO("garbage"), out)
         self.assertEqual(out.getvalue(), "", "any error lets the helper start")
 
+    def test_a_general_purpose_helper_gets_no_running_notes(self):
+        # a project's report, Dec 16: blind readers given an item's running notes met the hypothesis under test in
+        # their head, and added notes to a reply asked to be exact; the guides' blind reader is the all-purpose helper
+        from colony import worknotes
+        said = ("R7", self.root / ".board" / "worknotes" / "R7.md", "Running notes for R7: read them.")
+        for name, expect in (("general-purpose", False), ("colony-routine", True)):
+            with self.subTest(name=name):
+                for f in hand.folder(self.root).glob("*.json"):
+                    f.unlink()
+                payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_input": {
+                    "subagent_type": name, "description": "R7 blind read", "prompt": "Answer in JSON only."}}
+                with patch.object(board, "root_of", lambda path=".": self.root), patch("subprocess.Popen", MagicMock()), \
+                        patch.object(worknotes, "for_start", return_value=said):
+                    hand.hook(io.StringIO(json.dumps(payload)), io.StringIO())
+                job = json.loads(next(hand.folder(self.root).glob("*.json")).read_text())
+                self.assertEqual("Running notes for R7" in job["prompt"], expect)
+
     def test_a_handed_run_reports_to_the_agent_as_a_note(self):
         choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
         job = hand.start(self.root, "routine", choice, {"prompt": "Build it.", "description": "Build"}, str(self.root),
@@ -613,6 +656,120 @@ class PoolTest(unittest.TestCase):
         note = board.notes(self.root)[-1]
         self.assertEqual(note["kind"], "helper")
         self.assertIn("Built it; tests pass.", note["text"])
+
+    def test_tell_waits_for_a_command_and_carries_amendments_into_the_same_session(self):
+        import signal
+        import subprocess
+        from colony import cli
+
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it."}, str(self.root), popen=MagicMock())
+        ident = job["id"]
+        session = "01a20a68-bfa3-7491-aa05-2c117cd0d906"
+        lines = ["Keep the old format.", "Cover empty input.", "Check the docs as well."]
+        original = MagicMock(returncode=None, pid=4242)
+        first_resume = MagicMock(returncode=0)
+        last_resume = MagicMock(returncode=0)
+        runs = []
+
+        def wait(timeout):
+            if original.returncode is not None:
+                return original.returncode
+            if original.wait.call_count == 1:
+                self.assertEqual(cli.main(["hand", "--tell", ident, lines[0]]), 0)
+            raise subprocess.TimeoutExpired("codex", timeout)
+
+        def interrupt(pid, sig):
+            self.assertEqual((pid, sig), (original.pid, signal.SIGINT))
+            self.assertEqual(original.wait.call_count, 2, "let the running command finish before interrupting")
+            self.assertTrue(hand.tell(self.root, ident, lines[1])[1])  # during settle, before the resume is launched
+            original.returncode = 1
+
+        def launch(cmd, **kw):
+            runs.append(cmd)
+            if len(runs) == 1:
+                kw["stdout"].write(f"session id: {session}\n")
+                return original
+            if len(runs) == 2:
+                return first_resume
+            Path(cmd[cmd.index("-o") + 1]).write_text("Built it against the amended brief.")
+            return last_resume
+
+        def during_resume(brief):
+            self.assertTrue(hand.tell(self.root, ident, lines[2])[1])  # after the runner took the first two
+
+        original.wait.side_effect = wait
+        first_resume.stdin.write.side_effect = during_resume
+        with patch.object(board, "root_of", return_value=self.root), patch("sys.stdout", new_callable=io.StringIO), \
+                patch.object(hand, "watched", side_effect=[[{"gone": None}], []]) as watched, \
+                patch.object(hand.os, "kill", side_effect=interrupt) as kill:
+            done = hand.run(self.root, ident, popen=launch)
+        kill.assert_called_once()
+        self.assertTrue(watched.call_args_list[0].args[2], "scan for a command when the first tell lands")
+        self.assertEqual(len(runs), 3)
+        for cmd in runs[1:]:
+            self.assertEqual(cmd[:3], ["codex", "exec", "resume"])
+            self.assertIn(session, cmd)
+        first_resume.stdin.write.assert_called_once_with(
+            hand.AMENDED + "\n\nAmendments from the agent, in order:\n\n" + "\n\n".join(lines[:2]))
+        last_resume.stdin.write.assert_called_once_with(
+            hand.AMENDED + "\n\nAmendments from the agent, in order:\n\n" + lines[2])
+        record = json.loads((hand.folder(self.root) / f"{ident}.json").read_text())
+        self.assertEqual(record, done)
+        self.assertEqual(record["state"], "done")
+        self.assertEqual([entry["line"] for entry in record["tells"]], lines)
+        self.assertTrue(all(entry["at"] and entry["sent"] for entry in record["tells"]))
+        note = board.notes(self.root)[-1]["text"]
+        self.assertIn("Built it against the amended brief.", note)
+        for line in lines:
+            self.assertIn(line, note)
+
+    def test_tell_refuses_a_program_without_resume_and_jobs_that_are_not_running(self):
+        from colony import cli
+
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Build it."}, str(self.root), popen=MagicMock())
+        ident = job["id"]
+        path = hand.folder(self.root) / f"{ident}.json"
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(providers.get("codex"), "hand_resume_command", return_value=None):
+            for state, target, reason in (("running", ident, "Codex cannot resume"),
+                                          ("paused", ident, "not running (paused)"),
+                                          ("done", ident, "not running (done)"),
+                                          ("done", "hunknown", "No handed job hunknown")):
+                with self.subTest(state=state, target=target), patch("sys.stderr", new_callable=io.StringIO) as err:
+                    board.save_json(path, dict(job, state=state))
+                    self.assertEqual(cli.main(["hand", "--tell", target, "Keep going."]), 1)
+                    self.assertIn(reason, err.getvalue())
+                    self.assertIn("Stop and restart the helper", err.getvalue())
+                    if target != ident:
+                        self.assertIn("SendMessage", err.getvalue())
+                    self.assertEqual(json.loads(path.read_text())["tells"], [])
+
+    def test_a_server_the_program_opens_with_is_no_command_of_the_run(self):
+        # a project's report, Dec 16: three helpers were carried on for a plugin's server their program had started
+        # as it opened (npm, then a shell), which ended with the program as a command left running would
+        import subprocess, sys, time
+        script = ("import subprocess, time\n"
+                  "subprocess.Popen(['timeout', '30', 'sh', '-c', 'sleep 30 # opened'])\n"
+                  "time.sleep(1.0)\n"
+                  "subprocess.Popen(['sh', '-c', 'sleep 30 # ran'])\n"
+                  "subprocess.Popen(['timeout', '30', 'sh', '-c', 'sleep 30 # ran later'])\n"
+                  "time.sleep(30)\n")
+        program = subprocess.Popen([sys.executable, "-c", script])
+        try:
+            time.sleep(1.8)
+            with patch.object(hand, "OPENING", 0.5):
+                seen = [c["command"] for c in hand.commands(program.pid)]
+            self.assertEqual(sorted(seen), ["sh -c sleep 30 # ran", "sh -c sleep 30 # ran later"],
+                             "what it opened with is passed over; a command it ran, at once or through another process, is not")
+        finally:
+            for pid in [program.pid] + hand.descendants(program.pid):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+            program.wait()
 
     def test_a_run_that_ends_inside_its_own_command_is_carried_on_once_what_lives_on_of_it_has_ended(self):
         # a project's report, Dec 12: a chores helper twice ended its run while its own test run still waited for

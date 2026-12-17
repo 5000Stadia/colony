@@ -95,7 +95,7 @@ def _entry(pid, what):
     st = _stat(pid)
     if not st:
         return None
-    family = console._descendants(pid)
+    family = console._descendants(pid, recent=True)
     cpu = sum((_stat(p) or (0, 0))[1] for p in family)
     return {"pid": pid, "start": st[0], "cpu": cpu, "wrote": sum(_written(p) for p in family), "what": what, "out": _output(pid)}
 
@@ -112,7 +112,7 @@ def commands(root, name):
 def claude_commands(pane):
     """Claude Code runs each command in a bash that sources its shell snapshot and evals the command."""
     out = []
-    for pid in console._descendants(pane):
+    for pid in console._descendants(pane, recent=True):
         cmd = _cmdline(pid)
         if "/shell-snapshots/snapshot-" in cmd:
             m = re.search(r"eval '(.*?)' < /dev/null && pwd", cmd, re.S) or re.search(r"eval '(.*)", cmd, re.S)
@@ -129,8 +129,8 @@ def codex_commands(pane):
         own_tty = os.readlink(f"/proc/{pane}/fd/0")
     except OSError:
         own_tty = None
-    for server in (p for p in console._descendants(pane) if re.match(r"(\S*/)?codex app-server\b", _cmdline(p))):
-        for pid in console._descendants(server)[1:]:
+    for server in (p for p in console._descendants(pane, recent=True) if re.match(r"(\S*/)?codex app-server\b", _cmdline(p))):
+        for pid in console._descendants(server, recent=True)[1:]:
             try:
                 f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
                 own, parent = int(f[3]) == pid, int(f[1]) == server       # its session's leader, the server's child

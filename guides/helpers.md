@@ -1,16 +1,22 @@
 # Working with helpers and other agents
 
 Brief a helper with what it owns and where it ends; it reports as it goes rather than waiting. Items that share no
-file build side by side (none of 41 such pairs conflicted); items that share one wait their turn. Review each result
-before it lands, have each commit only its own paths, and when one lands, tell the helpers still running what
-changed. A helper's review fixes go back to it, resumed or by message, not to a fresh helper that reads the item
-again. Paired with another project's agent, keep to your agreed role and talk at hand-offs.
+file build side by side (none of 41 such pairs conflicted); items that share one wait their turn. There is no set
+number: start each ready item you are confident won't cause trouble (a shared file, a result it needs first, more
+reports than you can review well). The week is colony's to guard: it places each helper by what is left of each
+program's week and holds new automatic turns when every week a project can use would run out early. Run test suites
+through `colony run --cpus N -- CMD` so the machine's cores are shared among every project's runs. Review each result
+before it lands, have each commit only its own paths, and when one lands, tell the helpers still running what changed.
+A helper's review fixes go back to it, resumed or by message, not to a fresh helper that reads the item again. Tell a
+running handed helper with `colony hand --tell JOB "line"`. Paired with another project's agent, keep to your agreed
+role and talk at hand-offs.
 
 Helpers run at four tiers (routine, step-up, chores, rote), handed to you at each session start. A helper
 spends about 40% of its run getting up to speed before its first edit (measured in November 2026, on Claude Code
 and Codex alike): hand off work that is large against what it must read; small work stays with you. Colony
 chooses the program a routine or step-up helper runs on, by how much of each week is left: start a build by its tier
-name and choose no program yourself.
+name and choose no program yourself. Where the person names the program for a helper, start it on that one from
+either program with `colony hand --start TIER --program codex|claude --why "their ask"`, its brief on stdin.
 
 When you already plan two routine reviews with different briefs, give their descriptions (Codex task names) a shared
 unique prefix, such as `r42_export_paired_review_1` and `r42_export_paired_review_2`. Start the first before starting
@@ -18,7 +24,9 @@ the second. They can run together. Colony prefers a comparable model on a differ
 the project's model choices, permissions and usage allow it.
 
 For a blind review, start a fresh general-purpose helper and give it only the material it should judge. The ordinary
-Colony tiers share the item's running notes, which may already contain the result.
+Colony tiers share the item's running notes, which may already contain the result. One that must not see the
+project at all starts with `colony hand --start TIER --blind` from an empty scratch folder: it then sees only its
+brief and the paths it names, while its description can still name the item for its record.
 
 A brief says who runs which tests: the helper runs those for what it changed, and the shared set (a full suite, a
 browser set) runs once, by whoever merges; two agents running the same set pay for it twice. It also settles where

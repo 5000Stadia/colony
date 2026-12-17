@@ -17,7 +17,8 @@ from . import board
 
 FILE = "pins.jsonl"
 TEXT = {".md", ".txt", ".markdown", ".text"}             # opened into an editor on tap
-UPLOAD_LIMIT = 25 * 1024 * 1024
+# a send's files together: short phone videos run tens of MB each (the person's two, Dec 16, went over the old 25 MB)
+UPLOAD_LIMIT = 512 * 1024 * 1024
 
 
 def _all(root):

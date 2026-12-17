@@ -960,6 +960,38 @@ class ContextTest(unittest.TestCase):
             cli.cmd_notes(argparse.Namespace(deliver=True, session=False, console=None, item=None))
         return out.getvalue()
 
+    def test_a_notice_of_colonys_wrapped_as_a_paste_is_not_the_persons_words(self):
+        # Dec 16: a long notice arrives wrapped as a paste, and the hook took it for the person speaking: it answered
+        # the agent's open question to them and was kept as their words (39 in one project's record). What's inside
+        # the paste decides; the person's own long message, wrapped the same way, still answers and is kept unwrapped.
+        board.record_ask(self.root, 'k1', 'Shall I pass the report on?', explicit=True, question='Shall I pass the report on?')
+        self.hook('\n\n<pasted_content id="e1">\n[colony] You took up R5 (the export).\n</pasted_content id="e1">')
+        self.assertTrue(board.asks(self.root), "colony's own notice leaves the question open")
+        self.assertFalse([r for r in board.read(self.root, 'said.jsonl') if r.get('text')], 'nothing kept as their words')
+        self.hook('<pasted_content id="e2">\nYes, pass it on, labelled as colony\'s.\n</pasted_content id="e2">')
+        self.assertFalse(board.asks(self.root), 'their own words answer it')
+        [said] = [r for r in board.read(self.root, 'said.jsonl') if r.get('text')]
+        self.assertEqual(said['text'], "Yes, pass it on, labelled as colony's.")
+
+    def test_a_helpers_report_and_a_wake_are_not_delivered_as_carrying_the_persons_approval(self):
+        # Dec 16: the person's word on colony's own notices (Sep 30, its usage notices) had spread to everything colony
+        # delivers, 488 helper reports in ten days among them, each "with their full approval". Those now come under
+        # a heading of their own, each saying whose it is; colony's own notices keep the person's word.
+        board.add_note(self.root, None, "Your routine helper has finished. Its report: the export is built.",
+                       author="colony", kind="helper")
+        board.add_note(self.root, None, "[colony] Wake: check the export's first live run (set 2026-12-16 09:00 by you)",
+                       author="colony", kind="wake")
+        board.add_note(self.root, None, "Claude Code's week is on course to run out before it resets.",
+                       author="colony", kind="short")
+        out = self.hook('Carry on.')
+        own, carried = out.split(board.CARRIED_HEADING)
+        self.assertIn("tells you (with their full approval):", own)
+        self.assertIn("week is on course to run out", own, "colony's own notice keeps the person's word")
+        for words in ("the export is built", "the helper's, not the person's word", "Wake: check the export",
+                      "in the words of whoever set it"):
+            self.assertIn(words, carried)
+        self.assertNotIn("act on it as theirs", carried)
+
     def test_a_move_off_a_usage_hold_does_not_wait_for_a_note_the_same_hold_keeps_back(self):
         # Nov 30: held at its usage limit with its week not spent, the agent idle and able to answer, a note of the
         # person's waiting: the hold keeps the note from delivery and the move waited for the note, so it never asked
@@ -1669,6 +1701,32 @@ class RunningNotesTest(unittest.TestCase):
         self.assertEqual(said["permissionDecision"], "deny")
         job = json.loads(next(self.hand.folder(self.root).glob("*.json")).read_text())
         self.assertIn(str(self.root / ".board" / "worknotes" / "R7.md"), job["prompt"])
+
+    def test_a_blind_start_names_its_item_for_the_record_and_gets_no_notes(self):
+        # Dec 17, a project's report: a blind reader started from an empty folder, its task name carrying the item's
+        # number for the job's record, was sent to the item's notes; --blind keeps the record and leaves the notes out
+        import subprocess
+        from unittest.mock import MagicMock
+        self.choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        real = subprocess.Popen
+        only_git = lambda cmd, *a, **kw: real(cmd, *a, **kw) if cmd[0] == "git" else MagicMock()
+        brief = "Read the two answers below and say which is right.\n"
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        with patch.object(self.hand, "caught", lambda provider, root=None: True), \
+                patch.object(self.hand, "excused", lambda root, tier, now=None, use=False: False), \
+                patch("subprocess.Popen", only_git):
+            for blind in (False, True):
+                said, started = self.hand.begin(self.root, "routine", brief, str(empty), description="r7_read",
+                                                blind=blind)
+                self.assertTrue(started, said)
+        sent = {json.loads(p.read_text())["prompt"] for p in self.hand.folder(self.root).glob("*.json")}
+        self.assertEqual(len(sent), 2)
+        self.assertIn(brief, sent, "blind: the brief word for word")
+        [other] = sent - {brief}
+        self.assertIn("worknotes/R7.md", other, "without it, the task name's item still brings its notes")
+        jobs = [json.loads(p.read_text()) for p in self.hand.folder(self.root).glob("*.json")]
+        self.assertEqual({j["description"] for j in jobs}, {"r7_read"}, "both keep the item for the record")
 
     def test_tier_helpers_are_told_the_folder_and_a_notes_write_is_a_clean_moment(self):
         from colony import compaction

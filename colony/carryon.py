@@ -9,8 +9,10 @@ item, or "on hold" in its text), since a reply is read by no one. A wait on the 
 holds only its own item (R227): the wake names what waits, so nothing is built on top of it, and the question's card
 stays on their list (only their own words answer it, cli._persons). Once per stretch: it is woken again only after
 something has changed (a commit, the plan, the person's words); that memory is the project's own carryon.jsonl, so a
-restart of the board forgets nothing. An item the person parked (its text says so) is not work to start. A project can turn it
-off (its carry_on setting).
+restart of the board forgets nothing. An idle lead with helpers or background work gets a wake only for a new set of
+ready items its helpers do not hold. An item the person parked (its text says so) is not work to start. A lead whose
+plan has just run out (nothing open outside Later, nothing with the person) is told once to choose the next milestone,
+as the roadmap guide asks. A project can turn it off (its carry_on setting).
 """
 import collections
 import functools
@@ -27,6 +29,10 @@ IDLE = 10 * 60               # seconds idle before a wake
 # the ten idle minutes, and it sat with ready work until the person stepped in)
 SOON, JUST_ACCEPTED = 2 * 60, 60 * 60
 TALKING = 15 * 60            # the person spoke to it this recently: they're in a conversation, leave it to them
+# The plan's last item outside Later finished this recently: the next milestone is the lead's to choose, and a lead that
+# closed its last item sat idle until something else came (Dec 16, 5 hours). A plan that ran out longer ago is a project
+# left idle, not a step missed: it is not woken.
+RUN_OUT = 12 * 60 * 60
 # The roadmap has no mark for "the person parked this", only their words in the item, so those are read; reading one
 # wrongly only leaves out a nudge, which costs less than waking an agent for work it was told to leave. The last word
 # stands: "On hold: … Off hold 2026-11-20" is free (board.still_held).
@@ -72,6 +78,28 @@ def startable(root):
     return roadmap_work(root)[0]
 
 
+def run_out(root, now):
+    """The plan's items outside Later, sorted, where it has just run out: this project leads it, every one is done,
+    the last within RUN_OUT, and nothing waits with the person (an item at their try, a gate, a question, a version
+    at their review: then the close is with them). Else None."""
+    from . import lead, progress
+    if lead.info(root)['lead'] != str(Path(root).resolve()):
+        return None
+    road = board.roadmap(root)
+    later = progress.unscheduled(root, include_unnumbered=False)
+    outside = [it for m in road["milestones"] if "later" not in (m["id"] + " " + m["title"]).lower()
+               for it in m["items"] if it["id"] not in later]
+    if not outside or any(it["state"] != "done" for it in outside):
+        return None
+    if (any(it["state"] == "verify" for it in board.items(road).values())
+            or any(not g.get("answer") for g in board.gates(root)) or board.asks(root) or progress.reviews(root)):
+        return None
+    times = board.item_times(root)
+    if now - max((times.get(it["id"]) or {}).get("at") or 0 for it in outside) >= RUN_OUT:
+        return None
+    return sorted(it["id"] for it in outside)
+
+
 def accepted_handoff(root):
     """A lead with no current version can check its sequence once after an acceptance."""
     from . import lead
@@ -104,18 +132,19 @@ def signature(root):
 
 
 def woke(root):
-    """The signature the last wake was sent under, from the log (a list, as it was written), or None."""
-    sent = [r for r in board.read(root, "carryon.jsonl") if r.get("sig")]
+    """The signature of the last wake sent while no background work ran, or None."""
+    sent = [r for r in board.read(root, "carryon.jsonl") if r.get("sig") and r.get("kind") != "alongside"]
     return sent[-1]["sig"] if sent else None
 
 
 ON_SCREEN = ("choice", "screen")     # waits drawn in its console: typing in would answer the menu or send their draft
 
 
-def talking(root):
-    """The person spoke to it in the last quarter hour: they're in a conversation, leave it to them."""
-    said = [r for r in board.read(root, "said.jsonl") if r.get("text")]
-    return bool(said) and time.time() - board.epoch(said[-1]["at"]) < TALKING
+def talking(root, now=None, within=TALKING):
+    """The person spoke directly in its console within this window (a quarter hour for carry-on)."""
+    now = time.time() if now is None else now
+    last = next((r for r in reversed(board.read(root, "said.jsonl")) if r.get("text")), None)
+    return bool(last and now - board.epoch(last["at"]) < within)
 
 
 def waits_line(waits, rests=()):
@@ -161,11 +190,17 @@ def wanted(root, *, handoff=False, waits=None):
     return not talking(root)
 
 
+# R201: a version waiting only on the person's review is set aside, and the next starts beside it; the items listed
+# name nothing waiting on the person (roadmap_work leaves out what rests on an item at their try or a gate)
+REVIEW_ASIDE = ("A version waiting on the person's review is set aside: none of these rests on it, so the next version "
+                "can start meanwhile. ")
+
+
 def tick(now=None):
     """Called by the watcher: wake each project that has sat idle long enough with work it can start."""
     if board.restore_held():
         return
-    from . import continuation, hibernate, progress
+    from . import continuation, hibernate, lead, progress
     now = time.time() if now is None else now
     for root in board.projects():
         if not root.exists():
@@ -175,38 +210,57 @@ def tick(now=None):
         try:
             running = console.running(name)
             # asleep (R142) counts as idle: its nudge wakes it (console.type_into), so startable work doesn't wait on it
-            state = console.snapshot(root, lines=1)["state"] if running else "idle" if hibernate.asleep(root) else "off"
+            snap = (console.snapshot(root, lines=1) if running else
+                    {"state": "idle" if hibernate.asleep(root) else "off"})
+            state = snap["state"]
         except Exception:
             continue
-        if state != "idle" or console.drafting(name) or console.attached(name):
+        if (state != "idle" and not snap.get("resting")) or console.drafting(name) or console.attached(name):
             _idle.pop(key, None)
             continue
         first = _idle.setdefault(key, now)
         if now - first < (SOON if just_accepted(root, now) else IDLE):
             continue
         try:
-            # its helpers or background work tell it when they end, on its screen or handed to another program: a nudge
-            # meanwhile wakes it for nothing (one project's lead, two weeks to 2026-11-01: 80 nudges, 69 ending within
-            # three steps while its helpers still ran)
-            if work.of(root, name=name, now=now).busy:
-                continue
+            current = work.of(root, name=name, now=now)
+            busy = bool(current.busy)
             version = progress.under_way(root)
-            sig = ('handoff', version['id'], version.get('run', 0)) if version else signature(root)
-            accepted = None if version else accepted_handoff(root)
-            if accepted:
-                sig = (*sig, accepted)
-            check_order, rests = False, []
-            if version:
-                items = version['items']
+            check_order, plan_end, rests = False, None, []
+            if busy:
+                # Generic wakes while helpers ran mostly went nowhere (80 nudges, 69 ending within three steps).
+                # Only unclaimed work changes the signature here. A helper's commits do not re-arm the wake.
+                if (now - first < IDLE or version or not current.only_background
+                        or lead.info(root)['lead'] != str(root.resolve())):
+                    continue
+                held = current.helper_items
+                ready, _ = roadmap_work(root, rests)
+                items = [i for i in ready if i not in held]
+                sig = sorted(set(items))
+                if not items or any(r.get("kind") == "alongside" and r.get("sig") == sig
+                                    for r in board.read(root, "carryon.jsonl")):
+                    continue
             else:
-                items, ordered = roadmap_work(root, rests)
-                if not items and ordered and accepted:
-                    if any(r.get('order_checked') == accepted for r in board.read(root, 'carryon.jsonl')):
-                        continue
-                    items, check_order = ordered, True
-                    sig = ('order', *accepted)
-            if not items or woke(root) == list(sig):
-                continue
+                if state != "idle":
+                    continue
+                sig = ('handoff', version['id'], version.get('run', 0)) if version else signature(root)
+                accepted = None if version else accepted_handoff(root)
+                if accepted:
+                    sig = (*sig, accepted)
+                if version:
+                    items = version['items']
+                else:
+                    items, ordered = roadmap_work(root, rests)
+                    if not items and ordered and accepted:
+                        if any(r.get('order_checked') == accepted for r in board.read(root, 'carryon.jsonl')):
+                            continue
+                        items, check_order = ordered, True
+                        sig = ('order', *accepted)
+                    elif not items and (plan_end := run_out(root, now)):
+                        sig = ('plan-end', *plan_end)       # once for this plan: a commit or a word doesn't renew it
+                        if any(r.get('plan_end') == plan_end for r in board.read(root, 'carryon.jsonl')):
+                            continue
+                if not (items or plan_end) or woke(root) == list(sig):
+                    continue
             waits = board.waiting_items(root)
             if not wanted(root, handoff=bool(version), waits=waits):
                 continue
@@ -214,14 +268,30 @@ def tick(now=None):
                 continue
         except Exception:
             continue
-        text = (f"[colony] Idle, with roadmap items that can start: {', '.join(items[:6])}"
-                f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
-                f"The project lead starts the next approved checkpoint with colony progress --start ID, defining it if needed. "
-                f"During review, only take work already approved to run alongside it. "
-                # a hold said only in the reply is read by no one: the next commit would wake it for the same item
-                f"If something holds one, record it where it lasts: a decision for the person as a gate on it "
-                f"(colony gate ... --item {items[0]}), anything else as \"on hold: why\" in its text.")
-        if version:
+        if plan_end:                # guides/roadmap.md: the next step on the vision's path is the lead's
+            text = ("[colony] Idle, and the plan has nothing open outside Later. As the roadmap guide says, the next step "
+                    "is yours: choose the next milestone from what is written (what it serves, why it comes next), write "
+                    "it and start, drawing on Later where it fits, except what the person parked there. Where the next "
+                    "step is the person's call, bring the close to them with the question.")
+        else:
+            text = (f"[colony] Idle, with roadmap items that can start: {', '.join(items[:6])}"
+                    f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
+                    f"The project lead starts the next approved checkpoint with colony progress --start ID, defining it if needed. "
+                    # Dec 16 (dev report): "only work already approved to run alongside it" named nothing a lead could check
+                    f"{REVIEW_ASIDE if not version and progress.reviews(root) else ''}"
+                    # a hold said only in the reply is read by no one: the next commit would wake it for the same item
+                    f"If something holds one, record it where it lasts: a decision for the person as a gate on it "
+                    f"(colony gate ... --item {items[0]}), anything else as \"on hold: why\" in its text.")
+        if busy:
+            running_work = "your helpers" if current.handed_jobs or current.screen_helpers else "your background work"
+            listed = ", ".join(items[:6]) + (" and more" if len(items) > 6 else "")
+            text = (f"[colony] With {running_work} still running, {listed} {'look' if len(items) > 1 else 'looks'} "
+                    "free to start. Start each you are confident runs alongside without trouble (no shared files, no result "
+                    "it needs first), or record why each waits with \"on hold: why\" in its item text or a gate on the "
+                    "item.")
+            if waits:
+                text += " Take only work already approved to run alongside what waits for the person."
+        elif version:
             text = (f"[colony] The goal for {version['id']} ended while its checkpoint is still open. "
                     f"Check what was delivered, finish its handoff, or record what holds it. {progress.LEAD_HANDOFF}")
         elif check_order:
@@ -229,15 +299,17 @@ def tick(now=None):
                     f"{', '.join(items[:6])}. Check whether any approved work can proceed independently. "
                     "If so, put it in the appropriate order and start its checkpoint with colony progress --start ID. "
                     "Otherwise record the dependency or that the approved work is finished.")
-        aside = "" if version else waits_line(waits, rests)   # R227: it carries on beside what waits, never on top of it
+        aside = "" if busy or version else waits_line(waits, rests)   # R227: carry on beside what waits
         if aside:
             text += " " + aside
         if console.type_into(name, text):
             _idle.pop(key, None)
             board.append(root, "carryon.jsonl", {"at": board.now(), "items": items[:6], "sig": list(sig),
+                                                 "kind": "alongside" if busy else "idle",
                                                  "waits": [w["key"] for w in waits or []],   # what it carried on beside
                                                  **({"resting": [i for i, _ in rests]} if rests else {}),
-                                                 **({"order_checked": accepted} if check_order else {})})
+                                                 **({"order_checked": accepted} if check_order else {}),
+                                                 **({"plan_end": plan_end} if plan_end else {})})
 
 
 # --- an item taken up that the person didn't just ask for: its shape, said at the mark (R154) ----------------------

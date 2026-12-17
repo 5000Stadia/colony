@@ -30,7 +30,7 @@ const assert = require('node:assert/strict');
     u.onstart(); u.onboundary({charIndex:u.text.indexOf(text)});
   },sentence(n));
   const cdp=await page.context().newCDPSession(page);
-  const swipe=async dy=>{        // a finger's swipe: dy up the page is a scroll down it
+  const swipe=async (dy, settle=true)=>{        // a finger's swipe: dy up the page is a scroll down it
     const steps=Math.max(4,Math.ceil(Math.abs(dy)/60)), x=200, y0=dy>0?760:120;
     let left=dy, y=y0;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
@@ -45,7 +45,8 @@ const assert = require('node:assert/strict');
       await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y}]});
     }
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    await page.waitForTimeout(100); await page.clock.runFor(600); await page.waitForTimeout(150);
+    await page.waitForTimeout(100);
+    if(settle){await page.clock.runFor(600); await page.waitForTimeout(150);}
   };
   const look=()=>page.evaluate(()=>{
     const b=document.querySelector('#cplayer .cpbar .cpfollow'), g=document.querySelector('.cpglow.on'), r=g&&g.range;
@@ -92,6 +93,18 @@ const assert = require('node:assert/strict');
     await page.locator('#cplayer .cpbar .cpfollow').tap(); await page.clock.runFor(600); await page.waitForTimeout(200); s=await look();
     assert.equal(s.following,true,'one tap follows again '+JSON.stringify(s));
     assert.equal(s.glow,sentence(15),'at the sentence being heard '+JSON.stringify(s));
+    for(let n=16;n<=30;n++){await advance(n); await page.clock.runFor(200);}
+    const readingAt=(await look()).y;
+    // The browser scrolls, but the page clock cannot run the 350 ms looked-away timer yet.
+    await page.clock.pauseAt(await page.evaluate(()=>Date.now()+100));
+    await swipe(-600,false);
+    const pending=await look();
+    assert(pending.y<readingAt-100,'the swipe moved the page back '+JSON.stringify(pending));
+    assert.equal(pending.following,true,'the hand scroll is still settling');
+    await advance(31); await page.clock.runFor(1200); s=await look();
+    assert.equal(s.following,false,'the next sentence settles the scroll back and lets go '+JSON.stringify(s));
+    assert(s.y<=pending.y,'the next sentence does not pull the page down during the swipe '+JSON.stringify([pending,s]));
+    assert.equal(s.glow,null,'no glow left behind');
     assert.deepEqual(errors,[]); console.log('PASS scrolled away or back: Follow lets go, shows it, and one tap goes back');
   }catch(e){console.error('Page errors:',errors);console.error('Look:',await look());throw e;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

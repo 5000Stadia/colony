@@ -350,9 +350,12 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
                          "Record it, for " + '; for '.join(ways) + '.')
     if lead.git(source, 'rev-parse', '--is-inside-work-tree', check=False) == 'true' and not commit:
         raise ValueError('Name the exact tested commit for this version.')
-    if artifact.startswith(('http://', 'https://')):
-        if not deployed:
-            raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
+    url = artifact.startswith(('http://', 'https://'))
+    if url and not deployed:
+        raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
+    if deployed:
+        # A file can say it too (a local review linking a deployed board): its receipt is recorded the same way, as
+        # stale() reads it for either (Dec 16, dev report: a file with --deployed went stale the moment it was shown)
         receipt = g.get('deployed_commit') == commit or any(a.get('deployed_commit') == commit for a in g['assignments'].values())
         if not receipt and by_lead and commit == g.get('integrated'):
             lead.deployed(root, actor=actor)          # --deployed says what colony lead --deployed records (as above)
@@ -360,8 +363,9 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         if not receipt:
             how = ('colony lead --deployed' if commit == g.get('integrated') else
                    f'colony lead --tested {commit} --checks "what passed" --deployed')
-            raise ValueError(f'Record that this exact tested commit is what the URL runs, before offering it for '
+            raise ValueError(f'Record that this exact tested commit is what is deployed, before offering it for '
                              f'review: {how}')
+    if url:
         with urllib.request.urlopen(artifact, timeout=3) as response:
             if response.status >= 400:
                 raise ValueError('The deployed deliverable is unavailable.')

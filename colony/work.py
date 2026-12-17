@@ -11,7 +11,7 @@ What runs for it, in parts, each read once and only when asked:
   machine
 - items: the lead's items another seat still has in flight for it (handover.in_flight)
 And the questions they answer, each a few words, or "":
-- busy: anything at work for it now (turn, behind, handed): no nudge wakes it, the board shows it at work, and the
+- busy: anything at work for it now (turn, behind, handed): the board shows it at work, and the
   machine's restart, a close or a sleep waits for it
 - with_console: what a restart of its console would cut off (turn, behind): reloads and moves wait for it
 Apart from what runs, held(root): why colony starts nothing of its own there now (the person's pause, a usage limit's).
@@ -147,11 +147,16 @@ class Work:
         return f"{_count(len(cmds), 'background command')} running" if cmds else ""
 
     @cached_property
+    def handed_jobs(self):
+        from . import hand
+        return hand.running(self.root, self.now)
+
+    @cached_property
     def handed(self):
         """Helpers colony handed to another program for it, in a few words, or ""."""
-        from . import hand, providers
+        from . import providers
         jobs = [dict(j, program=providers.get(j["program"]).label) if j.get("program") in providers.PROVIDERS
-                else dict(j, program="another program") for j in hand.running(self.root, self.now)]
+                else dict(j, program="another program") for j in self.handed_jobs]
         return handed_words(jobs) + " running" if jobs else ""
 
     @cached_property
@@ -159,6 +164,32 @@ class Work:
         """The lead's items another seat still has in flight for it: [id]."""
         from . import handover
         return handover.in_flight(self.root)
+
+    @cached_property
+    def screen_helpers(self):
+        from . import chat
+        return chat.helpers(self.snap) if self.live else []
+
+    @property
+    def helper_items(self):
+        """In-flight assignments and IDs named by running helpers. Helpers in the lead's own programs have no
+        formal claim here, so count mentions in their available briefs and labels."""
+        from . import jobs
+        words = [h.get(k) or "" for h in self.screen_helpers for k in ("name", "what")]
+        words.extend(j.get(k) or "" for j in self.handed_jobs for k in ("description", "prompt"))
+        return set(self.items) | {f"R{n}" for text in words for n in jobs.ITEM.findall(text.replace("_", " "))}
+
+    @property
+    def only_background(self):
+        """The lead's turn is over and only helpers or commands are known to run."""
+        if self.turn and not self.snap.get("resting"):
+            return False
+        behind = self.behind
+        if not behind:
+            return bool(self.handed_jobs)
+        # The background reports count helpers or commands as running or still at work. A hidden turn or an
+        # unreadable state also counts as busy, with a different report.
+        return self.live and behind.endswith((" running", " still at work"))
 
     def _first(self, *parts):
         return next((w for w in (getattr(self, p) for p in parts) if w), "")

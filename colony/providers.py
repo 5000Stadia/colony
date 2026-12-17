@@ -262,6 +262,7 @@ class Provider:
     # --- what it is: shown in the forms and settings, and checked installed before it's offered (all required)
     program = site = label = instructions = None   # its command, where to get it, its name, the file it reads a
     #                                                 project's instructions from (two sharing a folder differ)
+    accent = None                      # its maker's brand colour, for the bar of its week where Turbo and Throttle show
     models, efforts = (), ()           # suggestions, any value can be typed: models as (id, name) pairs
     aliases, efforts_for = {}, {}      # names it takes for models; the efforts a model takes, where they differ
     reports_cost = True                # whether consult() reports dollars, not only tokens
@@ -313,6 +314,10 @@ class Provider:
     def metered_turns(self, path, effort=None, model=None):
         """Finished turns in newest-first order: (end timestamp, identity, tokens by model and effort)."""
         yield from ()
+
+    def finished_turn_start(self, payload):
+        """When the turn ending at this hook began (0 without timing)."""
+        return 0
 
     def kept(self, roots):
         """What this program keeps on disk for each project's conversations, {root: [files or folders]} (R209)."""
@@ -708,7 +713,7 @@ class Provider:
 
     interrupt_keys = ["Escape"]         # keys that stop a turn at work, keeping its conversation (None: no way to)
 
-    def consult(self, brief, model, effort, project):
+    def consult(self, brief, model, effort, project, *, tools=True):
         """One fresh, stateless consultation: an empty folder, no settings or hooks, read-only; {"text", "cost",
         "usage", "error"} (colony consult). A program without it isn't offered as a consultant."""
         raise NotImplementedError
@@ -813,7 +818,12 @@ class ClaudeCode(Provider):
         from . import turn_usage
         return turn_usage.claude(path, effort, model)
 
+    def finished_turn_start(self, payload):
+        from . import turn_usage
+        return turn_usage.claude_start(Path(payload["transcript_path"]))
+
     label = "Claude Code"
+    accent = "#D97757"
     # Its queue, from its documentation (interactive mode, v2.1.281 on): Ctrl+X Ctrl+S sends what is queued now
     # (work that can go to the background goes on there), Up on the box's first line takes it back into the box.
     queue_keys = {"now": ["C-x", "C-s"], "back": ["Up"], "clear": "C-u"}
@@ -1535,7 +1545,7 @@ class ClaudeCode(Provider):
                                   [e for e in self.efforts]))
         return found
 
-    def consult(self, brief, model, effort, project, run=None):
+    def consult(self, brief, model, effort, project, run=None, *, tools=True):
         """One fresh, stateless consultation: in an empty folder with none of the project's settings or hooks (so
         it can't take the person's notes or act as the project's agent), reading the project only by path.
         Returns the answer and what it cost."""
@@ -1545,6 +1555,8 @@ class ClaudeCode(Provider):
                "--strict-mcp-config",       # none of the person's connectors: it reads the project, and they cost every step
                "--add-dir", str(project), "--allowedTools", "Read,Grep,Glob",
                "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent"]
+        if not tools:
+            cmd += ["--tools", "", "--no-session-persistence"]
         try:
             import os
             env = dict(os.environ, **({self.TOKEN_ENV: self.token()} if self.token() else {}))
@@ -2219,7 +2231,12 @@ class Codex(Provider):
     def metered_turns(self, path, effort=None, model=None):
         from . import turn_usage
         return turn_usage.codex(path, effort, model)
+
+    def finished_turn_start(self, payload):
+        from . import turn_usage
+        return turn_usage.codex_start(Path(payload["transcript_path"]), payload.get("turn_id"))
     label = "Codex"
+    accent = "#10A37F"
     program, site = "codex", "https://developers.openai.com/codex"
     reports_cost = False                      # codex exec reports tokens, not dollars
     aliases = {}
@@ -2577,7 +2594,7 @@ class Codex(Provider):
         """PROVIDER: exec prints "patch: completed" after each edit it makes, and each command it runs."""
         return bool(re.search(r"^patch: completed|(?:^|&&|;|\|\|)\s*git (?:-C \S+ )?commit\b", said or "", re.M))
 
-    def consult(self, brief, model, effort, project, price=None, popen=None):
+    def consult(self, brief, model, effort, project, price=None, popen=None, *, tools=True):
         """One fresh, stateless consultation in its read-only sandbox, in an empty folder: none of the person's config
         (its MCP servers, plugins, connectors) or rules, hooks off, no web, nothing it could act through; it reads the
         project's files by path, as Claude Code's consult does. Codex reports tokens, not dollars: price (per 1M tokens
@@ -2585,17 +2602,19 @@ class Codex(Provider):
         import tempfile
         from . import tokens
         with tempfile.TemporaryDirectory(prefix="colony-consult-") as here:
-            said = self._consult_in(here, brief, model, effort, price, popen)
+            said = self._consult_in(here, brief, model, effort, price, popen, **({} if tools else {"tools": False}))
         tokens.note("codex", said.get("usage"), "consult")   # --ephemeral keeps no transcript for the count to read
         return said
 
-    def _consult_in(self, here, brief, model, effort, price, popen):
+    def _consult_in(self, here, brief, model, effort, price, popen, *, tools=True):
         import subprocess
         last = Path(here) / "answer.txt"
         cmd = [self.program, "exec", "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "read-only",
                "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                *[a for f in self.CONSULT_OFF for a in ("--disable", f)], "-c", 'web_search="disabled"',
                "--json", "-o", str(last), "-C", here, "-"]
+        if not tools:
+            cmd[-1:-1] = ["--disable", "shell_tool", "--disable", "unified_exec"]
         pin, pout = price or (0, 0)
         cost = lambda u: ((u.get("input_tokens", 0) - u.get("cached_input_tokens", 0)) * pin
                           + u.get("cached_input_tokens", 0) * pin * self.cache_rates(model)[0] + u.get("output_tokens", 0) * pout) / 1e6

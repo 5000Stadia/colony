@@ -351,8 +351,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may
-  adopt a one-sentence lesson keyed to the colony action it's about, and agents see it each time they take that
-  action (`colony lesson`); you can retire any from the foot of Needs you. Research one project did is kept for all in a
+  adopt a one-sentence lesson keyed to the colony action it's about, and agents see it as they take that action,
+  once in each context window (`colony lesson`); you can retire any from the foot of Needs you. Research one project did is kept for all in a
   shared library with a date to look again (`colony research "words"`, `--add FILE`). An agent can flag a
   roadmap item for research; as the item starts, colony tells it to look there and research what is missing. Web
   research runs in a locked room (`colony room`): prompt in, text out, with search and page reading only, in an OS sandbox that sees
@@ -392,14 +392,15 @@ Accept or reject each point, with an optional comment; only accepting a change a
 the consultants' checking round. Choices and revisions stay in the decision's record.
 [How agents link consultant points to a gate](docs/consultation-gates.md).
 
-The architect (`colony settings architect on`; off by default) has the strongest model here read a project's
-plan as one, in a fresh read-only session: once at first, then as each milestone closes, or for one that runs long
-once about $600 of work is at stake since; at most one plan reading a project every six hours. A reading may name two
-open items to see before they are built, and an item in trouble (back twice from finished, its helpers' work
-corrected twice, or costing four times the usual) gets a diagnosis of its own. Its notes go to the project's agent,
-which takes each point up or names the fact it lacked; two readings in a row with nothing taken up stop the plan
-readings. It runs on the strongest model of any program with room in its week, within the project's own week limits,
-and waits rather than take a weaker one.
+The architect (`colony settings architect on`; off by default) has the strongest model here read a project's plan as
+one, in a fresh read-only session: once at first, then as each milestone closes, or for one that runs long once about
+$600 of work is at stake since; at most one plan reading a project every six hours. A plan reading shows the
+project's agent its project as one thing on one screen (what the vision asks, how the plan serves it, how its parts
+hang together, how the work has gone) and asks at most two questions: nothing is owed back, and the agent takes up
+only what it judges worth it. A reading may name two open items to see before they are built, and an item in trouble
+(back twice from finished, its helpers' work corrected twice, or costing four times the usual) gets a diagnosis of
+its own; the agent takes each point of those up or names the fact it lacked. It runs on the strongest model of any
+program with room in its week, within the project's own week limits, and waits rather than take a weaker one.
 
     colony board [--lan]     start the board (this machine only; --lan: every device on your home network too)
     colony restart           reload the board after a change; consoles keep running

@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 
 async function checkGlow(browser, scheme) {
   const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:scheme});
-  const base=process.argv[2], shots=process.argv[3]||'/tmp', errors=[]; page.setDefaultTimeout(7000);
+  const base=process.argv[2], shots=process.argv[3]||'/tmp', needs=process.argv[4]==='needs', errors=[]; page.setDefaultTimeout(7000);
   page.on('pageerror',e=>errors.push(String(e)));
   await page.clock.install({time:new Date('2026-10-29T18:00:00Z')});
   await page.addInitScript(() => {
@@ -44,11 +44,12 @@ async function checkGlow(browser, scheme) {
     const on=[...document.querySelectorAll('.cpglow.on')], g=on[0], r=g&&g.range;
     const lines=g?[...g.children].map(i=>i.getBoundingClientRect()):[];
     const nav=document.querySelector('nav'), under=nav&&getComputedStyle(nav).position==='sticky'?nav.getBoundingClientRect().bottom:0;
-    const top=(s)=>{const e=document.querySelector(s);return e&&e.offsetHeight?e.getBoundingClientRect().top:Infinity;};
+    const top=(s)=>{const e=document.querySelector(s);return e&&e.offsetHeight&&getComputedStyle(e).visibility==='visible'?e.getBoundingClientRect().top:Infinity;};
     return {on:on.length,text:r?r.toString():null,lines:lines.length,
       top:lines.length?Math.min(...lines.map(q=>q.top)):null,bottom:lines.length?Math.max(...lines.map(q=>q.bottom)):null,
       words:r?Math.max(...[...r.getClientRects()].map(q=>q.bottom)):null,
-      under,clear:Math.min(top('#thumb .thumbbtn'),top('#cplayer:not(.cpidle) .cpbar'),top('#gc')),
+      under,needs:top('.chat details.needs[open]'),down:top('#toend'),
+      clear:Math.min(top('#thumb .thumbbtn'),top('#cplayer:not(.cpidle) .cpbar'),top('#gc')),
       faded:[...document.querySelectorAll('.cpglow:not(.on)')].map(x=>+getComputedStyle(x).opacity),
       shown:g?+getComputedStyle(g).opacity:0,blend:g?getComputedStyle(g).mixBlendMode:''};
   });
@@ -63,7 +64,8 @@ async function checkGlow(browser, scheme) {
       {t:'A',k:'long',text:[...document.querySelectorAll('[data-k=long] p')].map(p=>p.textContent).join('\n\n')}
     ]));
     await advance(1); await page.clock.fastForward(1100); await settle(false);
-    let turns=0, last=(await look()), lowest=0;
+    let turns=0, last=(await look()), closest=Infinity, nearNeeds=Infinity;
+    if(needs)assert(last.needs<last.clear,'the open Needs you bar is shown above the other controls');
     for(let n=2;n<=40;n++){
       // Sample the native fade at the start, at the screenshot and at the end of the reading.
       const real = n === 2 || n === 8 || n === 40;
@@ -81,12 +83,20 @@ async function checkGlow(browser, scheme) {
       assert.equal(g.lines,1,n+': one line, one glow');
       assert(Math.abs(g.shown-(scheme==='dark'?.34:.24))<.01&&g.faded.every(x=>x<0.01),n+': faded in, see-through, the one before faded out '+JSON.stringify(g));
       assert(g.words<=g.clear-12+0.5,n+': the words stay clear of the thumb button and the player by the margin '+JSON.stringify(g));
+      if(needs)assert(g.words<=g.needs-12+0.5,n+': the words stay above Needs you by the margin '+JSON.stringify(g));
+      else assert(g.words<=g.down-12+0.5,n+': the words stay above Back to the latest '+JSON.stringify(g));
       assert(g.top>=g.under-4,n+': and below the bar at the top '+JSON.stringify(g));
-      if(g.top<last.top)turns++; lowest=Math.max(lowest,g.words); last=g;
-      if(n===8)await page.screenshot({path:shots+'/glow-'+scheme+'.png',clip:{x:0,y:Math.max(0,g.top-160),width:390,height:330}});
+      if(g.top<last.top)turns++; last=g;
+      closest=Math.min(closest,Math.min(g.clear,g.down,g.needs)-g.words);
+      if(needs&&g.needs-g.words<Math.min(60,nearNeeds)){
+        nearNeeds=g.needs-g.words;
+        await page.screenshot({path:shots+'/glow-needs-'+scheme+'.png',style:'#fixture-manual {visibility:hidden}'});
+      }
+      if(!needs&&n===8)await page.screenshot({path:shots+'/glow-'+scheme+'.png',clip:{x:0,y:Math.max(0,g.top-160),width:390,height:330}});
     }
     assert(turns>=2,'the page turned as the reading went down it: '+turns);
-    assert(lowest>last.clear-60,'some sentences were read near the bottom: '+lowest);
+    assert(closest<60,'some sentences were read near the bottom: '+closest);
+    if(needs)assert(nearNeeds<60,'a sentence was read near the open Needs you bar');
     assert.equal(last.blend,'normal','no blend: the words show through the layer itself');
     assert.deepEqual(errors,[]);console.log('PASS the glow and the bottom margin in '+scheme);
   }catch(e){console.error('Color scheme:',scheme,'Page errors:',errors);console.error('Look:',await look());throw e;}finally{await page.context().close();}

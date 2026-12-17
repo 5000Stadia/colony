@@ -1,16 +1,15 @@
-"""Hold new automatic turns while every week a project can work on would run out early.
-
-Its holds live in throttle.json, never in usage/paused.json: those records also drive wind-down and can interrupt
-work at a credit stop, while Throttle only waits between turns."""
+"""Pace new automatic turns when the subscription pool is spending ahead of its resets."""
 import math
 import secrets
 import time
 
-from . import board, pool, providers, turbo, usage
+from . import board, carryon, conversing, pool, providers, tokens, turbo, usage
 from .jsonfiles import read_dict
 
 RUN_FOR = 6 * turbo.HOUR
-LOG = "throttle.jsonl"          # in each project's .board: each hold as it began and ended, for the live reading
+ENGAGED = turbo.HOUR           # leave room for automatic follow-up turns after the person writes
+PROJECT_MARGIN = 0.05
+LOG = "throttle.jsonl"           # each hold as it began and ended, for the live reading
 
 
 def _log(root, record):
@@ -20,28 +19,11 @@ def _log(root, record):
         pass
 
 
-def over_line(key, now):
-    """The forecast and line in hours for an over-pace week, or None."""
-    reading = usage.reading(key) or {}
-    week = (reading.get("windows") or {}).get("weekly") or {}
-    used, reset = week.get("used"), week.get("resets_at")
-    if used is None or not reset or not reading.get("at") or now - reading["at"] > turbo.STALE:
-        return None
-    left = (reset - now) / turbo.HOUR
-    if left <= 0 or pool.early(key, now):
-        return None
-    began = pool.began(key, now, resets=reset)
-    if now - began[0] < turbo.DAY:
-        return None
-    recent = left <= 24
-    per_hour = turbo.rate(key, now) if recent else turbo.rate(key, now, turbo.DAY)
-    if used < 100 and not per_hour:
-        return None
-    remaining = 0 if used >= 100 else (100 - used) / per_hour
-    early, line = left - remaining, left / 24 + 1
-    if early > line and not math.isclose(early, line, abs_tol=1e-9):
-        return dict(used=used, expected=turbo.expected(reset, now, began=began), reset=reset,
-                    runs_out=now + remaining * turbo.HOUR, early=early, line=line, recent=recent, per_hour=per_hour)
+def project_factor(spend, home, pressures):
+    """A project's spend-weighted pressure. Work on an exempt week or one with room adds no wait."""
+    total = sum(spend.values())
+    shares = {key: cost / total for key, cost in spend.items()} if total else {home: 1}
+    return sum(share * max(1, pressures.get(key, 1)) for key, share in shares.items() if share > 0)
 
 
 def path():
@@ -65,11 +47,22 @@ def project_enabled(root):
     return board.project_settings(root)[0]["throttle_enabled"]
 
 
+def engaged(root, now):
+    if carryon.talking(root, now, ENGAGED):
+        return True
+    last = conversing.said(root)
+    return last is not None and now - last < ENGAGED
+
+
+def _fresh(pace, now):
+    return pace and now - pace["at"] <= turbo.FRESH and now < pace["reset"]
+
+
 def project_status(root, state, settings, now):
-    """Read the watcher's hold without forecasting a week's pace."""
+    """Read a recorded cooldown. It expires at the deadline even between watcher checks."""
     hold = state.get("projects", {}).get(str(root))
-    if (hold and now - hold["at"] <= turbo.FRESH and now < hold["reset"]
-            and enabled(settings, now) and project_enabled(root)):
+    if (_fresh(hold, now) and "blend" in hold and hold.get("episode") and now < hold["lift_at"]
+            and enabled(settings, now) and project_enabled(root) and not board.paused(root) and not engaged(root, now)):
         return hold
 
 
@@ -84,69 +77,128 @@ def reason(root, now=None):
 
 
 def let_run(root, episode, now):
-    """Release the submitted hold immediately and give the project six hours before a new check can hold it."""
+    """Release the submitted hold immediately and give the project six hours before pacing it again."""
     with board.board_lock("throttle"):
         state = load()
         scope = str(root)
         hold = state.get("projects", {}).get(scope)
-        if not hold or episode != hold["episode"]:
+        if not hold or episode != hold.get("episode") or now >= hold["lift_at"]:
             return False
         del state["projects"][scope]
+        state.get("turns", {}).pop(scope, None)
         state.setdefault("run_until", {})[scope] = now + RUN_FOR
         board.save_json(path(), state)
-    _log(root, {"type": "released", "episode": episode, "at": now, "waited": round(now - hold["since"]), "by": "person"})
+        _log(root, {"type": "released", "episode": episode, "at": now,
+                    "waited": round(now - hold["since"]), "by": "person"})
     return True
 
 
+def _cooldown(pace, turn, old, now):
+    """Keep the pace available for the next Stop hook, even when the project is ready to start."""
+    if not turn:
+        return pace
+    started, ended = turn
+    factor = pace["factor"]
+    lift_at = pace["reset"] if factor is None else min(pace["reset"], ended + (factor - 1) * (ended - started))
+    if lift_at <= now:
+        return pace
+    if _fresh(old, now) and old.get("episode") and now < old["lift_at"]:
+        episode, since = old["episode"], old["since"]
+    else:
+        episode, since = secrets.token_hex(4), now
+    return dict(pace, episode=episode, since=since, lift_at=lift_at,
+                reason="Throttle is holding new automatic turns to keep the pool's spending on pace.")
+
+
+def _log_change(root, old, new, now):
+    old, new = old or {}, new or {}
+    if old.get("episode") == new.get("episode"):
+        return
+    if old.get("episode"):
+        _log(root, {"type": "released", "episode": old["episode"], "at": now,
+                    "waited": round(min(now, old["lift_at"]) - old["since"]), "by": "check"})
+    if new.get("episode"):
+        _log(root, {"type": "held", "episode": new["episode"], "at": now, "lift_at": new["lift_at"],
+                    "blend": new["blend"], "tolerance": new["tolerance"], "factor": new["factor"],
+                    "weeks": {k: {"used": w["used"], "position": w["position"], "pressure": w["pressure"]}
+                              for k, w in new["weeks"].items()}})
+
+
+def record_turn(root, started, ended):
+    """An automatic turn earns a wait of (factor − 1) times its duration, starting at its end."""
+    if not 0 < started < ended or engaged(root, started) or board.paused(root) or not project_enabled(root):
+        return
+    with board.board_lock("throttle"):
+        if not enabled(board.registry()["settings"], ended):
+            return
+        state = load()
+        scope = str(root)
+        if state.get("run_until", {}).get(scope, 0) > started:
+            return
+        turns = state.setdefault("turns", {})
+        if started <= turns.get(scope, (0, 0))[0]:
+            return
+        turns[scope] = (started, ended)
+        projects = state.setdefault("projects", {})
+        old = projects.get(scope)
+        if _fresh(old, ended) and "blend" in old:
+            pace = {k: v for k, v in old.items() if k not in ("episode", "since", "lift_at", "reason")}
+            projects[scope] = _cooldown(pace, turns[scope], old, ended)
+        board.save_json(path(), state)
+        _log_change(root, old, projects.get(scope), ended)
+
+
 def tick(now=None):
-    """Check each program once. Keep hold episodes while the project stays held."""
+    """Refresh the shared pace once, then reprice any remaining waits against it."""
     now = time.time() if now is None else now
     reg = board.registry()
-    weeks, held = {}, {}
+    roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
+    weeks, pressures, paces = {}, {}, {}
     if enabled(reg["settings"], now):
-        weeks = {key: over_line(key, now) for key in providers.PROVIDERS}
-    if any(weeks.values()):
-        limited = usage.paused()
-        for root in board.projects(reg, adopt=False):
-            # one the person paused, or held at a usage limit, waits for that, not for Throttle: its band would
-            # misname the hold (Dec 15: Turbo's band showed on a paused project the watcher was leaving be)
-            if not root.is_dir() or board.paused(root) or str(root) in limited:
+        state = turbo.load()
+        for key, provider in providers.PROVIDERS.items():
+            if not providers.usable(provider) or not (week := pool.week_position(key, now)) or not week["capacity"]:
                 continue
+            if week["phase"] == "pool" and turbo.pushing(key, state, reg["settings"], now) and week["position"] >= 0:
+                week.update(position=0, ahead_hours=0, pressure=1)
+            weeks[key] = week
+    blend, tolerance, hours = pool.blend(weeks.values())
+    over = blend is not None and blend > tolerance
+    for key, week in weeks.items():
+        pool_pressure = (over and week["phase"] == "pool" and week["position"] > 0
+                         and week["pressure"] is not None and week["pressure"] > 1)
+        if week["early_hours"] is not None or pool_pressure:
+            pressures[key] = week["pressure"]
+    if pressures:
+        limited = usage.paused()
+        spend = tokens.project_dollars(roots, now - turbo.DAY, now)
+        reset = min(weeks[key]["reset"] for key in pressures)
+        shown = {key: dict(w, pressure=pressures.get(key, 1) if math.isfinite(pressures.get(key, 1)) else None)
+                 for key, w in weeks.items()}
+        for root in roots:
             try:
-                home = providers.key(providers.of(root))
-                if not weeks.get(home) or not project_enabled(root):
+                if board.paused(root) or str(root) in limited or not project_enabled(root) or engaged(root, now):
                     continue
-                alternatives = pool.helper_destinations(root, home, now)
-                programs = (home, *alternatives)
-                if all(weeks.get(key) for key in programs):
-                    held[str(root)] = {key: weeks[key] for key in programs}
+                home = providers.key(providers.of(root))
+                factor = project_factor(spend.get(str(root), {}), home, pressures)
+                if factor > 1 + PROJECT_MARGIN:
+                    paces[str(root)] = dict(at=now, reset=reset, weeks=shown, blend=blend,
+                                            tolerance=tolerance, tolerance_hours=hours,
+                                            factor=factor if math.isfinite(factor) else None)
             except Exception as err:
                 turbo.trouble(err)
     with board.board_lock("throttle"):
         state = load()
         previous = state.get("projects", {})
         grace = {root: until for root, until in state.get("run_until", {}).items() if until > now}
-        projects = {}
-        for root, forecasts in held.items():
-            if root in grace:
-                continue
-            old = previous.get(root)
-            if not old or now >= old["reset"] or now - old["at"] > turbo.FRESH:
-                old = dict(episode=secrets.token_hex(4), since=now)
-            names = " and ".join(providers.get(key).label for key in forecasts)
-            reason = f"Throttle is holding new automatic turns. At this pace {names} would run out before the reset."
-            projects[root] = dict(old, at=now, weeks=forecasts, reason=reason,
-                                  reset=min(w["reset"] for w in forecasts.values()))
-        if projects or grace or state:
-            updated = dict(projects=projects, run_until=grace)
+        tracked = {str(root) for root in roots}
+        turns = {root: turn for root, turn in state.get("turns", {}).items()
+                 if root in tracked and now - turn[1] < turbo.DAY}
+        projects = {root: _cooldown(pace, turns.get(root), previous.get(root), now)
+                    for root, pace in paces.items() if root not in grace}
+        if projects or grace or turns or state:
+            updated = dict(projects=projects, run_until=grace, turns=turns)
             if updated != state:
                 board.save_json(path(), updated)
-    for root, hold in previous.items():
-        if (projects.get(root) or {}).get("episode") != hold["episode"]:
-            _log(root, {"type": "released", "episode": hold["episode"], "at": now,
-                        "waited": round(now - hold["since"]), "by": "check"})
-    for root, hold in projects.items():
-        if (previous.get(root) or {}).get("episode") != hold["episode"]:
-            _log(root, {"type": "held", "episode": hold["episode"], "at": now,
-                        "weeks": {k: {"used": w["used"], "early": round(w["early"], 1), "line": round(w["line"], 1)}
-                                  for k, w in hold["weeks"].items()}})
+        for root in previous.keys() | projects.keys():
+            _log_change(root, previous.get(root), projects.get(root), now)
