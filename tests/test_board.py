@@ -17304,7 +17304,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertNotIn("seen(p, ks)", js)
         # Audio + text: each sentence about to be heard in view, never scrolled back up, and marked softly
         self.assertIn("if (c >= LEAD + had / all * (d - LEAD)) i = m;", js)
-        self.assertIn("if (by > 0 || above) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };", chat)
+        self.assertIn("if (by > 0 || above) scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'}));", chat)
         self.assertIn("above = !!back && top < viewTop();", chat, "back up only as a reading is taken up again")
         self.assertIn("const follow = (k, text) => { const back = rejoin && !!k; if (k) rejoin = false;", js)
         self.assertIn("if (r) shine(r);", chat)
