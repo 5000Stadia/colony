@@ -960,6 +960,19 @@ class ContextTest(unittest.TestCase):
             cli.cmd_notes(argparse.Namespace(deliver=True, session=False, console=None, item=None))
         return out.getvalue()
 
+    def test_a_notice_of_colonys_wrapped_as_a_paste_is_not_the_persons_words(self):
+        # Dec 16: a long notice arrives wrapped as a paste, and the hook took it for the person speaking: it answered
+        # the agent's open question to them and was kept as their words (39 in one project's record). What's inside
+        # the paste decides; the person's own long message, wrapped the same way, still answers and is kept unwrapped.
+        board.record_ask(self.root, 'k1', 'Shall I pass the report on?', explicit=True, question='Shall I pass the report on?')
+        self.hook('\n\n<pasted_content id="e1">\n[colony] You took up R5 (the export).\n</pasted_content id="e1">')
+        self.assertTrue(board.asks(self.root), "colony's own notice leaves the question open")
+        self.assertFalse([r for r in board.read(self.root, 'said.jsonl') if r.get('text')], 'nothing kept as their words')
+        self.hook('<pasted_content id="e2">\nYes, pass it on, labelled as colony\'s.\n</pasted_content id="e2">')
+        self.assertFalse(board.asks(self.root), 'their own words answer it')
+        [said] = [r for r in board.read(self.root, 'said.jsonl') if r.get('text')]
+        self.assertEqual(said['text'], "Yes, pass it on, labelled as colony's.")
+
     def test_a_move_off_a_usage_hold_does_not_wait_for_a_note_the_same_hold_keeps_back(self):
         # Nov 30: held at its usage limit with its week not spent, the agent idle and able to answer, a note of the
         # person's waiting: the hold keeps the note from delivery and the move waited for the note, so it never asked

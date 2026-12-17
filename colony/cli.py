@@ -1439,7 +1439,7 @@ def cmd_notes(a):
         if _persons(prompt):
             board.answer_asks(root, "in the console")        # the person answered there themselves
             board.drop_held_needs_you(root)
-            board.said(root, prompt)                         # their own words, kept with the agent's answer to them
+            board.said(root, _unpasted(prompt))              # their own words, kept with the agent's answer to them
         from . import bench
         standing = bench.plan_text(root) if a.session else ""   # the helper tiers, every session
         fresh, still = board.deliver(root, session=a.session, mark=False)
@@ -1659,9 +1659,18 @@ def cmd_pair(a):
 MADE = ("[colony]", "<task-notification>", "<agent-message", "<system-reminder>", "<command-name>", "<local-command")
 
 
+def _unpasted(prompt):
+    """A prompt as typed or sent: a long one comes wrapped as a paste (PROVIDER: Claude Code), colony's notices too."""
+    from .chat import _typed
+    return _typed(prompt) if prompt else ""
+
+
 def _persons(prompt):
-    """Whether a prompt is the person's own words."""
-    return bool(prompt) and not prompt.lstrip().startswith(MADE)
+    """Whether a prompt is the person's own words: what's inside a paste decides. A long notice of colony's arrives
+    wrapped, and was taken as theirs: it answered the agent's open question, and left the project alone as if they
+    were talking to it."""
+    text = _unpasted(prompt)
+    return bool(text.strip()) and not text.lstrip().startswith(MADE)
 
 
 def cmd_needs_you(a):
