@@ -809,14 +809,16 @@ def _lead_files(root, roots):
     return out
 
 
-def _lead_costs(root, roots, cache, since, split=False):
+def _lead_costs(root, roots, cache, since, split=False, *, exact=False):
     """The project's own agent's cost by ten minutes: {bucket start: dollars}, read on from where the last look stopped;
-    split, by program too: {(bucket start, program): dollars}."""
+    split, by program too: {(bucket start, program): dollars}. With exact, keep call times for the rolling window."""
     from . import tokens as ledger
     kept, total = cache.setdefault("lead", {}), collections.Counter()
     for f, prog in _lead_files(root, roots):
         try:
             if f.stat().st_mtime < since:
+                if exact:
+                    kept.pop(str(f), None)
                 continue
             size = f.stat().st_size
         except OSError:
@@ -866,12 +868,32 @@ def _lead_costs(root, roots, cache, since, split=False):
                         cached = u.get("cached_input_tokens") or 0
                         cost = ledger.price("codex", st["model"], ((u.get("input_tokens") or 0) - cached, cached,
                                                                     u.get("cache_write_input_tokens"), u.get("output_tokens")))
-                    b = str(int(t) // BUCKET * BUCKET)
-                    st["buckets"][b] = st["buckets"].get(b, 0) + cost
+                    b = str(t if exact else int(t) // BUCKET * BUCKET)
+                    if not exact or t >= since:
+                        st["buckets"][b] = st["buckets"].get(b, 0) + cost
         for b, v in st["buckets"].items():
-            if int(b) >= since:
-                total[(int(b), prog) if split else int(b)] += v
+            start = float(b) if exact else int(b)
+            if start >= since:
+                total[(start, prog) if split else start] += v
+        if exact:
+            st["buckets"] = {b: v for b, v in st["buckets"].items() if float(b) >= since}
     return total
+
+
+_recent_lead_costs = {}
+
+
+def recent_lead_spend(root, roots, program, since, now):
+    """Lead calls in the window, at API prices. None means there were no calls on that program."""
+    cache = _recent_lead_costs.setdefault((board.home(), root), {})
+    if len(_recent_lead_costs) > 128:
+        del _recent_lead_costs[next(iter(_recent_lead_costs))]
+    try:
+        costs = _lead_costs(root, roots, cache, since, split=True, exact=True)
+    except OSError:
+        return None  # A transcript can disappear during a restore or provider cleanup.
+    recent = [cost for (at, key), cost in costs.items() if key == program and at <= now]
+    return sum(recent) if recent else None
 
 
 def _working(road):

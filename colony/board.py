@@ -743,8 +743,7 @@ def project_settings(root, changes=None):
 def program_mode(root, own=None):
     """The project's chosen program placement, independent of its current program."""
     own = project_settings(root)[1] if own is None else own
-    default = "claude" if Path(root).resolve() == PACKAGE_PROJECTS.parent else "auto"
-    return own.get("program_mode", default)
+    return own.get("program_mode", "auto")
 
 
 def program_choices(root):
@@ -16073,12 +16072,11 @@ class Handler(BaseHTTPRequestHandler):
                         for field in ("model", "effort", "remote"):
                             changes.pop(field, None)
                 if mode in providers.PROVIDERS and mode != program_mode(root, own) and mode != current:
-                    from . import context, usage
+                    from . import context
                     if mode not in program_choices(root):
                         raise ValueError("That program cannot run this project here.")
                     if context.session(root):
                         context.move(root, mode)
-                        usage.remember(root, current, mode, "hand")
                         changes.pop("provider", None)  # the handoff changes it at the next break
                     else:
                         changes["provider"] = mode

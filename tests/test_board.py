@@ -9799,7 +9799,7 @@ class UsageTest(BoardBase):
         move.assert_not_called()
         self.assertNotIn("moving", usage.paused()[str(self.root)], "four hours to reset: wait on Claude")
 
-        # A recent pace move whose departed week already reset. It still counts against pace moves.
+        # A recent pace move does not prevent a move off a held week.
         last_pace = start - 3600
         (usage.folder() / "moves.json").write_text(json.dumps({str(self.root): {"left": {}, "auto_at": last_pace}}))
         reset = start + 12 * 3600
@@ -9815,6 +9815,8 @@ class UsageTest(BoardBase):
         usage.check()
         self.assertEqual(usage.paused()[str(self.root)]["moving"], "codex")
         move.assert_called_once()
+        self.assertNotIn("why", usage.moves()[str(self.root)], "a request does not record a landing")
+        usage.remember(self.root, "claude", "codex", "spent", clock[0])
         kept = usage.moves()[str(self.root)]
         self.assertEqual((kept["from"], kept["to"], kept["why"]), ("claude", "codex", "spent"))
         self.assertEqual(kept["left"], {"claude": reset})
@@ -9843,6 +9845,38 @@ class UsageTest(BoardBase):
         move.assert_not_called()
         self.assertNotIn("moving", usage.paused()[str(self.root)])
         self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
+
+    def test_held_week_moves_queue_one_at_a_time_in_recent_lead_spend_order(self):
+        from colony import context, jobs, usage
+        start = time.time()
+        clock = [start]
+        self.enterContext(patch.object(time, "time", side_effect=lambda: clock[0]))
+        weeks = {"claude": {"weekly": {"used": 90, "resets_at": start + 3 * 86400}},
+                 "codex": {"weekly": {"used": 10, "resets_at": start + 7200}}}
+        big, middle = [self.root.parent / name for name in ("big", "middle")]
+        for root in (big, middle):
+            root.mkdir()
+            board.track(root)
+            board.project_settings(root, {"week_pause": "claude=90"})
+        move, _ = self.held_week_moves(weeks)
+        spend = {big: 10, middle: 3, self.root: 2}
+        self.enterContext(patch.object(jobs, "recent_lead_spend", side_effect=lambda root, *_: spend[root]))
+        usage.check()
+        self.assertEqual([r for r, h in usage.paused().items() if h.get("moving")], [str(big)])
+        self.assertEqual(move.call_count, 1)
+        clock[0] += 120
+        usage.check()
+        self.assertEqual(move.call_count, 1, "the first handoff has yet to land")
+        usage.remember(big, "claude", "codex", "spent", clock[0])
+        board.project_settings(big, {"provider": "codex"})
+        clock[0] += 59
+        usage.check()
+        self.assertEqual(move.call_count, 1)
+        clock[0] += 1
+        usage.check()
+        self.assertEqual(move.call_count, 2)
+        self.assertEqual(context.read(context.file(middle))["job"]["move_to"], "codex")
+        self.assertFalse(context.read(context.file(self.root)).get("job"))
 
     def test_the_persons_pause_prevents_a_move_at_the_week_limit(self):
         from colony import usage
@@ -9884,7 +9918,7 @@ class UsageTest(BoardBase):
                 patch.object(context, "move") as move, patch.object(usage, "remember") as remember:
             save(program_mode="codex")
             move.assert_called_once_with(self.root, "codex")
-            remember.assert_called_once_with(self.root, "claude", "codex", "hand")
+            remember.assert_not_called()  # the handoff records the move when it lands
             self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
             self.assertEqual(board.program_mode(self.root), "codex")
             save(color="sky")

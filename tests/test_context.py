@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from colony import board, console, context, monitor, signin, tokens
 from colony.codex_transfer import atomic_json
@@ -998,7 +998,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual((job['phase'], job.get('move_to')), ('requested', 'claude'))
 
     def test_automatic_move_uses_a_new_break_and_the_existing_carry_over(self):
-        from colony import continuation, pool, providers, selection, usage, work
+        from colony import continuation, hand, lead_moves, pool, providers, selection, usage, wakes, work
         weeks = {'codex': 75, 'claude': 5}
         picks = {'codex': {'evidence': {'score': 61}, 'target': 59.5},
                  'claude': {'evidence': {'score': 58}}}
@@ -1012,11 +1012,14 @@ class ContextTest(unittest.TestCase):
                 patch.object(selection, 'main', return_value=picks['codex']), \
                 patch.object(selection, 'resolve', return_value=picks['claude']), \
                 patch.object(context, 'safe', return_value=True), \
+                patch.object(lead_moves, 'selected', return_value={'to': 'claude'}), \
                 patch.object(continuation, 'hold', return_value=True), \
                 patch.object(work, 'of') as work_of, patch.object(console, 'type_into', return_value=True) as typed, \
                 patch.object(console, 'reload') as reload, patch.object(console, 'forget_conversation'), \
                 patch.object(board, 'deploy'):
             work_of.return_value.with_console = False
+            work_of.return_value.behind = ''
+            type(work_of.return_value).handed_jobs = PropertyMock(side_effect=lambda: hand.running(self.root))
             self.message('user', 'An earlier question')
             self.message('assistant', 'Already answered')
             self.task('task_complete')
@@ -1033,15 +1036,64 @@ class ContextTest(unittest.TestCase):
             self.assertIn('Context carry-over', typed.call_args.args[1])
             job = context.read(context.file(self.root))['job']
             self.assertEqual((job['phase'], job['move_to']), ('requested', 'claude'))
+            self.assertIn(context.OPEN_HEADING, typed.call_args.args[1])
+            self.assertIn(context.CLOSED_HEADING, typed.call_args.args[1])
+            self.assertNotIn(str(self.root), usage.moves())
             self.assertGreater(pool.pressure('codex'), 1)
             self.assertLess(pool.pressure('claude'), 1)
+            carry = f'{context.OPEN_HEADING}\nCheck paper size.\n{context.CLOSED_HEADING}\nPrint view built.'
             payload = dict(self.payload, hook_event_name='Stop',
-                           last_assistant_message=f'<colony-carry id="{job["id"]}">Print view built.</colony-carry>')
+                           last_assistant_message=f'<colony-carry id="{job["id"]}">{carry}</colony-carry>')
             self.assertTrue(context.carry_reply(self.root, 'codex', payload))
-            context.tick(self.root)
+            gate = board.add_gate(self.root, 'Use the compact layout?')
+            wake = wakes.make(self.root, 'Check the release', within='1h')
+            with patch.object(hand, 'running', return_value=[{'id': 'h123', 'description': 'Check invoice totals'}]):
+                context.tick(self.root)
+                deferred = context.read(context.file(self.root))['job']
+                self.assertEqual(deferred['phase'], 'ready')
+                self.assertIn('a helper job is still running', deferred['waiting'])
+                reload.assert_not_called()
+            # Jobs started after the timing check can survive the switch. They are included at landing.
+            with patch.object(hand, 'running', side_effect=[[], [], [{'id': 'h123', 'description': 'Check invoice totals'}]]):
+                context.tick(self.root)
             self.assertEqual(providers.key(providers.of(self.root)), 'claude')
             reload.assert_called_once_with(self.root)
             self.assertEqual(usage.moves()[str(self.root)]['why'], 'pace')
+            restored = self.new_session()
+            for words in (carry, gate['id'], 'Use the compact layout?', wake['id'], 'Check the release',
+                          'h123 Check invoice totals', 'Background commands ended with the old console'):
+                self.assertIn(words, restored)
+            self.assertLessEqual(len(restored.encode()), context.OUTPUT_BUDGET)
+
+    def test_selected_lead_waits_for_a_nearby_refresh_and_moves_when_it_is_due(self):
+        from colony import continuation, lead_moves, pool, usage
+        self.message('user', 'Check this.')
+        self.message('assistant', 'Checked.')
+        self.task('task_complete')
+        now = time.time()
+        with patch.object(context.program(self.root), 'cache_life', 3600), \
+                patch.object(board, 'paused', return_value=False), \
+                patch.object(lead_moves, 'selected', return_value={'to': 'claude'}), \
+                patch.object(lead_moves, 'bad_times', return_value=[]), \
+                patch.object(pool, 'agent_room', return_value=None), \
+                patch.object(usage, 'pace_move', return_value=('claude', 'room on Claude')), \
+                patch.object(context, 'safe', return_value=True), \
+                patch.object(continuation, 'hold', return_value=True), \
+                patch.object(console, 'type_into', return_value=True) as typed:
+            self.assertTrue(context.refresh_soon(self.root, {}, context.QUIET_FLOOR, 900_000, now, now))
+            context.tick(self.root)
+            self.task('task_started')
+            self.message('user', 'Check the other page.')
+            self.message('assistant', 'Checked it too.')
+            self.task('task_complete')
+            with patch.object(context, 'refresh_soon', return_value=True):
+                context.tick(self.root)
+            typed.assert_not_called()
+            self.usage(700_000)
+            context.tick(self.root)
+            typed.assert_called_once()
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual((job['move_to'], job['refresh_due'], job['phase']), ('claude', True, 'requested'))
 
     def test_paused_project_does_not_handoff_when_a_turn_ends(self):
         from colony import usage
