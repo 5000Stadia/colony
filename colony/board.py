@@ -130,9 +130,9 @@ steer all of them from one board, and the projects can write to each other.
   the vision or leaves it unclear, say once what it would cost, then settle the questions it touches with them: their
   informed word decides, and the vision and the path are rewritten to match. A question about a past decision is
   answered, not taken as a change. Listen past the literal request for why it matters to them.
-- **The path.** `ROADMAP.md` (details in `roadmap/R#.md`) lays the way as milestones that are finished versions
-  someone can use or judge, the first the cheapest whole the person can react to; what a version doesn't need waits
-  for a later one. A version closes when a fresh agent, using it as the person would, finds its purpose working and up
+- **The path.** `ROADMAP.md` (details in `roadmap/R#.md`) sets milestones someone can use or judge, the first
+  the cheapest whole the person can react to. Save deferred ideas as bullets under a final `## Later`. Check there
+  before planning. A version closes when a fresh agent, using it as the person would, finds its purpose working and up
   to the bar; then it comes to their try. At each close, reckon with them how far the aim now is. By default, sort
   finished work yourself: what your own check settles is done, with no sign-off; a notable change only their eye or
   use can settle (how it looks or feels, whether it works in a person's hands) ends at their try. Before building,
@@ -200,14 +200,14 @@ Once agreed, record it with `colony vision --file PATH --words "the person's wor
 Only then bring the roadmap on board. Write ROADMAP.md in the colony format: milestones as \
 `## M1 — name`, items as `- [ ] R1 text`, with `[x]` for done, `[~]` for in progress and `[?]` only for what \
 waits on the person's own eye; what you can check yourself, check. Include what's done, what's under way, and \
-features discussed but not built, as unchecked items under a later milestone. Point each item at the document \
+work agreed for future milestones. Keep deferred ideas as plain bullets under a final `## Later`. Point each item at the document \
 its detail lives in rather than copying it; the project's own documents stay where they are. Show the person \
 the milestones before treating them as settled."""
 
 BEGIN = """The person has just added this project. Your first piece of work is a conversation with them about its
 vision: draw out your shared image of the finished work together. This is between you, this project's own
 agent, and the person. Leave distant details open until the work depends on them. Once you clearly agree the vision, record it with
-`colony vision --file PATH --words "the person's words agreeing it" --context "your reading"`. Only then lay the roadmap toward it.
+`colony vision --file PATH --words "the person's words agreeing it" --context "your reading"`. Only then lay the roadmap toward it, with deferred ideas as bullets under a final `## Later`.
 Do not publish a roadmap path before that agreement."""
 
 # This guidance is paid for only in the normal project conversation. A second
@@ -217,6 +217,8 @@ Do not publish a roadmap path before that agreement."""
 SKELETON = """# Roadmap
 
 ## Vision
+
+## Later
 """
 
 
@@ -1380,6 +1382,7 @@ def _roadmap(text, shared, *, order_only=False):
         text = text[:part['start']] + text[part['end']:]
     milestones, current, last, prev = [], None, None, None
     from . import lead
+    deferred, in_later, continuing = [], False, False
     heading, pending = None, ""                 # a plain heading's own lines, kept until its first item makes its group
     for line in text.splitlines():
         if m := MILESTONE.match(line):
@@ -1387,12 +1390,15 @@ def _roadmap(text, shared, *, order_only=False):
             current = {"id": m.group(1), "title": title, "kind": kind, "items": [], "about": ""}
             milestones.append(current)
             last = heading = None
-            if kind != "sequence":
+            in_later, continuing = _plan_is_later(current), False
+            if kind != "sequence" or in_later:
                 prev = None                     # a menu or lanes leaves no last step for the next part to follow
         elif line.startswith("## "):
             # Any other heading (## Later) is its own section, never part of the milestone above it.
             current, last, heading, pending = None, None, line[3:].strip(), ""
+            in_later, continuing = heading.casefold() == "later", False
         elif m := ITEM.match(line):
+            continuing = False
             if current is None:
                 if heading is None:
                     continue
@@ -1409,7 +1415,7 @@ def _roadmap(text, shared, *, order_only=False):
                 # were read as following the line above, and one was offered ahead of what it waits on
                 named, body = a.group(1), body[:a.start()] + body[a.end():]
             links = re.findall(r"R\d+", named or "")
-            seq = current.get("kind", "sequence") == "sequence"
+            seq = current.get("kind", "sequence") == "sequence" and not in_later
             after = links or ([prev] if prev and seq else [])
             lane, related, risk = LANE.search(body), RELATED.search(body), RISK.search(body)
             pieces = [k.strip() for g in PIECE.findall(body) for k in g.split(",") if k.strip()]
@@ -1426,12 +1432,18 @@ def _roadmap(text, shared, *, order_only=False):
             prev = last["id"] if seq else None
         elif order_only:
             continue
+        elif in_later and line.startswith(("- ", "* ")) and line[2:].strip():
+            # A plain Later bullet has no item identity, owner, timer or place in the sequence.
+            deferred.append(line[2:].strip())
+            continuing, last = True, None
+        elif continuing and line.startswith(("  ", "\t")) and line.strip():
+            deferred[-1] += " " + line.strip()
         elif last is not None and line.startswith(("  ", "\t")) and line.strip():
             last["desc"] = (last["desc"] + " " + line.strip()).strip()     # indented lines describe the item
         elif not line.strip():
             continue
         else:
-            last = None
+            last, continuing = None, False
             if not line.lstrip().startswith(("#", "<!--")):
                 # a milestone's own lines (its purpose, how its arrival will be shown, its result: R245)
                 if current is not None:
@@ -1443,7 +1455,7 @@ def _roadmap(text, shared, *, order_only=False):
     for m in milestones:
         for it in m["items"]:
             it["held"] = it["state"] in ("todo", "doing") and bool(still_held(it["text"] + "\n" + it["desc"]))
-    return {"goal": goal, "vision": part['text'], "milestones": milestones}
+    return {"goal": goal, "vision": part['text'], "milestones": milestones, "later_notes": deferred}
 
 
 def item_details(root, iid, folder=None):
@@ -4166,8 +4178,7 @@ def _plan(root):
             doing = own
             if not own:
                 return None
-    later = lambda m: re.match(r"later\b", (m["title"] or m["id"]).strip(), re.I)
-    nxt = next((i for m in road["milestones"] if not later(m) for i in m["items"] if i["state"] == "todo" and not i.get("held")), None)
+    nxt = next((i for m in road["milestones"] if not _plan_is_later(m) for i in m["items"] if i["state"] == "todo" and not i.get("held")), None)
     checkpoint = next((c for c in (g or {}).get("checkpoints", []) if c["id"] == g.get("active_checkpoint")), None)
     scope = (checkpoint or {}).get("items", [])
     doing.sort(key=lambda it: it["id"] not in scope)
@@ -10325,7 +10336,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
             out.append(f"<details class='roadmap-notes'><summary>{len(mine)} of your notes waiting</summary>"
                        + "".join(links) + "</details>")
         out.append("<h2 id='roadmap'>Roadmap</h2>")
-        if road["milestones"]:
+        if road["milestones"] or road.get("later_notes"):
             times = item_times(root)
             live = seen(console.snapshot(root, lines=4), root)["state"].replace(" ", "-")
             waiting = item_gate_counts(gs)
@@ -10726,7 +10737,7 @@ def queue_html(pid, root):
     parts, count = [], 0
     for m in road["milestones"]:
         left = [i for i in m["items"] if i["state"] != "done"]
-        if left and not re.match(r"later\b", (m["title"] or m["id"]).strip(), re.I):
+        if left and not _plan_is_later(m):
             count += len(left)
             parts.append(f"<h3>{e(m['id'])}{' — ' + e(m['title']) if m['title'] else ''}</h3><ul class='queue'>" + "".join(
                 f"<li><span class='st {i['state']}'>{LABEL[i['state']]}</span> {item_link(root, i['id'], item_words(i))}</li>"
@@ -11213,7 +11224,7 @@ def milestone_items(root, pid, its, all_notes, waiting_by_item, times, new_entri
 
 
 def _plan_is_later(m):
-    return (m["title"] or m["id"]).strip().casefold() == "later"
+    return bool(re.match(r"later\b", (m["title"] or m["id"]).strip(), re.I))
 
 
 def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, new_entries=(), waiting=()):
@@ -11222,17 +11233,17 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
     times, inside = times or {}, inside or (lambda m: ("", ""))
     done = lambda m: m["items"] and all(i["state"] == "done" for i in m["items"])
     finished, open_ = [m for m in ms if done(m)], [m for m in ms if not done(m)]
-    later = lambda m: "later" in (m["id"] + " " + m["title"]).lower()
-    building = lambda m: [i for i in m["items"] if i["state"] == "doing" and not i.get("held")]
-    to_come = lambda m: [i for i in m["items"] if i["state"] in ("todo", "verify") and not i.get("held")]
-    lead = (max((m for m in open_ if not later(m)), key=lambda m: len(building(m)), default=None)
-            if any(building(m) for m in open_ if not later(m)) else
-            next((m for m in open_ if not later(m) and to_come(m)), None) or next(iter(open_), None))
+    deferred = [m for m in open_ if _plan_is_later(m)]
+    planned = [m for m in open_ if not _plan_is_later(m)]
+    building = lambda m: sum(shown(i) == "doing" for i in m["items"])
+    lead = max(planned, key=building, default=None)
+    if lead and not building(lead):
+        lead = next((m for m in planned if any(shown(i) in ("todo", "verify") for i in m["items"])), lead)
     summaries = _summaries(root) if root else {}
     out = [_plan_progress(ms, lead), _plan_statuses(ms, times, root)]
     if lead is not None:
         out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries, waiting))
-    rest = [m for m in open_ if m is not lead]
+    rest = [m for m in planned if m is not lead]
     if rest:
         out.append("<div class='mcards'>" + "".join(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries, new_entries, waiting)
                                                 for m in rest)
@@ -11255,6 +11266,19 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
                        f"{elapsed([times.get(i['id'], {}) for i in m['items']], True)}</span>"
                        f"{new_seal(m['id'] in new_entries)}</summary>{lines}{rows}</details>")
         out.append("</details>")
+    # Keep older numbered entries and their history intact. Plain notes never enter the progress counts.
+    ideas = road.get("later_notes", [])
+    notes = ("<ul class='later-ideas'>" + "".join(f"<li>{_inline(text)}</li>" for text in ideas)
+             + "</ul>" if ideas else "")
+    if deferred:
+        for m in deferred:
+            out.append(_mcard(m, False, times, inside, live, pid, root, summaries, m["id"] in new_entries,
+                              new_entries, waiting, ideas=notes))
+            notes = ""
+    elif notes or (ms and not any(_plan_is_later(m) for m in finished)):
+        caption = f"{len(ideas)} idea{'s' * (len(ideas) != 1)}" if ideas else "No ideas saved"
+        out.append(f"<details class='card fold mlater'><summary><h3>Later</h3><span class='muted'>{caption}</span>"
+                   f"</summary>{notes or '<p>Tell the agent what to revisit and when.</p>'}</details>")
     return "".join(out)
 
 
@@ -11426,7 +11450,7 @@ STATUS_TAPS = """
 """
 
 
-def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=(), waiting=()):
+def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=(), waiting=(), *, ideas=""):
     """One milestone's card (journey_html): its list of items open where one of them is new."""
     its = m["items"]
     n = len(its)
@@ -11435,7 +11459,7 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_
     when = lambda i: times.get(i["id"], {}).get("since", "")
     doing = sorted((i for i in its if shown(i) == "doing"), key=when, reverse=True)
     kind = m.get("kind", "sequence")
-    later = "later" in (m["id"] + " " + m["title"]).lower()
+    later = _plan_is_later(m)
     purpose, shown_by, notes, into = "", "", [], None       # a field's wrapped lines join it until the next label
     for line in (m.get("about") or "").splitlines():
         label = re.match(r"(purpose|shown by)\s*:\s*(.*)", line, re.I)
@@ -11479,10 +11503,10 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_
                if notes else ""))
     shown_rows = doing[:3 if big else 2]
     lazy, rows = inside(m) if n else ("", "")
-    right = ((f"<div class='mbuilding'><div class='mhead'>Building now · {len(doing)}</div>" + "".join(row(i) for i in shown_rows)
+    right = (ideas + (f"<div class='mbuilding'><div class='mhead'>Building now · {len(doing)}</div>" + "".join(row(i) for i in shown_rows)
               + "</div>" if doing else "")
              + (f"<details class='mall'{lazy}{' open' if any(i['id'] in new_entries for i in its) else ''}><summary>{'All ' + str(n) + ' items' if n != 1 else 'Its one item'}</summary>{rows}</details>"
-                if n else "<p class='muted'>No items yet.</p>"))
+                if n else "" if ideas else "<p class='muted'>No items yet.</p>"))
     cls = "mcard" + (" big" if big else "") + (" live" if doing else "") + (" later" if later else "")
     return (f"<section id='ms-{e(m['id'])}' class='{cls}'>{new_seal(is_new)}"
             f"<div class='mleft'>{left}</div><div class='mright'>{right}</div></section>")
@@ -17189,6 +17213,9 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
   border:1px solid var(--line); border-radius:12px; background:var(--card) }
 .mcard.big { background:color-mix(in srgb, var(--accent) 5%, var(--card)); border-color:color-mix(in srgb, var(--accent) 34%, var(--line)) }
 @media (min-width:900px) { .mcard.big { grid-template-columns:1.1fr 1fr } }
+.later-ideas { margin:4px 0; padding-left:20px; overflow-wrap:anywhere }
+.later-ideas li { padding:6px 0 }
+.mlater > summary { padding:10px 0 }
 .mcard.later { opacity:.8 } .mleft, .mright { min-width:0 }
 .mtitle { margin:0 0 4px; font-size:18px; line-height:1.25; overflow-wrap:anywhere }
 .mcard.big .mtitle { font-size:clamp(26px, 4vw, 40px); line-height:1.05; margin-bottom:8px }

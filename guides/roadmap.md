@@ -18,8 +18,8 @@ they'd open, at their screen size, by the try's steps) and reads it against the 
 vision still holds.
 
 Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
-what it leaves out, holding the bar and the foundations as well as new ground. The next step on the vision's path is
-yours: write it, say why, and start, drawing on Later where it fits, except what the person parked there. Reckon with
+what it leaves out, holding the bar and the foundations as well as new ground. Choose the next step within the
+agreed path. Write it, say why, and start. Deferred ideas wait for direction. Reckon with
 them how far the aim now looks, at each close. Theirs: shipping what's whole or taking the longer road, a heading the
 vision doesn't hold, dropping what they asked for; ask, and carry on with what doesn't rest on the answer. Foresee the
 decisions an item will need and put them to the person together as gates (`asking.md`).
@@ -36,9 +36,9 @@ date, another's step) says `on hold: what, when` in its line: the board shows it
 is working on. One that shipped a part and waits for the rest splits: the shipped part `[x]` with `(rest: R#)` in its line,
 the rest its own item (or part of an open one it belongs in), held with what it waits on. When the dependency clears, remove the hold or write `Off hold` after it in the same file, including
 the item's details if the hold was recorded there. Start the next approved checkpoint when work can proceed.
-Work outside the milestone's purpose goes under `## Later`. Before adding an item, read the roadmap as a whole: where
-the new piece belongs within an open item, widen that item (its line and details) to take it in; where it doesn't,
-place it where it serves.
+
+Before adding or scheduling work, read the whole plan including Later. Where the new piece belongs within an
+open item, widen that item's line and details. Otherwise place it in the milestone it serves.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and
 `(related: R5, R9)` for the 0-3 items that bear on it. Everything else about an item (the person's words, readings,
@@ -54,6 +54,23 @@ its own line in the part (or under `## Measures`, for the whole), with how colon
 count: wc -w chapters/*.md` (a command; the first number on its last line) or `· judge: what to read` (a small
 separate model reads it); colony takes it at each push and finished milestone and shows it, so it is never your own
 report.
+
+## Later
+
+Keep one final `## Later` after the planned milestones. Reuse an existing numbered Later section. When the person
+defers an idea or agrees to set it aside, keep a plain bullet with the intended outcome, why it waits, and any
+condition for revisiting it. Keep private details and original words in the project's private record. A suggestion
+to defer still awaits their answer. Keep agreed future work in its milestone.
+
+When a subject returns, match by intended outcome even when the words change. Check what already shipped and
+what an existing item covers. If the person brings the idea forward, carry the remaining scope and its context
+into the matching item or create an item in the appropriate milestone. Move an older numbered entry with its ID
+and history intact. Remove only the covered part of the note and record where it went in the item's details.
+Discussion alone gives no authority to start.
+
+At the end of the agreed path, review Later first. Identify what was already delivered, combine overlaps,
+and show what remains with a suggested first milestone. Respect any condition for revisiting an idea.
+Ask once which remaining ideas, if any, the person wants to plan. Without their direction the ideas stay in Later.
 
 ## Research flag
 

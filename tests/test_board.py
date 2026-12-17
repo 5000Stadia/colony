@@ -3307,6 +3307,53 @@ const {chromium} = require('/opt/colony-test-playwright');
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_later_notes_are_outside_the_plan_until_brought_forward(self):
+        from colony import carryon, progress
+        board.track(self.root)
+        path = self.root / "ROADMAP.md"
+        self.assertTrue(board.SKELETON.rstrip().endswith('## Later'))
+        self.assertEqual(board.items(board.roadmap(None, board.SKELETON)), {})
+        base = "## M1 — Garden\n- [x] R1 Dig\n"
+        idea = "- Water automatically <once>\n  after a full season.\n"
+        path.write_text(base + "## Later\n" + idea)
+        road = board.roadmap(self.root)
+        self.assertEqual(road["later_notes"], ["Water automatically <once> after a full season."])
+        self.assertEqual(list(board.items(road)), ["R1"])
+        self.assertEqual(carryon.startable(self.root), [])
+        page = board.render(board.registry(), 0, "roadmap")
+        self.assertIn("1 of 1 done</b> · 1/1 items", page)
+        self.assertLess(page.index("id='plan-completed'"), page.index("<h3>Later</h3>"))
+        self.assertIn("Water automatically &lt;once&gt; after a full season.", page)
+        self.assertNotIn("Next delivery", page)
+        for heading in ("Later", "M9 — Later"):
+            with self.subTest(heading=heading):
+                path.write_text(f"## {heading}\n- [ ] R8 Shade\n" + idea + base)
+                road = board.roadmap(self.root)
+                self.assertEqual(board.items(road)["R1"]["after"], [])
+                self.assertEqual(board.items(road)["R8"]["desc"], "")
+                page = board.journey_html(road, root=self.root)
+                self.assertNotIn('Next delivery', page)
+                self.assertEqual(page.count("Water automatically"), 1)
+                self.assertLess(page.index("id='plan-completed'"), page.index("Water automatically"))
+                self.assertEqual(carryon.startable(self.root), [])
+                with self.assertRaisesRegex(ValueError, "Later"):
+                    progress.define(self.root, heading.split()[0], "Shade", "Ready", items=["R8"])
+        path.write_text(base + "## M2 — Irrigation\n- [ ] R2 Water automatically\n## Later\n- [ ] R8 Shade\n")
+        self.assertEqual(carryon.startable(self.root), ["R2"])
+        self.assertFalse(board.roadmap(self.root)["later_notes"])
+        self.assertEqual(progress.define(self.root, "M2", "Water", "Ready")["items"], ["R2"])
+
+    def test_only_deferred_notes_are_readable_without_creating_a_milestone(self):
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text(board.SKELETON + "- Automatic watering\n- Shade\n")
+        road = board.roadmap(self.root)
+        self.assertEqual(road["milestones"], [])
+        page = board.render(board.registry(), 0, "roadmap")
+        self.assertIn("<li>Automatic watering</li><li>Shade</li>", page)
+        self.assertNotIn("class='mplan'", page)
+        self.assertNotIn("class='mlegend'", page)
+        self.assertNotIn("No roadmap yet", page)
+
     def test_progress_ripples_turn_off_with_reduced_motion(self):
         self.assertRegex(board.CSS, r"@media \(prefers-reduced-motion: reduce\)\s*\{\s*"
                                    r"\.progress-ripple::after\s*\{[^}]*animation:none")
@@ -4373,9 +4420,9 @@ class CarryOnTest(BoardBase):
             carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
             self.assertEqual(len(typed), 2, "its last item outside Later just finished: woken")
             self.assertIn("the plan has nothing open outside Later", typed[1])
-            self.assertIn("choose the next milestone from what is written (what it serves, why it comes next), write it "
-                          "and start, drawing on Later where it fits, except what the person parked there", typed[1])
-            self.assertIn("bring the close to them with the question", typed[1])
+            self.assertIn("First compare Later with planned and finished work", typed[1])
+            self.assertIn("ask the person once which, if any, to plan", typed[1])
+            self.assertIn("Leave them unscheduled until they choose", typed[1])
             self.assertNotIn("R8", typed[1])
             self.assertEqual(board.read(self.root, "carryon.jsonl")[-1]["plan_end"], ["R1", "R2"])
             carryon.tick(now=t + 3 * carryon.IDLE)

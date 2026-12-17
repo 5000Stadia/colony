@@ -53,7 +53,7 @@ def unscheduled(root, *, include_unnumbered=True):
 def define(root, milestone, outcome, definition, check='', *, items=None, mode=None, words='', actor=None):
     g = lead.require_lead(root, actor)
     m = next((m for m in board.roadmap(root)['milestones'] if m['id'] == milestone), None)
-    if not m or LATER.search(m['title']):
+    if not m or LATER.search(m['title'] or m['id']):
         raise ValueError('Choose an authorized milestone; Later does not start automatically.')
     if not items and not re.fullmatch(r'M\d+(?:\.\d+)?', milestone):
         raise ValueError('Only an M-numbered milestone supplies its items by default; name them with --items.')

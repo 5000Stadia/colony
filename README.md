@@ -199,9 +199,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   or have its agent write to another project. Attach a file from your device or the project.
   Wrapped Claude input is recognized as a draft, while actual menus retain their send guard.
   Colony records its own inserted prompts so a failed background message can be recovered before your next send.
-- **The roadmap**, kept by the agent in `ROADMAP.md`, drawn as a journey: finished milestones as medals, each open
-  one a stop with a ring of its progress, a dot per item and what's being worked on now, and the vision at the end.
-  The file stays small: an open item is one line with its 0–3 related items, and its details live in `roadmap/R#.md`.
+- **The roadmap** shows progress across milestones. Tap a status count under the progress bar to see the
+  matching items grouped by milestone. Tap it again to collapse, or tap another status to switch. Each open
+  milestone has its own counts and an **All items** list.
+  **Later** holds deferred ideas at the end of the plan. The agent saves each as a plain bullet in `ROADMAP.md`
+  so it stays out of progress counts and schedules. When planning resumes, the agent compares the notes with
+  planned and finished work. When the agreed work runs out, you choose which remaining ideas to plan.
+  Existing numbered entries keep their history. Item details live in `roadmap/R#.md`.
   Each item shows when it was created, started and finished, read back from the roadmap's history in git, and a
   finished one what it used: its share of each program's week, the agent's and its helpers' (`colony jobs R#`
   lists each helper's job, its cost and how it turned out).

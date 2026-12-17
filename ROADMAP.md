@@ -444,3 +444,4 @@ n6d9352bd).
 - [ ] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)
 - [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
 - [~] R319 Expand a roadmap status across milestones or on one milestone card (related: R249, R267)
+- [~] R320 Keep deferred ideas at the end of the plan and review them before scheduling work (related: R249, R319)

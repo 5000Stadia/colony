@@ -269,10 +269,10 @@ def tick(now=None):
         except Exception:
             continue
         if plan_end:                # guides/roadmap.md: the next step on the vision's path is the lead's
-            text = ("[colony] Idle, and the plan has nothing open outside Later. As the roadmap guide says, the next step "
-                    "is yours: choose the next milestone from what is written (what it serves, why it comes next), write "
-                    "it and start, drawing on Later where it fits, except what the person parked there. Where the next "
-                    "step is the person's call, bring the close to them with the question.")
+            text = ("[colony] Idle, and the plan has nothing open outside Later. Read the roadmap guide. "
+                    "First compare Later with planned and finished work. If only deferred ideas remain, ask the "
+                    "person once which, if any, to plan. Leave them unscheduled until they choose. Otherwise "
+                    "continue the agreed path with the next approved milestone.")
         else:
             text = (f"[colony] Idle, with roadmap items that can start: {', '.join(items[:6])}"
                     f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
