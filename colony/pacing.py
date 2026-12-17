@@ -234,6 +234,6 @@ def html(settings, roots, now):
                     early_switches(programs, marks, "/usage#early-reset"), values=True))
     rows.append(row("scratch-clearing", "Scratch clearing", scratch_line(days, maintenance.running(), maintenance.state()),
                     "Default off counts scratch untouched for 24 hours. Set an age to clear eligible scratch daily.",
-                    value_form("scratch-clearing", field("scratch_clear", days, "Scratch age in days", unit=" days")),
+                    value_form("scratch-clearing", field("scratch_clear", days, "Scratch age in days", unit=" day" if days == 1 else " days")),
                     values=True))
     return "<h2>Pacing dials</h2><div class='card pacing-card'>" + "".join(rows) + "</div>"
