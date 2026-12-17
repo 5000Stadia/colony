@@ -115,7 +115,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R122 Timed wakes
 - [x] R123 The player as the unheard line
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
-- [?] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
+- [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
 - [x] R204 History reaches back across every project
