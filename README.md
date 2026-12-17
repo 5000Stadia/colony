@@ -253,7 +253,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   wakes them at the reset to carry on. An agent at work hears it at its next command; a build colony handed to
   another program pauses in its own conversation and carries on there after the reset. **Past a limit**
   (Settings): where a program would carry on past its limit on your credits, stop (the default: everything
-  running there is paused just short of it, its work kept) or carry on, using them. **Week limit** (Settings, or a project's own in its place): past the
+  running there is paused just short of it, its work kept) or carry on, using them. Chat queues messages at the
+  credit stop or an exhausted usage window and sends them in order once both windows allow it. **Week limit** (Settings, or a project's own in its place): past the
   share of a program's week you set, no project starts new work on that program; a project that runs on it winds
   down the same way, and the others carry on with the other program.
 - **Reconnect from your phone:** Settings → Agent programs → Sign-in status and reconnect works over
