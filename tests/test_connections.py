@@ -63,10 +63,10 @@ class ConnectionsTest(BoardBase):
         self.other = Path(self.tmp.name) / "stall"
         self.other.mkdir()
 
-    def agent(self, root=None, listed=True):
+    def agent(self, root=None, listed=True, account="shop"):
         """The agent's side: colony's connection server as a project's console starts it, spoken to over stdio."""
         cmd = connections.claude_args(root or self.root)
-        s = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["shop"]
+        s = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"][account]
         proc = subprocess.Popen([s["command"], *s["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                 env={**os.environ, "AGENT_SIGNIN": "agent-token"})
         self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdin.close(), proc.stdout.close()))
@@ -121,7 +121,7 @@ class ConnectionsTest(BoardBase):
         ask("tools/call", name="send", arguments={"to": "ann@example.com"})
         self.assertEqual(board.gates(self.root)[-1]["id"], gate["id"], "asked again while it waits: the same gate")
         self.assertFalse(self.sent.exists(), "anything not marked read-only waits")
-        self.assertEqual(gate["hold"], {"connection": "shop", "tool": "send", "arguments": {"to": "ann@example.com"}})
+        self.assertEqual(gate["hold"], {"connection": "shop", "tool": "send", "arguments": {"to": "ann@example.com"}, "binding": gate["hold"]["binding"]})
         self.assertIn("ann@example.com", gate["why"], "the person sees what would go out")
         choices = board.gate_choices(0, gate, "/")
         self.assertIn(connections.HOLD_YES, choices)
@@ -159,6 +159,61 @@ class ConnectionsTest(BoardBase):
         self.assertIn("Held", self.said(ask("tools/call", name="look")))
         connections.configure("shop", hold=None)
         self.assertIn("send to dee", self.said(ask("tools/call", name="send", arguments={"to": "dee"})))
+
+    def test_named_accounts_stay_assigned_across_providers_and_never_fall_back(self):
+        board.track(self.other)
+        connections.set_key("shop", "SHOP_TOKEN", "default")
+        sales, support = [connections.save_account("shop", label, {"SHOP_TOKEN": label + "-secret"})
+                          for label in ("Sales", "Support")]
+        connections.assign_accounts("shop", self.root, [sales])
+        connections.assign_accounts("shop", self.other, [support])
+        self.assertEqual(self.said(self.agent(account=sales)("tools/call", name="look")), "Sales-secret")
+        other = self.agent(self.other, account=support)
+        self.assertEqual(self.said(other("tools/call", name="look")), "Support-secret")
+        for args in (connections.claude_args, connections.codex_args):
+            self.assertIn(sales, str(args(self.root)))
+            self.assertNotIn(support, str(args(self.root)))
+            self.assertNotIn("Sales-secret", str(args(self.root)))
+        connections.assign_accounts("shop", self.root, [sales, support])
+        self.assertEqual(set(connections.servers(self.root)), {sales, support})
+        self.assertEqual(self.said(self.agent(account=support)("tools/call", name="look")), "Support-secret")
+        self.assertEqual(connections.path_for("shop", self.root), "colony")
+        self.assertIn("Sales, Support", board.project_connections(0, self.root))
+        self.assertNotIn("Sales-secret", board.connections_page(board.registry()))
+        connections.change(lambda d: d["chatgpt"].update(Shop={"id": "shop1", "on": True}))
+        c = connections.load()["connections"]["shop"]
+        connections.keys_path(c["accounts"][support]["file"]).unlink()
+        self.assertEqual(connections.servers(self.other), {})
+        self.assertIsNone(connections.path_for("shop", self.other))
+        self.assertIn("shop1", connections.apps_off(self.other))
+        self.assertIn("error", other("tools/call", name="look"))
+        self.assertEqual(set(connections.servers(self.root)), {sales})
+        connections.remove_account("shop", support)
+        self.assertFalse(connections.is_on(connections.load()["connections"]["shop"], self.other))
+        connections.remove_account("shop", sales)
+        self.assertEqual(connections.servers(self.root), {})
+        self.assertFalse(connections.pending(self.root)[sales])
+
+    def test_account_changes_block_old_approvals_and_old_consoles(self):
+        sales = connections.save_account("shop", "Sales", {"SHOP_TOKEN": "private"})
+        with self.assertRaises(ValueError):
+            connections.save_account("shop", "SALES", {"SHOP_TOKEN": "oops"})
+        connections.assign_accounts("shop", self.root, [sales])
+        ask = self.agent(account=sales)
+        ask("tools/call", name="send", arguments={"to": "one"})
+        gate = board.gates(self.root)[-1]
+        self.assertIn("Sales", gate["question"])
+        self.assertNotIn("private", str(gate))
+        connections.save_account("shop", "", {"SHOP_TOKEN": "changed"}, alias=sales)
+        board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
+        self.assertIn("failed", self.ran(gate["id"]))
+        self.assertFalse(self.sent.exists())
+        self.assertIn("error", ask("tools/call", name="look"))
+        self.agent(account=sales)("tools/call", name="send", arguments={"to": "two"})
+        gate = board.gates(self.root)[-1]
+        board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
+        self.assertIn("ran: send to two with •••", self.ran(gate["id"]))
+        self.assertEqual(self.sent.read_text(), "two\n")
 
     def test_a_project_can_have_its_own_account_and_holds(self):
         connections.set_key("shop", "SHOP_TOKEN", "shared")

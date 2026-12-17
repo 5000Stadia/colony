@@ -1845,7 +1845,9 @@ def cmd_connect(a):
         why = (" (keys missing)" if s.get("colony") and connections.is_on(c, root) and connections.missing(s["colony"], c, root)
                else "")
         if way == "colony" and not c.get("command"):
-            print(f"{s['title']}: keys for your scripts here: colony connect --with {s['colony']} -- COMMAND")
+            for alias in connections.selected(c, root) or [s["colony"]]:
+                if alias in connections.granted(root):
+                    print(f"{s['title']}: keys for your scripts here: colony connect --with {alias} -- COMMAND")
             continue
         print(f"{s['title']}: " + {"colony": "through colony; what it holds waits for the person's tap",
                                    "claude": "through the person's Claude connector",

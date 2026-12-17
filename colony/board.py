@@ -14145,7 +14145,7 @@ def connections_summary():
     if PERSONS_LOOK.get():
         connections.refresh_personal()               # their Claude connectors, looked up in the background
     svcs = connections.services()
-    lacking = sum(bool(connections.missing(k, c)) for k, c in connections.load()["connections"].items())
+    lacking = sum(not c.get("accounts") and bool(connections.missing(k, c)) for k, c in connections.load()["connections"].items())
     return f"{len(svcs)} service{'s' * (len(svcs) != 1)}" + (f" · {lacking} waiting for keys" if lacking else "")
 
 
@@ -14174,6 +14174,48 @@ def _keys_fields(name, c, root):
     have = connections.keys(name, root)
     return "".join(f"<label>{e(k)} <input type='password' name='key_{e(k)}' autocomplete='off' "
                    f"placeholder='{'Kept; paste to replace' if have.get(k) else 'Paste it'}'></label>" for k in c.get("keys") or ())
+
+
+def _account_forms(name, c, every, svc):
+    """Keep account keys here once. Projects only choose labels."""
+    from . import connections
+    back = "/connections#accounts-" + svc
+    out = [f"<h4 id='accounts-{e(svc)}'>Named accounts</h4><p class='muted'>Add an account once. "
+           "Choose who uses it in each project’s Connections. A new account starts with no projects. "
+           "Labels are visible to assigned agents. Keep secrets in the key fields.</p>"]
+    for alias, account in c.get("accounts", {}).items():
+        used = [p for p in every if alias in connections.selected(c, p)]
+        users = ", ".join(f"<a href='{project_url(p)}&view=connections'>{e(name_of(p))}</a>" for p in used)
+        out.append(f"<details><summary><b>{e(account['label'])}</b> · {len(used)} assigned</summary>"
+                   + (f"<p>{users}</p>" if users else "")
+                   + _conn_form("account", _keys_fields(account["file"], c, None), back, "Update keys",
+                                name=name, alias=alias, snapshot=connections.account_snapshot(c))
+                   + _conn_form("forget-account", "<label class='tick'><input type='checkbox' required name='confirm' value='1'> "
+                                "Remove from all projects and delete these stored keys</label>", back, "Remove account",
+                                name=name, alias=alias, snapshot=connections.account_snapshot(c)) + "</details>")
+    if c.get("accounts"):
+        out.append("<details><summary>Assign to a project</summary><p>" + " · ".join(
+            f"<a href='{project_url(p)}&view=connections#choose-{e(svc)}'>{e(name_of(p))}</a>" for p in every)
+                   + "</p></details>")
+    out.append("<details><summary>Add account</summary>" + _conn_form("account",
+               "<label>Account label <input name='label' required maxlength='40' placeholder='Sales'></label>"
+               + "".join(f"<label>{e(k)} <input type='password' name='key_{e(k)}' autocomplete='new-password' required></label>"
+                         for k in c["keys"]), back, "Add account", name=name) + "</details>")
+    return "".join(out)
+
+
+def _account_picker(name, c, root, pid, back, svc):
+    from . import connections
+    selected = connections.selected(c, root)
+    fields = "".join(f"<label class='tick'><input type='checkbox' name='account' value='{e(alias)}'"
+                     f"{' checked' if alias in selected else ''}> {e(account['label'])}</label>"
+                     for alias, account in c["accounts"].items())
+    return (f"<h4 id='choose-{e(svc)}'>Named accounts</h4><p class='muted'>Choose one or more for this project. "
+            "These replace the usual account and program sign-ins. Saving none switches this service off. "
+            "The console reloads when idle.</p>"
+            + _conn_form("assign", fields, back + "#choose-" + svc, "Save accounts", name=name, p=pid,
+                         project=str(root), snapshot=connections.account_snapshot(c))
+            + f"<a href='/connections#accounts-{e(svc)}'>Manage accounts</a>")
 
 
 def _holds_fields(c, held):
@@ -14240,16 +14282,16 @@ def connections_page(reg):
            "on this computer, where programs running as you can read them.</p></details>"]
     def settled(kv):                                 # (R200) what needs the person's action first
         c = data["connections"].get(kv[1].get("colony")) or {}
-        return not (kv[1].get("colony") and (not c.get("approved", True) or connections.missing(kv[1]["colony"], c)
+        return not (kv[1].get("colony") and (not c.get("approved", True) or (not c.get("accounts") and connections.missing(kv[1]["colony"], c))
                                              or c.get("changed")))
     for svc, s in sorted(connections.services().items(), key=settled):
         s["id"] = svc
         way = connections.path_for(svc, None)
         differ = [p for p in every if connections.path_for(svc, p) != way or connections.has_own(
-            data["connections"].get(s.get("colony"), {}), p)]
+            data["connections"].get(s.get("colony"), {}), p) or connections.selected(data["connections"].get(s.get("colony"), {}), p)]
         sources = " or ".join(VIA[w] for w in ("colony", "claude", "chatgpt") if s.get(w))
         c = data["connections"].get(s.get("colony")) or {}
-        lacking = s.get("colony") and connections.missing(s["colony"], c)
+        lacking = s.get("colony") and not c.get("accounts") and connections.missing(s["colony"], c)
         review = s.get("colony") and not c.get("approved", True)
         body = ([f"<div class='card gate'><p><b>Added by an agent; {'it runs nowhere' if c.get('command') else 'no project gets it'} "
                  f"until you approve it.</b> "
@@ -14267,7 +14309,9 @@ def connections_page(reg):
         if s.get("colony"):
             fields = _keys_fields(s["colony"], c, None)
             if fields:
-                body.append("<h4>Keys</h4>" + _conn_form("keys", fields, "/connections", "Save keys", name=s["colony"]))
+                if not review:
+                    body.append(_account_forms(s["colony"], c, every, svc))
+                body.append("<h4>Default keys</h4>" + _conn_form("keys", fields, "/connections", "Save keys", name=s["colony"]))
             body.append("<h4>Waits for your tap</h4>" + (_conn_form("holds", _holds_fields(c, c.get("hold")), "/connections",
                                                                    "Save", name=s["colony"]) if c.get("command") else
                                                         f"<p class='muted'>Nothing: these keys are for projects' own scripts, "
@@ -14280,6 +14324,7 @@ def connections_page(reg):
                 f"<a href='{project_url(p)}&view=connections'>{e(name_of(p))}</a> ({VIA[connections.path_for(svc, p)]}"
                 + (", own settings" if connections.has_own(c, p) else "") + ")" for p in differ) + "</p>")
         out.append(f"<details class='conn card'><summary><b>{e(s['title'])}</b> · {VIA[way]}"
+                   + (f" · {len(c['accounts'])} named account{'s' if len(c['accounts']) != 1 else ''}" if c.get('accounts') else "")
                    + (f" · {len(differ)} project{'s' * (len(differ) != 1)} differ" if differ else "")
                    + (" · <b class='warn'>its tools changed</b>" if c.get("changed") else "")
                    + ((" · <b class='warn'>refused by the audit</b>" if audit.refused(audit.current(c)) else
@@ -14308,7 +14353,15 @@ def project_connections(pid, root):
         way, own = connections.path_for(svc, root), connections.has_own(c, root)
         here = bool(s.get("colony")) and connections.is_on(c, root)     # on here, if not yet usable (keys, approval)
         body = [_conn_form("path", _paths(s, root, inherit=True), back, "Save", svc=svc, p=pid)]
-        if here:
+        selected = connections.selected(c, root)
+        if c.get("accounts") and c.get("approved"):
+            picker = _account_picker(s["colony"], c, root, pid, back, svc)
+            if selected:
+                body = [picker, "<details><summary>Switch back to a different source</summary>"
+                        + body[0].replace(" checked", "") + "</details>"]
+            else:
+                body.insert(0, picker)
+        if here and not selected:
             body.append(_conn_form("own", f"<label class='tick'><input type='checkbox' name='own' value='1'{' checked' if own else ''}> "
                                    f"Its own account{' and holds' if c.get('command') else ''}</label>", back, "Save", name=s["colony"], p=pid))
             if own:
@@ -14319,7 +14372,9 @@ def project_connections(pid, root):
                     body.append("<h4>Waits for your tap</h4>" + _conn_form(
                         "holds", _holds_fields(c, connections.holds(c, root)), back, "Save", name=s["colony"], p=pid))
         lacking = here and connections.missing(s["colony"], c, root)
-        out.append(f"<details class='conn card'><summary><b>{e(s['title'])}</b> · {VIA[way]}{' · own settings' if own else ''}"
+        labels = ", ".join(c.get("accounts", {}).get(a, {}).get("label", a) for a in selected)
+        out.append(f"<details class='conn card'><summary><b>{e(s['title'])}</b> · {VIA[way]}"
+                   + (" · " + e(labels) if labels else " · own settings" if own else "")
                    + (" · <b class='warn'>keys missing</b>" if lacking else "") + "</summary>" + "".join(body) + "</details>")
     if len(out) == 1:
         out.append("<div class='card'><p class='muted'>No services yet.</p></div>")
@@ -15936,6 +15991,21 @@ class Handler(BaseHTTPRequestHandler):
                 elif do == "path":
                     if form.get("how") in ("colony", "claude", "chatgpt", "off") or (root and form.get("how") == "inherit"):
                         connections.choose_path(form.get("svc", ""), root, form["how"])
+                elif do in ("account", "forget-account"):
+                    c = connections.load()["connections"][name]
+                    alias = form.get("alias")
+                    snapshot = form.get("snapshot", "") if alias else None
+                    if do == "forget-account":
+                        if form.get("confirm") != "1" or not alias:
+                            raise ValueError("Confirm account removal.")
+                        connections.remove_account(name, alias, snapshot=snapshot)
+                    else:
+                        connections.save_account(name, form.get("label", ""),
+                                                 {k: form.get(f"key_{k}", "") for k in c["keys"]}, alias=alias, snapshot=snapshot)
+                elif do == "assign":
+                    if not root or str(root) != form.get("project"):
+                        raise ValueError("The project or accounts have changed. Reopen Connections.")
+                    connections.assign_accounts(name, root, values.get("account", []), snapshot=form.get("snapshot", ""))
                 elif do == "own" and root:
                     connections.configure(name, root, own=bool(form.get("own")))
                 elif do == "keys":
@@ -17748,7 +17818,13 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
   border:1px solid var(--line); background:var(--bg); color:var(--ink); min-width:0; flex:1 1 220px; max-width:100% }
 :is(form.options, div.optset) button { align-self:flex-start }
 /* Settings: each part folded to its name and where it stands */
-details.conn { border-top:1px solid var(--line); padding:10px 0 } details.conn > summary { cursor:pointer }
+details.conn { border-top:1px solid var(--line); padding:10px 14px; overflow-wrap:anywhere }
+details.conn summary { cursor:pointer; padding:12px 0 }
+details.conn :is(input, select) { max-width:100% }
+details.conn label.tick:has(input[name=account]) { min-height:44px; margin:0; padding:0 12px; border:1px solid var(--line); border-radius:9px }
+details.conn label.tick:has(input[name=account]:checked) { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 9%, var(--card)) }
+details.conn input[name=account] { width:18px; height:18px; accent-color:var(--accent) }
+details.conn h4[id] { scroll-margin-top:112px }
 details.conn label.tick { display:inline-flex; align-items:center; gap:6px; margin:4px 14px 4px 0 }
 details.setsec { margin:0 0 10px; border:1px solid var(--line); border-radius:12px; background:var(--card); max-width:760px }
 details.setsec > summary { display:flex; flex-direction:column; gap:3px; padding:14px 40px 14px 16px; cursor:pointer;

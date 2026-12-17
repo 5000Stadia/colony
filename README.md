@@ -365,6 +365,14 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   audits it: a fresh model of another family reads the pinned package's code, without running it, and weighs it
   against the asking project's work. Unsafe is refused and the agent told why; a poor fit is shown to you, yours
   to approve anyway.
+  **Named accounts.** Under Settings → Connections, open an approved local connection that takes keys.
+  Choose Add account and enter a short label and the keys. Select Assign to a project, tick one or more
+  accounts and save. Assign the same account in another project to share it. Projects get separate tool
+  names for each selection. For scripts, use the exact name shown by `colony connect --list`. Saving no
+  accounts switches the service off for that project. A missing selection never uses the default account.
+  Account choices apply when the console reloads at idle. A change of keys invalidates outstanding approvals.
+  Program-provided apps still use the program’s sign-in. For separate mailboxes, use a local connector
+  that accepts explicit mailbox credentials. These settings cannot isolate programs running as the same user.
   **Check a service** on Connections or `colony connect --request Linear --about "Review one issue"` checks
   existing connections, setup information and a local copy of hosted listings from the official MCP registry.
   The daily update fetches public listings without sending project requests. Results appear in **From colony**.

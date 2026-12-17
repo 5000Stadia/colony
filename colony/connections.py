@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -132,12 +133,6 @@ def keys_path(name, root=None):
     return keys_dir() / name / (hashlib.sha256(_key(root).encode()).hexdigest()[:16] + ".env")
 
 
-def _whose(name, root):
-    """Whose keys a project's server starts with: its own, if it has its own settings, else the colony-wide ones."""
-    c = load()["connections"].get(name) or {}
-    return root if root is not None and has_own(c, root) else None
-
-
 def keys(name, root=None):
     """The keys kept at that level, as the person entered them."""
     out = {}
@@ -158,6 +153,10 @@ def set_key(name, key, value, root=None):
         have[key] = value.strip()
     else:
         have.pop(key, None)
+    _write_keys(name, root, have)
+
+
+def _write_keys(name, root, have):
     p = keys_path(name, root)
     for d in {keys_dir(), p.parent}:
         d.mkdir(parents=True, exist_ok=True)
@@ -168,9 +167,109 @@ def set_key(name, key, value, root=None):
     p.with_suffix(".tmp").replace(p)
 
 
+def selected(c, root):
+    """Only a person's explicit assignment puts a named account in a project."""
+    return _own(c, root).get("accounts") or []
+
+
+def _reload(data, project, name, on):
+    data.setdefault("pending", {}).setdefault(project, {})[name] = on
+
+
+def account_snapshot(c):
+    return hashlib.sha256(json.dumps(c.get("accounts", {}), sort_keys=True).encode()).hexdigest()[:20]
+
+
+def _check_accounts(c, snapshot):
+    if snapshot is not None and account_snapshot(c) != snapshot:
+        raise ValueError("Accounts have changed. Reopen Connections.")
+
+
+def save_account(name, label, fields, *, alias=None, snapshot=None):
+    """One account of an approved local adapter. A label is public to assigned projects.
+    A random storage name keeps removal and re-creation separate, even with the same label."""
+    def put(data):
+        c = data["connections"][name]
+        _check_accounts(c, snapshot)
+        if not c.get("approved") or not c.get("keys"):
+            raise ValueError("Choose an approved local connection with account keys.")
+        accounts = c.setdefault("accounts", {})
+        if alias is None:
+            short = slug(label)
+            key = f"{name}--{short}"
+            if not short or len(short) > 22 or len(label) > 40 or any(x in label for x in "\r\n"):
+                raise ValueError("Use a short account label, such as Sales (up to 22 letters or digits).")
+            if key in accounts or key in data["connections"]:
+                raise ValueError("That account name is already in use.")
+            account = {"label": label.strip(), "file": name + "." + secrets.token_hex(12)}
+        else:
+            key, account = alias, accounts[alias]
+        values = keys(account["file"])
+        for k in c["keys"]:
+            v = fields.get(k, "").strip()
+            if "\n" in v or "\r" in v:
+                raise ValueError("Enter one value per field.")
+            if v:
+                values[k] = v
+            if not values.get(k):
+                raise ValueError(f"Enter {k} for this account.")
+        _write_keys(account["file"], None, values)
+        accounts[key] = account
+        for project, settings in c["projects"].items():
+            if key in settings.get("accounts", []) and is_on(c, project):
+                _reload(data, project, key, True)
+        return key
+    return change(put)
+
+
+def remove_account(name, alias, *, snapshot=None):
+    def put(data):
+        c = data["connections"][name]
+        _check_accounts(c, snapshot)
+        account = c["accounts"].pop(alias)
+        for project, settings in c["projects"].items():
+            if alias in settings.get("accounts", []):
+                settings["accounts"].remove(alias)
+                if not settings["accounts"]:
+                    settings["on"] = False
+                _reload(data, project, alias, False)
+        keys_path(account["file"]).unlink(missing_ok=True)
+    change(put)
+
+
+def assign_accounts(name, root, aliases, *, snapshot=None):
+    """A saved selection replaces other sources of this service in this project."""
+    if root is None:
+        raise ValueError("Choose a project.")
+    project = _key(root)
+    aliases = sorted(set(aliases))
+    def put(data):
+        c = data["connections"][name]
+        _check_accounts(c, snapshot)
+        if not c.get("approved") or any(k not in c.get("accounts", {}) for k in aliases):
+            raise ValueError("The accounts have changed. Reopen Connections.")
+        mine = c["projects"].setdefault(project, {})
+        if not aliases and not selected(c, root):
+            _reload(data, project, name, False)
+        for k in selected(c, root):
+            if k not in aliases:
+                _reload(data, project, k, False)
+        mine.update(on=bool(aliases), accounts=aliases)
+        for k in aliases:
+            _reload(data, project, k, True)
+        svc = c.get("service") or name
+        for group in ("personal", "chatgpt"):
+            for n, entry in data[group].items():
+                if (personal_service(n, entry) if group == "personal" else slug(n)) == svc:
+                    entry["projects"].setdefault(project, {})["on"] = False
+    change(put)
+
+
 def missing(name, c=None, root=None):
     """The keys it needs that aren't entered yet, for this project (its own keys, if it has its own settings)."""
     c = c or load()["connections"].get(name) or {}
+    if selected(c, root):
+        return [alias for alias in selected(c, root) if not _ready(c, alias)]
     have = keys(name, root if root is not None and has_own(c, root) else None)
     return [k for k in c.get("keys") or () if not have.get(k)]
 
@@ -188,13 +287,17 @@ def add(name, title, command, *, needs=(), hold=None, tools=None, about="", serv
         raise ValueError("Give the command that starts its MCP server, or the keys a script of the project's uses.")
 
     def put(data):
+        if any(name in c.get("accounts", {}) for c in data["connections"].values()):
+            raise ValueError("That name belongs to an account.")
         was = data["connections"].get(name) or {}
         data["connections"][name] = {"title": title or name, "command": list(command), "keys": list(needs),
                                      "hold": list(hold) if hold else None, "tools": list(tools) if tools else None,
                                      "about": about, "service": slug(service or name),
                                      # a new command runs nowhere until the person has seen it (OpenClaw's lesson:
                                      # what an agent installs is the attack surface); the same command stays approved
-                                     "approved": bool(was.get("approved")) and list(was.get("command") or []) == list(command),
+                                     "approved": bool(was.get("approved")) and list(was.get("command") or []) == list(command)
+                                                 and sorted(was.get("keys") or []) == sorted(needs),
+                                     "accounts": was.get("accounts", {}),
                                      "on": was.get("on", True), "projects": was.get("projects") or {},
                                      "seen": was.get("seen") or {}, "audit": was.get("audit"),
                                      "by": str(by) if by else was.get("by")}
@@ -213,7 +316,11 @@ def approve(name):
 
 
 def remove(name):
-    change(lambda data: data["connections"].pop(name, None))
+    def put(data):
+        c = data["connections"].pop(name, {})
+        for account in c.get("accounts", {}).values():
+            keys_path(account["file"]).unlink(missing_ok=True)
+    change(put)
 
 
 def configure(name, root=None, *, personal=False, chatgpt=False, **what):
@@ -240,11 +347,29 @@ def pick(root, ticked, listed):
             choose_path(svc, root, "off")
 
 
+def _ready(c, alias):
+    account = c.get("accounts", {}).get(alias)
+    if not account:
+        return False
+    have = keys(account["file"])
+    return all(have.get(k) for k in c["keys"])
+
+
 def granted(root):
     """The connections this project's agent is started with: approved by the person, on there, with every key it
     needs entered."""
-    return {n: c for n, c in sorted(load()["connections"].items())
-            if c.get("approved", True) and is_on(c, root) and not missing(n, c, root)}
+    result = {}
+    for n, c in sorted(load()["connections"].items()):
+        if not c.get("approved", True) or not is_on(c, root):
+            continue
+        if selected(c, root):
+            for alias in selected(c, root):
+                if _ready(c, alias):
+                    account = c["accounts"][alias]
+                    result[alias] = dict(c, base=n, account=account, title=f"{c['title']} · {account['label']}")
+        elif not missing(n, c, root):
+            result[n] = c
+    return result
 
 
 def servers(root):
@@ -505,8 +630,15 @@ def path_for(svc, root):
     """How a project reaches a service: "colony", "claude" (the person's own connector, in a Claude Code project
     only) or None. colony's wins where both are on, being the one that can wait for the person's tap."""
     s, data = services().get(svc) or {}, load()
-    if s.get("colony") and s["colony"] in granted(root):
-        return "colony"
+    if s.get("colony"):
+        name = s["colony"]
+        c = data["connections"][name]
+        if selected(c, root):
+            return "colony" if set(selected(c, root)).intersection(granted(root)) else None
+        if name in granted(root):
+            return "colony"
+        if has_own(c, root) and is_on(c, root):
+            return None
     from . import providers
     if s.get("claude") and is_on(data["personal"][s["claude"]], root):
         if root is None or providers.of(root) is providers.get("claude"):
@@ -536,7 +668,13 @@ def choose_path(svc, root, how):
     s = services()[svc]
     inherit = how == "inherit"
     if s.get("colony"):
-        configure(s["colony"], root, on=None if inherit else how == "colony")
+        name = s["colony"]
+        existing = selected(load()["connections"][name], root)
+        if existing:
+            assign_accounts(name, root, [])
+            if how != "off":
+                change(lambda data: _reload(data, _key(root), name, True))
+        configure(name, root, on=None if inherit else how == "colony")
     # the person's own sign-ins: each program uses its own (Claude's connector in a Claude project, ChatGPT's app in a
     # Codex one), so choosing either keeps both; through colony, a console is started without them (denied, apps_off)
     if s.get("claude"):
@@ -576,7 +714,14 @@ def _group(root):
 
 def _through(root):
     """The services a project reaches through colony: the person's own twin of each stays out of its console."""
-    return {c.get("service") or n for n, c in servers(root).items()} if root is not None else set()
+    if root is None:
+        return set()
+    through = {c.get("service") or n for n, c in servers(root).items()}
+    # Never substitute a provider sign-in for an unavailable project account.
+    for n, c in load()["connections"].items():
+        if selected(c, root) or (has_own(c, root) and is_on(c, root)):
+            through.add(c.get("service") or n)
+    return through
 
 
 def _loaded(group, n, c, root, through):
@@ -600,6 +745,11 @@ def listing(root):
         lines.append("Off, and needing the person's sign-in first: " + ", ".join(unsigned) + ".")
     have = granted(root)
     for n, c in sorted(data["connections"].items()):
+        if selected(c, root):
+            for key in selected(c, root):
+                state = "on" if key in have else "waiting for the person" if is_on(c, root) else "off"
+                lines.append(f"{key}: {state} - {c['title']} · {c.get('accounts', {}).get(key, {}).get('label', key)} (through colony)")
+            continue
         state = "on" if n in have else "waiting for the person" if is_on(c, root) else "off"
         about = re.split(r"\.\s|[(;:]", c.get("about") or "")[0].strip()
         lines.append(f"{n}: {state} - {about[:60] or c.get('title') or n} (through colony)")
@@ -612,6 +762,9 @@ def listing(root):
 def find(root, name):
     """(group, key) of the connector a name means here: its listed name, its server's or its last part, any case."""
     data, want = load(), name.strip().lower()
+    for n, c in data["connections"].items():
+        if want in selected(c, root) or (want == n and selected(c, root)):
+            raise ValueError(f"Choose accounts for {n} in this project’s Connections.")
     groups = (_group(root), "connections")
     for test in (lambda n, c: n.lower() == want, lambda n, c: (c.get("server") or "").lower() == want,
                  lambda n, c: slug(n) == slug(want), lambda n, c: slug(n.split(":")[-1]) == slug(want)):
@@ -783,7 +936,7 @@ def apps_off(root):
     """The person's ChatGPT apps a Codex console starts without: off in its project, or its service reached through
     colony there instead (one path to a service, as denied is for Claude)."""
     data = load()
-    through_colony = {c.get("service") or n for n, c in servers(root).items()} if root is not None else set()
+    through_colony = _through(root)
     return [c["id"] for n, c in sorted(data["chatgpt"].items())
             if c.get("id") and (not is_on(c, root) or slug(n) in through_colony)]
 
@@ -809,37 +962,62 @@ PLAIN = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TZ", "S
          "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "NODE_PATH", "VIRTUAL_ENV")
 
 
-def _start(name, root):
+def _credentials(name, root, expected=None):
+    """Snapshot the effective account. No key or key digest goes in a gate."""
+    c = granted(root).get(name)
+    if not c:
+        raise ValueError(f"{name} isn't here: approved by the person, on in this project, with its keys entered (colony connect lists what is).")
+    account = c.get("account")
+    store = account["file"] if account else name
+    owner = root if not account and has_own(c, root) else None
+    path = keys_path(store, owner)
+    def stamp():
+        try:
+            st = path.stat()
+            return f"{st.st_ino}-{st.st_mtime_ns}"
+        except FileNotFoundError:
+            return "empty"
+    before = stamp()
+    values = keys(store, owner)
+    binding = hashlib.sha256(f"{path}:{before}".encode()).hexdigest()[:24]
+    if (stamp() != before or any(not values.get(k) for k in c.get("keys", []))
+            or (expected is not None and binding != expected)):
+        raise ValueError("The account has changed. Request this action again.")
+    return dict(c, binding=binding), values
+
+
+def _start(name, root, expected=None):
     """The server, with a plain environment and its own keys: none of the sign-ins and tokens the agent's program
     runs with."""
-    c = load()["connections"][name]
+    c, values = _credentials(name, root, expected)
     keys_dir().mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k in PLAIN}
     return c, subprocess.Popen(c["command"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               env={**env, **keys(name, _whose(name, root))}, cwd=str(keys_dir()))
+                               env={**env, **values}, cwd=str(keys_dir()))
 
 
 def with_keys(name, root, command):
     """A project's own script run with a keys-only connection's keys in its environment, its output passed on with
     them taken out. A server's keys reach only its server, so what it holds still waits for the person."""
-    c = granted(root).get(name)
-    if not c:
-        raise ValueError(f"{name} isn't here: approved by the person, on in this project, with its keys entered "
-                         f"(colony connect lists what is).")
+    c, values = _credentials(name, root)
     if c.get("command"):
         raise ValueError(f"{name} is reached through its own tools; its keys go only to its server.")
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                            env={**os.environ, **keys(name, _whose(name, root))})
+                            env={**os.environ, **values})
     with proc.stdout:
         for line in proc.stdout:
-            sys.stdout.write(redact(name, root, line))
+            sys.stdout.write(_redact(values, line))
             sys.stdout.flush()
     return proc.wait()
 
 
 def redact(name, root, text):
     """What a service said, with its keys taken out before it reaches the agent."""
-    for v in sorted(keys(name, _whose(name, root)).values(), key=len, reverse=True):
+    return _redact(_credentials(name, root)[1], text)
+
+
+def _redact(values, text):
+    for v in sorted(values.values(), key=len, reverse=True):
         if len(v) >= 6:
             text = text.replace(v, "•••")
     return text
@@ -898,7 +1076,7 @@ INSTRUCTIONS = ("Colony runs this connection for the person. A tool marked (held
 def _hold(root, name, c, tool, arguments):
     """A held call put to the person: the gate shows what the agent asked for; their tap runs it. Asked again while
     it waits, it is the same gate."""
-    want = {"connection": name, "tool": tool, "arguments": arguments or {}}
+    want = {"connection": name, "tool": tool, "arguments": arguments or {}, "binding": c["binding"]}
     gate = next((g for g in board.gates(root) if g.get("hold") == want and not g["answer"]), None)
     if gate is None:
         gate = _new_hold(root, name, c, tool, arguments)
@@ -912,7 +1090,7 @@ def _new_hold(root, name, c, tool, arguments):
                           f"The agent asks to run {tool} on {c['title']} with:\n{shown}\n\n"
                           f"\"{HOLD_YES}\" runs it now; its outcome reaches the agent as a note.",
                           consultation=None, points=None, options=[HOLD_YES, HOLD_NO],
-                          hold={"connection": name, "tool": tool, "arguments": arguments or {}})
+                          hold={"connection": name, "tool": tool, "arguments": arguments or {}, "binding": c["binding"]})
 
 
 def run(name, root):
@@ -948,10 +1126,10 @@ def run(name, root):
             if isinstance(msg, dict) and msg.get("id") in lists and isinstance(msg.get("result"), dict):
                 lists.discard(msg["id"])
                 every = msg["result"].get("tools") or []
-                marks = _seen(name, every)
+                marks = _seen(c.get("base", name), every)
                 reads.clear()
                 reads.update(t for t, ro in marks.items() if ro)
-                changed.update((load()["connections"].get(name) or {}).get("changed") or {})
+                changed.update((load()["connections"].get(c.get("base", name)) or {}).get("changed") or {})
                 every = [t for t in every if offer is None or t.get("name") in offer]
                 for tool in every:
                     if waits(tool.get("name")):
@@ -972,6 +1150,12 @@ def run(name, root):
             lists.add(msg.get("id"))
         elif isinstance(msg, dict) and msg.get("method") == "tools/call":
             tool = (msg.get("params") or {}).get("name")
+            try:
+                _credentials(name, root, c["binding"])
+            except (ValueError, OSError):
+                send({"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32602,
+                      "message": "Account changed or unavailable. Reload this connection."}})
+                continue
             if offer is not None and tool not in offer:
                 send({"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32602, "message": f"No tool {tool}."}})
                 continue
@@ -987,10 +1171,10 @@ def run(name, root):
 
 # --- running one: the person's tap ---------------------------------------------------------------------------------
 
-def call(name, tool, arguments, root=None, timeout=180):
+def call(name, tool, arguments, root=None, timeout=180, *, expected=None):
     """One tool call made directly (the person's tap on a held one): the server started with the project's keys,
     greeted, asked, stopped. Returns (text, failed)."""
-    c, proc = _start(name, root)
+    c, proc = _start(name, root, expected)
     reply = {}
 
     def ask(msg):
@@ -1038,12 +1222,15 @@ def release(root, gate):
     h = gate["hold"]
     title = (load()["connections"].get(h["connection"]) or {}).get("title", h["connection"])
     try:
-        text, failed = call(h["connection"], h["tool"], h["arguments"], root)
-    except (OSError, KeyError) as err:
+        c, values = _credentials(h["connection"], root, h.get("binding", ""))
+        title = c["title"]
+        text, failed = call(h["connection"], h["tool"], h["arguments"], root, expected=c["binding"])
+        text = _redact(values, text)
+    except (OSError, KeyError, ValueError) as err:
         text, failed = f"{err.__class__.__name__}: {err}", True
     board.add_note(root, {"gate": gate["id"], "item": gate.get("item")},
                    f"Gate {gate['id']}: the person released {title} {h['tool']}; it "
-                   + ("failed: " if failed else "ran: ") + redact(h["connection"], root, text)[:4000], author="colony")
+                   + ("failed: " if failed else "ran: ") + text[:4000], author="colony")
 
 
 def answered(root, gate, text, comment=""):
