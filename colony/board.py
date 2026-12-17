@@ -9187,7 +9187,12 @@ CHAT = """
   // the person has follow on and the box is not being typed in
   const readingFollow = window.colonyReadingFollow;
   let handScroll = false, handFrom = 0, awayTimer = 0;      // a scroll by hand, below; the reading's own is not one
-  const scrollReading = (fn) => { handScroll = false; clearTimeout(awayTimer); return readingFollow ? readingFollow.programmatic(fn) : fn(); };
+  const scrollReading = (fn) => {
+    clearTimeout(awayTimer);
+    if (handScroll) lookedAway();
+    if (!P.following()) return;
+    stick = false;
+    return readingFollow ? readingFollow.programmatic(fn) : fn(); };
   const focus = (k, go) => { if (!box.isConnected) return;
     const follow = P.following();
     box.querySelectorAll('.say.reading').forEach((x) => { if (!follow || x.dataset.k !== k) x.classList.remove('reading'); });
@@ -9199,7 +9204,7 @@ CHAT = """
     if (r && P.following()) { followed = {k, said}; shine(r); }
     const target = r || el;
     const nav = document.querySelector('nav'), under = nav && getComputedStyle(nav).position === 'sticky' ? nav.getBoundingClientRect().bottom : 0;
-    stick = false; scrollReading(() => window.scrollBy({top: target.getBoundingClientRect().top - under - 12, behavior: 'smooth'})); };
+    scrollReading(() => window.scrollBy({top: target.getBoundingClientRect().top - under - 12, behavior: 'smooth'})); };
   // A part being read from further back than the turns shown (the person, Dec 9: a tap to go to the words being read
   // went nowhere): the chat is fetched back to its turn, kept so as it updates, and the page goes to it once it is there
   const reach = (k) => { if (to === k) return;
@@ -9271,11 +9276,12 @@ CHAT = """
     const r = document.createRange(); r.setStart(x.map[a][0], x.map[a][1]); r.setEnd(en, eo + 1 + tail2);
     return [el, r]; };
   const viewTop = () => { const nav = document.querySelector('nav'); return nav && getComputedStyle(nav).position === 'sticky' ? nav.getBoundingClientRect().bottom : 0; };
-  // the lowest a sentence shows clear: above the box, the player's bar and the phone's thumb button, by a margin, so the
-  // page turns before a line reaches them (the person, Nov 19: the last line before a turn sat behind the player)
+  // The lowest a sentence shows clear, with a margin above any bars or buttons floating at the foot of the chat.
   const viewBottom = () => { const v = window.visualViewport; let b = v ? v.height : innerHeight;
-    [form, document.getElementById('gc'), document.querySelector('#cplayer:not(.cpidle) .cpbar'), document.getElementById('thumb')].forEach((el) => {
-      if (el && !el.hidden && el.offsetHeight) { const r = el.getBoundingClientRect(); if (r.top > 0 && r.top < b) b = r.top; } });
+    const floats = '#gc, #cplayer .cpbar, #cplayer:not(.cpaside) .cppill, #thumb, .chat details.needs';
+    [form, down, ...document.querySelectorAll(floats)].forEach((el) => {
+      if (el.offsetHeight && getComputedStyle(el).visibility === 'visible') {
+        const r = el.getBoundingClientRect(); if (r.top > 0 && r.top < b) b = r.top; } });
     return b - 12; };
   const trace = (k, said, back) => { clearTimeout(turning);
     followed = k && said && P.following() ? {k, said} : null;
@@ -9293,7 +9299,7 @@ CHAT = """
     const top = Math.min(...rs.map((q) => q.top)), above = !!back && top < viewTop();
     if (Math.max(...rs.map((q) => q.bottom)) <= viewBottom() && !above) return;  // all of it shows
     const by = top - viewTop() - 12;
-    if (by > 0 || above) { stick = false; scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); } };
+    if (by > 0 || above) scrollReading(() => window.scrollBy({top: by, behavior: 'smooth'})); };
   const relight = () => { if (!followed) return; const [, r] = find(followed.k, followed.said, true); if (r) shine(r); else replace(); };
   // Scrolled away by hand while a sentence is heard: the page stops following, and the switch says so (the person,
   // Nov 19: it still showed on while the page stayed where they had gone, so going back took two taps, off and on); one
@@ -9316,7 +9322,7 @@ CHAT = """
     const what = s && followed && (shone && shone.startContainer.isConnected ? shone : box.querySelector(`.say[data-k="${CSS.escape(followed.k)}"]`));
     if (what) { const top = viewTop(), bottom = viewBottom() + 12;
       if (!back && [...what.getClientRects()].some((q) => q.bottom > top && q.top < bottom)) return; }   // on, and in sight
-    else if (!back || (s && !followed)) return;        // nothing of this chat's being read: down is where its next reply lands
+    else if (!back) return;                          // no sentence to look away from: down is where the next reply lands
     followed = null; shine(null); P.setFollow(false, back ? 'scrolled back' : 'scrolled away'); };
   window.addEventListener('scroll', () => { if (!handScroll) return; clearTimeout(awayTimer); awayTimer = setTimeout(lookedAway, 350); }, {passive: true});
   sheet.querySelector('.shut').addEventListener('click', () => { sheet.hidden = true; });

@@ -19800,11 +19800,19 @@ class ReadingFollowTest(BoardBase):
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_the_sentence_glows_and_turns_up_before_it_reaches_the_thumb_button_or_the_player(self):
         # the person, Nov 19: the last line before a turn sat behind the player; and a soft glow, not a block
+        self.check_phone_glow()
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_phone_the_sentence_turns_up_before_it_reaches_needs_you(self):
+        self.check_phone_glow("<details class='needs' open><summary>Needs you · 1</summary>"
+                              "<p>Which plan should we try first?</p></details>")
+
+    def check_phone_glow(self, needs=""):
         base = self.serve_reading("<div class='msg'><section class='say' data-k='long' data-t='A'>"
                                   + ''.join(f'<p>Short line number {n} goes on.</p>' for n in range(1, 41))
-                                  + "</section></div><div style='height:1200px'></div>")
+                                  + "</section></div><div style='height:1200px'></div>" + needs)
         shots = os.environ.get('COLONY_SHOTS') or tempfile.mkdtemp()
-        result = subprocess.run(['node', str(ROOT / 'tests/reading_glow_browser.js'), base, shots], text=True,
+        result = subprocess.run(['node', str(ROOT / 'tests/reading_glow_browser.js'), base, shots, 'needs' if needs else ''], text=True,
                                 capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for scheme in ('light', 'dark'):
