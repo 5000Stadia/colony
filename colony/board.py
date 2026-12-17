@@ -13529,8 +13529,8 @@ def own_rows(throttle_unread=False):
 def colony_waits():
     """What waits on the person from colony itself, outside any project's cards (R200): a connection to approve, a
     console's pairing offered. [(what, where it is answered, (its kind, the connection's name or the project))]"""
-    from . import audit, codex_remote, connections
-    out = []
+    from . import audit, codex_remote, connections, hosted
+    out = hosted.inbox()
     try:
         data = connections.load()["connections"]
         for svc, s in connections.services().items():
@@ -13564,7 +13564,12 @@ def colony_cards(back):
     from . import codex_remote, connections
     out = []
     for what, _, (kind, key) in colony_waits():
-        if kind == "connection":
+        if kind == "hosted":
+            from . import hosted
+            row = hosted.requests().get(key)
+            if row:
+                out.append(hosted.render(key, row, back))
+        elif kind == "connection":
             c = connections.load()["connections"].get(key) or {}
             out.append(f"<div class='card inown'><b>{e(what)}</b>{_audit_card(key, c, back, deny=True)}</div>")
         else:
@@ -14228,12 +14233,11 @@ def connections_page(reg):
         connections.refresh_personal()
         audit.kick()                                 # any connection waiting on its audit, started apart from the page
     data, every = connections.load(), [p for p in projects(reg) if p.exists()]
-    out = ["<header><h1>Connections</h1></header><p class='muted'>Outside services your projects reach. Those of your "
-           "Claude and ChatGPT sign-ins (and Claude Code's plugins, Chrome) are off in every project until switched on "
-           "there, on its own Connections page or by its agent (colony connect --on), so a project that never calls one "
-           "spends nothing on it; colony's own are on everywhere unless you switch them off. Through colony, keys "
-           "stay in a file only you can read and what sends or spends waits for your tap; through your Claude or ChatGPT "
-           "sign-in (Claude projects use the one, Codex projects the other), it goes straight out.</p>"]
+    out = ["<header><h1>Connections</h1></header>"
+           "<details class='muted'><summary>How projects get access</summary><p>Claude and ChatGPT connections "
+           "are off in every project until switched on there. They use the program’s own permissions. "
+           "Local connections can be shared across projects and hold actions for your tap. Their keys stay "
+           "on this computer, where programs running as you can read them.</p></details>"]
     def settled(kv):                                 # (R200) what needs the person's action first
         c = data["connections"].get(kv[1].get("colony")) or {}
         return not (kv[1].get("colony") and (not c.get("approved", True) or connections.missing(kv[1]["colony"], c)
@@ -14284,9 +14288,11 @@ def connections_page(reg):
                        " · <b class='warn'>to approve</b>") if review else " · <b class='warn'>keys missing</b>" if lacking else "")
                    + "</summary>" + "".join(body) + "</details>")
     if len(out) == 1:
-        out.append("<div class='card'><p class='muted'>None yet.</p></div>")
-    out.append("<p class='muted'>To add a service, ask any project's agent (\"connect our eBay account\"): it sets it up "
+        out.append("<div class='card'><p class='muted'>No connections configured yet.</p></div>")
+    out.append("<p class='muted'>To add a local service, ask any project's agent (\"connect our eBay account\"): it sets it up "
                "and it shows here for your keys.</p>")
+    from . import hosted
+    out.insert(1, hosted.panel(every))
     return shell(reg, -2, "".join(out))
 
 
@@ -15915,14 +15921,18 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/connections":
-            from . import connections
+            from . import connections, hosted
             name, do = form.get("name", ""), form.get("do")
             try:
                 root = projects(reg)[int(form["p"])] if form.get("p") else None
             except (ValueError, IndexError):
                 return self._send(404, b"No such project.")
             try:
-                if do == "path":
+                if do == "request":
+                    hosted.request(form["project"], form["service"], form.get("reason", ""))
+                elif do == "hosted":
+                    hosted.decide(form["request"], form["action"], form.get("ticket", ""), form.get("scope", ""))
+                elif do == "path":
                     if form.get("how") in ("colony", "claude", "chatgpt", "off") or (root and form.get("how") == "inherit"):
                         connections.choose_path(form.get("svc", ""), root, form["how"])
                 elif do == "own" and root:
@@ -15934,10 +15944,7 @@ class Handler(BaseHTTPRequestHandler):
                         if form.get(f"key_{k}", "").strip():
                             connections.set_key(name, k, form[f"key_{k}"], whose)
                 elif do == "approve":
-                    try:
-                        connections.approve(name)
-                    except ValueError as err:
-                        return self._send(409, shell(reg, -2, f"<h1>Connections</h1><p>{e(str(err))}</p>"))
+                    connections.approve(name)
                 elif do == "remove":
                     connections.remove(name)
                 elif do == "deny":                        # the person's no (R200): off, kept, and its agent told
@@ -15951,6 +15958,8 @@ class Handler(BaseHTTPRequestHandler):
                     connections.accept_tools(name)
                 elif do == "holds":
                     connections.configure(name, root, hold=None if form.get("mode") != "chosen" else sorted(values.get("tool", [])))
+            except ValueError as err:
+                return self._send(409, shell(reg, -2, f"<h1>Connections</h1><p>{e(str(err))}</p>").encode())
             except KeyError:
                 return self._send(404, b"No such connection.")
             back = form.get("back", "/connections")

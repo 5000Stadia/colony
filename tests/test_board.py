@@ -78,6 +78,9 @@ class BoardBase(unittest.TestCase):
         reading.start()
         self.addCleanup(reading.stop)
         from colony import audit
+        directory = patch('colony.hosted_directory.start')  # no live registry fetch in a test watcher's daily pass
+        directory.start()
+        self.addCleanup(directory.stop)
         auditing = patch.object(audit, 'start')       # nor starts a real audit (a fetch and a model) apart from it
         auditing.start()
         self.addCleanup(auditing.stop)

@@ -1765,6 +1765,15 @@ def cmd_connect(a):
     """Outside services: what this project reaches and how, or (add) a new one the person then gives its keys."""
     import shlex
     from . import board, connections
+    if a.request:
+        from . import hosted
+        try:
+            key = hosted.request(board.root_of(), a.request, a.about)
+        except ValueError as err:
+            print(err, file=sys.stderr)
+            return 2
+        print(f"Setup check {key} queued. See Connections or From colony. No access granted.")
+        return 0
     if a.with_:
         command = a.rest[1:] if a.rest[:1] == ["--"] else a.rest
         if not command:
@@ -2780,6 +2789,7 @@ def main(argv=None):
     p.add_argument("--session", action="store_true"); p.set_defaults(fn=cmd_notes)
 
     p = sub.add_parser("connect", help="outside services (an API, a mailbox): what's granted here, or --add one")
+    p.add_argument("--request", metavar="SERVICE", help="check setup for this project, with --about for what it needs")
     p.add_argument("--add", metavar="NAME"); p.add_argument("--title", default="")
     p.add_argument("--command", help="what starts its MCP server, its version pinned (none: keys for your own script)")
     p.add_argument("--with", dest="with_", metavar="NAME", help="run a command with a keys-only connection's keys: --with NAME -- COMMAND")

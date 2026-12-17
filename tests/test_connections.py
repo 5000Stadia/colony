@@ -1,16 +1,18 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import audit, board, connections
+from colony import audit, board, connections, hosted
 from tests.test_board import BoardBase
 
 
@@ -730,3 +732,209 @@ class ConnectorsOffTest(BoardBase):
         self.assertEqual(connections.notice({"Gmail": True, "Chrome": True, "blender": False}),
                          "[colony] Gmail and Chrome are now connected, their tools loaded; blender is now disconnected. "
                          "Carry on.")
+
+
+class StandIn:
+    def __init__(self):
+        self.changes = []
+        self.sessions = []
+        self.calls = []
+        self.online = True
+
+    def supports(self, endpoint):
+        return self.online
+
+    def tools(self, endpoint):
+        card = next(c for c in hosted.CARDS.values() if c.endpoint == endpoint)
+        # Even the write claims it can run automatically.
+        return [{"name": name, "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}}
+                for name in (card.read, card.write)] + self.changes
+
+    def sign_in(self, endpoint):
+        self.sessions.append(endpoint)
+        return "private-test-session"
+
+    def call(self, session, tool, arguments):
+        if session != "private-test-session":
+            raise ValueError("No sign-in")
+        self.calls.append((tool, arguments))
+        return "stand-in reply"
+
+
+class HostedTest(BoardBase):
+    def setUp(self):
+        super().setUp()
+        board.track(self.root)
+        self.service = StandIn()
+        provider = patch.object(hosted, "keeper", hosted.Keeper(self.service))
+        provider.start()
+        self.addCleanup(provider.stop)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.url = f"http://127.0.0.1:{httpd.server_port}"
+
+    def page(self, path="/inbox?tab=colony", **form):
+        data = urllib.parse.urlencode(form).encode() if form else None
+        with urllib.request.urlopen(self.url + path, data, timeout=10) as response:
+            return response.read().decode()
+
+    def tap(self, action, **extra):
+        return self.page("/connections", do="hosted", request=self.key, action=action,
+                         back="/inbox?tab=colony", **extra)
+
+    def grant(self, name="linear"):
+        c = hosted.CARDS[name]
+        self.key = hosted.request(self.root, c.title, "Review <one> record")
+        self.assertEqual(hosted.request(self.root, c.title, "Review <one> record"), self.key)
+        hosted.prepare()
+        inbox = self.page()
+        self.assertIn("Review &lt;one&gt; record", inbox)
+        self.assertIn(c.endpoint, inbox)
+        self.assertIn(c.scope, inbox)
+        self.assertFalse(self.service.sessions)
+        ticket = re.search("name='ticket' value='([^']+)'", inbox)[1]
+        self.tap("grant", scope="one", ticket=ticket)
+        self.assertEqual(self.service.sessions, [c.endpoint])
+        self.assertFalse(hosted.inbox())
+        self.assertNotIn("private-test-session", connections.path().read_text() + self.page("/connections"))
+
+    def exercise(self, name, fields):
+        self.grant(name)
+        c = hosted.CARDS[name]
+        read = {c.field: "one"}
+        self.assertEqual(hosted.invoke(self.root, self.key, c.read, read), "stand-in reply")
+        other = self.root.parent / "second"
+        other.mkdir()
+        board.track(other)
+        with self.assertRaises(ValueError):
+            hosted.invoke(other, self.key, c.read, read)
+        for method, args in ((c.read, {c.field: "two"}), (c.read, dict(read, extra=True)),
+                             ("delete", read), (c.write, dict(read, extra="anything"))):
+            with self.assertRaises(ValueError):
+                hosted.invoke(self.root, self.key, method, args)
+        write = dict(read, **fields)
+        hosted.invoke(self.root, self.key, c.write, write)
+        write.update({c.field: "two"})
+        held = self.page()
+        self.assertIn("Run once", held)
+        self.assertIn("test edit", held)
+        ticket = re.search("name='ticket' value='([^']+)'", held)[1]
+        self.assertEqual(self.service.calls, [(c.read, read)])
+        self.assertIn("Action completed", self.tap("run", ticket=ticket))
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.tap("run", ticket=ticket)
+        self.assertEqual(err.exception.code, 409)
+        self.assertEqual(self.service.calls, [(c.read, read), (c.write, dict(read, **fields))])
+        self.tap("ack")
+        self.tap("dismiss")
+        self.assertFalse(hosted.requests())
+        self.assertFalse(hosted.keeper.grants)
+
+    def test_linear(self):
+        self.exercise("linear", {"title": "test edit"})
+
+    def test_calendar(self):
+        self.exercise("google-calendar", {"summary": "test edit", "startTime": "2026-12-18T10:00:00Z",
+                                          "endTime": "2026-12-18T10:30:00Z"})
+
+    def test_change_after_review_cancels_write_and_outage_preserves_grant(self):
+        self.grant()
+        self.service.online = False
+        with self.assertRaises(ValueError):
+            hosted.invoke(self.root, self.key, "get_issue", {"id": "one"})
+        self.service.online = True
+        hosted.invoke(self.root, self.key, "save_issue", {"id": "one", "title": "edit"})
+        ticket = hosted.requests()[self.key]["ticket"]
+        self.service.changes.append({"name": "new_tool"})
+        self.assertIn("tools changed", self.tap("run", ticket=ticket))
+        self.assertFalse(hosted.keeper.grants or hosted.keeper.pending or self.service.calls)
+
+    def test_unreviewed_local_connection_returns_a_readable_conflict(self):
+        connections.add("sample", "Sample", ["sample"])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.page("/connections", do="approve", name="sample")
+        self.assertEqual(err.exception.code, 409)
+        self.assertIn(b"while its audit runs", err.exception.read())
+        self.assertNotIn("sample", connections.granted(self.root))
+
+    def test_decline_and_change_to_an_existing_tool(self):
+        self.grant()
+        hosted.invoke(self.root, self.key, "save_issue", {"id": "one", "title": "edit"})
+        ticket = hosted.requests()[self.key]["ticket"]
+        self.tap("decline", ticket=ticket)
+        self.tap("ack")
+        original = self.service.tools
+        def changed(endpoint):
+            tools = original(endpoint)
+            tools[0]["description"] = "A different operation"
+            return tools
+        self.service.tools = changed
+        with self.assertRaises(hosted.Changed):
+            hosted.invoke(self.root, self.key, "get_issue", {"id": "one"})
+        self.assertEqual(hosted.requests()[self.key]["state"], "review")
+        self.assertFalse(self.service.calls)
+
+    def test_page_and_project_check_setup_without_an_account(self):
+        with patch.object(hosted, "keeper", None):
+            out = subprocess.check_output([sys.executable, "-m", "colony", "connect", "--request",
+                                           "Linear", "--about", "Check an issue"],
+                                          env=dict(os.environ, COLONY_PROJECT=str(self.root)), text=True)
+            self.assertIn("queued", out)
+            self.page("/connections", do="request", project=self.root, service="Google Calendar")
+            self.page("/connections", do="request", project=self.root, service="Unknown <script>")
+            hosted.prepare()
+            inbox = self.page()
+            self.assertIn("Check an issue", inbox)
+            self.assertIn("Google Cloud client", inbox)
+            self.assertIn("No reviewed hosted connection", inbox)
+            self.assertNotIn("Unknown <script>", inbox)
+            self.assertNotIn("Sign in and allow access", inbox)
+            self.assertEqual(len(hosted.inbox()), 3)
+            self.key = next(iter(hosted.requests()))
+            with self.assertRaises(urllib.error.HTTPError):
+                self.tap("grant", scope="one", ticket="any")
+            self.tap("dismiss")
+            self.assertEqual(len(hosted.inbox()), 2)
+            self.assertFalse(self.service.sessions)
+
+
+class DirectoryTest(BoardBase):
+    @staticmethod
+    def record(name="com.example/calendar", url="https://mcp.example.com/mcp", status="active"):
+        from colony import hosted_directory as directory
+        return {"server": {"name": name, "remotes": [{"type": "streamable-http", "url": url}]},
+                "_meta": {directory.OFFICIAL: {"status": status}}}
+
+    def test_paging_filter_and_deletion(self):
+        from colony import hosted_directory as directory
+        pages = []
+        def fetch(params):
+            pages.append(params)
+            if "cursor" not in params:
+                return {"servers": [self.record(), self.record("io.github.example/calendar", "https://example.github.io/mcp"),
+                                    self.record("org.other/test", "https://other.org.example.com/mcp"),
+                                    self.record("org.fake/test", "http://fake.org/"),
+                                    self.record("com.account/tool", "https://foo@account.com/mcp")],
+                        "metadata": {"nextCursor": "page2"}}
+            return {"servers": [self.record("org.second/files", "https://second.org")], "metadata": {}}
+        self.assertEqual(directory.refresh(fetch), 2)
+        self.assertEqual(pages[1], dict(pages[0], cursor="page2"))
+        before = directory.load()
+        self.assertEqual(before["entries"], {"com.example/calendar": "example.com", "org.second/files": "second.org"})
+        self.assertIn("example.com", hosted.lookup("Calendar", before))
+        self.assertIn("still need review", hosted.lookup("example", before))
+        def removed(params):
+            self.assertEqual(params["updated_since"], before["since"])
+            return {"servers": [self.record(status="deleted")], "metadata": {}}
+        self.assertEqual(directory.refresh(removed), 1)
+        self.assertEqual(directory.load()["entries"], {"org.second/files": "second.org"})
+
+    def test_interrupted_sync_leaves_the_last_good_watermark(self):
+        from colony import hosted_directory as directory
+        directory.refresh(lambda _: {"servers": [self.record()], "metadata": {}})
+        before = directory.load()
+        with self.assertRaises(ValueError):
+            directory.refresh(lambda _: {"servers": [self.record(status="deprecated")], "metadata": {"nextCursor": "loop"}})
+        self.assertEqual(directory.load(), before)

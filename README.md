@@ -167,7 +167,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   where Connections and Models are reached. Along its foot (on a desk, across the window's top) runs a hairline for
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
-  memory, test slots and disk. The Inbox
+  memory, test slots and disk. The pacing controls show when Throttle or Turbo is active, what each setting does
+  and how to change it. From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
   showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
   Remove; a console's pairing with the ChatGPT app, Pair now or Not now. In the Inbox one item fills the page, with what you
@@ -319,15 +320,15 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   program's pick counts only where it reaches the role's target or the home pick's score. Room is kept on each week for second opinions until its last day, and then
   the week is used whole. `colony turbo` and the Usage page say where a new build starts now, and why. A project
   that set its own model or weekly limit keeps it. Each project's own agent goes by the same measure, under its
-  placement in Settings (Automatic, or pinned to Claude or Codex): on Automatic it changes program only at a break
-  in its work, since a move costs most of its conversation, at most once a day, when its week is headed to run out
-  and the other's to leave room; and when its week's limit holds it, it moves to a program with room rather than
-  halt. A pinned project stays and waits for its reset; one you paused never moves. It never moves back onto a week
-  it left before that week resets, and it is told what changed while another program ran the project.
+  placement in Settings (Automatic, or pinned to Claude or Codex). After two hours of sustained pressure,
+  Automatic considers the eligible lead that used the most in the last four hours. It moves at a break, with a
+  handoff for the next program. Colony waits four hours before moving another lead for pace and at least seven
+  days before moving the same lead for pace. A program hitting its limit can also trigger a handoff. A pinned
+  project waits for its reset and a project you paused stays put.
 - **Turbo:** when a program's weekly usage runs behind pace by more than 12, 9, 6 and 3 points on days 3 to 6
   of its week (not in the first two days; on the last, by its hourly forecast, aiming for 99% the hour before the
-  reset), its projects with queued work are turned up, each as it ticks: stronger
-  models, going deeper on its agreed work, research on a topic you type. Alongside the work, never instead
+  reset), projects with queued work can go deeper on approved work or research a topic you type.
+  Stronger models are off by default. Alongside the work, never instead
   of it: an idle console with nothing waiting on you is woken, and models change only at an idle reload; an
   agent with nothing worth doing says so (`colony turbo --nothing`) and isn't woken again until its roadmap
   changes. Once a day, with consulting on, the program's strongest model also writes each such project a
@@ -343,7 +344,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   next idle moment.
 - **Connections:** outside services your projects reach (an eBay account, a mailbox), each an MCP server colony
   starts on this machine, with no gateway or outside account in between, and only in the projects you give it
-  (Settings › Connections). Its keys stay in a file only you can read, typed into Settings, never into a chat. A
+  (Settings › Connections). Enter keys there, never in chat. Local connections store keys under your system
+  account, so programs running as you can read them. A
   tool it holds (one that sends, lists or spends) waits for your tap on the board; the agent hears how it went.
   Your own connectors from your Claude sign-in (Gmail, Drive), and the apps of your ChatGPT sign-in for Codex
   projects, are given project by project the same way. An agent adds one with `colony connect --add` (or keys
@@ -351,6 +353,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   audits it: a fresh model of another family reads the pinned package's code, without running it, and weighs it
   against the asking project's work. Unsafe is refused and the agent told why; a poor fit is shown to you, yours
   to approve anyway.
+  **Check a service** on Connections or `colony connect --request Linear --about "Review one issue"` checks
+  existing connections, setup information and a local copy of hosted listings from the official MCP registry.
+  The daily update fetches public listings without sending project requests. Results appear in **From colony**.
+  A match grants no access. Hosted sign-in is still under development.
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may

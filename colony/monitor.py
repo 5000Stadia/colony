@@ -501,6 +501,8 @@ class Watcher:
         from . import codex_remote
         if providers.usable(providers.get("codex")) and codex_remote.check_wanted():
             codex_remote.check_version(versions.get("codex"))    # native app access, when remote or repair needs it
+        from . import hosted_directory
+        hosted_directory.start()
         self.models_refresh(versions, full=True)
 
     def models_refresh(self, versions, full=False):
@@ -658,7 +660,7 @@ class Watcher:
     def tick(self):
         if board.restore_held():
             return
-        from . import audit, vision, continuation, recovery, repair
+        from . import audit, vision, continuation, recovery, repair, hosted
         console.expire_inputs()                     # retract only proven stale system input, never the person's draft
         try:
             from . import outbox
@@ -739,6 +741,7 @@ class Watcher:
         self.mail()
         recovery.tick_all()                         # work a network drop stopped, once the network is back
         audit.kick()                                # a connection an agent added is audited
+        hosted.prepare()                            # local matches for service requests
         self.events()                               # each project's own checks, start-up prompts, the board's order
 
     def at_work(self, p, working, behind=False, publish=True):
