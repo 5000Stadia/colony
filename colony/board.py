@@ -5167,7 +5167,7 @@ PLAYER = """
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
   // Manual playback still has every notice. Auto takes only notices arriving after the switch came on.
-  let savingStatus = false;
+  let savingStatus = false, statusRevision = 0;
   const autoStatus = (x) => !x.t.startsWith('notice-') || (!savingStatus && firstAt(x) >= Date.parse(L.statusSince));
   let queuedIds = new Set();
   const queued = (p, t) => queuedIds.has(id({p, t}));
@@ -5263,10 +5263,12 @@ PLAYER = """
     looking = true; O.ct.call(window, nextLook);
     try {
       for (const [how, byP, seat] of owed.splice(0)) await send(how, byP, seat);
+      const revision = statusRevision;
       const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && armed ? '&arm=' + encodeURIComponent(new Date(armed).toISOString()) : '');
       const r = await fetch(u, {cache: 'no-store', headers: tag ? {'If-None-Match': tag} : {}}).catch(() => null);
       if (r) { const d = Date.parse(r.headers.get('Date') || ''); if (d) off = d + 500 - Date.now();
         if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) {
+          if (revision !== statusRevision) got.statusSince = L.statusSince;
           L = got; tag = r.headers.get('ETag') || ''; queuedIds = new Set(got.line.filter((x) => x.q).map(id)); paced(got.pace); } } }
       // what the board no longer lists is out for good: this page needn't hold it out any more
       const listed = new Set(); L.line.forEach((x) => x.b.forEach(([k]) => listed.add(mk(x, k))));
@@ -5653,7 +5655,7 @@ PLAYER = """
     const blocks = await texts(x.p, i, ks);
     if (mine !== opening) return;
     opened = ''; loading = false;
-    if (S && !wanted(x)) return replyDone();   // the switch may have changed while the words loaded
+    if (S && S.auto.has(i) && !S.play.has(i) && !autoStatus(x)) return replyDone();   // the switch may have changed while the words loaded
     if (autoPaused() && !(S && S.play.has(i))) { humSync(); return changed(); }
     if (!blocks.length) { if (S) S.want.delete(i); return replyDone(); }      // its words couldn't be had: on to the next
     N = {id: i, p: x.p, t: x.t, name: info.name || '', href: info.href || '', kvoice: info.voice || 'am_echo', kokoro: !!L.ready,
@@ -6260,7 +6262,7 @@ PLAYER = """
     $('.cpstatuserror').hidden = true;
     const r = await fetch('/chat/auto-status', {method: 'POST', body: new URLSearchParams({on: target.checked ? '1' : '0'})}).catch(() => null);
     const got = r && r.ok ? await r.json().catch(() => null) : null;
-    if (got) L.statusSince = got.statusSince;
+    if (got) { statusRevision++; L.statusSince = got.statusSince; }
     else $('.cpstatuserror').hidden = false;
     target.checked = !!L.statusSince;
     savingStatus = target.disabled = false;
