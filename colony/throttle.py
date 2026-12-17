@@ -159,17 +159,20 @@ def tick(now=None):
         for key, provider in providers.PROVIDERS.items():
             if not providers.usable(provider) or not (week := pool.week_position(key, now)) or not week["capacity"]:
                 continue
-            if turbo.pushing(key, state, reg["settings"], now):
-                if week["position"] > 0:
-                    week.update(position=0, ahead_hours=0)
-            elif week["judged"] and week["position"] >= 0 and week["pressure"] is not None:
-                pressures[key] = week["pressure"]
+            if week["phase"] == "pool" and turbo.pushing(key, state, reg["settings"], now) and week["position"] >= 0:
+                week.update(position=0, ahead_hours=0, pressure=1)
             weeks[key] = week
     blend, tolerance, hours = pool.blend(weeks.values())
-    if blend is not None and blend > tolerance and pressures:
+    over = blend is not None and blend > tolerance
+    for key, week in weeks.items():
+        pool_pressure = (over and week["phase"] == "pool" and week["position"] > 0
+                         and week["pressure"] is not None and week["pressure"] > 1)
+        if week["early_hours"] is not None or pool_pressure:
+            pressures[key] = week["pressure"]
+    if pressures:
         limited = usage.paused()
         spend = tokens.project_dollars(roots, now - turbo.DAY, now)
-        reset = min(w["reset"] for w in weeks.values() if w["judged"])
+        reset = min(weeks[key]["reset"] for key in pressures)
         shown = {key: dict(w, pressure=pressures.get(key, 1) if math.isfinite(pressures.get(key, 1)) else None)
                  for key, w in weeks.items()}
         for root in roots:

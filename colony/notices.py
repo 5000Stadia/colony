@@ -3,7 +3,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import board, providers, throttle, turbo, usage
+from . import board, pool, providers, throttle, turbo, usage
 from .board import e
 
 TELL = (("each", "Each time"), ("tell-project", "Not for this project until the reset"),
@@ -16,11 +16,12 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False, accent=None):
+def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False,
+              accent=None, phase=None, forecast=None, early_hours=None, reset=None):
     if used is None or expected is None:
         return ""
     caption = f"{used:g}% used, {expected:.0f}% expected"
-    if on_schedule:
+    if on_schedule and phase is None:
         caption += f", on schedule to use its week, {left_hours:.0f} h left"
     elif position is not None:
         gap = (f"{abs(position):.0f} points ({abs(ahead_hours):.0f} h) {'ahead' if position > 0 else 'behind'}"
@@ -28,6 +29,15 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
         caption += f", {gap}, {left_hours:.0f} h left"
     elif ahead_hours is not None and left_hours is not None:
         caption += f", {turbo.hours_text(ahead_hours, left_hours)}"
+    if phase == "finishing":
+        if early_hours is not None:
+            caption += f", finishing, on course to run out {early_hours:.1f} h early"
+        elif forecast is not None:
+            caption += f", finishing, on course for {min(forecast, 100):.0f}% by its reset in {left_hours:.0f} h"
+        else:
+            caption += ", finishing"
+    elif phase == "used_up":
+        caption += f", used up, resets {usage.when(reset)}"
     fill = max(0, min(100, used))
     marks = ""
     if expected is not None:
@@ -147,7 +157,16 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     project = board.name_of(root)
     weeks, factor = hold["weeks"], hold["factor"]
     blend, tolerance, hours = hold["blend"], hold["tolerance"], hold["tolerance_hours"]
-    pool_line = f"Together {blend:.1f} points ahead of pace, past the {tolerance:.1f}-point ({hours:.1f} h) tolerance"
+    if blend is not None and blend > tolerance:
+        names = [providers.get(key).label for key, w in weeks.items()
+                 if w.get("phase", "pool" if w.get("judged", True) else "settling") == "pool"]
+        subject = "Together" if len(names) > 1 else (names[0] if names else "The pool is")
+        pool_line = (f"{subject} {blend:.1f} points ahead of pace, past the "
+                     f"{tolerance:.1f}-point ({hours:.1f} h) tolerance")
+    else:
+        pool_line = ". ".join(f"{providers.get(key).label} is on course to run out {w['early_hours']:.1f} h before "
+                              f"its reset, past its {pool.tolerance_hours(w['left_hours']):.1f} h tolerance"
+                              for key, w in weeks.items() if w.get("early_hours") is not None)
     project_line = f"this project {factor:.1f}×" if factor is not None else "this project waits for weekly room"
     if factor is None:
         project_fact = "A week this project spends on has no room left. It waits while that pace holds."
@@ -161,6 +180,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     rows = [gauge_row(providers.get(key).label, w["used"], w["expected"],
                       ahead_hours=w["ahead_hours"], left_hours=w["left_hours"],
                       position=w["position"], on_schedule=w["on_schedule"],
+                      phase=w.get("phase"), forecast=w.get("forecast"), early_hours=w.get("early_hours"), reset=w["reset"],
                       accent=providers.get(key).accent) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")

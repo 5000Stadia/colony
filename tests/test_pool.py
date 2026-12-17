@@ -400,7 +400,7 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex",
                          "the other week's last hour, with room it would lose")
 
-    def test_a_last_day_is_weighed_by_its_recent_rate_not_the_whole_weeks(self):
+    def test_a_finishing_week_with_room_to_lose_routes_first(self):
         from colony import turbo
         # Nov 26: Claude's week 91% used, 20 hours from its reset, its busiest projects moved off a day before (a point a
         # day since); Codex's 14% used with five days to go. By the whole week's rate Claude's ran out, and builds left it.
@@ -408,14 +408,13 @@ class PoolTest(unittest.TestCase):
         with patch.object(turbo, "rate", lambda key, now: 0.11 if key == "claude" else 0.57):
             self.assertEqual(pool.pressure("claude", self.now), pool.ENDING, "on course for 93%: the reset takes the rest")
             got = pool.choose(self.root, "routine", self.now)
-            self.assertEqual(got["program"], "codex", "its larger gap wins even against the cheaper last-day share")
-            self.assertEqual(got["zones"], {"claude": 2, "codex": 1})
-            self.weeks["codex"] = (22, self.now + 5.4 * 86400)
-            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude",
-                             "within tolerance, the cheaper last-day share wins")
-        self.weeks["codex"] = (14, self.now + 5.4 * 86400)
+            self.assertEqual(got["program"], "claude", "room about to expire has first call even without a Turbo record")
+            self.assertEqual(got["zones"], {"claude": 0, "codex": 1})
         with patch.object(turbo, "rate", lambda key, now: 0.42):    # on course for 99.4%: room it would use
             self.assertGreater(pool.pressure("claude", self.now), 0.9)
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "codex")
+            self.assertEqual(got["zones"], {"claude": 2, "codex": 1})
         with patch.object(turbo, "rate", lambda key, now: None):    # no recent rate: the whole week's decides, as before
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
 

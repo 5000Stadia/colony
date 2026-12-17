@@ -1004,7 +1004,8 @@ class ThrottleTest(TurboBase):
         self.assertAlmostEqual(blend(3, (4, 6))[0], 5)
         self.assertAlmostEqual(blend(0, (0, 0))[1], 4.76, places=2)
         self.assertAlmostEqual(blend(0.5, (0, 0))[1], 4.46, places=2)
-        self.assertAlmostEqual(blend(6.25, (0, 0))[1], 1.04, places=2)
+        self.assertAlmostEqual(blend(6 - 1 / 1440, (0, 0))[1], 1.19, places=2)
+        self.assertEqual(blend(6.25, (0, 0)), (None, None, None))
 
     def test_a_fast_first_day_can_trigger_throttle_from_hour_twelve(self):
         self.read_at(self.now, used=400 / 7)
@@ -1026,37 +1027,108 @@ class ThrottleTest(TurboBase):
     def test_last_day_gasses_out_on_schedule_and_counts_only_an_early_overrun(self):
         self.resets = self.now + 12 * HOUR
         self.read_at(self.now, used=96)
-        self.readings["codex"] = reading(61, 4.1, self.now)
+        self.readings["codex"] = reading(60, 4.1, self.now)
+        other = self.project("other", "codex")
+        self.finish(other, self.now)
         with patch.object(turbo, "rate", return_value=0.37):  # out just over an hour before reset, inside 1.5h
             week = pool.week_position("claude", self.now)
             self.assertTrue(week["on_schedule"])
             self.assertEqual(week["position"], 0)
-            throttle.tick(self.now)
-            self.assertIsNone(self.status())
+            for available in (True, False):
+                with self.subTest(other_available=available):
+                    self.alt_available = available
+                    throttle.tick(self.now)
+                    self.assertFalse(throttle.load()["projects"])
         with patch.object(turbo, "rate", return_value=0.7):
             week = pool.week_position("claude", self.now)
             self.assertFalse(week["on_schedule"])
             self.assertAlmostEqual(week["position"], 4.4)
             self.assertAlmostEqual(week["pressure"], pool.pressure("claude", self.now))
-            throttle.tick(self.now)
-            self.assertAlmostEqual(self.status()["factor"], week["pressure"])
-            turbo.save({"claude": dict(on=True, stretch=True, hold=False, at=self.now, resets_at=self.resets)})
-            throttle.tick(self.now)
-            self.assertIsNone(self.status(), "the project does not wait while Turbo pushes its week")
-            self.assertEqual(throttle.load()["projects"], {})
+            for available in (True, False):
+                with self.subTest(other_available=available):
+                    self.alt_available = available
+                    throttle.tick(self.now)
+                    hold = self.status()
+                    if available:
+                        self.assertLess(hold["blend"], hold["tolerance"])
+                    else:
+                        self.assertIsNone(hold["blend"])
+                    self.assertAlmostEqual(hold["factor"], week["pressure"])
+                    self.assertEqual(hold["reset"], self.resets)
+                    self.assertEqual(set(throttle.load()["projects"]), {str(self.root)})
+                    band = notices.throttle_band(self.root, "roadmap", board.registry()["settings"], self.now, hold)
+                    self.assertIn("Claude Code is on course to run out 6.3 h before its reset, past its 1.5 h tolerance", band)
+                    self.assertIn("finishing, on course to run out 6.3 h early", band)
 
-    def test_a_pushing_week_is_neutral_even_when_the_other_week_triggers_throttle(self):
+    def test_a_finishing_week_leaves_the_blend_until_its_reset(self):
         other = self.project("other", "codex")
-        self.resets = self.now + 12 * HOUR
-        self.read_at(self.now, used=96)
-        turbo.save({"claude": dict(on=True, stretch=True, hold=False, at=self.now, resets_at=self.resets)})
+        self.resets = self.now + DAY
+        self.read_at(self.now - 1, used=50)
+        self.readings["codex"] = reading(4.1 / 7 * 100 + 6, 4.1, self.now - 1)
         self.finish(other, self.now)
-        with patch.object(turbo, "rate", return_value=0.7):
+        with patch.object(turbo, "rate", return_value=0.1):
+            before = pool.week_position("claude", self.now - 1)
+            codex = pool.week_position("codex", self.now)
+            self.assertEqual(before["phase"], "pool")
+            self.assertLess(pool.blend([before, codex])[0], 0)
             throttle.tick(self.now)
-        hold = throttle.project_status(other, throttle.load(), board.registry()["settings"], self.now)
-        self.assertEqual(hold["weeks"]["claude"]["position"], 0)
-        self.assertAlmostEqual(hold["blend"], hold["weeks"]["codex"]["position"] / 2)
+        settings = board.registry()["settings"]
+        hold = throttle.project_status(other, throttle.load(), settings, self.now)
+        claude = hold["weeks"]["claude"]
+        self.assertEqual(claude["phase"], "finishing")
+        self.assertLess(claude["position"], -30)
+        self.assertAlmostEqual(hold["blend"], codex["position"])
+        self.assertEqual(hold["tolerance_hours"], pool.tolerance_hours(codex["left_hours"]))
+        self.assertEqual(hold["reset"], codex["reset"])
         self.assertIsNone(self.status())
+        band = notices.throttle_band(other, "roadmap", settings, self.now, hold)
+        self.assertIn("Codex 6.0 points ahead of pace", band)
+        self.assertIn("finishing, on course for 52% by its reset in 24 h", band)
+
+        self.read_at(self.resets - 1, used=95)
+        self.readings["codex"] = reading(5.1 / 7 * 100 + 6, 5.1, self.resets)
+        self.finish(other, self.resets)
+        turned = pool.week_position("claude", self.resets)
+        self.assertEqual((turned["phase"], turned["position"]), ("settling", 0))
+        blend, tolerance, _ = pool.blend([turned, pool.week_position("codex", self.resets)])
+        self.assertAlmostEqual(blend, 3)
+        self.assertLess(blend, tolerance)
+        throttle.tick(self.resets)
+        self.assertFalse(throttle.load()["projects"])
+
+    def test_running_out_at_the_reset_reads_zero_ahead_on_both_sides(self):
+        self.resets = self.now + 1
+        with patch.object(turbo, "rate", return_value=1):
+            self.read_at(self.now, used=100 - 1 / HOUR)
+            week = pool.week_position("claude", self.now)
+            self.assertTrue(week["on_schedule"])
+            self.assertAlmostEqual(week["position"], 0)
+            self.read_at(self.now, used=100)
+            self.assertEqual(pool.week_position("claude", self.now)["position"], 0)
+            self.assertEqual(pool.week_position("claude", self.resets)["position"], 0)
+            self.resets += turbo.WEEK
+            self.read_at(self.now + 1, used=0)
+            self.assertEqual(pool.week_position("claude", self.now + 1)["position"], 0)
+
+    def test_spend_on_a_used_up_week_adds_no_wait_after_a_move(self):
+        other = self.project("other", "codex")
+        board.project_settings(self.root, {"provider": "codex"})
+        self.finish(other, self.now)
+        self.read_at(self.now, used=100)
+        spend = {str(self.root): {"claude": 99, "codex": 1}}
+        with patch.object(tokens, "project_dollars", return_value=spend):
+            self.readings["codex"] = reading(45, 4.1, self.now)
+            throttle.tick(self.now)
+            self.assertFalse(throttle.load()["projects"])
+            self.readings["codex"] = reading(80, 4.1, self.now)
+            throttle.tick(self.now)
+        self.assertIsNone(self.status())
+        settings = board.registry()["settings"]
+        hold = throttle.project_status(other, throttle.load(), settings, self.now)
+        self.assertEqual(hold["weeks"]["claude"]["pressure"], 1)
+        self.assertAlmostEqual(hold["blend"], hold["weeks"]["codex"]["position"])
+        band = notices.throttle_band(other, "roadmap", settings, self.now, hold)
+        self.assertIn(f"used up, resets {usage.when(self.resets)}", band)
 
     def test_cooler_spend_gets_a_shorter_wait_and_a_week_with_room_gets_none(self):
         hot, mixed = self.project("other", "codex"), self.project("mixed")
@@ -1086,10 +1158,10 @@ class ThrottleTest(TurboBase):
         throttle.tick(self.now)
         self.assertTrue(self.status(), "Claude's week alone is over")
         self.alt_available = True
-        self.readings["codex"] = reading(2, 0.5, self.now)          # half a day into its week
+        self.readings["codex"] = reading(2, (12 * HOUR - 1) / DAY, self.now)
         with patch.object(pool, "holds", side_effect=lambda key, now: 100 if key == "claude" else 1000):
             fresh = pool.week_position("codex", self.now)
-            self.assertAlmostEqual(fresh["position"], 2 - 50 / 7)
+            self.assertEqual((fresh["phase"], fresh["position"]), ("settling", 0))
             self.assertEqual(fresh["capacity"], 1000)
             throttle.tick(self.now)
             self.assertIsNone(self.status(), "the fresh week has the room Claude's lacks")

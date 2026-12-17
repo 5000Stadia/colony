@@ -371,7 +371,7 @@ def tolerance_hours(left_hours):
 
 
 def week_position(key, now):
-    """A fresh week's position in points, and the clock and dollars used to weigh it."""
+    """A fresh week's phase, position in points, and the clock and dollars used to weigh it."""
     from . import turbo, usage
     reading = usage.reading(key) or {}
     week = (reading.get("windows") or {}).get("weekly") or {}
@@ -383,32 +383,44 @@ def week_position(key, now):
         until = reset + WEEK
         return dict(used=0, expected=0, position=0, ahead_hours=0, left_hours=(until - now) / turbo.HOUR,
                     period_hours=WEEK / turbo.HOUR, reset=until, capacity=holds(key, now), pressure=1,
-                    judged=False, on_schedule=False)
+                    phase="settling", forecast=None, early_hours=None, on_schedule=False)
     start, base = turbo.window_start(reset, WEEK, began(key, now, reset))
     expected = turbo.expected(reset, now, began=(start, base))
     left_hours, period_hours = (reset - now) / turbo.HOUR, (reset - start) / turbo.HOUR
     pace = pressure(key, now, details=True) or {"pressure": None, "recent_rate": None}
     recent = pace["recent_rate"]
-    judged = now - start >= JUDGE_AFTER and not early(key, now)
-    position = used - expected if judged else 0
+    if used >= 100:
+        phase = "used_up"
+    elif now - start < JUDGE_AFTER or early(key, now):
+        phase = "settling"
+    elif reset - now <= turbo.STRETCH:
+        phase = "finishing"
+    else:
+        phase = "pool"
+    position = used - expected if phase != "settling" else 0
+    forecast = early_hours = None
     on_schedule = False
-    if judged and recent is not None:
+    tolerance = tolerance_hours(left_hours)
+    if phase == "used_up" and left_hours <= tolerance:
+        position = 0
+    if phase == "finishing" and recent is not None:
         forecast = used + recent * left_hours
-        early_use = used + recent * max(0, left_hours - tolerance_hours(left_hours))
+        early_use = used + recent * max(0, left_hours - tolerance)
         if early_use > 100:
             position = forecast - 100
+            early_hours = left_hours - (100 - used) / recent
         else:
             on_schedule = forecast >= 100
-            position = min(position, 0)
+            position = 0 if on_schedule else min(position, 0)
     ahead_hours = position * period_hours / (100 - base) if base < 100 else 0
     return dict(used=used, expected=expected, position=position, ahead_hours=ahead_hours, left_hours=left_hours,
                 period_hours=period_hours, reset=reset, capacity=holds(key, now), pressure=pace["pressure"],
-                judged=judged, on_schedule=on_schedule)
+                phase=phase, forecast=forecast, early_hours=early_hours, on_schedule=on_schedule)
 
 
 def blend(weeks):
     """Dollar-weighted position, and the tolerance in points and hours on the same clock."""
-    measured = [w for w in weeks if w and w["capacity"]]
+    measured = [w for w in weeks if w and w["capacity"] and w["phase"] in ("pool", "settling")]
     total = sum(w["capacity"] for w in measured)
     if not total:
         return None, None, None
@@ -531,13 +543,15 @@ def _helper_pick(key, tier, minimum):
 
 
 def routing_zones(weeks, state, settings, now):
-    """Prefer Turbo, then weeks within tolerance of the furthest-behind eligible pick."""
+    """Prefer Turbo and room about to expire, then weeks within tolerance of the furthest-behind pick."""
     from . import turbo
     _, tolerance, _ = blend(weeks.values())
     lowest = min((w["position"] for w in weeks.values() if w), default=0)
     zones = {}
     for key, week in weeks.items():
-        if early(key, now) or turbo.pushing(key, state, settings, now):
+        room_to_lose = (week and week["phase"] == "finishing"
+                        and week["forecast"] is not None and week["pressure"] == ENDING)
+        if early(key, now) or turbo.pushing(key, state, settings, now) or room_to_lose:
             zones[key] = 0
         else:
             ahead = week and tolerance is not None and week["position"] - lowest > tolerance
@@ -629,7 +643,7 @@ def choose(root, tier, now=None):
         label = providers.get(key).label
         zone = zones[key]
         if zone > home_zone:
-            out["passed"][key] = ("its own program has spare weekly capacity (Turbo)" if home_zone == 0
+            out["passed"][key] = ("its own program has first call on new work" if home_zone == 0
                                   else "its week is further ahead of pace than the tolerance allows")
             continue
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
@@ -637,7 +651,7 @@ def choose(root, tier, now=None):
         choice = dict(program=key, model=theirs["model"], effort=theirs.get("effort"))
         p = weighted_share(key, c, weeks[key], now)
         if zone < home_zone:
-            why = (f"{label} has spare weekly capacity (Turbo)" if zone == 0
+            why = (f"{label} has first call on new work" if zone == 0
                    else f"{label}'s week is further behind pace by more than the tolerance")
         elif price is None or p is None:
             if early_why and not early(home, now):
