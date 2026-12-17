@@ -10742,8 +10742,9 @@ def item_gate_counts(gs):
 
 
 def item_dot(it, waiting=False):
-    state = "verify" if waiting else shown(it)
-    label = "waiting on you" if waiting else LABEL[state]
+    # the board's colours (the person's rule): a decision waiting on them purple, ready for their try blue
+    state = "needs" if waiting else shown(it)
+    label = "a decision waits on you" if waiting else LABEL[state]
     return f"<i class='jd {state}' title='{label}'></i>"
 
 
@@ -16638,7 +16639,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mcards .mcard { margin-bottom:0 } .mcards + details { margin-top:12px }
 .jabout { margin:2px 0 8px; font-size:13px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere }
 .jd { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--muted); display:inline-block }
-.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--needs); background:var(--needs-bg) }
+.jd.done { background:var(--accent); border-color:var(--accent) } .jd.verify { border-color:var(--try); background:var(--try-bg) }
+.jd.needs { border-color:var(--needs); background:var(--needs-bg) }
 .jd.doing { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 35%, transparent) }
 .mcard:has(.msdot.working) .jd.doing { --pulse:var(--accent); animation:beat 1.6s ease-in-out infinite }
 .jd.held { border-color:color-mix(in srgb, var(--accent) 60%, var(--muted)); border-style:dotted }

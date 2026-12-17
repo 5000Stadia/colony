@@ -13456,7 +13456,8 @@ const { chromium } = require('/opt/colony-test-playwright');
     const itemDot = text => list.locator('.item summary').filter({hasText: text}).locator('.jd');
     const pulse = itemDot('Build the shelf');
     const waits = [card.locator('.mrow summary').filter({hasText: 'Choose the wood'}).locator('.jd'),
-      itemDot('Choose the wood'), itemDot('Try the bench')];
+      itemDot('Choose the wood')];
+    const tried = itemDot('Try the bench');      // at the person's try: blue, not a decision's purple
     await pulse.waitFor();
     assert.equal(await animation(pulse), 'none');
     // Update the same project dot that the regular status poll uses, without reloading the roadmap.
@@ -13469,6 +13470,9 @@ const { chromium } = require('/opt/colony-test-playwright');
       assert.equal(await animation(dot), 'none');
       assert.equal(await dot.evaluate(el => getComputedStyle(el).borderTopColor), purple);
     }
+    assert.equal(await animation(tried), 'none');
+    assert.notEqual(await tried.evaluate(el => getComputedStyle(el).borderTopColor), purple);
+    assert.equal(await tried.evaluate(el => getComputedStyle(el).borderTopColor), 'rgb(47, 106, 168)');
     await page.unroute('**/status?**');
     await page.waitForFunction(() => !document.querySelector('#ms-M1 .msdot').classList.contains('working'));
     assert.equal(await animation(active), 'none');
