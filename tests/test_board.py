@@ -2257,6 +2257,42 @@ class ChatTest(BoardBase):
         shown = board.gate_body(self.root, 0, dict(again, answer=None, answered_at=None), "/")
         self.assertIn("You asked:</span> this one?</p><a class='shot'", shown, "the picture with the question")
 
+    def test_phone_videos_past_the_old_limit_go_with_a_message_whole_and_too_much_says_why(self):
+        # Dec 16: the person's two short videos went unsent, past a 25 MB limit, and the box said only that the board
+        # could not be reached
+        board.track(self.root)
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_address[1]}"
+        cut = b"----WebKitFormBoundaryq8Zx3"
+        clip = (os.urandom(1 << 20) + b"\r\n--" + cut[:-2] + b"\r\n\r\n") * 20 + os.urandom(1 << 20) * 10
+        def form(*files):
+            return (b"--" + cut + b"\r\nContent-Disposition: form-data; name=\"p\"\r\n\r\n0\r\n"
+                    b"--" + cut + b"\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nwatch these\r\n"
+                    + b"".join(b"--" + cut + b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + n.encode()
+                               + b"\"\r\nContent-Type: video/quicktime\r\n\r\n" + d + b"\r\n" for n, d in files)
+                    + b"--" + cut + b"--\r\n")
+        def send(body):
+            return urllib.request.urlopen(urllib.request.Request(f"http://{host}/chat/send", data=body, headers={
+                "Host": host, "Origin": f"http://{host}", "Content-Type": "multipart/form-data; boundary=" + cut.decode()}))
+        with patch.object(board.console, "ensure", return_value="s"), \
+                patch.object(board.console, "paste_into", return_value=True) as pasted:
+            self.assertEqual(send(form(("IMG_0601.MOV", clip), ("café.mov", clip[::-1]))).status, 204)
+            uploads = self.root / ".board" / "uploads"
+            self.assertEqual((uploads / "IMG_0601.MOV").read_bytes(), clip, "a 41 MB video kept whole, past the old 25 MB")
+            self.assertEqual(len(list(uploads.iterdir())) - 1, 2)
+            self.assertTrue(pasted.call_args[0][1].endswith("\n\nwatch these"))
+            with patch.object(pins, "UPLOAD_LIMIT", 1 << 20), self.assertRaises(urllib.error.HTTPError) as refused:
+                send(form(("big.mov", clip)))
+        self.assertEqual(refused.exception.code, 413)
+        self.assertRegex(refused.exception.read().decode(), r"^Not sent: the files come to \d+ MB; the board takes up to 1 MB at once\.")
+        js = board.player_js()
+        self.assertNotIn("@UPLOAD@", js)
+        self.assertIn(f"if (size > {pins.UPLOAD_LIMIT})", js, "the player's box says it before sending")
+        self.assertIn(f"data-max='{pins.UPLOAD_LIMIT}'", board.chat_page("0", self.root), "and Chat's own box")
+
     def test_a_tapped_answer_leaves_the_page_at_once_and_is_sent_behind_it(self):
         board.track(self.root)
         page = board.render(board.registry(), 0, "chat")
@@ -2874,7 +2910,7 @@ process.stdout.write(JSON.stringify({
             said += f" || record: {record} || started: {began} || tmux: {panes.returncode} {panes.stdout!r} {panes.stderr!r}"
         self.assertIn("its agent isn't running; it stopped with an error (exit 1), its last words: error: unknown option "
                       "-SnackStand", said)
-        self.assertIn("r.status === 503 ? await r.text()", board.CHAT)
+        self.assertIn("(r.status === 503 || r.status === 413) ? await r.text()", board.CHAT)
         console.COMMAND = "true"
         console.ensure(self.root, settle=2)
         self.assertIsNone(console.died(name), "ended without an error (a /exit): nothing to explain")
