@@ -172,7 +172,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   what was approved.
   The top bar is the **Inbox**, with its count always in view (it glows while a project needs you; beside it, what is
   ready to try and, outlined, what colony itself asks, such as a connection to approve), and Settings,
-  where Connections and Models are reached. Along its foot (on a desk, across the window's top) runs a hairline for
+  where Connections and Models are reached. To open **Usage**, tap the list at the left of the project tabs and
+  choose **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
   memory, test slots and disk. The pacing controls show when Throttle or Turbo is active, what each setting does

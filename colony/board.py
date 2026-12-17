@@ -4420,7 +4420,7 @@ def band_list(plist, pid, listed):
                     for k, label in (("recent", "Recent"), ("nest", "Nest A–Z"), ("name", "Project A–Z")))
     return (f"<div class='bandshade' hidden></div><div class='bandpop' role='dialog' aria-label='All projects' hidden>"
             # (R264) on a phone the board's Overview is reached from here: the top bar's left names the page instead
-            f"<a class='bandhome' href='/'>Overview</a>"
+            "<div class='bandlinks'><a class='bandhome' href='/'>Overview</a><a href='/usage'>Usage</a></div>"
             f"<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
             f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}</div>")
 
@@ -14606,7 +14606,7 @@ def settings_page(reg):
                                           + ("carry on on credits" if s.get('credits') == 'use' else "no credits")),
                 card(hours_fields)),
         section("usage", "Usage", "Turbo · Throttle",
-                card("<h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
+                card("<p><a href='/usage'>Open Usage →</a></p><h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
                      "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
                      "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
                      "would run out early. Your own messages still go through.</p>" + throttle_fields,
@@ -17669,7 +17669,11 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }
 .tabs .tabaim { display:flex; align-items:center; gap:6px; margin-left:auto; padding:4px 12px; border-radius:7px; background:none; color:var(--muted) }
 .tabs .tabaim:hover { background:var(--sunk); color:var(--ink) } .tabs .tabaim svg { width:18px; height:18px }
-.pagehere, .bandhome { display:none }
+.pagehere { display:none }
+.bandlinks { display:flex; gap:8px; margin-bottom:8px }
+.bandlinks a { display:flex; align-items:center; justify-content:center; flex:1; min-height:46px; padding:0 8px; border-radius:8px;
+  font-weight:700; color:inherit; text-decoration:none; background:var(--sunk) }
+.bandlinks a:is(:hover,:focus-visible,:active) { color:var(--card); background:var(--accent) }
 .newseal { position:absolute; top:-9px; right:0; width:30px; height:30px; pointer-events:none;
   transform:rotate(-10deg); fill:color-mix(in srgb, var(--ready) 58%, #143b28) }
 .newseal text { fill:#fff; font-size:8.5px; font-weight:800 }
@@ -18106,8 +18110,6 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
   nav .proj.home .pname { display:none } nav .proj.home { pointer-events:none }
   .pagehere { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     font-weight:700; letter-spacing:.02em }
-  .bandhome { display:flex; align-items:center; min-height:44px; padding:0 14px; margin-bottom:6px; border-radius:8px;
-    font-weight:700; color:inherit; text-decoration:none; background:var(--sunk) }
   main { padding-bottom:78px }
   :where(body:has(.tabs[data-view])) main { padding-bottom:calc(26px + var(--board-foot)) }
   .composer { bottom:calc(12px + var(--board-foot)) }

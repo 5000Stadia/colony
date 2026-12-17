@@ -2137,6 +2137,7 @@ class ChatTest(BoardBase):
         for sort in ("data-s='recent' aria-pressed='false'>Recent", "data-s='nest' aria-pressed='false'>Nest A–Z",
                      "data-s='name' aria-pressed='false'>Project A–Z"):
             self.assertIn(sort, listing)
+        self.assertIn("href='/'>Overview</a><a href='/usage'>Usage</a>", listing)
         self.assertNotIn("All projects page", listing, "All projects is the front page now")
         self.assertIn("localStorage.setItem('bandsort'", board.CHIPS)
         self.assertIn("h.textContent = last || 'In no nest'", board.CHIPS)
@@ -22384,6 +22385,8 @@ const {chromium} = require('/opt/colony-test-playwright');
     await page.locator('nav .bandlist').tap();
     const first = page.locator('.bandpop a').first();
     assert(await first.innerText() === 'Overview' && await first.getAttribute('href') === '/', 'the projects list opens on the Overview');
+    const usage = page.locator('.bandlinks a[href="/usage"]'), target = await usage.boundingBox();
+    assert(target.height >= 44 && target.width >= 44 && target.y === (await first.boundingBox()).y);
     await page.locator('.bandshade').tap({position: {x: 20, y: 700}});
     assert(await chat.count() === 0, 'no shortcut on ' + path);
     await more.tap();
