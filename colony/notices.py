@@ -23,7 +23,7 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
     caption = f"{used:g}% used, {expected:.0f}% expected"
     if on_schedule and phase is None:
         caption += f", on schedule to use its week, {left_hours:.0f} h left"
-    elif position is not None:
+    elif position is not None and phase not in ("finishing", "used_up"):
         gap = (f"{abs(position):.0f} points ({abs(ahead_hours):.0f} h) {'ahead' if position > 0 else 'behind'}"
                if round(position) else "on pace")
         caption += f", {gap}, {left_hours:.0f} h left"
@@ -31,11 +31,11 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
         caption += f", {turbo.hours_text(ahead_hours, left_hours)}"
     if phase == "finishing":
         if early_hours is not None:
-            caption += f", finishing, on course to run out {early_hours:.1f} h early"
+            caption += f", finishing: on course to run out {early_hours:.1f} h before its reset"
         elif forecast is not None:
-            caption += f", finishing, on course for {min(forecast, 100):.0f}% by its reset in {left_hours:.0f} h"
+            caption += f", finishing: on course for {min(forecast, 100):.0f}% by its reset in {left_hours:.0f} h"
         else:
-            caption += ", finishing"
+            caption += f", finishing, {left_hours:.0f} h left"
     elif phase == "used_up":
         caption += f", used up, resets {usage.when(reset)}"
     fill = max(0, min(100, used))

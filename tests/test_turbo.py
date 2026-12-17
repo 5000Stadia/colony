@@ -1058,7 +1058,7 @@ class ThrottleTest(TurboBase):
                     self.assertEqual(set(throttle.load()["projects"]), {str(self.root)})
                     band = notices.throttle_band(self.root, "roadmap", board.registry()["settings"], self.now, hold)
                     self.assertIn("Claude Code is on course to run out 6.3 h before its reset, past its 1.5 h tolerance", band)
-                    self.assertIn("finishing, on course to run out 6.3 h early", band)
+                    self.assertIn("finishing: on course to run out 6.3 h before its reset", band)
 
     def test_a_finishing_week_leaves_the_blend_until_its_reset(self):
         other = self.project("other", "codex")
@@ -1083,7 +1083,7 @@ class ThrottleTest(TurboBase):
         self.assertIsNone(self.status())
         band = notices.throttle_band(other, "roadmap", settings, self.now, hold)
         self.assertIn("Codex 6.0 points ahead of pace", band)
-        self.assertIn("finishing, on course for 52% by its reset in 24 h", band)
+        self.assertIn("finishing: on course for 52% by its reset in 24 h", band)
 
         self.read_at(self.resets - 1, used=95)
         self.readings["codex"] = reading(5.1 / 7 * 100 + 6, 5.1, self.resets)
