@@ -2668,6 +2668,11 @@ process.stdout.write(JSON.stringify({
   alwaysOne: keys(upTo(later, later.b, [notice])),
   order: inOrder([later, notice, elsewhere]).map((x) => x.t),
   ties: inOrder([{p: '0', t: 'x', b: [['1', at('00:00')]]}, {p: '0', t: 'y', b: [['2', at('00:00')]]}]).map((x) => x.t),
+  skipAbove: skipping(turn, 'a', [notice]),
+  skipFromSecond: skipping(turn, 'b', [notice]),
+  skipUnder: skipping(later, 'c', []),
+  skipNoNotice: skipping(turn, 'a', [elsewhere, early]),
+  skipQueued: skipping(Object.assign({q: '1'}, turn), 'a', [notice]),
 }));"""
         out = subprocess.run(["node", "-e", node], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -2680,6 +2685,14 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(got["order"], ["other", "notice-library-x", "turn"],
                          "by the first part not yet heard: the notice before the rest of the reply it landed in")
         self.assertEqual(got["ties"], ["x", "y"], "the board's order kept where two land at once")
+        self.assertEqual(got["skipAbove"], ["a", "b"],
+                         "⏭ above a notice leaves the words under it to be heard after it (Dec 17: they went with it)")
+        self.assertEqual(got["skipFromSecond"], ["b", "a"], "a part before the one it began with goes too, as before")
+        self.assertEqual(got["skipUnder"], ["c"])
+        self.assertEqual(got["skipNoNotice"], ["a", "b", "c"], "with no notice in it, the whole reply")
+        self.assertEqual(got["skipQueued"], ["a", "b", "c"], "a reply put in the line by hand goes whole")
+        self.assertIn("markParts(N, [...new Set(skipping(turn, N.blocks[0] && N.blocks[0].k, others)", js,
+                      "⏭ marks what skipping gives, not the whole turn")
 
     def test_clips_are_made_ahead_only_where_turned_on_and_while_the_machine_is_quiet(self):
         from colony import voice

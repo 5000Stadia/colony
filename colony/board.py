@@ -5088,6 +5088,12 @@ PLAYER = """
     const start = Date.parse(parts[0][1]) || 0;
     const cut = Math.min(...others.filter((y) => y.p === x.p && !y.q).map(firstAt).filter((t) => t > start));
     return parts.filter(([, at], i) => !i || (Date.parse(at) || 0) < cut); };
+  // ⏭ takes the reply as this reading has it, from the part it began with up to a notice of its project that landed
+  // after that part: the words under the notice are a reading of their own, heard after it (Dec 17: ⏭ on the part
+  // above a Library pin took the words under it too, so the notice was heard and none of them). A reply put in the
+  // line by hand is skipped whole.
+  const skipping = (x, from, others) => { const first = !x.q && x.b.find(([k]) => k === from);
+    return (first ? upTo(x, [first].concat(x.b.filter((b) => b !== first)), others) : x.b).map(([k]) => k); };
   // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
   const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
@@ -5703,11 +5709,13 @@ PLAYER = """
     // the first reply's clip was refused and took a second tap (the person's phone, three times on 2026-11-27)
     if (aloud() && L.ready) { rest(cause, (ok) => { log('resume', cause, ok); if (ok) look(); }); free(); } else prime();
     changed(); }
-  // Skip the whole reply, including parts that arrived while it played. Documents step by section.
+  // Skip the reply being read, including parts that arrived while it played, up to a notice that landed in it (by
+  // skipping, above). Documents step by section.
   function skip() { if (!N) return; if (N.document) { const sec = N.sections.find((x) => x.start > N.j); return sec ? documentSection(sec.start) : replyDone(); }
     log('skip', N.name);
     const turn = L.line.find((x) => id(x) === N.id);
-    if (turn) markParts(N, turn.b.map(([k]) => k), 'skipped');
+    const others = S ? visible().filter((y) => id(y) !== N.id && wanted(y)) : [];
+    if (turn) markParts(N, [...new Set(skipping(turn, N.blocks[0] && N.blocks[0].k, others).concat(N.blocks.map((b) => b.k)))], 'skipped');
     if (back && back.N.id === N.id) back = null;
     ahead = ahead.filter((x) => x.id !== N.id);
     hush();
