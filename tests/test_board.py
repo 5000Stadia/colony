@@ -14421,7 +14421,8 @@ class PhonePageTest(HoursBase):
         # the person: "the send now button and the status line at the bottom of the chat ... hide underneath"
         self.assertIn("body .chat { padding-bottom:calc(12px + var(--room, 0px)) }", board.CSS)
         self.assertNotIn("body.cpon .chat { padding-bottom", board.CSS, "the player's room alone no longer wins over the box's")
-        self.assertIn("const room = ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px'", board.PLAYER)
+        self.assertIn("gch = gc.hidden ? 0 : gc.offsetHeight", board.PLAYER)
+        self.assertIn("const room = ((gcTyping ? 0 : gch) + playerRoom) + 'px'", board.PLAYER)
         self.assertIn("style.setProperty('--room', room)", board.PLAYER)
         # a phone's bounce at the end hides what floats a moment: the room kept for it stays, and there is no bounce
         self.assertIn("ndh = !ns ? 0 : ns.offsetHeight ? ns.offsetHeight + 28 : ndh;", board.PLAYER)
@@ -22103,6 +22104,115 @@ const {chromium} = require('/opt/colony-test-playwright');
         shots.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', str(shots)],
                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_the_chat_foot_stays_seated_through_open_and_poll(self):
+        rows = [{"type": "assistant", "timestamp": f"2026-10-24T10:{i:02d}:30.000Z",
+                 "message": {"role": "assistant", "content": [{"type": "text", "text": f"Answer {i}."}]}}
+                for i in range(24)]
+        ContextLineTest.session(self, "claude", rows)
+        port = self.server()
+        script = r"""
+const fs = require('node:fs');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const [base, artifacts] = process.argv.slice(1);
+  const browser = await chromium.launch({
+    executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    const failures = [];
+    for (const auto of [true, false]) {
+      const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme: 'dark'});
+      await page.addInitScript(auto => {
+        localStorage.setItem('aloud', auto ? '1' : '0');
+        localStorage.setItem('automode', 'text');
+        window.footFrames = [];
+        const rect = Element.prototype.getBoundingClientRect;
+        let phase = '', pulse = 0, stale = false;
+        // Model a fixed box momentarily reporting a rect at the viewport origin while its layout is intact.
+        Element.prototype.getBoundingClientRect = function () {
+          const bounds = rect.call(this);
+          return stale && (this.id === 'gc' || this.classList.contains('gcrow'))
+            ? new DOMRect(bounds.x, 0, bounds.width, bounds.height) : bounds;
+        };
+        // Read after the board's rendering callbacks, including on the first visible frame.
+        const channel = new MessageChannel();
+        channel.port1.onmessage = ({data: time}) => {
+          if (pulse > 0) visualViewport.dispatchEvent(new Event('resize'));
+          const chat = document.getElementById('chat'), thumb = document.getElementById('thumb');
+          if (!chat || !thumb || chat.closest('main').hasAttribute('data-chat-opening')) return;
+          const gc = document.getElementById('gc'), input = auto ? gc : document.getElementById('composer');
+          const bounds = rect.call(input), row = rect.call(gc.querySelector('.gcrow'));
+          const head = gc.querySelector('.gchead').getBoundingClientRect();
+          const button = thumb.querySelector('.thumbbtn').getBoundingClientRect();
+          const send = input.querySelector('button[aria-label="Send"]').getBoundingClientRect();
+          footFrames.push({phase, time, stale, seated: thumb.classList.contains('seated'),
+            top: bounds.top, height: bounds.height, y: scrollY,
+            message: [...chat.querySelectorAll('.say')].at(-1).getBoundingClientRect().top,
+            thumb: button.bottom, tab: head.height, clear: button.bottom <= send.top &&
+              (!auto || (Math.abs(button.bottom - row.top + 7) <= 1 && head.right <= button.left - 52)),
+            vv: [visualViewport.offsetTop, visualViewport.height], room: document.documentElement.style.getPropertyValue('--room')});
+        };
+        const frame = time => {
+          requestAnimationFrame(frame);
+          const chat = document.getElementById('chat');
+          if (!chat) return;
+          const next = chat.textContent.includes('Answer 23!') ? 'poll' : 'open';
+          if (next !== phase) { phase = next; pulse = 8; }
+          stale = pulse > 0 && pulse % 2 === 0;
+          if (pulse > 0) pulse--;
+          channel.port2.postMessage(time);
+        };
+        requestAnimationFrame(frame);
+      }, auto);
+      let releasePoll = false;
+      await page.route('**/chat/feed?*', async route => {
+        if (!releasePoll) return route.continue();
+        releasePoll = false;
+        const headers = route.request().headers();
+        delete headers['if-none-match'];
+        const response = await route.fetch({headers}), body = await response.text();
+        await route.fulfill({status: 200, contentType: 'text/html', body: body.replace('Answer 23.', 'Answer 23!')});
+      });
+      await page.goto(base + '/?p=0&view=overview');
+      await page.locator('#thumb .thumbbtn').tap();
+      await page.locator('#thumbfan').getByRole('button', {name: /^Chat/}).tap();
+      const sample = async phase => {
+        await page.waitForFunction(phase => {
+          const frames = footFrames.filter(frame => frame.phase === phase);
+          return frames.length >= 10 && frames.at(-1).time - frames[0].time >= 1000;
+        }, phase);
+        return page.evaluate(phase => footFrames.filter(frame => frame.phase === phase), phase);
+      };
+      const opening = await sample('open');
+      releasePoll = true;
+      await page.getByText('Answer 23!', {exact: true}).waitFor();
+      const polling = await sample('poll');
+      const name = auto ? 'auto' : 'manual';
+      for (const [phase, frames] of [['open', opening], ['poll', polling]]) {
+        fs.writeFileSync(`${artifacts}/chat-foot-${name}-${phase}.json`, JSON.stringify(frames, null, 2));
+        const first = frames[0];
+        const moved = frames.find(frame => frame.seated !== auto || !frame.height || !frame.clear ||
+          frame.top !== first.top || frame.height !== first.height || frame.y !== first.y ||
+          frame.message !== first.message || (auto && frame.thumb !== first.thumb));
+        if (moved) failures.push(`${name} ${phase}: ${JSON.stringify({first, moved})}`);
+        const thumbMoves = frames.filter((frame, i) => i && frame.thumb !== frames[i - 1].thumb);
+        if (!auto && thumbMoves.length > (phase === 'open' ? 1 : 0)) failures.push(`${name} ${phase}: thumb moved ${thumbMoves.length} times`);
+      }
+      await page.screenshot({path: `${artifacts}/chat-foot-${name}.png`});
+      await page.close();
+    }
+    if (failures.length) throw new Error(failures.join('\n'));
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        artifacts = Path(os.environ.get("COLONY_TEST_ARTIFACTS") or self.tmp.name)
+        artifacts.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', str(artifacts)],
+                                capture_output=True, text=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')

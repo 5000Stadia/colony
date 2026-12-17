@@ -4742,62 +4742,58 @@ THUMB = """
   // stepped aside for a field do not move it. Above what floats (the player, a chat's Needs you), or a
   // chat's own box at the page's end, the row stands a button higher than the room a page's end keeps for them.
   // It asks for that much more (--thumbup), so the last reply's time and context are not left under it.
-  const FLOATS = '#gc, #cplayer .cpbar, #cplayer .cppill.held, .chat details.needs, #composer';
-  let queued = 0, still = 0, up = null;
-  // Where the message box over every page shows (R112), it sits on the box's top edge at its right, in the row of
-  // the box's To/Cc tab, with the voice and either Chat's ↓ or the way back to Chat, and stays there while the
-  // page scrolls (the person, Dec 10: above the box on the right, the tab kept short of the row).
-  const seat = () => { queued = 0; if (!t.isConnected) return;
-    const box = document.querySelector('#gc:not([hidden]) .gcrow'), at = box && box.offsetHeight ? box.getBoundingClientRect() : null;
-    const seated = !!(at && at.top > innerHeight / 2);
-    const style = getComputedStyle(document.documentElement);
-    const foot = parseFloat(style.getPropertyValue('--board-foot')) || 0;
-    const size = parseFloat(style.getPropertyValue('--thumb-size')), step = parseFloat(style.getPropertyValue('--thumb-step'));
-    const edge = innerWidth - parseFloat(style.getPropertyValue('--thumb-right')) - size - step * (views ? 2 : 1) - 8;
-    let b = innerHeight - foot, moved = !seated, over = false, gap = 8;
-    if (seated) { b = at.top; gap = 7; }               // a little air over the box's row (Dec 10: 3px read as touching)
-    const rs = seated ? [] : [...document.querySelectorAll(FLOATS)]
-      .filter((el) => el.offsetHeight && !el.closest('.cpaside'))
-      .map((el) => el.getBoundingClientRect()).filter((r) => r.right > edge && r.height);
-    while (moved) { moved = false;
-      for (const r of rs) if (r.top < b && r.bottom > b - size - 12) { b = r.top; moved = over = true; } }
-    const changedSeat = t.classList.contains('seated') !== seated;
-    t.classList.toggle('seated', seated);
-    document.documentElement.classList.toggle('thumbseat', seated);
-    const bottom = Math.round(innerHeight - b + gap) + 'px';
-    if (t.style.bottom !== bottom) {
-      t.style.bottom = bottom;
-      document.documentElement.style.setProperty('--thumbb', bottom);
+  const FLOATS = '#cplayer .cpbar, #cplayer .cppill.held, .chat details.needs, #composer';
+  let still = 0, up = null;
+  t.placeThumb = (boxBottom, shift, foot) => {
+    // While hidden, keep the room the page already has.
+    if (!t.offsetHeight) return false;
+    let bottom = boxBottom, over = false;
+    if (boxBottom === null) {
+      const style = getComputedStyle(document.documentElement);
+      const size = parseFloat(style.getPropertyValue('--thumb-size')), step = parseFloat(style.getPropertyValue('--thumb-step'));
+      const edge = innerWidth - parseFloat(style.getPropertyValue('--thumb-right')) - size - step * (views ? 2 : 1) - 8;
+      const rs = [...document.querySelectorAll(FLOATS)].filter((el) => el.offsetHeight && !el.closest('.cpaside'))
+        .map((el) => el.getBoundingClientRect()).filter((r) => r.right > edge && r.height);
+      let b = innerHeight - foot, moved = true;
+      while (moved) { moved = false;
+        for (const r of rs) if (r.top + shift < b && r.bottom + shift > b - size - 12) { b = r.top + shift; moved = over = true; } }
+      bottom = innerHeight - b;
+    }
+    const position = Math.round(bottom + (boxBottom === null ? 8 : 7)) + 'px';
+    if (t.style.bottom !== position) {
+      t.style.bottom = position;
+      document.documentElement.style.setProperty('--thumbb', position);
       document.dispatchEvent(new Event('colony-thumb-seat'));
     }
-    // hidden while a box is typed in, it keeps the room it had: the page does not jump under the typing
     const want = over ? btn.offsetHeight + 8 : 0;
-    if (t.offsetHeight && want !== up) { up = want; document.documentElement.style.setProperty('--thumbup', want + 'px'); }
-    if (changedSeat) colonyPlayer.placed(); };
-  const soon = () => { if (!queued) queued = requestAnimationFrame(seat); };
-  window.addEventListener('resize', soon);
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', soon);
+    if (want === up) return false;
+    up = want; document.documentElement.style.setProperty('--thumbup', want + 'px');
+    return true;
+  };
+  const soon = colonyPlayer.placeSoon;
   // it tucks for the person's own scroll alone: a finger, the wheel or a key moving the page up or down (the person,
   // Nov 19: left alone, it hid and came back about once a second). A scroll the page makes is not theirs, and on a
   // phone the button tucked past the edge can itself nudge the page sideways, which tucked it again.
   let lastY = scrollY, touchedAt = 0;
   const touched = () => { touchedAt = Date.now(); };
   ['touchstart', 'touchmove', 'wheel', 'keydown'].forEach((type) => window.addEventListener(type, touched, {passive: true}));
-  window.addEventListener('scroll', () => { soon();
+  window.addEventListener('scroll', () => {
     const y = scrollY, moved = Math.abs(y - lastY) >= 2; lastY = y;
     if (moved && Date.now() - touchedAt < 2000 && fan.hidden && sheet.hidden && !t.classList.contains('seated')) {
       t.classList.add('tucked'); clearTimeout(still); still = setTimeout(() => t.classList.remove('tucked'), 1000); }
   }, {passive: true});
-  const watch = new MutationObserver(soon), sizes = window.ResizeObserver ? new ResizeObserver(soon) : null;
-  const player = document.getElementById('cplayer');
-  if (player) watch.observe(player, {attributes: true, subtree: true, attributeFilter: ['class', 'hidden']});
-  watch.observe(document.body, {attributes: true, attributeFilter: ['class']});
-  // the player places a chat's Needs you from the page's root (its classes and measures), and it opens and folds
-  watch.observe(document.documentElement, {attributes: true, attributeFilter: ['class', 'style']});
+  // Automatic navigation can keep an older player until the next manual move after a board update.
+  if (!soon) {
+    const root = document.documentElement;
+    t.classList.toggle('seated', root.classList.contains('thumbseat'));
+    t.style.bottom = root.style.getPropertyValue('--thumbb');
+    return;
+  }
+  const sizes = window.ResizeObserver ? new ResizeObserver(soon) : null;
   document.addEventListener('toggle', soon, true);
-  if (sizes) document.querySelectorAll('#gc, #composer, .chat details.needs').forEach((el) => sizes.observe(el));
-  document.addEventListener('colony-leave', () => { watch.disconnect(); if (sizes) sizes.disconnect(); document.removeEventListener('toggle', soon, true); });
-  seat();
+  if (sizes) document.querySelectorAll('#thumb, #gc, #composer, #cplayer, .chat details.needs').forEach((el) => sizes.observe(el));
+  document.addEventListener('colony-leave', () => { if (sizes) sizes.disconnect(); document.removeEventListener('toggle', soon, true); });
+  colonyPlayer.placed();
 })();
 """
 
@@ -6366,7 +6362,10 @@ PLAYER = """
     return [...document.querySelectorAll(FIELD)].some((f) => {
       if (bar.contains(f) || f.closest('#gc, #thumb, details:not([open]) > :not(summary)')) return false;
       const q = f.getBoundingClientRect(); return q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; }); };
-  const placed = () => { gcDraw();
+  let placing = 0;
+  const placed = () => {
+    if (placing) { cancelAnimationFrame(placing); placing = 0; }
+    gcDraw();
     const v = window.visualViewport, foot = v ? v.offsetTop + v.height : innerHeight;
     // a bounce past the end or the top parts the two by just the overshoot: as the page is, still (it dropped what floats)
     const over = Math.max(0, scrollY + innerHeight - document.body.scrollHeight) + Math.min(0, scrollY);
@@ -6375,20 +6374,26 @@ PLAYER = """
     const t = document.activeElement, keyed = (v && v.scale > 1.01) || !!(t && t.matches('textarea, input:not([type]), input[type=text], input[type=search], [contenteditable]'));
     const plain = !v || !keyed || (Math.abs(v.offsetTop - over) < 2 && Math.abs(innerHeight - v.height) < 2);
     const shift = -probe.getBoundingClientRect().top;          // what a box's own measure is off the page's by
-    let lift = plain ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--board-foot')) || 0 : 0;
+    const root = document.documentElement;
+    const boardFoot = parseFloat(getComputedStyle(root).getPropertyValue('--board-foot')) || 0;
+    let lift = plain ? boardFoot : 0;
     const own = document.querySelector('.composer');
     if (own && gc.hidden && ['fixed', 'sticky'].includes(getComputedStyle(own).position)) {
       const r = own.getBoundingClientRect(), top = r.top + shift, bottom = r.bottom + shift, seat = foot - lift;
       if (r.height && top < seat && bottom > seat - bar.offsetHeight) lift = Math.round(foot - top); }
     const at = (el, up) => { if (plain) { el.style.top = 'auto'; el.style.bottom = Math.round(up) + 'px'; }
       else { el.style.bottom = 'auto'; el.style.top = Math.round(foot - up - el.offsetHeight) + 'px'; } };
-    if (!gc.hidden && !gcTyping) { at(gc, lift); lift += gc.offsetHeight; }
-    document.documentElement.style.setProperty('--gch', (gc.hidden ? 0 : gc.offsetHeight) + 'px');
+    // Seat with the global composer whenever it is shown. Apply the tab's size before measuring the stack.
+    const phone = matchMedia('(max-width: 700px)').matches && document.getElementById('thumb');
+    const seatedRow = !!phone && !gc.hidden;
+    if (phone) phone.classList.toggle('seated', seatedRow);
+    root.classList.toggle('thumbseat', seatedRow);
+    const gcLift = lift, gch = gc.hidden ? 0 : gc.offsetHeight;
+    if (!gc.hidden && !gcTyping) { at(gc, lift); lift += gch; }
+    root.style.setProperty('--gch', gch + 'px');
     // The phone's round voice button sits in the thumb row. A held or playing player stays above the To/Cc tab
     // when the row is seated there. Elsewhere the idle pill can sit beside the tab, where it clears the chips and list.
     const mini = bar.classList.contains('cpidle') && !bar.classList.contains('open');
-    const phone = matchMedia('(max-width: 700px)').matches && document.getElementById('thumb');
-    const seatedRow = phone && phone.classList.contains('seated');
     const docked = phone && !pill.classList.contains('held');
     let overlap = 0;
     if (mini && !seatedRow && !docked && !gc.hidden && !gcTyping && pill.offsetWidth) {
@@ -6427,13 +6432,16 @@ PLAYER = """
       nd.style.bottom = answering ? 'auto' : ''; nd.style.maxHeight = answering ? Math.round((v ? v.height : innerHeight) - 16) + 'px' : ''; }
     document.documentElement.style.setProperty('--ndh', ndh + 'px');
     // the end of a page clears all that floats over it: the last reply's time and buttons are never under it
-    const room = ((gc.hidden || gcTyping ? 0 : gc.offsetHeight) + playerRoom) + 'px', style = document.documentElement.style;
-    if (style.getPropertyValue('--room') !== room) {
-      style.setProperty('--room', room);
-      if (phone) document.dispatchEvent(new Event('colony-player-room'));
-    } };
-  let placing = 0;
-  const soon = () => { if (!placing) placing = requestAnimationFrame(() => { placing = 0; placed(); }); };
+    const room = ((gcTyping ? 0 : gch) + playerRoom) + 'px';
+    const roomChanged = root.style.getPropertyValue('--room') !== room;
+    if (roomChanged) root.style.setProperty('--room', room);
+    // The row's offset inside the fixed box is independent of viewport pan and overscroll.
+    const row = seatedRow ? gc.querySelector('.gcrow') : null;
+    const thumbRoomChanged = (!row || row.offsetHeight) && phone?.placeThumb?.(
+      row ? (plain ? gcLift : innerHeight - foot + gcLift) + gch - row.offsetTop : null, shift, boardFoot);
+    if (phone && (roomChanged || thumbRoomChanged)) document.dispatchEvent(new Event('colony-player-room'));
+  };
+  const soon = () => { if (!placing) placing = requestAnimationFrame(placed); };
   on(window, 'scroll', soon, {passive: true}); on(window, 'resize', soon);
   on(document, 'focusin', soon); on(document, 'focusout', soon);
   on(document, 'DOMContentLoaded', placed); on(window, 'load', placed);
@@ -6677,7 +6685,7 @@ PLAYER = """
     sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
-    busy: () => !!N || resting > 0, placed, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
+    busy: () => !!N || resting > 0, placed, placeSoon: soon, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
     queued, queueReply,
     writing: () => writing() || unsent(),
     writtenFor: () => writingSince ? Date.now() - writingSince : 0,
