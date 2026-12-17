@@ -1,7 +1,7 @@
 """Hosted connection requests. Only display state lives with the board.
 
 The account side owns the sign-in, the approved card and all pending actions.
-Until a separate keeper is installed, the board can check setup but cannot
+Until a separate keeper can enforce project identity and independent approval, the board can check setup but cannot
 grant access. A local stand-in exercises the same flow in tests.
 """
 from dataclasses import dataclass
@@ -308,8 +308,8 @@ def render(key, row, back):
                    f"<details><summary>Server and tools</summary><p>{e(card.endpoint)}</p>"
                    f"<p>Read · <code>{e(card.read)}</code><br>Ask first · <code>{e(card.write)}</code></p></details>")
         if state == "setup" or not keeper:
-            out.append("<p>Access is off. Hosted sign-in needs a separate account on this computer to keep "
-                       "credentials out of project files and agents’ reach.</p>")
+            out.append("<p>Access is off. Hosted sign-ins need a service your agents cannot administer. "
+                       "Check the machine with <code>colony doctor --hosted</code>.</p>")
         elif state == "active":
             out.append(f"<p>Connected · {e(row['scope'])}</p>")
         else:

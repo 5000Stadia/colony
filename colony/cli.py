@@ -217,6 +217,9 @@ def cmd_board(a):
     """The board runs in its own tmux session, so it outlives the terminal that started it and an agent can
     restart it; --foreground runs it here instead."""
     from . import board, handover
+    if getattr(a, "check_hosted", False):
+        from . import hosted_setup
+        print(hosted_setup.report())
     notice = handover.RESTORE_NOTICE + " Use Checked, resume on the board or `colony resume --restored`."
     if not a.foreground and subprocess.run(["tmux", "has-session", "-t", server()], capture_output=True).returncode == 0:
         print("the board is already running (colony urls shows where; colony restart reloads it)")
@@ -496,6 +499,10 @@ def cmd_friction(a):
 
 def cmd_doctor(a):
     """Is everything up and wired? Prints what is wrong and what to do; exit 1 if anything is."""
+    if getattr(a, "hosted", False):
+        from . import hosted_setup
+        print(hosted_setup.report())
+        return 1  # No verified account backend in this release.
     from . import board, console, providers
     import urllib.request
     problems = []
@@ -2659,6 +2666,8 @@ def main(argv=None):
                    "history (for a public or shared repository); it stays private at every later wiring")
     p.set_defaults(fn=cmd_track)
     p = sub.add_parser("board"); p.add_argument("--port", type=int)
+    p.add_argument("--check-hosted", action="store_true",
+                   help="check hosted sign-in isolation once, without changing accounts or blocking startup")
     p.add_argument("--lan", action="store_true", help="also answer every device on your home network (the default is this machine only)")
 
     p.add_argument("--foreground", action="store_true", help="run here instead of in its tmux session")
@@ -2685,7 +2694,10 @@ def main(argv=None):
     p = sub.add_parser("voice", help="replies read aloud in a natural voice made on this machine (Kokoro)")
     p.add_argument("--setup", action="store_true", help="install it: its own Python and the model, once")
     p.set_defaults(fn=cmd_voice)
-    p = sub.add_parser("doctor"); p.add_argument("--tests", action="store_true", help="also run the test suite")
+    p = sub.add_parser("doctor")
+    checks = p.add_mutually_exclusive_group()
+    checks.add_argument("--tests", action="store_true", help="also run the test suite")
+    checks.add_argument("--hosted", action="store_true", help="only check hosted sign-in isolation, exit 1 if unavailable")
     p.set_defaults(fn=cmd_doctor)
     p = sub.add_parser("friction", help="the friction on record in one list, to read for shared causes")
     p.add_argument("--since", help="a date, as 2026-11-01 (two weeks back unless said)")

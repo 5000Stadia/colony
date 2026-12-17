@@ -28,6 +28,14 @@ set it or skip it: where a nightly copy goes, reaching the board from your phone
 Each line says what colony found here (another drive it can write to, whether Tailscale is installed and signed
 in) and the one next step.
 
+**Optional hosted sign-in check.** Run `~/colony/start --check-hosted` to check the account that will run
+the agents while starting the board. A plain start skips the check. Nothing creates a second login, installs a
+system service or changes permissions. For an existing installation, including after an upgrade or move,
+run `colony doctor --hosted` under the account that runs the agents. On Linux and macOS the check can list
+that account’s sudo permissions without prompting. It reports obvious risks and cannot certify isolation.
+It exits 1 while protected sign-ins are unavailable. This release supports service lookup only for new hosted
+connections. Existing local connections and provider sign-ins are unchanged.
+
 `colony stop` ends the board and project consoles. Optional repair access stays available;
 turn it off separately in Settings. `~/colony/start` brings the board back, and each console returns
 to its conversation when you open it.

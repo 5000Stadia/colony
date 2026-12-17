@@ -891,6 +891,7 @@ class HostedTest(BoardBase):
             self.assertIn("No reviewed hosted connection", inbox)
             self.assertNotIn("Unknown <script>", inbox)
             self.assertNotIn("Sign in and allow access", inbox)
+            self.assertIn("colony doctor --hosted", inbox)
             self.assertEqual(len(hosted.inbox()), 3)
             self.key = next(iter(hosted.requests()))
             with self.assertRaises(urllib.error.HTTPError):
