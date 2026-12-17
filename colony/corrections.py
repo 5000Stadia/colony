@@ -348,7 +348,9 @@ def report_fix(root, target, kind):
     if colony and colony != target and board.registry()["settings"]["messaging"]:
         to = mail.send_name(colony)
         if not any(m["id"] == "m" + ident for m in mail.messages(mail.reader(mail.resolve(to)))):
-            mail.send(to, text, dev=True, by=mail.address(root), ident="m" + ident)
+            # colony's model read the project's corrections: not the project's agent writing
+            mail.send(to, f"From colony's weekly read of {mail.address(root)}'s corrections: {text}", dev=True,
+                      by="colony", ident="m" + ident)
     elif not any(n.get("id") == "n" + ident for n in board.notes(target)):
         board.add_note(target, None, text, author="colony", quiet=True, kind="correction-fix", ident="n" + ident)
 

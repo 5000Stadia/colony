@@ -4159,6 +4159,81 @@ class CarryOnTest(BoardBase):
             carryon.tick(now=9000); carryon.tick(now=9000 + carryon.IDLE + 1)
             self.assertEqual(len(typed), 2, "the plan changed: told again")
 
+    def test_a_lead_whose_plan_has_just_run_out_is_told_once_to_choose_the_next_milestone(self):
+        # Dec 16: a lead closed its last item outside Later and sat idle five hours, with nothing a wake could name
+        from colony import carryon
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n- [x] R1 a\n- [ ] R2 b\n## Later\n- [ ] R8 e\n")
+        self.commit("lay out the work")
+        typed, t = [], time.time()
+        with self.carrying_on(typed):
+            carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            [ready] = typed
+            self.assertIn("roadmap items that can start: R2.", ready, "not Later's, as before")
+            plan.write_text(plan.read_text().replace("- [ ] R2", "- [x] R2"))
+            carryon._idle.clear()
+            carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            self.assertEqual(len(typed), 2, "its last item outside Later just finished: woken")
+            self.assertIn("the plan has nothing open outside Later", typed[1])
+            self.assertIn("choose the next milestone from what is written (what it serves, why it comes next), write it "
+                          "and start, drawing on Later where it fits, except what the person parked there", typed[1])
+            self.assertIn("bring the close to them with the question", typed[1])
+            self.assertNotIn("R8", typed[1])
+            self.assertEqual(board.read(self.root, "carryon.jsonl")[-1]["plan_end"], ["R1", "R2"])
+            carryon.tick(now=t + 3 * carryon.IDLE)
+            self.commit("R2 done")
+            carryon._idle.clear(); carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            self.assertEqual(len(typed), 2, "once for this plan: a later tick, a commit or a restart doesn't repeat it")
+            ran_out = plan.read_text()
+            plan.write_text(ran_out.replace("## Later", "- [ ] R3 c\n## Later"))
+            carryon._idle.clear(); carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            self.assertIn("roadmap items that can start: R3.", typed[2])
+            plan.write_text(ran_out)
+            carryon._idle.clear(); carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            self.assertEqual(len(typed), 3, "the same plan back again, another wake between: not told twice")
+            plan.write_text(ran_out.replace("## Later", "- [x] R3 c\n## Later"))
+            carryon._idle.clear(); carryon.tick(now=t); carryon.tick(now=t + carryon.IDLE + 1)
+            self.assertEqual(len(typed), 4, "new work finished: its plan ran out anew")
+            self.assertIn("the plan has nothing open outside Later", typed[3])
+
+    def test_a_plan_that_ran_out_long_ago_or_whose_close_is_with_the_person_wakes_nothing(self):
+        from colony import carryon, progress
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n- [x] R1 a\n- [?] R2 b\n## Later\n- [ ] R8 e\n")
+        typed, t = [], time.time()
+
+        def nudge(now=t):
+            carryon._idle.clear(); carryon.tick(now=now); carryon.tick(now=now + carryon.IDLE + 1)
+
+        with self.carrying_on(typed):
+            nudge()
+            self.assertEqual(typed, [], "R2 waits on the person's try: the close is with them")
+            plan.write_text(plan.read_text().replace("- [?] R2", "- [x] R2"))
+            board.item_times(self.root)                                  # R2 finished now
+            nudge(t + carryon.RUN_OUT)
+            self.assertEqual(typed, [], "its plan ran out long ago: a project left idle is not woken")
+            gate = board.add_gate(self.root, "Is the pot list what you wanted?")
+            nudge()
+            self.assertEqual(typed, [], "a gate is open: the close is with them")
+            board.clear_gate(self.root, gate["id"])
+            board.record_ask(self.root, "turn-1", "M1 is done.\n\nShall the water log come next?", explicit=True,
+                             question="Shall the water log come next?")
+            nudge()
+            self.assertEqual(typed, [], "it asked them: the close is with them")
+            board.answer_asks(self.root, "test")
+            with patch.object(progress, "reviews", return_value=[{"id": "M1", "items": ["R1", "R2"]}]):
+                nudge()
+            self.assertEqual(typed, [], "its version waits on their review")
+            board.project_settings(self.root, {"carry_on": "off"})
+            nudge()
+            self.assertEqual(typed, [], "carry-on turned off for this project")
+            board.project_settings(self.root, {"carry_on": ""})
+            nudge()
+            self.assertEqual(len(typed), 1, "nothing holds it now")
+            self.assertIn("the plan has nothing open outside Later", typed[0])
+
 
 class LingeringTest(BoardBase):
     def test_background_work_gone_quiet_is_named_once_and_work_that_stirs_is_left_alone(self):
