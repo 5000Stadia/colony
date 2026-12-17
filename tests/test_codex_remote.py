@@ -1,5 +1,6 @@
 """Native Codex integration with a local Responses fixture: no account or model calls."""
 from contextlib import contextmanager
+import errno
 import json
 import base64
 import os
@@ -98,9 +99,21 @@ def installed():
 
 @unittest.skipUnless(installed(), 'native checks require a tested Codex: ' + ', '.join(remote.TESTED_VERSIONS))
 class NativeRemoteTest(unittest.TestCase):
+    def remove_home(self):
+        # A final background Git write can race removal of the test home's objects directory.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.05)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='colony-remote-test-')
-        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.remove_home)
         self.base = Path(self.tmp.name)
         self.source = self.base / 'source'
         self.source.mkdir()
