@@ -13392,6 +13392,67 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_the_player_finding_more_room_does_not_carry_the_page_past_the_sentence_being_read(self):
+        # the person (Dec 16): the highlight did not hold on to the reading. Follow stayed on while the page, at the
+        # conversation's end as the reading reached it, was sent on to a new end when the player or the box took more
+        # room, past the sentence; the reading only ever turns the page on, so it stayed out of sight above.
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  const [base, t, k] = process.argv.slice(1);
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const n = 240000, wav = Buffer.alloc(44 + n, 0x80);          // half a minute of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  await context.route('**/voice?**', (route) => route.fulfill({status: 200, contentType: 'audio/wav', body: wav}));
+  await context.addInitScript(() => { const A = window.Audio; window.sounds = [];
+    localStorage.setItem('follow', 'true');
+    window.Audio = function (...x) { const a = new A(...x); window.sounds.push(a); return a; }; });
+  const glow = (p) => p.evaluate(() => { const g = document.querySelector('.cpglow.on i'); if (!g) return null;
+    const r = g.getBoundingClientRect(); return {top: Math.round(r.top), bottom: Math.round(r.bottom), shows: r.top >= 0 && r.bottom <= innerHeight, y: Math.round(scrollY)}; });
+  const page = await context.newPage();
+  await page.goto(base + '/?p=0&view=chat');
+  await page.locator(`.say[data-k="${k}"]`).waitFor({timeout: 5000});
+  await page.locator(`button.listen[data-t="${t}"]`).click();
+  await page.waitForFunction(() => { const s = window.colonyPlayer.state();
+    return s.reading && s.playing && !s.paused && !window.sounds[0].paused && window.sounds[0].currentTime > 0; }, null, {timeout: 10000});
+  await page.waitForSelector('.cpglow.on i', {timeout: 5000});
+  await page.waitForTimeout(900);
+  const before = await glow(page);
+  assert(before && before.shows, 'read with follow on, its sentence shows: ' + JSON.stringify(before));
+  // more of the page below, as a reply landing or the foot taking room makes it, and the player finds its room
+  await page.evaluate(() => { document.body.style.paddingBottom = '1600px';
+    document.dispatchEvent(new Event('colony-player-room')); });
+  await page.waitForTimeout(900);
+  const after = await glow(page);
+  assert(after && after.shows, 'the sentence being read stays in sight: ' + JSON.stringify([before, after]));
+  assert(await page.evaluate(() => window.colonyPlayer.following()), 'follow stayed on');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import voice
+        self.two_cards()
+        at = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 60))
+        t, k = f'T{at}', f's{at}-0'
+        earlier = "".join(f"<div class='say' data-t='U{i}' data-k='sU{i}-0' data-at='{at}'><p>" + "Earlier work, further up the page. " * 12
+                          + "</p></div>" for i in range(8))
+        words = ("The water log keeps a line for every day. Each line has the date and how much each pot was given. "
+                 "A day with nothing given shows as a gap, so a missed week is seen at once.")
+        feed = (earlier + f"<div class='say' data-t='{t}' data-k='{k}' data-at='{at}'><p>{words}</p></div>"
+                f"<div class='turnacts'><button class='listen' data-t='{t}' aria-label='Read this reply aloud'>▷</button></div>")
+        for patcher in (patch.object(voice, "ready", return_value=True), patch.object(voice, "warm")):   # no voice made here
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        port = self.server()
+        with patch.object(board, 'chat_feed', return_value=feed):
+            result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', t, k], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_a_move_the_reading_began_waits_while_the_person_writes_in_the_box(self):
         # the person (Dec 10): typing in the box over the page, the board finished switching to another project's page
         # under them and the box shut, to be tapped again, sometimes twice. The move had begun before their tap; its page

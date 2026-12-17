@@ -9204,9 +9204,10 @@ CHAT = """
     if (stick && !box.querySelector('.say.reading')) toEnd();
     where();
   });
-  // When the player opens or the message box finds its seat, the latest still clears what floats above it.
+  // When the player opens or the message box finds its seat, the latest still clears what floats above it; a part
+  // being read keeps its place (Dec 16: the page went on to the new end, past the sentence, and stayed there)
   document.addEventListener('colony-player-room', () => {
-    if (!opening() && stick && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
+    if (!opening() && stick && !box.querySelector('.say.reading') && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
     where();
   });
   down.addEventListener('click', () => window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'}));
