@@ -26,3 +26,4 @@ build/
 
 # the person's own words for a roadmap item: kept on this machine, out of the public repository
 roadmap/*.words.md
+*.words.md
