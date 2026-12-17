@@ -3,14 +3,14 @@ a list (ELEMENTS); others join it as they come up. The first is the scratch swee
 rests on (providers.FACTS, R238), the texts it hands at a start or a prompt against what each program shows, and
 each open milestone's count of open items (reckoning.py, R244).
 
-The sweep: each project's consoles start with a temp folder of their own (TMPDIR, console.ensure), so what their tools
-put in temp is known as the project's and This computer counts it to it. An entry there, or in the scratch a program
-keeps for the project outside it (Provider.scratch), is due when nothing in it has changed for DAYS days and no running
-program works or holds a file inside it. Removing it is the person's call (the `scratch_clear` setting, off unless
-they turn it on): until then the sweep only counts what it would free.
+The sweep covers each project's temp folder (TMPDIR, console.ensure), provider scratch (Provider.scratch), and
+direct entries in /tmp owned by this user. An entry is due when nothing in it has changed for DAYS days and no
+running program works or holds a file inside it. Removing it is the person's call (the `scratch_clear` setting,
+off unless they turn it on): until then the sweep only counts what it would free.
 
-The person's rule: a project idle since the last check that finished no item since is skipped with no work at all.
-A file sweep costs no tokens, so one still holding something due at the last check is swept anyway until nothing is.
+A project's own scratch waits while it is idle, with no item finished and nothing due at the last check. The shared
+sweep still checks its references. Paths a Showcase, Library or running user service uses are protected, as are
+project folders and active scratch leases.
 
 Spared however long untouched, from what the projects said they keep in temp (Nov 29): the scratch of a project's
 current conversation (one project reuses its drafts there), an entry an open item's notes name (one project's
@@ -21,18 +21,22 @@ must last belongs in the project.
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import board
 
-DAYS = 3                 # an entry untouched this long is due, unless the person's setting says another number
+DAYS = 1                 # an entry untouched this long is due, unless the person's setting says another number
 HOUR = (4, 0)            # the night's check is due from this time, on this machine's clock (after the backup's 3:30)
 LOOK = 600               # how often the watcher asks whether the night's check is due
 TEMP = Path("/tmp") / f"colony-{os.getuid()}"   # /tmp itself, not $TMPDIR, which is a console's own inside one
+TEMP_RESERVED = re.compile(r"^(?:\.|systemd-private-|snap-private-tmp(?:$|-)|"
+                           r"(?:tmux|ssh|codex-bwrap|pulse|dbus|runtime)(?:$|[-.]))")
 _running = threading.Event()
 
 
@@ -71,7 +75,7 @@ def _path():
 
 
 def state():
-    """{at, due, freed, projects: {root: {at, due, freed, done}}}: the last check and what each project had then."""
+    """Last sweep totals, project scratch by root, and direct temp scratch in shared (by root) and unclaimed."""
     try:
         got = json.loads(_path().read_text())
     except (OSError, ValueError):
@@ -146,8 +150,7 @@ def _idle_since(root, at):
 
 
 def _held(folders):
-    """Every path a running program works in, runs from or holds open, within these folders: /proc's cwd, exe and fd
-    links, those it can't read passed over."""
+    """Paths held by /proc's cwd, exe and fd links, plus their ancestors for direct entry lookups."""
     out, folders = set(), [os.path.realpath(f) for f in folders]
     try:
         pids = [d.path for d in os.scandir("/proc") if d.name.isdigit()]
@@ -165,44 +168,73 @@ def _held(folders):
             except OSError:
                 continue
             if p.startswith("/") and any(board.path_within(p, f) for f in folders):
-                out.add(p)
+                while p != "/" and p not in out:
+                    out.add(p)
+                    p = os.path.dirname(p)
     return out
 
 
-def _untouched(path, cutoff):
-    """Nothing in it changed since cutoff (its newest mtime or ctime: an archive unpacked today keeps old mtimes),
-    walked without following a link, and stopping at the first that did. One it can't read is not judged untouched."""
+@dataclass
+class _Entry:
+    blocked: str = ""
+    size: int = 0
+    trees: list = field(default_factory=list)
+    sessions: set = field(default_factory=set)
+
+
+def _blocked(st, uid, device):
+    if st.st_uid != uid:
+        return "foreign"
+    if stat.S_ISSOCK(st.st_mode):
+        return "socket"
+    if st.st_dev != device:
+        return "mount"
+    return ""
+
+
+def _inspect(path, st, cutoff, uid, device, live=(), mounts=()):
+    """Check age (including ctime), size and worktrees in one walk without following links. Stop on a fresh file."""
+    entry, stack = _Entry(), [(path, st)]
     try:
-        st = os.lstat(path)
+        while stack:
+            p, s = stack.pop()
+            blocked = "mount" if p in mounts else _blocked(s, uid, device)
+            if blocked:
+                return _Entry(blocked)
+            if max(s.st_mtime, s.st_ctime) >= cutoff:
+                return _Entry("recent")
+            entry.size += s.st_blocks * 512
+            if os.path.basename(p) in live:
+                entry.sessions.add(os.path.basename(p))
+            if not stat.S_ISDIR(s.st_mode):
+                continue
+            with os.scandir(p) as children:
+                for child in children:
+                    s = child.stat(follow_symlinks=False)
+                    if max(s.st_mtime, s.st_ctime) >= cutoff:
+                        return _Entry("recent")
+                    if child.name == ".git" and (stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode)):
+                        entry.trees.append(p)
+                    if stat.S_ISDIR(s.st_mode):
+                        stack.append((child.path, s))
+                    elif child.path in mounts:
+                        return _Entry("mount")
+                    elif blocked := _blocked(s, uid, device):
+                        return _Entry(blocked)
+                    else:
+                        entry.size += s.st_blocks * 512
+                        if child.name in live:
+                            entry.sessions.add(child.name)
     except OSError:
-        return False
-    if max(st.st_mtime, st.st_ctime) >= cutoff:
-        return False
-    if not stat.S_ISDIR(st.st_mode):
-        return True
-    stack = [path]
-    while stack:
-        try:
-            it = os.scandir(stack.pop())
-        except OSError:
-            return False
-        with it:
-            for x in it:
-                try:
-                    s = x.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if max(s.st_mtime, s.st_ctime) >= cutoff:
-                    return False
-                if stat.S_ISDIR(s.st_mode):
-                    stack.append(x.path)
-    return True
+        return _Entry("unreadable")
+    return entry
 
 
 def _folders(roots):
     """{root: [folders whose entries the sweep looks at]}: its temp folder, then what each program keeps for it."""
     from . import providers
-    out = {r: [temp_dir(r)] if _ours(TEMP) and _ours(temp_dir(r)) else [] for r in roots}
+    own = _ours(TEMP)
+    out = {r: [temp_dir(r)] if own and _ours(temp_dir(r)) else [] for r in roots}
     for prov in providers.PROVIDERS.values():
         try:
             for r, fs in prov.scratch(roots).items():
@@ -244,7 +276,6 @@ def _live(root):
 def _notes(root):
     """{item: text} of the notes an open item keeps: its files in roadmap/ (R#.md, and others named for it, as
     R6-proxies-brief.md) while it is not done, and the running notes."""
-    import re
     from . import lead, worknotes
     out, items = {}, {}
     try:
@@ -273,37 +304,93 @@ def _notes(root):
 
 def _cited(path, notes):
     """The item whose notes name this entry, or a path inside it, as written: the first, or None."""
-    import re
     said = re.compile(re.escape(path) + r"(?![\w.-])")
     return next((iid for iid, text in notes.items() if said.search(text)), None)
 
 
-def _worktrees(path):
-    """The git worktrees inside an entry (a folder holding a .git file), not looked into further once found."""
-    out, stack = [], [path]
-    while stack:
-        d = stack.pop()
-        git = os.path.join(d, ".git")
-        try:
-            if stat.S_ISREG(os.lstat(git).st_mode):
-                out.append(d)
-                continue
-        except OSError:
-            pass
-        try:
-            with os.scandir(d) as it:
-                stack += [x.path for x in it if x.is_dir(follow_symlinks=False)]
-        except OSError:
-            pass
+def _temp_citations(folder, names, notes):
+    """Index direct temp names cited across projects, using the same path boundary as _cited."""
+    prefix = re.compile(re.escape(folder + "/"))
+    boundary = re.compile(r"[^\w.-]|$")
+    longest = max(map(len, names), default=0)
+    out = {}
+    for root, items in notes.items():
+        for iid, text in items.items():
+            for match in prefix.finditer(text):
+                start = match.end()
+                for end in boundary.finditer(text, start, start + longest + 1):
+                    name = text[start:end.start()]
+                    if name in names:
+                        out.setdefault(name, {}).setdefault(root, iid)
+                    if end.group() == "/":
+                        break
     return out
+
+
+class _Protection:
+    """Look up path references above or inside an entry without scanning every reference for every entry."""
+
+    def __init__(self):
+        self.paths, self.parents = {}, {}
+
+    def add(self, path, kind, root=None, why=""):
+        detail = kind, root, why
+        for p in {os.path.abspath(path), os.path.realpath(path)}:
+            self.paths.setdefault(p, set()).add(detail)
+            while p != "/":
+                p = os.path.dirname(p)
+                self.parents.setdefault(p, set()).add(detail)
+
+    def matches(self, path):
+        out = self.parents.get(path, set()) | self.paths.get(path, set())
+        while path != "/":
+            path = os.path.dirname(path)
+            # A service can work from / or /tmp without referring to every entry below it.
+            out.update(ref for ref in self.paths.get(path, ()) if ref[0] in ("project", "lease"))
+        return out
+
+
+def _protections(roots, services, leases):
+    from . import scratch
+    protected = _Protection()
+    projects = {root: {os.path.realpath(root), os.path.realpath(board.workdir(root))} for root in roots}
+    for root in roots:
+        for path in projects[root]:
+            protected.add(path, "project", root)
+        for path, kind in scratch.links(root):
+            label = "the Showcase" if kind == "showcase" else "the Library"
+            protected.add(path, kind, root, f"linked from {label}. Keep the linked files in the project folder")
+    for unit, paths in (services or {}).items():
+        owners = {root for root, fs in projects.items()
+                  if any(board.path_within(os.path.realpath(p), f) for p in paths for f in fs)}
+        for path in paths:
+            for owner in owners or {None}:
+                protected.add(path, "service", owner,
+                              f"used by the running user service {unit}. Keep demo files in the project folder")
+    by_path = {os.path.realpath(r): r for r in roots}
+    for lease in leases:
+        protected.add(lease["path"], "lease", by_path.get(lease["project"]))
+    return protected
+
+
+def _protected_kind(matches):
+    kinds = {kind for kind, _, _ in matches}
+    return next((kind for kind in ("project", "showcase", "library", "service", "lease") if kind in kinds), "")
+
+
+def _protection_notices(matches, path, notices, fallback):
+    for kind, owner, why in sorted(matches, key=lambda m: (m[0], str(m[1]), m[2])):
+        if kind in ("showcase", "library", "service") and (owner or fallback) in notices:
+            notices[owner or fallback].append((path, why))
 
 
 def _dirty(tree):
     """Whether a worktree holds work not committed, untracked files too; one git can't answer for is taken as so."""
     import subprocess
     try:
-        said = subprocess.run(["git", "--no-optional-locks", "-C", tree, "status", "--porcelain"],
-                              capture_output=True, text=True, timeout=10)
+        said = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", tree,
+                               "status", "--porcelain", "--untracked-files=all"],
+                              capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return True
     return said.returncode != 0 or bool(said.stdout.strip())
@@ -312,12 +399,16 @@ def _dirty(tree):
 def _repository(tree):
     """The git folder of the repository a worktree belongs to, from the gitdir its .git file names."""
     try:
-        line = Path(tree, ".git").read_text().strip()
-    except OSError:
+        with Path(tree, ".git").open() as marker:
+            line = marker.readline(8192).strip()
+    except (OSError, UnicodeError):
         return None
     if not line.startswith("gitdir:"):
         return None
-    gitdir = Path(tree, line[7:].strip()).resolve()
+    try:
+        gitdir = Path(tree, line[7:].strip()).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
     return str(gitdir.parent.parent) if gitdir.parent.name == "worktrees" else None
 
 
@@ -351,83 +442,246 @@ def _tell(root, fresh, days):
     return [p for p, _ in fresh]
 
 
-def _clear(folder, path, folders):
+def _clear(folder, path, days, was, now):
     """Remove one due entry, only while the person allows it, and only a direct entry of one of the folders, a link
-    removed as itself. Whether it is gone."""
-    if not allowed():
-        return False
+    removed as itself. Return which sweep total it belongs in."""
+    from . import scratch
     parent, name = os.path.split(path)
-    if name in ("", ".", "..") or parent != folder or folder not in folders or os.path.realpath(parent) != folder:
-        return False
-    target = os.path.join(folder, name)
+    if name in ("", ".", "..") or parent != folder or os.path.realpath(parent) != folder:
+        return "due"
+    with board.board_lock(scratch.LEASES):
+        if not days or allowed() != days:
+            return "due"
+        if any(board.path_within(row["path"], path) or board.path_within(path, row["path"])
+               for row in scratch.leases(max(now, time.time()))):
+            return "lease"
+        try:
+            st = os.lstat(path)
+            if (st.st_dev, st.st_ino, st.st_ctime_ns) != (was.st_dev, was.st_ino, was.st_ctime_ns):
+                return "due"
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+        return "due" if os.path.lexists(path) else "freed"
+
+
+def _mounts():
+    """Mount points in this process's view, including bind mounts on the same device."""
     try:
-        if os.path.islink(target) or not os.path.isdir(target):
-            os.unlink(target)
-        else:
-            shutil.rmtree(target)
+        return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+                for line in Path("/proc/self/mountinfo").read_text(errors="surrogateescape").splitlines()}
     except OSError:
-        pass
-    return not os.path.lexists(target)
+        return set()
+
+
+def _row(now):
+    return dict(at=now, due=dict(count=0, bytes=0), freed=dict(count=0, bytes=0), spared={})
+
+
+def _spare(row, kind, path, size):
+    spare = row["spared"].setdefault(kind, dict(bytes=0, paths=[]))
+    spare["paths"].append(path)
+    spare["bytes"] += size
+
+
+def _finish(row, candidates, days, held=()):
+    pruned = []
+    for folder, path, st, size, repos in candidates:
+        if path in held:
+            _spare(row, "held", path, size)
+            continue
+        kind = _clear(folder, path, days, st, row["at"]) if days else "due"
+        if kind == "lease":
+            _spare(row, kind, path, size)
+            continue
+        count = row[kind]
+        count["count"] += 1
+        count["bytes"] += size
+        if kind == "freed":
+            pruned.extend(repos)
+    _prune(pruned)
+
+
+def _temp_entries(folder, managed, mounts, skipped):
+    """Direct entries of shared temp, excluding system names and anything the user doesn't own."""
+    try:
+        device = os.stat(folder).st_dev
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name in managed:
+                    reason = "managed"
+                elif TEMP_RESERVED.match(entry.name):
+                    reason = "reserved"
+                elif entry.path in mounts:
+                    reason = "mount"
+                else:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        reason = "unreadable"
+                    else:
+                        reason = _blocked(st, os.getuid(), device)
+                        if not reason:
+                            yield entry.name, st
+                            continue
+                skipped[reason] = skipped.get(reason, 0) + 1
+    except OSError:
+        return
+
+
+def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices, protected):
+    """Sweep direct temp entries, attributing only those with an identifiable project."""
+    from . import providers
+    folder = os.path.realpath(TEMP.parent)
+    managed = [board.home(), *notes, *(board.workdir(r) for r in notes)]
+    managed += [p.scratch_container() for p in providers.PROVIDERS.values()]
+    managed += [f for fs in folders.values() for f in fs]
+    prefix = folder + "/"
+    managed_paths = {path for p in managed if p is not None for path in (os.path.abspath(p), os.path.realpath(p))}
+    managed = {p[len(prefix):].split("/", 1)[0] for p in managed_paths if p.startswith(prefix)} | {TEMP.name}
+    skipped = {}
+    entries = dict(_temp_entries(folder, managed, mounts, skipped))
+    citations = _temp_citations(folder, entries, notes)
+    sessions, workdirs = {}, {}
+    for root, names in live.items():
+        for name in names:
+            sessions.setdefault(name, set()).add(root)
+        tree = board.workdir(root)
+        repo = _repository(tree) if (tree / ".git").is_file() else os.path.realpath(tree / ".git")
+        if repo:
+            workdirs.setdefault(repo, set()).add(root)
+    rows, due = {None: _row(now)}, {}
+    for name, st in sorted(entries.items()):
+        path = os.path.join(folder, name)
+        matches = protected.matches(path)
+        kind = _protected_kind(matches)
+        if kind == "project":
+            skipped[kind] = skipped.get(kind, 0) + 1
+            continue
+        entry = _inspect(path, st, cutoff, os.getuid(), st.st_dev, sessions, mounts)
+        if entry.blocked:
+            skipped[entry.blocked] = skipped.get(entry.blocked, 0) + 1
+            continue
+        cited = citations.get(name, {})
+        owners = set(cited) | {root for _, root, _ in matches if root is not None}
+        for session in entry.sessions:
+            owners.update(sessions[session])
+        repos = [_repository(tree) for tree in entry.trees]
+        if not owners:
+            for repo in repos:
+                owners.update(workdirs.get(repo, ()))
+        root = next(iter(owners)) if len(owners) == 1 else None
+        if root not in rows:
+            rows[root] = _row(now)
+        row = rows[root]
+        if kind:
+            _spare(row, kind, path, entry.size)
+            _protection_notices(matches, path, notices, root)
+        elif path in held:
+            _spare(row, "held", path, entry.size)
+        elif entry.sessions:
+            _spare(row, "live", path, entry.size)
+        elif cited:
+            _spare(row, "cited", path, entry.size)
+            for owner, iid in cited.items():
+                notices[owner].append((path, f"named in {iid}'s notes, an item still open"))
+        elif dirty := next((tree for tree in entry.trees if _dirty(tree)), None):
+            _spare(row, "dirty", path, entry.size)
+            if root is not None:
+                notices[root].append((path, f"holds a git worktree with work not committed ({dirty})"))
+        else:
+            due.setdefault(root, []).append((folder, path, st, entry.size, repos))
+    held_now = _held([folder]) if days and due else ()
+    for root, candidates in due.items():
+        _finish(rows[root], candidates, days, held_now)
+    unclaimed = rows.pop(None)
+    return {str(r): row for r, row in rows.items()}, unclaimed, skipped
 
 
 def sweep(now=None):
-    """The scratch sweep over every project on the board; what it found kept in maintenance.json."""
-    from . import resources
+    """Sweep project and shared scratch, keeping the results in maintenance.json."""
+    from . import scratch
     now = time.time() if now is None else now
     days = allowed()
     cutoff = now - (days or DAYS) * 86400
     was = state()
     kept = dict(was.get("projects") or {})
     told = dict(was.get("told") or {})                # {root: [paths named to its agent]}: each said once
-    roots = [r for r in board.projects() if r.exists()]
+    roots = [r for r in board.projects(adopt=False) if r.exists()]
     # the night's check is marked begun first: one that fails part way is not run again every few minutes
     _keep(dict(was, at=now))
     folders = _folders(roots)
-    held = _held([f for fs in folders.values() for f in fs])
+    held = _held({os.path.realpath(TEMP.parent), *(f for fs in folders.values() for f in fs)})
+    notes = {r: _notes(r) for r in roots}
+    live = {r: _live(r) for r in roots}
+    notices = {r: [] for r in roots}
+    mounts = _mounts()
+    services, leases = scratch.user_services(), scratch.leases(now)
+    archived = [Path(p) for p in board.archived_off(roots) if Path(p).is_dir()]
+    protected = _protections([*roots, *archived], services, leases)
+    clear_days = days if services is not None else 0
     for r in roots:
         last, done = kept.get(str(r)), _done(r)
-        if last and not (last.get("due") or {}).get("count") and done == last.get("done") \
-                and _idle_since(r, last.get("at") or 0):
-            continue                                  # the person's rule: idle, nothing finished, nothing left due
         fs = folders.get(r) or []
-        found = [(f, p) for f, p in _entries(fs)
-                 if _untouched(p, cutoff) and not any(board.path_within(h, p) for h in held)]
-        live, notes, said = _live(r), _notes(r), set(told.get(str(r)) or ())
-        spared, due, trees, tell = {}, [], {}, []
-        for f, p in found:
-            why = kind = None
-            if os.path.basename(p) in live and f != os.path.realpath(temp_dir(r)):
-                kind = "live"                         # the conversation its console runs or would resume
-            elif iid := _cited(p, notes):
-                kind, why = "cited", f"named in {iid}'s notes, an item still open"
-            else:
-                wt = _worktrees(p)
-                dirty = next((t for t in wt if _dirty(t)), None)
-                if dirty:
-                    kind, why = "dirty", f"holds a git worktree with work not committed ({dirty})"
-                trees[p] = [_repository(t) for t in wt]
+        leased = any(board.path_within(lease["path"], f) or board.path_within(f, lease["path"])
+                     for lease in [*leases, *(was.get("leases") or ())] for f in fs)
+        if last and not leased and not (last.get("due") or {}).get("count") and done == last.get("done") \
+                and _idle_since(r, last.get("at") or 0):
+            continue                                  # private scratch waits until the project has done more work
+        row, candidates = dict(_row(now), done=done), []
+        own = os.path.realpath(temp_dir(r))
+        devices = {}
+        for f, p in _entries(fs):
+            matches = protected.matches(p)
+            kind = _protected_kind(matches)
+            if kind == "project" or (p in held and not kind):
+                continue
+            try:
+                if f not in devices:
+                    devices[f] = os.stat(f).st_dev
+                st = os.lstat(p)
+            except OSError:
+                continue
+            entry = _inspect(p, st, cutoff, os.getuid(), devices[f], mounts=mounts)
+            if entry.blocked:
+                continue
             if kind:
-                spared.setdefault(kind, []).append(p)
-                if why and p not in said:
-                    tell.append((p, why))
+                _spare(row, kind, p, entry.size)
+                _protection_notices(matches, p, notices, r)
+            elif os.path.basename(p) in live[r] and f != own:
+                _spare(row, "live", p, entry.size)
+            elif iid := _cited(p, notes[r]):
+                _spare(row, "cited", p, entry.size)
+                notices[r].append((p, f"named in {iid}'s notes, an item still open"))
+            elif dirty := next((tree for tree in entry.trees if _dirty(tree)), None):
+                _spare(row, "dirty", p, entry.size)
+                notices[r].append((p, f"holds a git worktree with work not committed ({dirty})"))
             else:
-                due.append((f, p))
-        said = {p for p in said if os.path.lexists(p)} | set(_tell(r, tell, days or DAYS))
-        told[str(r)] = sorted(said)
-        sizes = resources._sizes([p for _, p in found]) if found else {}
-        freed = [p for f, p in due if days and _clear(f, p, fs)]
-        _prune([repo for p in freed for repo in trees.get(p, ())])
-        left = [p for _, p in due if p not in freed]
-        kept[str(r)] = {"at": now, "done": done,
-                        "due": {"bytes": sum(sizes.get(p, 0) for p in left), "count": len(left)},
-                        "freed": {"bytes": sum(sizes.get(p, 0) for p in freed), "count": len(freed)},
-                        "spared": {k: {"bytes": sum(sizes.get(p, 0) for p in ps), "paths": ps} for k, ps in spared.items()}}
-    kept = {k: v for k, v in kept.items() if k in {str(r) for r in roots}}
-    told = {k: v for k, v in told.items() if k in kept and v}
+                candidates.append((f, p, st, entry.size, [_repository(t) for t in entry.trees]))
+        _finish(row, candidates, clear_days)
+        kept[str(r)] = row
+    shared, unclaimed, skipped = _shared_sweep(now, clear_days, cutoff, folders, notes, live, held, mounts, notices,
+                                              protected)
+    kept = {str(r): kept[str(r)] for r in roots if str(r) in kept}
+    next_told = {}
+    for r in roots:
+        said = {p for p in told.get(str(r), ()) if os.path.lexists(p)}
+        fresh = {}
+        for p, why in notices[r]:
+            if p not in said:
+                fresh.setdefault(p, []).append(why)
+        said.update(_tell(r, [(p, ". ".join(dict.fromkeys(why))) for p, why in fresh.items()], days or DAYS))
+        if said:
+            next_told[str(r)] = sorted(said)
     total = lambda what, rows: {u: sum((row.get(what) or {}).get(u, 0) for row in rows) for u in ("bytes", "count")}
     # what is due is each project's as of its last sweep; what was freed, tonight's alone
-    out = dict(at=now, removal=days, projects=kept, told=told, due=total("due", kept.values()),
-               freed=total("freed", [v for v in kept.values() if v.get("at") == now]))
+    rows = [*kept.values(), *shared.values(), unclaimed]
+    out = dict(at=now, removal=days, projects=kept, shared=shared, unclaimed=unclaimed, temp_skipped=skipped,
+               leases=scratch.leases(now), services_checked=services is not None, told=next_told, due=total("due", rows),
+               freed=total("freed", [v for v in rows if v.get("at") == now]))
     _keep(out)
     return out
 

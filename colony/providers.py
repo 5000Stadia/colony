@@ -328,6 +328,10 @@ class Provider:
         daily check to sweep (maintenance.py, R210): none unless the program says."""
         return {}
 
+    def scratch_container(self):
+        """A shared temp folder the sweep must leave in place and reach through scratch() instead."""
+        return None
+
     def live_scratch(self, root):
         """The names of entries in its scratch folders that are the project's current conversation's (the one its
         console runs or would resume): never due, however long untouched (R210; a project reuses its drafts there)."""
@@ -994,17 +998,23 @@ class ClaudeCode(Provider):
         from .migrate import claude_key
         keys = sorted(((claude_key(board.workdir(r)), r) for r in roots), key=lambda x: -len(x[0]))
         mine, out = f'claude-{os.getuid()}', {}
-        shared = maintenance.TEMP.parent / mine            # /tmp's, beside colony's own
-        for d in (shared.iterdir() if shared.is_dir() else ()):
+        shared = self.scratch_container()
+        for d in (shared.iterdir() if maintenance._ours(shared) else ()):
             r = next((r for k, r in keys if d.name == k or d.name.startswith(k + '-')), None)
-            if r is not None and d.is_dir() and not d.is_symlink():
+            if r is not None and maintenance._ours(d):
                 out.setdefault(r, []).append(d)
-        for r in roots:
-            own = maintenance.temp_dir(r) / mine
-            for d in (own.iterdir() if own.is_dir() and not own.is_symlink() else ()):
-                if d.name.startswith('-') and d.is_dir() and not d.is_symlink():
+        for r in roots if maintenance._ours(maintenance.TEMP) else ():
+            project = maintenance.temp_dir(r)
+            own = project / mine
+            for d in (own.iterdir() if maintenance._ours(project) and maintenance._ours(own) else ()):
+                if d.name.startswith('-') and maintenance._ours(d):
                     out.setdefault(r, []).append(d)
         return out
+
+    def scratch_container(self):
+        """PROVIDER: Claude Code's shared scratch sits beside colony's own."""
+        from . import maintenance
+        return maintenance.TEMP.parent / f"claude-{os.getuid()}"
 
     def live_scratch(self, root):
         """PROVIDER: Claude Code names a session's scratch folder by its conversation's id: the one its hooks last

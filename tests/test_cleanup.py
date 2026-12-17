@@ -2,6 +2,7 @@
 until compaction, the payback arithmetic and its bar, and the check at finished items: once, at the seam, recorded."""
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import time
@@ -372,8 +373,9 @@ class SweepTest(Base):
 
     def setUp(self):
         super().setUp()
-        from colony import maintenance
+        from colony import maintenance, scratch
         self.m = maintenance
+        self.enterContext(patch.object(scratch, "user_services", return_value={}))
         temp = patch.object(maintenance, "TEMP", self.base / "tmp" / f"colony-{os.getuid()}")   # never /tmp's own
         temp.start()
         self.addCleanup(temp.stop)
@@ -484,6 +486,275 @@ class SweepTest(Base):
         self.m.sweep(self.now + DAY)
         self.assertEqual(len([m for m in mail.inbox(self.root) if m["from"] == "colony"]), 1, "said once")
         self.assertEqual(self.m.state()["told"][str(self.root)], sorted([str(self.temp / "dirty"), str(self.temp / "evidence")]))
+
+
+class SharedSweepTest(Base):
+    def setUp(self):
+        super().setUp()
+        from colony import maintenance, scratch
+        self.m = maintenance
+        self.s = scratch
+        self.services_reader = scratch.user_services
+        self.enterContext(patch.object(scratch, "user_services", return_value={}))
+        self.temp = self.base / "tmp"
+        self.temp.mkdir()
+        swap = patch.object(maintenance, "TEMP", self.temp / f"colony-{os.getuid()}")
+        swap.start()
+        self.addCleanup(swap.stop)
+        self.now = time.time() + 10 * DAY
+
+    def scratch(self, name):
+        path = self.temp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 9000)
+        return path
+
+    def test_unclaimed_counts_only_with_removal_off_then_clears_only_untouched_entries(self):
+        old = self.scratch("old")
+        new = self.scratch("new/deep/file")
+        os.utime(new, (self.now - DAY, self.now - DAY))
+        target = self.base / "outside"
+        target.mkdir()
+        link = self.temp / "link"
+        link.symlink_to(target)
+        dangling = self.temp / "dangling"
+        dangling.symlink_to(target / "missing")
+        expected = {"count": 3, "bytes": sum(p.lstat().st_blocks * 512 for p in (old, link, dangling))}
+        got = self.m.sweep(self.now)
+        self.assertEqual(got["due"], expected)
+        self.assertEqual(got["unclaimed"]["due"], expected)
+        self.assertEqual(got["projects"][str(self.root)]["due"]["count"], 0)
+        self.assertEqual(self.m.state()["unclaimed"], got["unclaimed"])
+        self.assertTrue(old.exists() and link.is_symlink() and dangling.is_symlink())
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now + 60)
+        self.assertEqual(got["freed"], expected)
+        self.assertEqual(got["unclaimed"]["freed"], expected)
+        self.assertFalse(old.exists() or link.is_symlink() or dangling.is_symlink())
+        self.assertTrue(new.exists() and target.is_dir())
+        self.assertEqual(got["temp_skipped"]["recent"], 1)
+
+    def test_age_uses_ctime_and_the_configured_days(self):
+        old_mtime = self.scratch("old-mtime")
+        os.utime(old_mtime, (self.now - 30 * DAY, self.now - 30 * DAY))
+        board.set_setting("scratch_clear", "14")
+        self.assertEqual(self.m.sweep(self.now)["temp_skipped"], {"recent": 1})
+        self.assertTrue(old_mtime.exists())
+        board.set_setting("scratch_clear", "7")
+        self.assertEqual(self.m.sweep(self.now + DAY)["unclaimed"]["freed"]["count"], 1)
+
+    def test_system_names_managed_containers_and_sockets_stay(self):
+        names = (".X11-unix", ".hidden", "systemd-private-a", "snap-private-tmp", "ssh-agent", "tmux-1000",
+                 "codex-bwrap-lock", "pulse-runtime", "dbus-agent", "runtime-user")
+        reserved = [self.scratch(name + "/data") for name in names]
+        reserved += [self.scratch(self.m.TEMP.name + "/unknown/data"),
+                     self.scratch(f"claude-{os.getuid()}/unknown/data")]
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(self.temp / "socket"))
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now)
+        self.assertEqual(got["temp_skipped"], {"reserved": len(names), "managed": 2, "socket": 1})
+        self.assertEqual(got["freed"]["count"], 0)
+        self.assertTrue(all(p.exists() for p in reserved) and (self.temp / "socket").exists())
+
+    def test_foreign_owner_is_excluded(self):
+        path = self.scratch("foreign")
+        board.set_setting("scratch_clear", "3")
+        with patch.object(self.m.os, "getuid", return_value=os.getuid() + 1):
+            got = self.m.sweep(self.now)
+        self.assertEqual(got["temp_skipped"], {"foreign": 1})
+        self.assertEqual(got["freed"]["count"], 0)
+        self.assertTrue(path.exists())
+
+    def test_process_working_in_an_entry_or_holding_a_file_spares_it(self):
+        cwd = self.scratch("cwd/child/data").parent
+        opened = self.scratch("open-file/child/data")
+        with subprocess.Popen(["python3", "-I", "-c", "import sys\nwith open(sys.argv[1]):\n print('ready', flush=True)\n sys.stdin.read()",
+                               str(opened)], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            try:
+                self.assertEqual(child.stdout.readline(), "ready\n")
+                board.set_setting("scratch_clear", "3")
+                got = self.m.sweep(self.now)["unclaimed"]
+                self.assertEqual(got["spared"]["held"]["paths"], [str(self.temp / p) for p in ("cwd", "open-file")])
+                self.assertEqual(got["freed"]["count"], 0)
+            finally:
+                child.stdin.close()
+
+    def test_open_notes_from_an_idle_project_protect_shared_paths(self):
+        other = self.base / "other"
+        (other / "roadmap").mkdir(parents=True)
+        (other / "ROADMAP.md").write_text(PLAN)
+        board.save_registry(dict(roots=[], projects=[str(self.root), str(other)], settings={"scratch_clear": 3}))
+        self.m.sweep(self.now)
+        cited = self.scratch("with space/data")
+        similar = self.scratch("with space-too")
+        shorter = self.scratch("path")
+        longer = self.scratch("path-other")
+        done = self.scratch("done")
+        (other / "roadmap" / "R2.md").write_text(f"Evidence `{cited}` and `{longer}`\n")
+        (other / "roadmap" / "R1.md").write_text(str(done))
+        with patch.object(self.m, "_idle_since", return_value=True):
+            got = self.m.sweep(self.now + DAY)
+        self.assertEqual(got["shared"][str(other)]["spared"]["cited"]["paths"], [str(longer), str(cited.parent)])
+        self.assertTrue(cited.exists() and longer.exists())
+        self.assertFalse(similar.exists() or shorter.exists() or done.exists())
+        self.assertEqual(got["projects"][str(other)]["at"], self.now)
+
+    def test_dirty_worktrees_survive_and_clean_linked_worktrees_are_pruned(self):
+        for name in ("dirty", "clean"):
+            subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-qb", name, str(self.temp / name / "wt")],
+                           check=True, capture_output=True)
+        dirty = self.scratch("dirty/wt/untracked")
+        standalone = self.temp / "standalone"
+        subprocess.run(["git", "init", "-q", str(standalone)], check=True, capture_output=True)
+        self.scratch("standalone/untracked")
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now)
+        owned = got["shared"][str(self.root)]
+        self.assertEqual(owned["spared"]["dirty"]["paths"], [str(self.temp / "dirty")])
+        self.assertEqual(owned["freed"]["count"], 1)
+        self.assertEqual(got["unclaimed"]["spared"]["dirty"]["paths"], [str(standalone)])
+        self.assertTrue(dirty.exists() and standalone.exists())
+        self.assertFalse((self.temp / "clean").exists())
+        listed = subprocess.check_output(["git", "-C", str(self.root), "worktree", "list"], text=True)
+        self.assertNotIn(str(self.temp / "clean"), listed)
+
+    def test_current_conversation_scratch_inside_a_shared_entry_is_spared(self):
+        scratch = self.scratch("conversation/session-1/scratchpad/data")
+        (board.home() / "conversations.json").write_text(json.dumps({str(self.root): {
+            "conversation": "session-1", "provider": "claude", "transcript": str(self.base / "chat.jsonl")}}))
+        (self.base / "chat.jsonl").write_text('{"type":"user","message":{"content":"hi"}}\n')
+        board.set_setting("scratch_clear", "3")
+        got = self.m.sweep(self.now)["shared"][str(self.root)]
+        self.assertEqual(got["spared"]["live"]["paths"], [str(self.temp / "conversation")])
+        self.assertTrue(scratch.exists())
+
+    def test_removal_setting_is_rechecked_before_unlinking(self):
+        path = self.scratch("old")
+        with patch.object(self.m, "allowed", side_effect=[3, 0]):
+            got = self.m.sweep(self.now)["unclaimed"]
+        self.assertEqual(got["due"]["count"], 1)
+        self.assertEqual(got["freed"]["count"], 0)
+        self.assertTrue(path.exists())
+
+    def test_default_24_hours_and_migration_of_the_previous_allowance(self):
+        direct = self.scratch("direct")
+        private = self.m.temp_dir(self.root, make=True) / "private"
+        private.write_text("scratch")
+        now = time.time()
+        with patch.object(self.m, "_idle_since", return_value=False):
+            self.assertEqual(self.m.sweep(now + DAY - 60)["due"]["count"], 0)
+            self.assertEqual(self.m.sweep(now + DAY + 60)["due"]["count"], 2)
+        board.save_registry(dict(roots=[], projects=[str(self.root)], settings={"scratch_clear": 3}))
+        self.assertEqual(self.m.allowed(), 1)
+        self.assertEqual(self.m.sweep(now + DAY + 120)["freed"]["count"], 2)
+        self.assertFalse(direct.exists() or private.exists())
+        board.set_setting("scratch_clear", "3")
+        self.assertEqual(self.m.allowed(), 3, "a new explicit setting is kept")
+
+    def test_a_renewed_lease_protects_nested_scratch_and_expires_while_idle(self):
+        direct = self.scratch("shared/data")
+        private = self.m.temp_dir(self.root, make=True) / "private"
+        private.write_text("scratch")
+        board.set_setting("scratch_clear", "1")
+        for path in (direct, private):
+            self.s.keep(path, self.root, "1d", "first pass", now=self.now - DAY)
+            self.s.keep(path, self.root, "3d", "rerun", now=self.now)
+        got = self.m.sweep(self.now + DAY)
+        self.assertEqual({row["why"] for row in got["leases"]}, {"rerun"})
+        self.assertEqual(len(got["leases"]), 2)
+        self.assertEqual(got["shared"][str(self.root)]["spared"]["lease"]["paths"], [str(direct.parent)])
+        self.assertEqual(got["projects"][str(self.root)]["spared"]["lease"]["paths"], [str(private)])
+        self.assertEqual(self.m.state()["leases"], got["leases"])
+        with patch.object(self.m, "_idle_since", return_value=True):
+            expired = self.m.sweep(self.now + 3 * DAY)
+        self.assertEqual(expired["leases"], [])
+        self.assertEqual(expired["freed"]["count"], 2)
+        self.assertFalse(direct.exists() or private.exists())
+
+    def test_lease_command_records_requester_and_reason_lists_and_releases(self):
+        import contextlib
+        import io
+        from colony import cli
+        path = self.scratch("held-by-lease")
+        output = io.StringIO()
+        with patch.object(board, "root_of", return_value=self.root), patch.dict(os.environ, {"COLONY_HAND": "helper-id"}), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(["scratch", "--keep", str(path), "--for", "14d", "--why", "keep the figures"]), 0)
+            self.assertEqual(cli.main(["scratch", "--list"]), 0)
+            for args in (("--for", "15d", "--why", "too long"), ("--for", "3d"), ("--why", "missing duration")):
+                with self.assertRaises(SystemExit):
+                    cli.main(["scratch", "--keep", str(path), *args])
+            self.assertEqual(cli.main(["scratch", "--release", str(path)]), 0)
+        self.assertIn("helper-id", output.getvalue())
+        self.assertIn("keep the figures", output.getvalue())
+        self.assertEqual(self.s.leases(), [])
+        board.set_setting("scratch_clear", "1")
+        self.assertEqual(self.m.sweep(self.now)["freed"]["count"], 1)
+
+    def test_a_lease_created_during_the_scan_prevents_removal(self):
+        path = self.scratch("late-lease")
+        real_held = self.m._held
+        board.set_setting("scratch_clear", "1")
+
+        def held(folders):
+            if isinstance(folders, list):
+                self.s.keep(path, self.root, "1d", "late protection", now=self.now)
+            return real_held(folders)
+
+        with patch.object(self.m, "_held", side_effect=held):
+            got = self.m.sweep(self.now)
+        self.assertEqual(got["freed"]["count"], 0)
+        self.assertEqual(got["unclaimed"]["spared"]["lease"]["paths"], [str(path)])
+        self.assertEqual([row["path"] for row in got["leases"]], [str(path)])
+        self.assertTrue(path.exists())
+
+    def test_showcase_library_and_service_references_survive_and_are_named_once(self):
+        from colony import mail, pins, showcase
+        shown = self.scratch("shown/copy.html")
+        pinned = self.scratch("library/path with space")
+        working = self.scratch("working-deploy/data")
+        command = self.scratch("command-deploy assets/app.py")
+        unrelated = self.scratch("unrelated")
+        board.append(self.root, showcase.FILE, dict(type="entry", id="s1", link=str(shown) + "#section"))
+        pin = pins.add(self.root, pinned.as_uri(), title="Reference")
+        pins.archive(self.root, pin["id"])
+        unit = ["demo.service", "", "loaded", "active", "running", "", "/unit/demo"]
+        commands = [str(working.parent), [["/bin/sh", ["/bin/sh", "-c", f'run "{command}" {self.root / "app.py"}']]]]
+        board.set_setting("scratch_clear", "1")
+        board.set_setting("messaging", "on")
+        with patch.object(self.s, "user_services", wraps=self.services_reader), \
+                patch.object(self.s, "_bus", side_effect=[[[[unit]]], commands] * 2):
+            got = self.m.sweep(self.now)
+            self.m.sweep(self.now + DAY)
+        spared = got["shared"][str(self.root)]["spared"]
+        self.assertEqual(spared["showcase"]["paths"], [str(shown.parent)])
+        self.assertEqual(spared["library"]["paths"], [str(pinned.parent)])
+        self.assertEqual(spared["service"]["paths"], [str(command.parent), str(working.parent)])
+        self.assertTrue(all(p.exists() for p in (shown, pinned, working, command)))
+        self.assertFalse(unrelated.exists())
+        notices = mail.inbox(self.root)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("Keep the linked files in the project folder", notices[0]["text"])
+        self.assertIn("Keep demo files in the project folder", notices[0]["text"])
+
+    def test_project_folders_inside_temp_keep_their_contents(self):
+        path = self.scratch("workspace/project/data")
+        archived = self.scratch("archive/project/data")
+        root = path.parent
+        board.save_registry(dict(roots=[], projects=[str(self.root), str(root)], settings={"scratch_clear": 1}))
+        board._archived(archived.parent, {"at": board.now(), "why": "finished"})
+        self.assertEqual(self.m.sweep(self.now)["temp_skipped"], {"managed": 1, "project": 1})
+        self.assertTrue(path.exists() and archived.exists())
+
+    def test_failed_service_check_defers_removal(self):
+        path = self.scratch("old")
+        board.set_setting("scratch_clear", "1")
+        with patch.object(self.s, "user_services", return_value=None):
+            got = self.m.sweep(self.now)
+        self.assertFalse(got["services_checked"])
+        self.assertEqual(got["due"]["count"], 1)
+        self.assertTrue(path.exists())
 
 
 class FactsTest(Base):

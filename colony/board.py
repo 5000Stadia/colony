@@ -370,6 +370,9 @@ def registry():
                    reg["roots"][0] if reg["roots"] else str(projects_home()))
     reg.setdefault("hidden", [])                       # subfolders of project folders taken off the board
     old = reg.get("settings", {})
+    if old.get("scratch_clear") in (3, "3") and not reg.get("scratch_clear_24h"):
+        old["scratch_clear"] = 1                         # the previous standing allowance was three days
+        reg["scratch_clear_24h"] = True
     if "usage_pause" in old:                           # its name before "safe pause"
         old.setdefault("safe_pause", old.pop("usage_pause"))
     old.pop("active_hours", None)                      # a setting until R167 took the feature out
@@ -434,7 +437,7 @@ SETTING_HELP = {
     "credits": "past a program's limit, where it would carry on on your credits: stop (colony pauses what runs there just short of it, each piece of work kept to carry on at the reset, so nothing is half done and redone) or use (it carries on, drawing them)",
     "safe_pause": "safe pause: at this % of a program's 5-hour or weekly limit, its projects land what's in flight, save their work and tell you where things stand, before the limit cuts them off mid-task; colony wakes them at the reset (off: never)",
     "consultants": "each family's consultant, as claude=MODEL:EFFORT,codex=MODEL:EFFORT (blank: from the benchmark cards)",
-    "scratch_clear": "the daily check removes a project's temp scratch that nothing has touched for this many days, with no program inside it (off: it only counts what it would free; the person's call)",
+    "scratch_clear": "how long scratch in /tmp and project temp folders must sit untouched before the daily check clears it. The default age is 24 hours. Off counts eligible scratch without clearing it. Active use and leases protect scratch.",
     "backup": "the folder colony keeps a nightly copy of itself in: every project, its own records and the agents' conversations, the newest four kept (blank or off: no copy is kept); another drive, ideally",
 }
 
@@ -496,6 +499,7 @@ def set_setting(key, value):
             reg["settings"][key] = int(v)
         else:
             raise KeyError(key)
+        reg["scratch_clear_24h"] = True
     elif key in ("safe_pause", "safe_pause_session"):
         v = str(value).strip().rstrip("%").lower()
         if v in ("off", "0"):
@@ -3895,9 +3899,14 @@ def scratch_note(gb):
     got = maintenance.state()
     if got.get("removal"):
         freed = (got.get("freed") or {}).get("bytes", 0)
-        return f" The daily check cleared {gb(freed)} last night." if freed else ""
-    due = (got.get("due") or {}).get("bytes", 0)
-    return f" Old scratch the daily check would clear: {gb(due)}." if due else ""
+        line = f" The daily check cleared {gb(freed)} last night." if freed else ""
+        key = "freed"
+    else:
+        due = (got.get("due") or {}).get("bytes", 0)
+        line = f" Old scratch the daily check would clear: {gb(due)}." if due else ""
+        key = "due"
+    unclaimed = ((got.get("unclaimed") or {}).get(key) or {}).get("bytes", 0)
+    return line + (f" Unclaimed scratch accounts for {gb(unclaimed)}." if unclaimed else "")
 
 
 # A link to a part of the front page that folds (/#archived) opens it there

@@ -15274,12 +15274,16 @@ class ComputerTest(BoardBase):
         self.assertIn("Counting each project's share", card, "before the first count")
         from colony import maintenance                  # the daily check's sentence (R210)
         got["disk"]["at"] = time.time()
-        maintenance._keep({"at": time.time(), "removal": 0, "due": {"bytes": 41e9, "count": 7}})
+        maintenance._keep({"at": time.time(), "removal": 0, "due": {"bytes": 41e9, "count": 7},
+                           "unclaimed": {"due": {"bytes": 11e9, "count": 2}}})
         with patch.object(resources, "reading", return_value=got):
-            self.assertIn("Old scratch the daily check would clear: 41.0 GB.", board.computer_html(board.projects(board.registry())))
-        maintenance._keep({"at": time.time(), "removal": 3, "due": {"bytes": 0}, "freed": {"bytes": 41e9, "count": 7}})
+            self.assertIn("Old scratch the daily check would clear: 41.0 GB. Unclaimed scratch accounts for 11.0 GB.",
+                          board.computer_html(board.projects(board.registry())))
+        maintenance._keep({"at": time.time(), "removal": 3, "due": {"bytes": 0}, "freed": {"bytes": 41e9, "count": 7},
+                           "unclaimed": {"freed": {"bytes": 11e9, "count": 2}}})
         with patch.object(resources, "reading", return_value=got):
-            self.assertIn("The daily check cleared 41.0 GB last night.", board.computer_html(board.projects(board.registry())))
+            self.assertIn("The daily check cleared 41.0 GB last night. Unclaimed scratch accounts for 11.0 GB.",
+                          board.computer_html(board.projects(board.registry())))
         self.assertNotIn("id='computer'", board.home_page(board.registry()), "no accounts to read: no card")
 
 

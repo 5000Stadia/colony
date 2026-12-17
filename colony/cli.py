@@ -1944,6 +1944,28 @@ def cmd_new(a):
     return 0
 
 
+def cmd_scratch(a):
+    from . import board, scratch
+    if a.keep is None and (a.duration is not None or a.why is not None):
+        raise SystemExit("colony: --for and --why apply to --keep")
+    if a.list:
+        for lease in scratch.leases():
+            until = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(lease["until"]))
+            print(f"{lease['path']} · {lease['project']} ({lease['by']}) · until {until} · {lease['why']}")
+        return 0
+    root = board.root_of()
+    try:
+        if a.keep is not None:
+            lease = scratch.keep(a.keep, root, a.duration, a.why)
+            print(f"Keeping {lease['path']} until {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(lease['until']))}")
+        else:
+            path = scratch.release(a.release, root)
+            print(f"Released the lease on {path}")
+    except (OSError, ValueError) as err:
+        raise SystemExit(f"colony: {err}")
+    return 0
+
+
 def cmd_settings(a):
     """The settings; with a key and a value, that one set first. A key alone shows that one and changes nothing:
     `colony settings autostart`, typed to look, once turned starting with the machine off."""
@@ -1988,7 +2010,8 @@ def cmd_settings(a):
                  else ", ".join(f"{f}={c['model']}:{c['effort']}" for f, c in v.items()) or "(from the benchmark cards)"
                  if k == "consultants" else ",".join(f"{f}={'on' if v.get(f, True) else 'off'}" for f in providers.PROVIDERS)
                  if k == "turbo_by" else board._week_text(v) or "(none)" if k == "week_pause"
-                 else f"{v} days" if k == "scratch_clear" and v else "off" if k == "scratch_clear" else v or "(colony Auto)")
+                 else "24 hours" if k == "scratch_clear" and v == 1 else f"{v} days" if k == "scratch_clear" and v
+                 else "off" if k == "scratch_clear" else v or "(colony Auto)")
         print(f"{k:14} {str(shown):28} {board.setting_help(k)}")
     from . import autostart
     if autostart.available() and only in (None, "autostart"):    # kept by systemd: shown as it holds there
@@ -2928,6 +2951,15 @@ def main(argv=None):
     p = sub.add_parser("settings"); p.add_argument("key", nargs="?"); p.add_argument("value", nargs="?")
     p.add_argument("--project", help="a project's own settings instead of the global ones")
     p.set_defaults(fn=cmd_settings)
+
+    p = sub.add_parser("scratch", help="keep scratch beyond its usual 24 hours untouched")
+    lease = p.add_mutually_exclusive_group(required=True)
+    lease.add_argument("--keep", metavar="PATH", help="start or renew this project's lease")
+    lease.add_argument("--list", action="store_true", help="show active scratch leases")
+    lease.add_argument("--release", metavar="PATH", help="end this project's lease")
+    p.add_argument("--for", dest="duration", help="lease duration, up to 14 days (for example 3d)")
+    p.add_argument("--why", help="what the project needs to keep the scratch for")
+    p.set_defaults(fn=cmd_scratch)
 
     p = sub.add_parser('vision', help='read the vision or record a clearly agreed conversation change')
     p.add_argument('--file', help='new vision text (- reads stdin)')
