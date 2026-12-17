@@ -1480,22 +1480,20 @@ class ArchitectTest(unittest.TestCase):
         scored = {"claude": {"tall": [{"index": 64, "effort": "max"}]},
                   "codex": {"taller": [{"index": 66, "effort": "high"}]}}
         reset = self.t0 + 3 * DAY
-        reading = {"at": self.t0, "windows": {"weekly": {"used": 80, "resets_at": reset}}}
-        rate = {"claude": 0.1, "codex": 0.1}
+        pressure = {"claude": 1, "codex": 1}
         pushing = {"claude": {"on": True, "hold": False, "at": self.t0, "resets_at": reset}}
         with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
                 patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
                 patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})), \
                 patch("colony.architect.time.time", return_value=self.t0), \
-                patch("colony.usage.reading", return_value=reading), \
-                patch.object(turbo, "rate", side_effect=lambda key, now, span=None: rate[key]), \
-                patch.object(pool, "holds", return_value=1000), patch.object(pool, "pressure", return_value=1):
+                patch.object(pool, "holds", return_value=1000), \
+                patch.object(pool, "pressure", side_effect=lambda key, now: pressure[key]):
             self.assertEqual(self.a.strongest()["program"], "codex", "with two normal weeks, the cheaper pick reads")
             turbo.save(pushing)
             self.assertEqual(self.a.strongest()["program"], "claude", "a Turbo week wins over a cheaper normal week")
             turbo.save({})
-            rate["codex"] = 1
-            self.assertEqual(self.a.strongest()["program"], "claude", "a normal week wins over one over Throttle's line")
+            pressure["codex"] = 2
+            self.assertEqual(self.a.strongest()["program"], "claude", "a week with room wins over one spending too fast")
             turbo.save(pushing)
             scored["codex"]["taller"][0]["index"] = 67
             self.assertEqual(self.a.strongest()["program"], "codex", "a three-point lead wins even from the worst zone")

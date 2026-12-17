@@ -17,6 +17,34 @@ def _records(path, tags):
             yield entry
 
 
+def claude_start(path):
+    """PROVIDER: read back to the prompt, skipping tool results within the turn."""
+    saw_reply = False
+    for entry in _records(path, (b'"assistant"', b'"user"', b'"turn_duration"')):
+        kind = entry.get("type")
+        if kind == "assistant":
+            saw_reply = True
+        if saw_reply and kind == "system" and entry.get("subtype") == "turn_duration":
+            break                       # no prompt in this turn
+        if kind != "user" or entry.get("isMeta") or entry.get("isCompactSummary"):
+            continue
+        content = (entry.get("message") or {}).get("content")
+        if isinstance(content, str) or (isinstance(content, list) and any(
+                isinstance(c, dict) and c.get("type") == "text" for c in content)):
+            return _stamp(entry)
+    return 0
+
+
+def codex_start(path, turn_id):
+    """PROVIDER: native continuation starts a task without a new user prompt."""
+    for entry in _records(path, (b'"task_started"',)):
+        payload = entry.get("payload") or {}
+        if (entry.get("type") == "event_msg" and payload.get("type") == "task_started"
+                and (not turn_id or turn_id == payload.get("turn_id"))):
+            return _stamp(entry)
+    return 0
+
+
 def _sum(counts, extra):
     for i, value in enumerate(extra):
         counts[i] += max(0, int(value or 0))

@@ -103,8 +103,12 @@ def dollars(prog, since, now=None, model=None):
 
 def hourly_dollars(prog, since, now=None, model=None):
     """The same ledger spend, grouped by hour so a rate window can slide over a fixed sample."""
-    now, totals = now or time.time(), {}
-    for k, v in load().get("models", {}).items():
+    return _hourly_dollars(load().get("models", {}), prog, since, now or time.time(), model)
+
+
+def _hourly_dollars(models, prog, since, now, model=None):
+    totals = {}
+    for k, v in models.items():
         hour, p, m = k.split("|", 2)
         hour = int(hour)
         if p != prog or hour + 3600 <= since or hour > now or (model and model not in m):
@@ -412,7 +416,8 @@ def owner(cwd, roots, steward):
     if key not in _OWNERS:
         if len(_OWNERS) > 5000:
             _OWNERS.clear()
-        _OWNERS[key] = _owner(cwd, roots, steward)
+        kind, value = _owner(cwd, roots, steward)
+        _OWNERS[key] = (kind, Path(value).name if kind == "project" else value)
     return _OWNERS[key]
 
 
@@ -424,13 +429,13 @@ def _owner(cwd, roots, steward):
     twin = re.match(re.escape(str(board.agents_home())) + r"/([^/]+?)(?:-codex)?(?:/|$)", cwd)
     if twin:                                            # a project's agent from the other program, kept in colony's folder
         mine = [r for r in roots if Path(r).name == twin[1]]
-        return ("project", twin[1]) if mine else ("colony", "Other asks")
+        return ("project", mine[0]) if mine else ("colony", "Other asks")
     best = None
     for r in roots:
         s = str(r)
         if (cwd == s or cwd.startswith(s + "/") or f"/{_mangled(s)}/" in cwd) and (not best or len(s) > len(str(best))):
             best = r
-    return ("project", Path(best).name) if best else ("outside", "Outside colony")
+    return ("project", best) if best else ("outside", "Outside colony")
 
 
 # How a program's limits weigh its tokens, as its prices do: (new input, cache read, cache write, output). Per program,
@@ -440,6 +445,32 @@ def _owner(cwd, roots, steward):
 WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.1, 1, 8)}
 # a limit window's length, by the name its program reports it under
 SPANS = {"5-hour": 5 * 3600, "weekly": 7 * 24 * 3600}
+
+
+def project_dollars(roots, since, now):
+    """Estimate each project's dollars by program over the window, using both views of the ledger."""
+    ledger = load()
+    models = ledger.get("models", {})
+    totals, weights, owners = {}, {}, {}
+    steward = old_steward()
+    for key, counts in ledger.get("hours", {}).items():
+        hour, prog, cwd = key.split("|", 2)
+        hour = int(hour)
+        if hour + 3600 <= since or hour > now:
+            continue
+        weight = sum(a * b for a, b in zip(WEIGHTS.get(prog, (1, 0.1, 1, 5)), counts))
+        totals[prog] = totals.get(prog, 0) + weight
+        if cwd not in owners:
+            owners[cwd] = _owner(cwd, roots, steward)
+        kind, root = owners[cwd]
+        if kind == "project" and weight > 0:
+            project = weights.setdefault(str(root), {})
+            project[prog] = project.get(prog, 0) + weight
+    # Model prices give each program's dollars; folder buckets keep weighted tokens without model IDs.
+    prices = {prog: sum(_hourly_dollars(models, prog, since, now).values()) / total
+              for prog, total in totals.items() if total > 0}
+    return {root: {prog: n * prices[prog] for prog, n in row.items() if prices.get(prog)}
+            for root, row in weights.items()}
 
 
 def spent(prog, since, now=None):

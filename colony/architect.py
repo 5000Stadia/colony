@@ -39,8 +39,8 @@ across the colony also goes, with the same brief, to the workhorse (the routine 
 kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
 
 The pool places the visit among step-up picks within two points of the strongest pick the project's own week limits
-allow (R294). Turbo weeks come first, then normal weeks, then weeks over Throttle's line. Within a zone, the lowest
-pace-weighted share of a week wins, falling back to the cheapest per task if a share is unknown. A pick more than
+allow (R294). Turbo weeks come first, then normal weeks, then weeks on course to run out early. Within a zone,
+the lowest pace-weighted share of a week wins, falling back to the cheapest per task if a share is unknown. A pick more than
 two points ahead takes the seat outright. The visit waits if the selected model is spent or a spent model scores
 more than two points above it. It also waits where the selected program's builds pause, so a reading never draws
 the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
@@ -188,7 +188,8 @@ def strongest(root=None, *, tier="step-up", available_at=None):
     now = time.time() if available_at is None else available_at
     if len(near) > 1:
         state, settings = turbo.load(), board.registry()["settings"]
-        zones = {pick["program"]: pool._zone(pick["program"], state, settings, now) for _, _, pick in near}
+        paces = {pick["program"]: pool.pressure(pick["program"], now) for _, _, pick in near}
+        zones = {key: pool._zone(key, state, settings, now, pace) for key, pace in paces.items()}
         best_zone = min(zones.values())
         near = [x for x in near if zones[x[2]["program"]] == best_zone]
     if len(near) == 1:
@@ -196,7 +197,7 @@ def strongest(root=None, *, tier="step-up", available_at=None):
     prices = []
     for rank, cost, pick in near:
         key = pick["program"]
-        capacity, pace = pool.holds(key, now), pool.pressure(key, now)
+        capacity, pace = pool.holds(key, now), paces[key]
         if not capacity or None in (cost, pace):
             break
         prices.append((cost / capacity * pace, -rank, pick))

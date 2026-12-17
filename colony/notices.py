@@ -16,30 +16,12 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def hours(h):
-    return f"{h:.1f}" if h < 10 else f"{h:.0f}"
-
-
-def versus(a, b):
-    return ">" if a > b else "<" if a < b else "="
-
-
-def gauge_row(kind, label, used, expected, *, early=None, line=None, accent=None):
-    # Throttle's bar needs only the use and the forecast (a band said both weeks and drew one, Dec 16); its caption
-    # writes out the comparisons that hold the week, so each bar shows why it counts
-    if used is None or (kind == "throttle" and early is None) or (kind != "throttle" and expected is None):
+def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, accent=None):
+    if used is None or expected is None:
         return ""
-    if kind == "throttle":
-        pace = f" {versus(round(used), round(expected))} {expected:.0f}% expected" if expected is not None else ""
-        runs = f"runs out {hours(early)} h early"
-        if line is not None:
-            sign = "=" if hours(early) == hours(line) else versus(early, line)
-            runs += f" {sign} {hours(line)} h line"
-        caption = f"{used:g}% used{pace} · {runs}"
-    else:
-        gap = (f"{used - expected:.0f} points ahead of pace" if expected - used < 0 else
-               f"{expected - used:.0f} points of room")
-        caption = f"{used:g}% used · {expected:.0f}% expected by now · {gap}"
+    caption = f"{used:g}% used, {expected:.0f}% expected"
+    if ahead_hours is not None and left_hours is not None:
+        caption += f", {turbo.hours_text(ahead_hours, left_hours)}"
     fill = max(0, min(100, used))
     marks = ""
     if expected is not None:
@@ -117,7 +99,8 @@ def turbo_band(root, view, settings, now):
     choices_tile = tile("turbo", root, view, episode, tell, f"Turbo: {project} is turned up",
                         (used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."), choices)
     return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
-                gauge_rows=gauge_row("turbo", label, pace.get("used"), pace.get("expected"),
+                gauge_rows=gauge_row(label, pace.get("used"), pace.get("expected"),
+                                     ahead_hours=pace.get("ahead_hours"), left_hours=pace.get("left_hours"),
                                      accent=providers.get(key).accent),
                 choices_tile=choices_tile, opened=opened)
 
@@ -156,24 +139,30 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     if not hold:
         return ""
     project = board.name_of(root)
-    facts, rows = [], []
-    for key, w in hold["weeks"].items():
-        label = providers.get(key).label
-        rows.append(gauge_row("throttle", label, w.get("used"), w.get("expected"), early=w.get("early"),
-                              line=w.get("line"), accent=providers.get(key).accent))
-        if w.get("used") is None or w.get("early") is None:
-            continue
-        reset = usage.when(w["reset"])
-        runout = (f"It has reached its limit, with {w['early']:.1f} h until its reset ({reset})."
-                  if w["used"] >= 100 else
-                  f"At the last {'three hours’' if w['recent'] else 'day’s'} pace, it would run out "
-                  f"{usage.when(w['runs_out'])}, {w['early']:.1f} h before its reset ({reset}).")
-        facts.append(f"{label} has used {w['used']:g}% of its week. {runout} Its line is {w['line']:.1f} h early.")
-    weeks = len(hold["weeks"])
+    weeks, pressure, factor = hold["weeks"], hold["pool_pressure"], hold["factor"]
+    if pressure is None:
+        pool_line = "The pool has no room left before the resets"
+        pool_fact = pool_line + "."
+    elif len(weeks) == 1:
+        pool_line = f"The pool spends {pressure:.1f}× its remaining pace"
+        pool_fact = f"The pool spends about {pressure:.1f}× what lasts to its reset."
+    else:
+        pool_line = f"The pool spends {pressure:.1f}× its remaining pace"
+        pool_fact = f"Together the weeks spend about {pressure:.1f}× what lasts to their resets."
+    project_line = f"this project at {factor:.1f}×" if factor is not None else "this project waits for weekly room"
+    if factor is None:
+        project_fact = "A week this project spends on has no room left. It waits while that pace holds."
+    else:
+        extra = factor - 1
+        wait = f"{extra * 60:.0f} seconds" if extra < 1 else f"{extra:.2g} minutes"
+        project_fact = f"At this project’s spend mix ({factor:.1f}×), it waits about {wait} for each minute of work."
+    facts = [pool_fact, project_fact]
+    rows = [gauge_row(providers.get(key).label, w["used"], w["expected"],
+                      ahead_hours=w.get("ahead_hours"), left_hours=w.get("left_hours"),
+                      accent=providers.get(key).accent) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")
-    facts += ["The line is one hour early for each day left until the reset, plus one hour.",
-              "The time is an estimate if use stays low. Colony checks every minute. Your own messages go through at once."]
+    facts.append("The wait changes with the pace. Colony checks every minute. Your own messages go through at once.")
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
     episode = hold["episode"]
     tell, opened = notice_state(settings, "throttle", str(root), episode, now)
@@ -183,9 +172,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     if view == "inbox":
         return f"<div class='work-notice throttle'>{choices_tile}</div>"
     return band("throttle", episode=episode,
-                what=("Both weeks would run out early" if weeks == 2 else
-                      "All available weeks would run out early" if weeks > 2 else "Its week would run out early")
-                     + " · waiting between turns",
+                what=f"{pool_line} · {project_line}",
                 until=countdown(hold.get("lift_at"), "until the pace allows" if foot else
                                 throttle_turn(hold) or "until the pace allows"),
                 gauge_rows="".join(rows), choices_tile=choices_tile, opened=opened and not foot, foot=foot)

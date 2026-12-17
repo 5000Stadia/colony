@@ -34,7 +34,6 @@ from .jsonfiles import read_dict
 
 HOUR, DAY = 3600, 86400
 WEEK = 7 * DAY
-TARGET = 99              # % of the week used by the hour before it resets
 BEHIND = (12, 9, 6, 3)  # points behind pace on days 3 through 6
 FROM = 2 * DAY           # no judgement in the first two days
 NO_FORECAST = 5          # the last day's band when there is no rate for a forecast
@@ -51,20 +50,26 @@ NUDGE = "[colony] You have an update from Colony."              # the watcher's 
 # ---------------------------------------------------------------- pace and cadence
 
 def window_start(resets_at, length, began):
-    return began if began and began[0] > resets_at - length else (resets_at - length, 0)
+    return began if began and resets_at - length < began[0] < resets_at else (resets_at - length, 0)
 
 
-def expected(resets_at, now, length=WEEK, began=None, *, wait=FROM):
-    """How much of a window should be used by now to reach 99% the hour before it resets; None in the first two days
-    (wait: Throttle's bar shows the mark from the start, Dec 16, since it only draws what holds a project). began:
-    (when, its use then) where the week was cut back partway (pool.began): judged from there, not from a week before
-    its reset (Dec 9: Claude's week, reset on Monday evening, read 11 points behind at 57% when it was on course to
-    run out a day early)."""
+def expected(resets_at, now, length=WEEK, began=None):
+    """Expected use at an even pace from the reset or cut through the next reset."""
     start, base = window_start(resets_at, length, began)
-    elapsed, length = now - start, resets_at - start
-    if elapsed < wait * length / WEEK or now >= resets_at or length <= HOUR:     # a cut-back week waits less
-        return None
-    return min(TARGET, base + (TARGET - base) * elapsed / (length - HOUR))
+    return base + (100 - base) * max(0, min(1, (now - start) / (resets_at - start)))
+
+
+def pace_hours(used, expected, start, base, reset, now):
+    """Hours ahead of the even pace, and hours left until reset."""
+    period = (reset - start) / HOUR
+    ahead = (used - expected) / (100 - base) * period if base < 100 else 0
+    return dict(ahead_hours=ahead, left_hours=max(0, (reset - now) / HOUR))
+
+
+def hours_text(ahead, left):
+    gap = (f"{abs(ahead):.0f} h {'ahead of' if ahead > 0 else 'behind'} pace"
+           if round(ahead) else "on pace")
+    return f"{gap}, {left:.0f} h left"
 
 
 def margin(left):
@@ -112,8 +117,13 @@ def pace(reading, now, on=False, per_hour=None, began=None):
     if now - reading["at"] > STALE:
         return dict(out, why=f"no usage reading in the last {STALE // HOUR} hours")
     exp = expected(resets, now, began=began)
-    if exp is None:
-        return dict(out, why=TURNED_WHY if now >= resets else "in the first two days of its week")
+    start, base = window_start(resets, WEEK, began)
+    out.update(expected=exp, **pace_hours(used, exp, start, base, resets, now))
+    if now >= resets:
+        return dict(out, why=TURNED_WHY)
+    # Keep Turbo's two-day start, scaled to the remaining period after a cut.
+    if now - start < FROM * (resets - start) / WEEK:
+        return dict(out, why="in the first two days of its week")
     left = resets - now
     if left <= STRETCH and per_hour is not None:
         course = used + per_hour * left / HOUR
@@ -123,7 +133,6 @@ def pace(reading, now, on=False, per_hour=None, began=None):
             return dict(out, on=True, hold=over, why="it would run out before its reset" if over
                         else "its last stretch, with room left")
         return dict(out, why=f"on course for {min(course, 100):.0f}% by its reset")
-    start, _ = window_start(resets, WEEK, began)
     day = max(3, 1 + int(7 * (now - start) / (resets - start)))
     threshold = NO_FORECAST if day == 7 else BEHIND[day - 3]
     reached = used < exp - threshold if day == 7 else used <= exp - threshold
@@ -828,17 +837,20 @@ def line(key, now=None, named=True):
     if rec.get("down") or (rec and now - rec.get("at", 0) > FRESH):
         return f"{head}turbo isn't running ({rec.get('down') or 'the watcher that runs it has stopped'})"
     p = judged(key, now, rec.get("on"))
-    if p["early"]:
-        return f"{head}{p['used']:g}% of its week used: turbo on, {EARLY_WHY}"
     if p["expected"] is None:
-        used = f"{p['used']:g}% of its week used; " if p["used"] is not None and p["why"].startswith("in the first two days") else ""
-        return f"{head}{used}turbo off ({p['why']})"
+        return f"{head}turbo off ({p['why']})"
+    use = (f"{head}{p['used']:g}% used, {p['expected']:.0f}% expected, "
+           f"{hours_text(p['ahead_hours'], p['left_hours'])}")
+    if p["early"]:
+        return f"{use} · turbo on, {EARLY_WHY}"
+    if now >= p["resets_at"] or p["why"].startswith("in the first two days"):
+        return f"{use} · turbo off ({p['why']})"
     if p.get("forecast") is not None:
-        return (f"{head}{p['used']:g}% of its week used, on course for {min(p['forecast'], 100):.0f}% by its reset: "
+        return (f"{use} · on course for {min(p['forecast'], 100):.0f}% by its reset. "
                 + ((f"turbo on for its last stretch" + (", waking no new work: it would run out early" if p["hold"] else "")
                     + f", until it resets {usage.when(p['resets_at'])}") if p["on"]
                    else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})"))
-    return (f"{head}{p['used']:g}% of its week used, {p['expected']:.0f}% expected by now: "
+    return (f"{use} · "
             + (f"turbo on until it resets {usage.when(p['resets_at'])}" if p["on"]
                else f"turbo off, {p['why']} (it resets {usage.when(p['resets_at'])})")
             + f" · day {p['day']} threshold {p['threshold']} points behind pace")

@@ -34,7 +34,8 @@ RESERVE = 90                        # percent of a week past which no helper goe
                                     # consultations keep it
 FLOOR = 10                          # percent of a week used before what it holds is estimated afresh
 WEEK = 7 * 24 * 3600
-SMOOTH = 5                          # points added to used and pace both, so the first hours of a week don't swing it
+SMOOTH = 5                          # prior points at even pace, to temper the first days' measured rate
+LAST_DAY_RECENT = True              # keep the recent-rate routing exception while it is under review
 CEILING = 98                        # percent of a week past which no helper goes to a program that, past its limit, runs
                                     # on the person's credits: what it runs lands below usage.CREDIT_STOP and the limit
 ENDING = 0.01                       # how dear a week the person resets once it is used up weighs: nearly nothing
@@ -322,40 +323,50 @@ def refit(write=False, now=None):
     return rows
 
 
-def pressure(key, now=None):
-    """How dear a program's week is now: what it would use before its reset, at the rate it has run so far, over the
-    room it has left. Above 1 it runs out early (dearer); below 1 some of it goes unused at the reset (cheaper), down to
-    nearly nothing in its last minutes with room left. Not its use against an even pace: on Nov 20 Claude's week, 99%
-    used a minute from its reset, weighed even by that, and a build went to a Codex week 81% used with six days to go.
-    In its last day it is weighed by turbo's forecast, its last three hours' rate, as turbo judges it: a week on course
-    to leave room weighs nearly nothing, like one the person resets early, since the reset takes what is left. By the
-    whole week's rate it misread one whose busiest projects had moved off (Nov 26: Claude's week 91% used, a day from
-    its reset, rising a point a day, weighed as running out, and the builds turbo would wake there went elsewhere).
-    None without a reading. A week past its reset, before a reading of the next, is a whole week, none of it used:
-    weighed as one at an even pace (Dec 1: in the minutes between Codex's turnover and its next reading, a project's
-    builds stayed on a Claude week 98% used, the fresh Codex week read as unmeasured)."""
+def _last_day_pressure(key, now, used, left):
+    """The last-day routing exception. A week's recent work can change when its busiest projects move away."""
+    from . import turbo
+    if LAST_DAY_RECENT and left <= turbo.STRETCH and (per_hour := turbo.rate(key, now)) is not None:
+        per_hour = max(0, per_hour)
+        course = per_hour * left / turbo.HOUR
+        margin = turbo.margin(left)
+        # A week with no room to leave costs at least the margin a build needs.
+        weight = ENDING if used + course < 100 - margin else max(course, margin) / max(100 - used, 0.5)
+        return weight, per_hour
+
+
+def pressure(key, now=None, *, details=False):
+    """Projected use before reset divided by room left, at the average pace since reset or cut.
+
+    The 5-point prior adds the same amount of work and time at even pace, so crossing 1 still means crossing
+    expected use. The last-day exception keeps work on a week that has room to lose after its load moves away
+    (Nov 26). After reset and before the next reading, routing reads an even week (Dec 1). Early-reset weeks
+    are cheap for routing and exempt from Throttle. Details give the dollar rates for combining weeks."""
     from . import turbo
     now = now or time.time()
     used, resets = week(key)
     if used is None or not resets:
         return None
     if resets <= now:
-        return 1.0
+        return None if details else 1.0
     if early(key, now):
-        return ENDING
+        return None if details else ENDING
     left = resets - now
-    per_hour = turbo.rate(key, now) if left <= turbo.STRETCH else None
-    if per_hour is not None:
-        course = max(0, per_hour) * left / turbo.HOUR          # what it is on course to use before its reset
-        # a week with no room to leave is weighed by what it will use, never less than the margin a build needs:
-        # with no recent use, 99.8% six hours out weighed 0, cheapest of all (a review, Nov 27)
-        return (ENDING if used + course < 100 - turbo.margin(left)
-                else max(course, turbo.margin(left)) / max(100 - used, 0.5))
-    pace = 100 * min(1, max(0, (now - (resets - WEEK)) / WEEK))
-    since, base = began(key, now)                   # since a cut back, its rate since the cut
-    run = 100 * min(1, max(0, (now - since) / WEEK))
-    rate = (max(0, used - base) + SMOOTH) / (run + SMOOTH)    # its rate so far against an even pace
-    return rate * (100 - pace) / max(100 - used, 0.5)
+    hours = left / turbo.HOUR
+    room = max(0, 100 - used)
+    if last := _last_day_pressure(key, now, used, left):
+        weight, per_hour = last
+    else:
+        since, base = began(key, now, resets)
+        even = (100 - base) * turbo.HOUR / (resets - since)
+        elapsed = max(0, now - since) / turbo.HOUR
+        per_hour = (max(0, used - base) + SMOOTH) * even / (elapsed * even + SMOOTH)
+        weight = per_hour * hours / room if room else math.inf
+    if not details:
+        return weight
+    if capacity := holds(key, now):
+        return dict(pressure=weight, spend_rate=per_hour * capacity / 100,
+                    room_rate=room * capacity / 100 / hours)
 
 
 def agent_room(key, root=None):
@@ -403,9 +414,10 @@ def kept(key, now=None):
         return f"its week is past the {RESERVE}% kept for second opinions until its last day" if used >= RESERVE else None
     if 100 - used < turbo.margin(left):
         return "its week is all but used: a build would run out partway, before its reset"
-    per_hour = turbo.rate(key, now)
-    if per_hour is not None and used + per_hour * max(0, left - turbo.GUARD) / turbo.HOUR >= 100:
-        return "what runs there now will use up its week before its reset"
+    if recent := _last_day_pressure(key, now, used, left):
+        _, per_hour = recent
+        if used + per_hour * max(0, left - turbo.GUARD) / turbo.HOUR >= 100:
+            return "what runs there now will use up its week before its reset"
     return None
 
 
@@ -467,39 +479,11 @@ def _helper_pick(key, tier, minimum):
     return pick, ""
 
 
-def helper_destinations(root, home, now):
-    """The other programs eligible for at least one of this project's helper tiers, before weighing pace and price."""
-    from . import hand, selection, usage
-    if not hand.caught(providers.get(home), root):
-        return []
-    keys = [key for key in providers.PROVIDERS if key != home
-            and not (_shut(root, key, now) or usage.builds_stop(key, now))]
-    destinations = []
-    limited = _limited(root, home)
-    for tier in CROSS:
-        if not keys:
-            break
-        try:
-            mine = selection.helper(root, tier)
-        except selection.Unavailable:
-            continue
-        if not _crossable(root, tier, mine):
-            continue
-        minimum = crossing_score(mine)
-        if minimum is None and not limited:
-            continue
-        for key in keys[:]:
-            if _helper_pick(key, tier, None if limited else minimum)[0]:
-                destinations.append(key)
-                keys.remove(key)
-    return destinations
-
-
-def _zone(key, state, settings, now):
-    from . import throttle, turbo
+def _zone(key, state, settings, now, pace):
+    from . import turbo
     if turbo.pushing(key, state, settings, now):
         return 0
-    return 2 if throttle.over_line(key, now) else 1
+    return 2 if pace is not None and pace > 1 else 1
 
 
 def choose(root, tier, now=None):
@@ -553,7 +537,7 @@ def choose(root, tier, now=None):
     capacity, pace = holds(home, now), pressure(home, now)
     price = cost / capacity * pace if capacity and None not in (cost, pace) else None
     state, settings = turbo.load(), board.registry()["settings"]
-    home_zone = _zone(home, state, settings, now)
+    home_zone = _zone(home, state, settings, now, pace)
     out["zones"][home] = home_zone
     best = None
     for key in providers.PROVIDERS:
@@ -569,20 +553,24 @@ def choose(root, tier, now=None):
             continue
         s, c = _measured(theirs)
         label = providers.get(key).label
-        zone = _zone(key, state, settings, now)
+        pr = pressure(key, now)
+        zone = _zone(key, state, settings, now, pr)
         out["zones"][key] = zone
         if zone > home_zone:
-            out["passed"][key] = ("its week is over Throttle's line" if zone == 2
+            out["passed"][key] = ("its week would run out before its reset" if zone == 2
                                   else "its own program has spare weekly capacity (Turbo)")
             continue
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
                      f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)
         choice = dict(program=key, model=theirs["model"], effort=theirs.get("effort"))
-        h, pr = holds(key, now), pressure(key, now)
+        h = holds(key, now)
         p = c / h * pr if h and None not in (c, pr) else None
         if zone < home_zone:
+            if zone == 1 and not h and not early_why:
+                out["passed"][key] = "its week cost isn't measured yet"
+                continue
             why = (f"{label} has spare weekly capacity (Turbo)" if zone == 0
-                   else f"{providers.get(home).label}'s week is over Throttle's line")
+                   else f"{providers.get(home).label}'s week would run out before its reset")
         elif price is None or p is None:
             if early_why and not early(home, now):
                 why = early_why

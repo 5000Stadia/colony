@@ -315,6 +315,10 @@ class Provider:
         """Finished turns in newest-first order: (end timestamp, identity, tokens by model and effort)."""
         yield from ()
 
+    def finished_turn_start(self, payload):
+        """When the turn ending at this hook began (0 without timing)."""
+        return 0
+
     def kept(self, roots):
         """What this program keeps on disk for each project's conversations, {root: [files or folders]} (R209)."""
         return {r: self.transcripts(r) for r in roots}
@@ -813,6 +817,10 @@ class ClaudeCode(Provider):
     def metered_turns(self, path, effort=None, model=None):
         from . import turn_usage
         return turn_usage.claude(path, effort, model)
+
+    def finished_turn_start(self, payload):
+        from . import turn_usage
+        return turn_usage.claude_start(Path(payload["transcript_path"]))
 
     label = "Claude Code"
     accent = "#D97757"
@@ -2223,6 +2231,10 @@ class Codex(Provider):
     def metered_turns(self, path, effort=None, model=None):
         from . import turn_usage
         return turn_usage.codex(path, effort, model)
+
+    def finished_turn_start(self, payload):
+        from . import turn_usage
+        return turn_usage.codex_start(Path(payload["transcript_path"]), payload.get("turn_id"))
     label = "Codex"
     accent = "#10A37F"
     program, site = "codex", "https://developers.openai.com/codex"

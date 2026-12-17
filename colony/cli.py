@@ -1371,6 +1371,14 @@ def cmd_turn(a):
     from . import context, waiting
     (root / ".board" / waiting.WAITING).unlink(missing_ok=True)     # a turn's end ends its wait on mail (R237)
     payload.setdefault("hook_event_name", "Stop")
+    ended = time.time()
+    provider = context.program(root)
+    try:
+        if context.scoped(root, a.console or providers.key(provider), payload):
+            from . import throttle
+            throttle.record_turn(root, provider.finished_turn_start(payload), ended)
+    except OSError:
+        pass                    # a transcript not kept here must still be able to finish
     opened = board.take_turn_gates(root)            # the gates this turn opened: its question in Chat is theirs
     if context.carry_reply(root, a.console or providers.key(context.program(root)), payload):
         return 0

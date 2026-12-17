@@ -53,33 +53,28 @@ class PoolTest(unittest.TestCase):
 
     def test_pace_zones_routinely_outrank_cost_but_not_the_score_floor(self):
         reset = self.now + 3 * 86400
-        self.weeks = dict.fromkeys(("claude", "codex"), (80, reset))
-        rate = {"claude": .1, "codex": .1}
-
-        def reading(key):
-            used, reset = self.weeks[key]
-            return {"at": self.now, "windows": {"weekly": {"used": used, "resets_at": reset}}}
+        self.weeks = dict.fromkeys(("claude", "codex"), (25, reset))
 
         def choose():
             return pool.choose(self.root, "routine", self.now)
 
-        with patch.object(usage, "reading", reading), patch.object(turbo, "rate", lambda key, now, span=None: rate[key]):
+        with patch.object(turbo, "rate", side_effect=AssertionError("outside the final day, use the week's rate")):
             got = choose()
             self.assertEqual(got["program"], "codex", "in the middle zone, price wins")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
             self.assertEqual(got["passed"], {})
-            rate["codex"] = 1
+            self.weeks["codex"] = (80, reset)
             got = choose()
-            self.assertEqual(got["program"], "claude", "the cheap pick is over the line")
+            self.assertEqual(got["program"], "claude", "the cheap pick is spending too fast")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
-            self.assertIn("over Throttle's line", got["passed"]["codex"])
-            rate["claude"] = 1
-            self.assertEqual(choose()["program"], "codex", "both over the line, price wins")
+            self.assertIn("would run out before its reset", got["passed"]["codex"])
+            self.weeks["claude"] = (80, reset)
+            self.assertEqual(choose()["program"], "codex", "both over pace, price wins")
             board.set_setting("throttle_enabled", "off")
             board.project_settings(self.root, {"throttle_enabled": "off"})
-            rate["claude"] = .1
+            self.weeks["claude"] = (25, reset)
             self.assertEqual(choose()["program"], "claude", "zones do not rely on the hold switches")
-            rate["codex"] = .1
+            self.weeks["codex"] = (25, reset)
             spare = {"on": True, "hold": False, "at": self.now, "resets_at": reset}
             turbo.save({"claude": spare})
             self.assertEqual(choose()["program"], "claude", "Turbo beats a cheaper middle zone")
@@ -88,7 +83,7 @@ class PoolTest(unittest.TestCase):
             turbo.save({"claude": spare})
             board.set_setting("turbo_by", "claude=off")
             self.assertEqual(choose()["program"], "codex", "Turbo off for the program does not get priority")
-            rate["claude"] = 1
+            self.weeks["claude"] = (80, reset)
             turbo.save({"codex": spare})
             got = choose()
             self.assertEqual(got["program"], "codex")
@@ -364,6 +359,15 @@ class PoolTest(unittest.TestCase):
         self.weeks["codex"] = (10, start + pool.WEEK)        # far behind: cheaper still
         self.assertLess(pool.pressure("codex", self.now), 0.5)
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+
+    def test_expected_and_pressure_share_the_clock_of_a_cut_week(self):
+        reset, start, base = self.now + 48 * 3600, self.now - 48 * 3600, 10
+        with patch.object(pool, "began", return_value=(start, base)):
+            expected = turbo.expected(reset, self.now, began=(start, base))
+            self.assertEqual(expected, 55)
+            for used, comparison in ((54, self.assertLess), (55, self.assertAlmostEqual), (56, self.assertGreater)):
+                self.weeks["codex"] = (used, reset)
+                comparison(pool.pressure("codex", self.now), 1.0)
 
     def test_a_weeks_last_minutes_with_room_left_are_nearly_free_and_used(self):
         # Nov 20: Claude's week 99% used, a minute from its reset; Codex's 81% used with nearly six days to go
