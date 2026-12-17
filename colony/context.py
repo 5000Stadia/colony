@@ -28,7 +28,7 @@ COOLDOWN = 3600
 # end (a transcript that missed its end) stops holding after this long, and the size's refresh waits COOLDOWN.
 TURN_WAIT = 3600
 LIVE = ('due', 'requested', 'ready', 'compacting', 'prepared', 'emitted', 'unknown', 'moved')
-TRANSCRIPT_VERSION = 3
+TRANSCRIPT_VERSION = 4
 # R144: the agent closes a topic when it ends (colony topic-closed). Below the floor a closed topic's detail costs
 # little to keep, and clearing it costs about what it saves (measured Nov 25: a refreshed conversation starts at 63-77k,
 # and is written back to the cache at twice the price); the conversation is reminded once as it passes each reminder
@@ -47,6 +47,8 @@ FOCUS = ('Keep what the open work needs; a closed topic leaves only its conclusi
          'Keep the paths of files, pictures and pages still in use, and what each is for.')
 _cache = {}
 _breaks = {}
+_quiet_windows = {}
+_quiet_errors = {}
 
 
 def file(root, name='context.json'):
@@ -157,7 +159,7 @@ def _transcript(s, cache_file):
     key = (str(path), s['provider'])
     cached = read(cache_file) or _cache.get(key)
     if cached and cached.get('version') != TRANSCRIPT_VERSION:
-        cached = None  # Older cursors lack native turn/input/phase evidence; read it once from the source.
+        cached = None  # Read again with the current command and turn evidence.
     if cached:
         cached['markers'] = set(cached['markers'])
         cached.pop('summary_carries', None)
@@ -167,7 +169,7 @@ def _transcript(s, cache_file):
     if not cached or cached['inode'] != stat.st_ino or cached['offset'] > stat.st_size:
         cached = dict(version=TRANSCRIPT_VERSION, inode=stat.st_ino, offset=0, exchanges=[], current=None, tokens=None,
                       window=None, usage_at=0, call_at=None, markers=set(), summary='', compact=0, carries={}, preserved=[],
-                      turn=None, turn_input=False, pending=False, turn_ended=0)
+                      turn=None, turn_input=False, pending=False, turn_ended=0, line=0)
         _cache[key] = cached
     if cached['offset'] == stat.st_size:
         return cached
@@ -178,6 +180,7 @@ def _transcript(s, cache_file):
             if not line or not line.endswith('\n'):
                 break
             cached['offset'] = stream.tell()
+            cached['line'] += 1
             try:
                 event = json.loads(line)
             except ValueError:
@@ -206,8 +209,27 @@ def _transcript(s, cache_file):
                     cached['pending'] = message['stop_reason'] not in ('end_turn', 'stop_sequence')
                     if not cached['pending']:
                         cached['turn_ended'] = cached['offset']
+                        cached['turn_ended_at'] = event.get('timestamp')
                 if event.get('type') in ('user', 'assistant') and not event.get('isMeta') and not event.get('isCompactSummary'):
                     role, text = event['type'], _text(message.get('content'))
+                # PROVIDER: local command records can start with command-message, and can follow the raw invocation.
+                command = text
+                if event.get('type') == 'user' and event.get('isMeta') and '<command-name>' in line:
+                    command = _text(message.get('content'))
+                if event.get('type') == 'user' and command.lstrip().startswith('<command-') and re.fullmatch(
+                        r'\s*(?:<(command-name|command-message|command-args)>.*?</\1>\s*)+', command, re.S):
+                    name = re.search(r'<command-name>(/[^<\s]+)</command-name>', command)
+                    args = re.search(r'<command-args>(.*?)</command-args>', command, re.S)
+                    exchange = cached['current']
+                    if name and exchange and len(exchange) == 1 and exchange[0]['text'].split() == (
+                            name[1] + ' ' + (args[1] if args else '')).split():
+                        cached['exchanges'].pop()
+                        previous = cached.pop('command_previous', {})
+                        if previous.get('displaced'):
+                            cached['exchanges'].insert(0, previous['displaced'])
+                        cached['input'] = previous.get('input')
+                    cached['current'] = None
+                    continue
             elif s['provider'] == 'codex':
                 payload = event.get('payload') or {}
                 if event.get('type') == 'response_item' and payload.get('type') == 'message':
@@ -249,6 +271,12 @@ def _transcript(s, cache_file):
                     cached['current'] = None
                     continue
                 exchange = [dict(role='user', text=text)]
+                if s['provider'] == 'claude':
+                    cached.pop('command_previous', None)
+                    if text.lstrip().startswith('/'):
+                        cached['command_previous'] = dict(input=cached.get('input'), displaced=(
+                            cached['exchanges'][0] if len(cached['exchanges']) == TAIL_EXCHANGES else None))
+                    cached['input'] = dict(input_line=cached['line'], input_at=event.get('timestamp'), input_kind='personal')
                 cached['exchanges'].append(exchange)
                 cached['exchanges'] = cached['exchanges'][-TAIL_EXCHANGES:]
                 cached['current'] = exchange
@@ -451,6 +479,8 @@ def before_compact(root, key, payload):
             # Never interrupt a native emergency compaction. Keep the source recoverable.
             recent = []
             job['tail_deferred'] = str(err)
+        if job.get('phase') != 'prepared':
+            job['prepared_at'] = time.time()
         job.update(phase='prepared', tail=recent, before=snap['tokens'], source=s['path'], boundary=snap['offset'])
         st[slot] = job
         atomic_json(file(root), st)
@@ -640,26 +670,40 @@ def delivered(root, payload):
             atomic_json(file(root), st)
 
 
-def safe(root, why=None):
+def safe(root, why=None, details=None):
     """Whether a refresh may be sent into the console now. `why`, a list, is given the reason it may not (R230: a
     refresh that waited unlogged for a free console left nothing to say why)."""
-    reason = unsafe(root)
+    reason = unsafe(root) if details is None else unsafe(root, details)
     if reason and why is not None:
         why.append(reason)
     return not reason
 
 
-def unsafe(root):
+def unsafe(root, details=None):
     """Why a refresh may not be sent into the console now, or ''."""
     from . import mail, throttle, usage as limits
     if why := throttle.reason(root):
+        if details is not None:
+            details['reason'] = 'throttled'
         return why
     name = seat(root)
     if not console.running(name):
+        if details is not None:
+            details.update(reason='console_off', state='off', attached=False, draft=False, resting=False)
         return 'Its console is not running.'
-    if console.attached(name):
+    attached = console.attached(name)
+    draft = console.drafting(name) if not attached or details is not None else False
+    screen = None
+    if details is not None:
+        screen = console.snapshot(root, name=name, lines=1)
+        details.update(state=screen['state'], attached=attached, draft=draft, resting=bool(screen.get('resting')))
+    if attached:
+        if details is not None:
+            details['reason'] = 'console_attached'
         return 'Its console is open on a screen.'
-    if console.drafting(name):
+    if draft:
+        if details is not None:
+            details['reason'] = 'console_draft'
         return 'Text is being written in its box.'
     held = limits.paused()
     leaving = (read(file(root)).get('job') or {}).get('move_to')
@@ -667,26 +711,41 @@ def unsafe(root):
     # how its work goes on elsewhere, and the carry-over is one short turn on what that program has left
     # a turn over while its helpers still work is no turn to wait for: a lead that waits hours on them would otherwise
     # pass its cache's hour, and the report that wakes it write the whole conversation back (R193, Nov 28)
-    screen = console.snapshot(root, name=name, lines=1)
+    if screen is None:
+        screen = console.snapshot(root, name=name, lines=1)
     if screen['state'] != 'idle' and not screen.get('resting'):
+        if details is not None:
+            details['reason'] = 'console_state'
         return f"Its console's screen reads {screen['state']}, not idle."
     if str(root) in held and not (leaving and leaving != held[str(root)].get('provider')):
+        if details is not None:
+            pause = held[str(root)]
+            details.update(reason='usage_pause', threshold=limits.week_limits(root).get(pause.get('provider')),
+                           reset_at=_context_time(pause.get('resets_at')))
         return 'A usage pause holds it.'
     if str(root) in held and (mail.blocker(root) or {}).get('code') == 'usage-pause':
         # only a move gets here (above): it doesn't wait for what the same hold keeps from delivery, or it waits till
         # the week resets (Nov 30); the carry-over request takes nothing with it (holds_delivery), and what was kept
         # reaches the new session at its first prompt. Urgent mail the hold lets through is still waited for.
-        urgent = any(not m['delivered_at'] and m.get('urgent') for m in mail.inbox(root))
+        urgent = next((m for m in mail.inbox(root) if not m['delivered_at'] and m.get('urgent')), None)
+        if urgent and details is not None:
+            details.update(reason='mail_waiting', input_id=urgent.get('id'), mail_wake=True)
         return 'Urgent mail waits to be delivered first.' if urgent else ''
     # quiet mail, like a quiet note, waits for the next turn or the idle mark (quiet_mark), never for the refresh:
     # waited for, it held the refresh, the refresh held the turn, and the project sat (Dec 2)
-    if any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)):
+    note = next((n for n in board.open_notes(root) if not n['delivered_at'] and not n.get('quiet')), None)
+    if note:
+        if details is not None:
+            details.update(reason='note_waiting', input_id=note.get('id'))
         return 'A note waits to be delivered first.'
     # Dec 10: the watcher kept plain HOLD mail for the next turn, and the refresh held that same turn.
     pending = [m for m in mail.inbox(root) if not m['delivered_at'] and not m.get('quiet')]
     if pending:
         verdicts = mail.verdicts(root)
-        if any(verdicts.get(m['id'], {}).get('wake', True) for m in pending):
+        blocking = next((m for m in pending if verdicts.get(m['id'], {}).get('wake', True)), None)
+        if blocking:
+            if details is not None:
+                details.update(reason='mail_waiting', input_id=blocking['id'], mail_wake=True, quiet=False)
             return 'Mail waits to be delivered first.'
     return ''
 
@@ -729,17 +788,27 @@ def refreshing(root):
     return True
 
 
-def due(root, st, tokens, window, now, quiet=None):
+def due(root, st, tokens, window, now, quiet=None, details=None):
     """The one test that both holds continuation for a new refresh and starts it. `quiet`: seconds since the
     conversation's last model call."""
-    if now < st.get('retry_after', 0) or st.get('await_usage') is not None or st.get('ineffective') or tokens is None:
-        return None
+    for held, reason in ((now < st.get('retry_after', 0), 'cooldown'),
+                         (st.get('await_usage') is not None, 'awaiting_usage'),
+                         (st.get('ineffective'), 'ineffective_restoration'), (tokens is None, 'missing_usage')):
+        if held:
+            if details is not None:
+                details['reason'] = reason
+            return None
     if window and tokens >= window * SOFT:
+        if details is not None:
+            details['reason'] = 'context_threshold'
         return 'context threshold'
     life = program(root).cache_life
     if life and quiet is not None and tokens >= QUIET_FLOOR and life * QUIET[0] <= quiet < life * QUIET[1]:
         from . import mail
-        if any(quiet_waiting(root)) and not mail.blocker(root):
+        waiting_mail, waiting_notes = quiet_waiting(root)
+        if (waiting_mail or waiting_notes) and not mail.blocker(root):
+            if details is not None:
+                details.update(reason='idle_mark_delivery', input_id=(waiting_mail or waiting_notes)[0].get('id'), quiet=True)
             return None             # the idle mark gives them a turn first; the refresh comes at the next quiet stretch
         return 'quiet before its cache runs out'
     return None
@@ -820,20 +889,121 @@ def first_word(root):
 
 
 def tick(root):
+    check = dict(last_checked_at=time.time(), stage='session', session=None, program=None,
+                 last_call_at=None, tokens=None, context_window=None)
+    try:
+        _tick(root, check)
+    except (OSError, ValueError, KeyError) as err:
+        check.update(reason='read_error', error=type(err).__name__)
+        raise
+    finally:
+        _quiet_window(root, check)
+
+
+def _context_time(seconds):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(seconds)) if seconds is not None else None
+
+
+def _quiet_log(root, check):
+    fields = {key: value for key, value in check.items() if key not in ('start', 'end', 'done', 'stage')}
+    for key in ('last_call_at', 'last_checked_at'):
+        fields[key] = _context_time(fields.get(key))
+    board.append(root, 'context-history.jsonl', dict(at=board.now(), status='quiet_refresh_window',
+                 project=Path(root).name, **fields))
+
+
+def _quiet_job(check, job):
+    reason = job.get('reason')
+    if job.get('move_to'):
+        cause = 'provider_move'
+    elif job.get('closed'):
+        cause = 'topic_closed'
+    elif reason == 'quiet before its cache runs out':
+        cause = 'quiet_refresh'
+    elif reason == 'context threshold':
+        cause = 'context_threshold'
+    else:
+        cause = 'native_compaction'
+    check.update(job_id=job.get('id'), phase=job['phase'], job_cause=cause,
+                 move_to=job.get('move_to'), last_wait=job.get('waiting'))
+
+
+def _quiet_window(root, check):
+    """Keep the last evaluation for each open window, and write its decision once."""
+    previous = _quiet_windows.get(root)
+    now = check['last_checked_at']
+    anchor = check.get('last_call_at')
+    same = previous and all(previous.get(key) == check.get(key) for key in ('session', 'program', 'last_call_at'))
+    error = None
+    if check.get('reason') == 'read_error':
+        error = (check['session'], check['program'], check['stage'], check['error'])
+    repeated_error = error is not None and _quiet_errors.get(root) == error
+    if error:
+        _quiet_errors[root] = error
+    else:
+        _quiet_errors.pop(root, None)
+    pending = previous and not previous.get('done')
+    if pending:
+        if anchor is None and previous['start'] <= now < previous['end']:
+            previous.update(last_checked_at=now, reason=check.get('reason', 'missing_usage'))
+            if error:
+                previous.update(error=check['error'], error_stage=check['stage'])
+            return
+        if now >= previous['end'] or (anchor is not None and not same):
+            closed_at = anchor if previous['session'] == check['session'] and anchor is not None else now
+            if now >= previous['end'] or closed_at >= previous['start']:
+                _quiet_log(root, dict(previous, outcome='skipped', reason=previous.get('reason', 'window_not_observed')))
+            previous['done'] = True
+    if error and not repeated_error and not (check.get('start', now + 1) <= now < check['end']):
+        _quiet_log(root, dict(check, outcome='error', error_stage=check['stage']))
+    if check.get('end', 0) <= now or (same and previous.get('done')):
+        return
+    if check.get('outcome') == 'dispatched':
+        _quiet_log(root, check)
+        check['done'] = True
+    _quiet_windows[root] = check
+
+
+def _tick(root, check):
     from . import throttle
     first_word(root)
     s = session(root)
-    if not s or s['provider'] != providers.key(program(root)):
+    selected = program(root)
+    check.update(program=providers.key(selected), session=s['id'] if s else None)
+    if not s or s['provider'] != check['program']:
+        check['reason'] = 'provider_mismatch' if s else 'no_session'
         return
+    check['stage'] = 'transcript'
     snap = transcript(s)
     tokens, window = occupancy(root, s, snap)
+    now = time.time()
+    called = snap.get('call_at')
+    quiet = now - called if called is not None else None
+    check.update(last_checked_at=now, last_call_at=called, tokens=tokens, context_window=window, stage='refresh')
+    if selected.cache_life and called is not None and (tokens is None or tokens >= QUIET_FLOOR):
+        check.update(start=called + selected.cache_life * QUIET[0], end=called + selected.cache_life * QUIET[1])
+    in_window = check.get('start', now + 1) <= now < check['end']
+
+    def blocked(reason, wait=None, **details):
+        if in_window:
+            check.update(details)
+            if check.get('reason') != 'existing_job':
+                check['reason'] = reason
+            if wait:
+                check['last_wait'] = wait
+
+    def blocked_on_turn(why, snapshot):
+        if in_window and why.startswith('The latest personal exchange'):
+            blocked('unanswered_exchange', why, last_turn_end_at=snapshot.get('turn_ended_at'), **(snapshot.get('input') or {}))
+        else:
+            blocked('provider_turn', why)
+
     budget = min(TAIL_BUDGET, int((window or 200_000) * .08))
     try:
         tail(snap, budget, source=s['path'])
         unfinished = ''
     except ValueError as err:
         unfinished = str(err)
-    now = time.time()
     throttled = throttle.reason(root, now)
     # The watcher's first look at a conversation is its baseline. Past work in an idle console is no new break.
     turn = (s['id'], snap['inode'], snap['turn_ended'])
@@ -856,9 +1026,14 @@ def tick(root):
         if native.get('session') == s['id'] and native.get('phase') == 'emitted' and native['id'] in snap['markers']:
             restored(root, st, 'native_compaction')
         phase = job.get('phase')
-        if phase == 'emitted' and job['id'] in snap['markers']:
+        dispatch = job.get('asked', job.get('prepared_at'))
+        prepared_timed_out = (phase == 'prepared' and job.get('session') == s['id'] and not job.get('move_to')
+                              and job.get('source', s['path']) == s['path'] and dispatch is not None and now - dispatch >= TIMEOUT)
+        completion = transcript(s) if prepared_timed_out else snap
+        if phase in ('prepared', 'emitted') and job['id'] in completion['markers']:
             restored(root, st)
             phase = 'restored'
+            prepared_timed_out = False
         if st.get('await_usage') is not None and snap['usage_at'] > st['await_usage']:
             log(root, job, 'usage after restoration', after=tokens)
             st.pop('await_usage', None)
@@ -867,7 +1042,11 @@ def tick(root):
                 log(root, job, 'deferred', st['ineffective'], after=tokens)
         if window and tokens is not None and tokens < window * SOFT:
             st.pop('ineffective', None)
-        reason = due(root, st, tokens, window, now, now - snap['call_at'] if snap.get('call_at') else None)
+        reason = due(root, st, tokens, window, now, quiet, check if in_window else None)
+        if in_window and phase in LIVE + ('moving',):
+            _quiet_job(check, job)
+            if check['job_cause'] != 'quiet_refresh' or job.get('at', 0) < check['start']:
+                check['reason'] = 'existing_job'
         mute = None if throttled else silent(root, job, s, now)
         # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it),
         # and so does a refresh still due (R230), for a while
@@ -894,6 +1073,18 @@ def tick(root):
             job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'])
+        elif prepared_timed_out and completion['compact'] <= job.get('boundary', completion['offset']):
+            # Re-read under the state lock before releasing the slot a completion hook may still need.
+            kept = carries(st)
+            if job.get('carry'):
+                kept.setdefault(s['id'], dict(text=job['carry'], at=job.get('written')))
+            st['carries'] = kept
+            job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
+            st['retry_after'] = now + COOLDOWN
+            log(root, job, 'deferred', job['reason'], reason_code='compaction_completion_missing', phase='prepared',
+                prepared_at=_context_time(job.get('prepared_at')), dispatch_at=_context_time(job.get('asked')),
+                boundary_at_dispatch=job.get('boundary'), last_boundary=completion['compact'])
+            blocked('compaction_completion_missing', job['reason'], phase='prepared')
         elif phase == 'moved' and now - (job.get('told_at') or job.get('moved_at', now)) > TIMEOUT and not throttled:
             job.update(phase='deferred', reason='The moved agent never took its carry-over; it is kept.')
             log(root, job, 'deferred', job['reason'])
@@ -905,10 +1096,13 @@ def tick(root):
             # input becomes idle: held only once the turn had ended, Codex's goal had begun the next one (R230)
             job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', before=tokens, reason=reason,
                                    at=now)
+            if in_window:
+                _quiet_job(check, job)
         elif phase == 'due' and reason:
             job['before'] = tokens                   # what it refreshes, when it does
         atomic_json(file(root), st)
     if throttled:
+        blocked('throttled', throttled)
         return
     due_refresh = job.get('phase') == 'due' and not job.get('move_to')
     if fresh_break and not unfinished and (due_refresh or job.get('phase') not in LIVE + ('moving',)):
@@ -918,6 +1112,9 @@ def tick(root):
             try:
                 job = move(root, to, automatic=why)
                 mute = silent(root, job, s, now)
+                if in_window:
+                    _quiet_job(check, job)
+                    check['reason'] = 'existing_job'
             except ValueError:
                 pass                   # another handoff or refresh took this break
     if job.get('automatic') and job.get('phase') in ('due', 'requested', 'ready'):
@@ -937,11 +1134,13 @@ def tick(root):
     if job.get('phase') not in ('due', 'ready'):
         return
     if unfinished:
+        blocked_on_turn(unfinished, snap)
         return waiting(root, job, unfinished)
     snap = transcript(s)
     try:
         tail(snap, budget, source=s['path'])
     except ValueError as err:
+        blocked_on_turn(str(err), snap)
         # a closed topic waits for the turn that closed it, and any after it, to end; a refresh still due, for the turn
         # that has just begun
         if (job.get('phase') == 'due' and not job.get('move_to')) or (
@@ -951,12 +1150,17 @@ def tick(root):
         return
     from . import continuation
     if not continuation.hold(root, reason='context refresh'):
+        blocked('continuation_busy')
         defer(root, job, 'Native work did not stop; refresh postponed.')
         return
     why = []
-    if not safe(root, why):
+    safety = {} if in_window else None
+    if not (safe(root, why, safety) if in_window else safe(root, why)):
+        if safety is not None:
+            blocked(safety.pop('reason', 'console_busy'), why[0] if why else None, **safety)
         return waiting(root, job, why[0] if why else 'The console was not free.')
     if job.get('move_to') and job.get('phase') == 'ready' and work.of(root, name=seat(root)).with_console:
+        blocked('console_work', 'Work running with the console must finish before the move.')
         return              # a move restarts the console, and what it still runs out of sight would end with it (Nov
                             # 24: a project's full suites, run in the background, were cut off): it waits for them
     action, ident = None, job['id']
@@ -964,10 +1168,13 @@ def tick(root):
         st = read(file(root))
         job = st.get('job') or {}
         if job.get('id') != ident or job.get('phase') not in ('due', 'ready'):
+            blocked('job_changed')
             return
+        snap = transcript(s)
         try:
-            recent = tail(transcript(s), budget, source=s['path'])
+            recent = tail(snap, budget, source=s['path'])
         except ValueError as err:
+            blocked_on_turn(str(err), snap)
             job.update(phase='deferred', reason=str(err))
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', str(err))
@@ -975,13 +1182,17 @@ def tick(root):
             action = 'carry' if job['phase'] == 'due' else 'move' if job.get('move_to') else 'compact'
             job.update(tail=recent, asked=now, phase=dict(carry='requested', move='moving').get(action, 'compacting'))
         atomic_json(file(root), st)
-    if action and not safe(root):
+    if action and not (safe(root, details=safety) if in_window else safe(root)):
+        if safety is not None:
+            blocked(safety.pop('reason', 'console_busy'), 'Input became busy before dispatch.', **safety)
         defer(root, job, 'Input became busy before dispatch; refresh postponed.')
         return
     if action:
+        snap = transcript(s)
         try:
-            tail(transcript(s), budget, source=s['path'])
+            tail(snap, budget, source=s['path'])
         except ValueError as err:
+            blocked_on_turn(str(err), snap)
             defer(root, job, str(err))
             return
     if action == 'move':
@@ -994,6 +1205,9 @@ def tick(root):
                   f'<colony-carry id="{job["id"]}">...</colony-carry>. Colony records it before refreshing context.')
         if not console.type_into(seat(root), prompt):
             defer(root, job, 'Carry-over request was not sent; refresh postponed.')
+            blocked('dispatch_failed')
+        elif in_window and check.get('reason') != 'existing_job' and job['reason'] == 'quiet before its cache runs out':
+            check.update(outcome='dispatched', reason='quiet_refresh', job_id=job['id'], phase=job['phase'])
     elif action == 'compact':
         dispatched = False
         try:
@@ -1232,7 +1446,12 @@ def defer(root, job, reason, unknown=False):
 
 
 def tick_all():
-    for root in board.projects():
+    roots = board.projects()
+    present = set(roots)
+    for observations in (_quiet_windows, _quiet_errors):
+        for gone in observations.keys() - present:
+            del observations[gone]
+    for root in roots:
         try:
             tick(root)
         except (OSError, ValueError, KeyError):

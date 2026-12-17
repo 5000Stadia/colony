@@ -320,6 +320,102 @@ class ContextTest(unittest.TestCase):
         self.assertIsNone(context.due(self.root, {}, 130_000, 1_000_000, time.time(), 52 * 60))
         self.assertEqual(context.due(self.root, {}, 700_000, 1_000_000, time.time(), 52 * 60), 'context threshold')
 
+    def quiet_anchor(self):
+        self.claude(130_000)
+        stamp = '2026-11-01T00:00:00Z'
+        with self.path.open('a') as stream:
+            stream.write(json.dumps(dict(type='assistant', timestamp=stamp, message=dict(
+                content='Done.', stop_reason='end_turn', usage=dict(input_tokens=130_000)))) + '\n')
+        return stamp, board.epoch(stamp)
+
+    def quiet_decisions(self):
+        return [row for row in board.read(self.root, 'context-history.jsonl') if row['status'] == 'quiet_refresh_window']
+
+    def test_quiet_window_records_its_existing_job_once_when_it_closes(self):
+        stamp, at = self.quiet_anchor()
+        st = self.state('ready', closed=True, reason='topic closed', waiting='A note waits to be delivered first.')
+        with patch.object(context, 'safe', return_value=False):
+            for minutes in (50, 52, 56):
+                with patch.object(context.time, 'time', return_value=at + minutes * 60):
+                    context.tick(self.root)
+            self.assertEqual(self.quiet_decisions(), [])
+            for minutes in (57, 58, 59):
+                with patch.object(context.time, 'time', return_value=at + minutes * 60):
+                    context.tick(self.root)
+        [row] = self.quiet_decisions()
+        self.assertEqual(row['project'], self.root.name)
+        self.assertEqual((row['session'], row['program'], row['last_call_at']), (self.s['id'], 'claude', stamp))
+        self.assertEqual((row['tokens'], row['context_window']), (130_000, 1_000_000))
+        self.assertEqual(row['last_checked_at'], '2026-11-01T00:56:00Z')
+        self.assertEqual((row['outcome'], row['reason']), ('skipped', 'existing_job'))
+        self.assertEqual((row['job_id'], row['phase'], row['job_cause']), (st['job']['id'], 'ready', 'topic_closed'))
+
+    def test_quiet_window_logs_dispatch_without_a_duplicate_at_close(self):
+        stamp, at = self.quiet_anchor()
+        with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into', return_value=True) as typed:
+            with patch.object(context.time, 'time', return_value=at + 52 * 60):
+                context.tick(self.root)
+                context.tick(self.root)
+            [row] = self.quiet_decisions()
+            typed.assert_called_once()
+            self.assertEqual((row['outcome'], row['reason'], row['last_call_at']), ('dispatched', 'quiet_refresh', stamp))
+            self.assertEqual(row['job_id'], context.read(context.file(self.root))['job']['id'])
+            with patch.object(context.time, 'time', return_value=at + 57 * 60):
+                context.tick(self.root)
+        self.assertEqual(self.quiet_decisions(), [row])
+
+    def test_quiet_window_records_cooldown_when_no_job_was_created(self):
+        _, at = self.quiet_anchor()
+        atomic_json(context.file(self.root), dict(retry_after=at + 3600))
+        with patch.object(context.time, 'time') as clock:
+            for minutes in (49, 51, 56, 58):
+                clock.return_value = at + minutes * 60
+                context.tick(self.root)
+        [row] = self.quiet_decisions()
+        self.assertEqual((row['outcome'], row['reason']), ('skipped', 'cooldown'))
+        self.assertEqual(row['last_checked_at'], '2026-11-01T00:56:00Z')
+        self.assertFalse(context.read(context.file(self.root)).get('job'))
+
+    def test_quiet_window_records_console_flags_or_unanswered_input_without_its_text(self):
+        _, at = self.quiet_anchor()
+        with patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=True), \
+                patch.object(console, 'drafting', return_value=False), \
+                patch.object(console, 'snapshot', return_value=dict(state='idle', resting=True)), \
+                patch('colony.continuation.hold', return_value=True), patch.object(context.time, 'time') as clock:
+            for minutes in (52, 58):
+                clock.return_value = at + minutes * 60
+                context.tick(self.root)
+        [row] = self.quiet_decisions()
+        self.assertEqual((row['reason'], row['state'], row['attached'], row['draft'], row['resting']),
+                         ('console_attached', 'idle', True, False, True))
+
+        with self.path.open('a') as stream:
+            stream.write(json.dumps(dict(type='assistant', timestamp='2026-11-01T01:00:00Z', message=dict(
+                content='Done.', stop_reason='end_turn', usage=dict(input_tokens=130_000)))) + '\n')
+            stream.write(json.dumps(dict(type='user', timestamp='2026-11-01T01:00:01Z', message=dict(
+                content='Private text that must stay in the transcript.'))) + '\n')
+        with patch.object(context.time, 'time') as clock:
+            for minutes in (112, 118):
+                clock.return_value = at + minutes * 60
+                context.tick(self.root)
+        _, row = self.quiet_decisions()
+        self.assertEqual((row['reason'], row['input_kind'], row['input_line']), ('unanswered_exchange', 'personal', 5))
+        self.assertEqual(row['last_turn_end_at'], '2026-11-01T01:00:00Z')
+        self.assertNotIn('Private text', json.dumps(row))
+
+    def test_quiet_window_records_a_transcript_read_error_once(self):
+        _, at = self.quiet_anchor()
+        with patch.object(board, 'projects', return_value=[self.root]), patch.object(context.time, 'time') as clock:
+            clock.return_value = at + 49 * 60
+            context.tick_all()
+            self.path.unlink()
+            for minutes in (51, 56, 58, 59):
+                clock.return_value = at + minutes * 60
+                context.tick_all()
+        [row] = self.quiet_decisions()
+        self.assertEqual((row['reason'], row['error'], row['error_stage']), ('read_error', 'FileNotFoundError', 'transcript'))
+        self.assertEqual(row['last_checked_at'], '2026-11-01T00:56:00Z')
+
     def test_quiet_mail_at_the_idle_mark_has_its_turn_before_the_quiet_refresh(self):
         # Dec 7: the quiet refresh asked a project for its carry-over with the quiet message that freed its work
         # waiting, the request handed it over, and no turn followed for five hours. The person's idea: an agent idle
@@ -540,6 +636,36 @@ class ContextTest(unittest.TestCase):
             context.tick(self.root)
         self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'deferred', 'it never reported back')
         self.assertIn('next pause', context.close_topic(self.root, 'The R8 rehearsal settled.'))
+
+    def test_prepared_compaction_past_dispatch_deadline_releases_its_slot(self):
+        self.message('user', 'What did we settle?'); self.message('assistant', 'The export.')
+        self.event('compacted', dict(message='An older summary.'))
+        st = self.state('compacting')
+        context.before_compact(self.root, 'codex', self.payload)
+        with patch.object(context.time, 'time', return_value=st['job']['asked'] + context.TIMEOUT - 1):
+            context.tick(self.root)
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'prepared')
+        with patch.object(context.time, 'time', return_value=st['job']['asked'] + context.TIMEOUT + 1):
+            context.tick(self.root)
+        expired = context.read(context.file(self.root))
+        self.assertEqual(expired['job']['phase'], 'deferred')
+        self.assertEqual(context.carries(expired)[self.s['id']]['text'], st['job']['carry'])
+        self.assertFalse(context.refreshing(self.root))
+        self.assertEqual(board.read(self.root, 'context-history.jsonl')[-1]['reason_code'], 'compaction_completion_missing')
+
+    def test_prepared_compaction_with_a_new_boundary_or_marker_is_recoverable_after_deadline(self):
+        self.message('user', 'What did we settle?'); self.message('assistant', 'The export.')
+        st = self.state('compacting')
+        context.before_compact(self.root, 'codex', self.payload)
+        with patch.object(context.time, 'time', return_value=st['job']['asked'] + context.TIMEOUT + 1):
+            self.event('compacted', dict(message='A newer summary.'))
+            context.tick(self.root)
+            self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'prepared')
+            prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+            self.assertIn(st['job']['carry'], context.on_prompt(self.root, 'codex', prompt))
+            self.message('developer', '[colony-restored-' + st['job']['id'] + ']')
+            context.tick(self.root)
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'restored')
 
     def test_a_small_conversation_has_nothing_to_clear_and_an_empty_line_is_refused(self):
         self.claude(60_000)
@@ -1104,6 +1230,26 @@ class ContextTest(unittest.TestCase):
         context._cache.clear()  # A separate hook process resumes the persisted cursor.
         self.assertEqual(context.transcript(self.s)['offset'], snap['offset'])
         self.assertEqual(context.tail(context.transcript(self.s))[0]['text'], 'Preserve  two spaces.')
+
+    def test_claude_native_command_records_do_not_leave_an_unanswered_exchange(self):
+        self.claude(130_000)
+        expected = context.tail(context.transcript(self.s))
+        native = '<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args></command-args>'
+        with self.path.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', message=dict(content='/compact'))) + '\n')
+        self.assertRaisesRegex(ValueError, 'personal exchange', context.tail, context.transcript(self.s))
+        with self.path.open('a') as stream:
+            for event in (dict(type='user', message=dict(content=native)), dict(type='system', subtype='compact_boundary'),
+                          dict(type='user', message=dict(content='<local-command-stdout>Compacted</local-command-stdout>')),
+                          dict(type='user', message=dict(content='[colony] Maintenance notice.')),
+                          dict(type='assistant', message=dict(content='Received.', stop_reason='end_turn'))):
+                stream.write(json.dumps(event) + '\n')
+        snapshot = context.transcript(self.s)
+        self.assertEqual(context.tail(snapshot), expected)
+        self.assertGreater(snapshot['version'], 3)
+        with self.path.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', message=dict(content='/compact is the command I need help with.'))) + '\n')
+        self.assertRaisesRegex(ValueError, 'personal exchange', context.tail, context.transcript(self.s))
 
     def test_claude_summary_carry_is_not_reinjected_but_verbatim_tail_survives(self):
         self.s['provider'] = 'claude'
