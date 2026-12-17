@@ -165,7 +165,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   The top bar is the **Inbox**, with its count always in view (it glows while a project needs you; beside it, what is
   ready to try and, outlined, what colony itself asks, such as a connection to approve), and Settings,
   where Connections and Models are reached. Along its foot (on a desk, across the window's top) runs a hairline for
-  each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. The Inbox
+  each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
+  them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
+  memory, test slots and disk. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
   showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
   Remove; a console's pairing with the ChatGPT app, Pair now or Not now. In the Inbox one item fills the page, with what you
@@ -360,7 +362,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   reading agent before one with tools reads it. Your standing orders to a
   project are kept by colony and handed back at every session start, after a compaction too (`colony rule`).
   Scheduled context refreshes wait for the current reply to finish before asking the agent for a carry-over.
-  Agents also close each topic as the conversation moves on (`colony topic-closed`, settled or parked). They
+  Agents also close each topic as the conversation moves on (`colony topic-closed`, settled or parked), and say in
+  their own words where each open topic stands (`--open`), which a refresh carries forward with more room. They
   learn of it only from a reminder at 150k and 300k tokens, since below 150k clearing saves too little to repay
   the compaction. Colony clears the closed topic from context at the agent's next pause, and
   Claude's summary is steered toward what the open work needs.
@@ -370,6 +373,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   opens and searches this ledger with `colony history`; `colony history --item R2` gives an item's dates, the sections
   from its time and its commits. Colony names it after each compaction. Before Claude Code's 30-day cleanup
   reaches a conversation, colony keeps the current one fresh and a compressed copy of any other.
+- **Scratch that expires:** what agents leave in temp (their own temp folders and straight in /tmp) is cleared
+  after 24 hours untouched, the default in Settings. An agent keeps something longer by its own choice
+  (`colony scratch --keep PATH --for 3d`, renewable, two weeks at most a time). Whatever a Showcase entry,
+  Library link or running service points to, and anything in a project's own folder, is never cleared.
 - **Usage limits:** an agent the limit stopped mid-work is woken when it lifts, from the limit's own message on
   its console, and told to carry on where it stopped.
 - **Today:** each project's page for your day, made from colony's records at no token cost: what landed since

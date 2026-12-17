@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from colony import board, hand, pool, providers, selection, tokens, turbo, usage
+from colony import board, hand, jobs, lead_moves, pool, providers, selection, tokens, turbo, usage
 
 
 def pick(model, effort, score, cost, target=None):
@@ -181,31 +181,89 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(usage.pace_move(self.root, self.now), (None, "pinned to Claude Code"))
             with patch.object(board, "PACKAGE_PROJECTS", self.root / "projects"):
                 board.project_settings(self.root, {"program_mode": None})
-                self.assertEqual(board.program_mode(self.root), "claude")
-                self.assertEqual(usage.pace_move(self.root, self.now), (None, "pinned to Claude Code"))
-                board.project_settings(self.root, {"program_mode": "auto"})
+                self.assertEqual(board.program_mode(self.root), "auto")
                 self.assertEqual(usage.pace_move(self.root, self.now)[0], "codex")
 
-    def test_an_automatic_move_waits_a_day_and_never_returns_before_the_departed_week_resets(self):
+    def test_an_automatic_move_waits_a_week_after_any_move_and_respects_the_departed_reset(self):
         start = self.now
         self.weeks["claude"] = (90, start + 3600)
         usage.remember(self.root, "claude", "codex", "pace", start)
-        # Manual placement remains possible and must preserve the automatic request's time.
+        # A manual landing also starts the pace cooldown.
         usage.remember(self.root, "codex", "claude", "hand", start + 30)
         with patch.object(providers, "of", return_value=providers.get("codex")), \
                 patch.object(selection, "main", return_value=self.home), \
-                patch.object(usage, "reading", return_value={"at": start + 86400, "windows": {}}), \
+                patch.object(usage, "reading", return_value={"at": start + 7 * 86400 + 30, "windows": {}}), \
                 patch.object(pool, "pressure", side_effect=lambda key, now: 1.3 if key == "codex" else 0.7):
             self.weeks["claude"] = (5, start + 7 * 86400)  # a low reading ahead of the known reset
             self.assertIn("has not reset", usage.pace_move(self.root, start + 60)[1])
-            self.assertIn("last 24 hours", usage.pace_move(self.root, start + 2 * 3600)[1])
-            self.assertEqual(usage.pace_move(self.root, start + 86400)[0], "claude")
+            self.assertIn("last 7 days", usage.pace_move(self.root, start + 7 * 86400)[1])
+            self.assertEqual(usage.pace_move(self.root, start + 7 * 86400 + 30)[0], "claude")
 
     def test_a_shared_folder_seat_is_pinned_by_its_instructions_file(self):
         with patch.object(board, "folder_mates", return_value=[self.root.parent / "other"]), \
                 patch.object(providers, "of", side_effect=lambda root: providers.get("claude" if root == self.root else "codex")):
             self.assertEqual(board.program_choices(self.root), {"claude"})
             self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+
+    def test_throttle_needs_a_sustained_gap_and_queues_only_the_largest_eligible_lead(self):
+        smaller, biggest, pinned, idle = [self.root.parent / n for n in ("small", "big", "pinned", "idle")]
+        roots = [smaller, biggest, pinned, idle]
+        for root in roots:
+            root.mkdir()
+        board.project_settings(pinned, {"program_mode": "claude"})
+        self.weeks["claude"] = (80, self.now + 3 * 86400)
+        self.weeks["codex"] = (25, self.now + 4 * 86400)
+        start, telemetry = self.now, self.now
+        spend = {smaller: 4, biggest: 8, pinned: 9}
+
+        def choose(minutes, throttle=True, new_reading=True):
+            nonlocal telemetry
+            self.now = start + 60 * minutes
+            if new_reading:
+                telemetry = self.now
+            lead_moves.choose(roots, {"claude": 1.5} if throttle else {}, self.now)
+            return lead_moves.load().get("choice")
+
+        with patch.object(selection, "main", return_value=self.home), \
+                patch.object(jobs, "recent_lead_spend", side_effect=lambda root, *_: spend.get(root)), \
+                patch.object(usage, "reading", side_effect=lambda key: {"at": telemetry, "windows": {}}), \
+                patch.object(lead_moves, "bad_times", return_value=[]):
+            for minute in range(0, 121, 10):
+                self.assertIsNone(choose(minute, new_reading=False), "one reading never triggers a move")
+            self.assertEqual(choose(121)["root"], str(biggest))
+            self.assertFalse(lead_moves.selected(smaller, self.now))
+            self.assertIn("Next lead to move: big, because", turbo.report(self.now))
+            self.assertIsNone(choose(122, throttle=False), "a stopped Throttle invalidates the choice")
+            self.assertFalse(lead_moves.selected(biggest, self.now))
+            self.assertIsNone(choose(123))
+            self.weeks["codex"] = (85, self.weeks["codex"][1])
+            self.assertIsNone(choose(130), "a reading without destination room breaks the streak")
+            self.weeks["codex"] = (25, self.weeks["codex"][1])
+            for minute in range(131, 251, 10):
+                self.assertIsNone(choose(minute))
+            self.assertEqual(choose(251)["root"], str(biggest))
+            spend[smaller] = 30
+            self.assertEqual(choose(252)["root"], str(biggest), "the queue keeps the chosen lead until landing")
+            usage.remember(biggest, "claude", "codex", "pace", self.now)
+            for minute in range(262, 492, 10):
+                self.assertIsNone(choose(minute))
+            self.assertIsNone(choose(491))
+            self.assertEqual(choose(492)["root"], str(smaller))
+
+    def test_pace_move_can_use_a_week_marked_early_and_lists_all_timing_deferrals(self):
+        from colony import conversing, work
+        self.weeks.update(claude=(99, self.now + 5 * 3600), codex=(85, self.now + 4 * 86400))
+        with patch.object(selection, "main", return_value=self.home), \
+                patch.object(pool, "pressure", side_effect=lambda key, now: 1.5 if key == "claude" else 1.2), \
+                patch.object(work, "of", return_value=MagicMock(behind="one background command", handed_jobs=[{"id": "h1"}])), \
+                patch.object(conversing, "said", return_value=self.now - 29 * 60):
+            self.assertIsNone(usage.pace_move(self.root, self.now)[0])
+            pool.mark_early("codex", now=self.now)
+            self.assertEqual(usage.pace_move(self.root, self.now)[0], "codex")
+            self.assertEqual(lead_moves.bad_times(self.root, "claude", "codex", self.now), [
+                "a helper job is still running", "work is still running in the console (one background command)",
+                "the person wrote to the project in the last 30 minutes", "Claude Code's week resets within six hours",
+                "Codex has fewer than 20 points before it would hold the project"])
 
     def test_one_low_weekly_reading_cannot_erase_a_nest_preference(self):
         from colony import nest

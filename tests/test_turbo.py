@@ -961,6 +961,64 @@ class NoticeTest(TurboBase):
         self.assertIn(tag + ">", self.project(), "Each time answers the current episode too")
 
 
+class EarlyResetNoticeTest(TurboBase):
+    def test_one_inbox_reminder_per_mark_at_the_planned_stop(self):
+        from colony import inbox
+        self.read_at(self.now, used=97)
+        pool.mark_early("claude", now=self.now)
+        pool.remind_early(self.now)
+        self.assertEqual(board.notices(), [])
+        self.read_at(self.now, used=98)
+        pool.remind_early(self.now)
+        pool.remind_early(self.now)
+        [notice] = board.notices()
+        self.assertEqual(notice["text"], "Claude Code's week is used up as planned: apply your reset now.")
+        reg = board.registry()
+        self.assertIn("apply your reset now", inbox.html(reg, part="colony"))
+        self.assertNotIn("apply your reset now", inbox.html(reg, part="needs"))
+        board.dismiss_notice(notice["id"])
+        pool.remind_early(self.now)
+        self.assertEqual(board.notices(), [], "dismissing it does not post it again")
+
+    def test_full_waits_for_the_limit_and_a_read_reset_removes_the_notice(self):
+        self.read_at(self.now, used=98)
+        pool.mark_early("claude", now=self.now, full=True)
+        pool.remind_early(self.now)
+        self.assertEqual(board.notices(), [])
+        self.read_at(self.now, used=100)
+        pool.remind_early(self.now)
+        [notice] = board.notices()
+        pool.remind_early(self.resets + 1)
+        self.assertEqual(board.notices(), [notice], "the clock alone has not shown that it reset")
+        self.resets += turbo.WEEK
+        self.read_at(self.now + 60, used=1)
+        pool.remind_early(self.now + 60)
+        self.assertEqual(board.notices(), [])
+        self.assertFalse(pool.early("claude", self.now + 60))
+        pool.mark_early("claude", now=self.now + 60)
+        self.read_at(self.now + 120, used=98)
+        pool.remind_early(self.now + 120)
+        [next_notice] = board.notices()
+        self.assertNotEqual(next_notice["id"], notice["id"])
+
+    def test_confirmed_cut_with_the_same_reset_time_clears_the_reminder(self):
+        self.read_at(self.now, used=55)
+        pool.mark_early("claude", now=self.now)
+        self.read_at(self.now + 60, used=98)
+        usage.log_weeks(self.now + 60)
+        pool.remind_early(self.now + 60)
+        [notice] = board.notices()
+        self.read_at(self.now + 120, used=53)
+        usage.log_weeks(self.now + 120)
+        pool.remind_early(self.now + 120)
+        self.assertEqual(board.notices(), [notice], "one low reading may be a misread")
+        self.read_at(self.now + 180, used=54)
+        usage.log_weeks(self.now + 180)
+        pool.remind_early(self.now + 181)
+        self.assertEqual(board.notices(), [])
+        self.assertFalse(pool.early("claude", self.now + 181))
+
+
 class ThrottleTest(TurboBase):
     def setUp(self):
         super().setUp()

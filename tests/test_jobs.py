@@ -368,6 +368,19 @@ class JobsTest(unittest.TestCase):
 
     # ------------------------------------------------------------ the agent's own share of an item
 
+    def test_recent_lead_spend_excludes_helpers_and_calls_outside_the_window(self):
+        lead, helper = [self.codex_home / name for name in ("lead.jsonl", "helper.jsonl")]
+        model = dict(type="turn_context", payload=dict(model="gpt-6.2-sol"))
+        write_jsonl(lead, [model, codex_count(T0 - 1, (2_000_000, 0, 0), 2_000_000),
+                           codex_count(T0 + 1, (1_000_000, 0, 0), 3_000_000),
+                           codex_count(T0 + 2, (1_000_000, 0, 0), 3_000_000)])
+        write_jsonl(helper, [model, codex_count(T0 + 1, (8_000_000, 0, 0), 8_000_000)])
+        self.thread("lead", lead, T0, "cli", self.root)
+        self.thread("helper", helper, T0, "exec", self.root)
+        roots = [self.root]
+        self.assertEqual(jobs.recent_lead_spend(self.root, roots, "codex", T0, T0 + 5), 1)
+        self.assertIsNone(jobs.recent_lead_spend(self.root, roots, "codex", T0 + 2, T0 + 5))
+
     def test_repricing_a_cached_codex_transcript_counts_its_only_call(self):
         rollout = self.codex_home / "lead.jsonl"
         call = codex_count(T0 + 1200, (1_000_000, 0, 0), 1_000_000)

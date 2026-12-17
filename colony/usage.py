@@ -449,8 +449,14 @@ def check():
     """Pause at the threshold; resume after reset or a clear drop in every blocking window. Returns
     what changed, as (project, "paused"|"resumed")."""
     from . import pool, providers
-    was, now, changed = paused(), {}, []
-    for p in board.projects():
+    was, now, changed, checked = paused(), {}, [], {}
+    roots = board.projects()
+    clock = time.time()
+
+    def reset(value):
+        return bool(value.get('resets_at') and value['resets_at'] <= clock)
+
+    for p in roots:
         if not p.exists():
             continue
         prov = providers.of(p)
@@ -458,7 +464,7 @@ def check():
         previous = was.get(str(p))
         held = (previous.get('windows') or {previous['window']: {'resets_at': previous.get('resets_at')}}
                 if previous and previous['provider'] == key else {})
-        raw, clock = read(key, raw=True), time.time()
+        raw = read(key, raw=True)
         spends = stops_short(key, clock)                   # past its limit it would draw the person's credits
         uses = on_credits(key) and not spends and credits_setting() == "use"
 
@@ -467,9 +473,6 @@ def check():
             if spends:                                     # never at the limit itself, safe pause off or not
                 return min(x, CREDIT_STOP) if x else CREDIT_STOP
             return None if uses and x and x >= 100 else x  # past it, it carries on on the credits they chose to use
-
-        def reset(value):
-            return bool(value.get('resets_at') and value['resets_at'] <= clock)
 
         blocking = {w: v for w, v in raw.items() if lim(w) and not reset(v) and v['used'] >= lim(w)}
         week = week_limits(p).get(key)                     # its own program's week limit pauses it; another's doesn't
@@ -498,8 +501,14 @@ def check():
                            "windows": blocking, "active": previous.get("active", True) if previous else True,
                            "since": (previous or {}).get("since", clock), "credits": spends,
                            **({"interrupted": True} if (previous or {}).get("interrupted") else {})}
-            to, why = elsewhere(p, now[str(p)], clock)
-            to = to if to and go(p, to, why) else None
+        checked[p] = prov, key, t, spends, previous, held, raw, week, blocking
+
+    spent_root, destination = next_spent(roots, now, clock)
+    for p, (prov, key, t, spends, previous, held, raw, week, blocking) in checked.items():
+        if blocking:
+            window = now[str(p)]["window"]
+            v = blocking[window]
+            to = destination if p == spent_root else None
             word = move_word(prov, to, blocking) if to else stop_word(prov, window, v, spends)
             if to:
                 now[str(p)]["moving"] = to          # the outgoing program still holds it until the move lands
@@ -885,9 +894,11 @@ def moving(p, mine, clock, changed):
     return None
 
 
-MOVE_INTERVAL = 86400      # at most one pace move in any 24 hours
+MOVE_INTERVAL = 7 * 86400  # time after any landed move before a lead can move by pace
 WAIT_OUT = 6 * 3600        # a shorter hold is waited out in the current conversation
 LASTING = 20               # points left before the destination would hold the project
+SPENT_INTERVAL = 60
+LEAD_WINDOW = 4 * 3600
 
 
 def moves():
@@ -897,7 +908,7 @@ def moves():
 
 
 def remember(root, key, to, why, now=None):
-    """Keep the weeks left by manual and automatic handoffs, and the last automatic request or landing."""
+    """Record a landed handoff and keep the weeks it has left."""
     from . import pool
     clock = time.time() if now is None else now
     until = pool.week(key)[1] or clock + pool.WEEK
@@ -908,8 +919,9 @@ def remember(root, key, to, why, now=None):
         left = {k: reset for k, reset in left.items() if reset > clock}
         left[key] = until
         auto_at = clock if why == "pace" else record.get("auto_at")
+        spent_at = clock if why == "spent" else record.get("spent_at")
         kept[str(root)] = {"from": key, "to": to, "at": clock, "why": why, "until": until,
-                           "left": left, "auto_at": auto_at}
+                           "left": left, "auto_at": auto_at, "spent_at": spent_at}
         board.save_json(folder() / "moves.json", kept)
 
 
@@ -923,11 +935,11 @@ def left_weeks(record):
     return {}
 
 
-def pace_move(root, now=None, *, pending=False):
-    """A lead's destination and reason at a break, or (None, reason). Does not queue a handoff."""
+def pace_move(root, now=None):
+    """A lead's eligibility for a pace move. The shared choice and its timing are checked separately."""
     if str(root) in paused():
         return None, "the project is paused"
-    return _automatic_move(root, now, pending=pending)
+    return _automatic_move(root, now)
 
 
 def elsewhere(root, hold, now=None):
@@ -935,8 +947,34 @@ def elsewhere(root, hold, now=None):
     return _automatic_move(root, now, hold=hold)
 
 
-def _automatic_move(root, now, *, pending=False, hold=None):
-    from . import pool, providers, selection, turbo
+def pressure_gap(key, other, now):
+    from . import pool, providers, turbo
+    label, destination = providers.get(key).label, providers.get(other).label
+    for k in (key, other):
+        at = (reading(k) or {}).get("at")
+        if not at or now - at > turbo.STALE:
+            return False, f"no recent reading for {providers.get(k).label}"
+    home, away = pool.pressure(key, now), pool.pressure(other, now)
+    if home is None or home <= 1:
+        return False, f"{label}'s week is not on course to run out before reset"
+    if pool.early(other, now):
+        return True, f"{label}'s week is on course to run out (pressure {home:.2f}) and {destination} is marked for an early reset"
+    if away is None or away >= 1:
+        return False, f"{destination}'s week is not on course to leave room at reset"
+    return True, (f"{label}'s week is on course to run out (pressure {home:.2f}) while "
+                  f"{destination}'s has room ({away:.2f})")
+
+
+def destination_margin(root, key, now):
+    from . import pool
+    used, _ = pool.week(key)
+    cap = min(week_limits(root).get(key, 100), limit("weekly", threshold(root)) or 100,
+              stop_point(key, now) or 100)
+    return None if used is None else cap - used
+
+
+def _automatic_move(root, now, *, hold=None):
+    from . import pool, providers, selection
     now = time.time() if now is None else now
     if board.paused(root):
         return None, "the project is paused"
@@ -953,20 +991,12 @@ def _automatic_move(root, now, *, pending=False, hold=None):
     if left_weeks(record).get(other, 0) > now:
         return None, f"the {destination} week it left has not reset"
     if hold is None:
-        auto_at = record.get("auto_at")
-        if not pending and auto_at is not None and now - auto_at < MOVE_INTERVAL:
-            return None, "an automatic move was already requested in the last 24 hours"
-        for k in (key, other):
-            at = (reading(k) or {}).get("at")
-            if not at or now - at > turbo.STALE:
-                return None, f"no recent reading for {providers.get(k).label}"
-        home, away = pool.pressure(key, now), pool.pressure(other, now)
-        if home is None or home <= 1:
-            return None, f"{label}'s week is not on course to run out before reset"
-        if away is None or away >= 1:
-            return None, f"{destination}'s week is not on course to leave room at reset"
-        reason = (f"{label}'s week is on course to run out (pressure {home:.2f}) while "
-                  f"{destination}'s has room ({away:.2f})")
+        at = record.get("at", record.get("auto_at"))
+        if at is not None and now - at < MOVE_INTERVAL:
+            return None, "the lead moved in the last 7 days"
+        gap, reason = pressure_gap(key, other, now)
+        if not gap:
+            return None, reason
     else:
         if hold.get("provider") != key:
             return None, f"{label}'s week no longer holds the project"
@@ -976,9 +1006,8 @@ def _automatic_move(root, now, *, pending=False, hold=None):
         ends = max(v.get("resets_at") or 0 for v in blocking.values())
         if ends and ends - now < WAIT_OUT:
             return None, f"{label}'s week resets soon"
-        used, _ = pool.week(other)
-        cap = week_limits(root).get(other, 100)
-        if used is None or cap - used < LASTING:
+        margin = destination_margin(root, other, now)
+        if margin is None or margin < LASTING:
             return None, f"{destination} has fewer than {LASTING} points before it would hold the project"
         reason = f"{label}'s week holds the project and {destination} has room"
     shut = builds_stop(other, now)
@@ -1017,6 +1046,38 @@ def go(root, to, why):
     except ValueError:
         return False
     return True
+
+
+def last_spent():
+    return max((r.get("spent_at") or (r.get("at") if r.get("why") == "spent" else 0) or 0
+                for r in moves().values()), default=0)
+
+
+def next_spent(roots, held, now):
+    """Keep one spent-week handoff in flight, starting with the largest recent lead spend."""
+    from . import context, jobs
+    if now - last_spent() < SPENT_INTERVAL:
+        return None, None
+    eligible = []
+    for root in roots:
+        hold = held.get(str(root))
+        if not hold:
+            continue
+        to, why = elsewhere(root, hold, now)
+        if not to:
+            continue
+        job = context.read(context.file(root)).get("job") or {}
+        if (job.get("move_to") == to and job.get("automatic_kind") == "spent"
+                and job.get("phase") in ("due", "requested", "ready", "moving")):
+            return root, to
+        eligible.append((root, to, why, hold["provider"]))
+    if len(eligible) > 1:
+        eligible.sort(key=lambda entry: (-(jobs.recent_lead_spend(entry[0], roots, entry[3], now - LEAD_WINDOW, now)
+                                           or 0), str(entry[0])))
+    for root, to, why, _ in eligible:
+        if go(root, to, why):
+            return root, to
+    return None, None
 
 
 def move_word(prov, to, blocking):

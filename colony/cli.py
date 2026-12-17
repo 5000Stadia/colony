@@ -2554,16 +2554,14 @@ def cmd_delete(a):
 
 def cmd_program(a):
     """Move a project's own agent to another program at its next break (R189, by hand for its trial)."""
-    from . import context, providers, usage
+    from . import context, providers
     root = _project(a.name)
     if a.program not in providers.PROVIDERS:
         raise SystemExit(f"colony program: one of {', '.join(providers.PROVIDERS)}")
-    was = providers.key(providers.of(root))
     try:
         context.move(root, a.program)
     except ValueError as err:
         raise SystemExit(f"colony program: {err}")
-    usage.remember(root, was, a.program, "hand")    # not moved back onto the week it left before that week resets
     print(f"{root.name} moves to {providers.get(a.program).label} at its next break: its agent writes a carry-over, "
           "then its console starts there and takes up the conversation")
     return 0

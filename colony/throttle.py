@@ -202,3 +202,5 @@ def tick(now=None):
                 board.save_json(path(), updated)
         for root in previous.keys() | projects.keys():
             _log_change(root, previous.get(root), projects.get(root), now)
+    from . import lead_moves
+    lead_moves.choose(roots, pressures, now)
