@@ -1013,6 +1013,26 @@ class ThrottleTest(TurboBase):
             self.assertIsNone(self.status())
             self.assertTrue(usage.turn_hold(hot, now=self.now))
 
+    def test_a_week_too_new_to_judge_still_counts_its_room_in_the_pool(self):
+        # a review, Dec 16: left out of the sums, the pool was judged by the other week alone
+        self.alt_available = False
+        throttle.tick(self.now)
+        self.assertTrue(self.status(), "Claude's week alone is over")
+        self.alt_available = True
+        self.readings["codex"] = reading(2, 0.5, self.now)          # half a day into its week
+        with patch.object(pool, "holds", side_effect=lambda key, now: 100 if key == "claude" else 1000):
+            self.assertIsNone(throttle.week_pace("codex", self.now), "too new to judge a project by")
+            fresh = throttle.unjudged_week("codex", self.now)
+            self.assertLess(fresh["pressure"], 1, "measured since its reset: 2% half a day in")
+            self.assertLess(fresh["spend_rate"], fresh["room_rate"])
+            throttle.tick(self.now)
+            self.assertIsNone(self.status(), "the fresh week has the room Claude's lacks")
+            self.assertIsNone(throttle.unjudged_week("codex", self.now + turbo.STALE + 1), "an old reading counts for nothing")
+            self.readings["codex"] = reading(97, 7.01, self.now)        # past its reset, before the next reading
+            even = throttle.unjudged_week("codex", self.now)
+            self.assertEqual(even["spend_rate"], even["room_rate"])
+            self.assertAlmostEqual(even["room_rate"], 1000 / ((7 - 0.01) * 24), places=6, msg="a whole week, at an even pace")
+
     def test_under_the_pool_margin_even_the_hot_week_does_not_wait(self):
         self.readings["codex"] = reading(5, 4.1, self.now)
         self.read_at(self.now, used=99)

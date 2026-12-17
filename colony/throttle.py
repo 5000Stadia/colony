@@ -36,6 +36,27 @@ def week_pace(key, now):
                     **turbo.pace_hours(used, expected, *began, reset, now))
 
 
+def unjudged_week(key, now):
+    """A week Throttle doesn't judge still has room the pool can use, and counts in the pool's sums, though it adds
+    no wait to a project's own figure. In its first day it counts at its pace since the reset as measured, the prior
+    tempering it; past its reset before the next reading, or one the person resets early, as on pace. Left out, the
+    pool was judged by the other week alone (a review, Dec 16)."""
+    reading = usage.reading(key) or {}
+    at = reading.get("at")
+    week = (reading.get("windows") or {}).get("weekly") or {}
+    used, reset = week.get("used"), week.get("resets_at")
+    if used is None or not reset or not at or now - at > turbo.STALE:
+        return None
+    if now < reset and not pool.early(key, now) and (pace := pool.pressure(key, now, details=True)):
+        return dict(pace, reset=reset)
+    capacity = pool.holds(key, now)
+    room, until = (100, reset + pool.WEEK) if now >= reset else (max(0, 100 - used), reset)
+    if not capacity or not room or until <= now:
+        return None
+    rate = room * capacity / 100 / ((until - now) / turbo.HOUR)
+    return dict(pressure=1.0, spend_rate=rate, room_rate=rate, reset=until)
+
+
 def pool_pace(weeks, now):
     """The pool's pressure and whether it calls for pacing."""
     spend = sum(w["spend_rate"] for w in weeks.values())
@@ -183,12 +204,17 @@ def tick(now=None):
     now = time.time() if now is None else now
     reg = board.registry()
     roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
-    weeks, paces = {}, {}
+    weeks, unjudged, paces = {}, {}, {}
     if enabled(reg["settings"], now):
         for key, provider in providers.PROVIDERS.items():
-            if providers.installed(provider) and (pace := week_pace(key, now)):
+            if not providers.installed(provider):
+                continue
+            if pace := week_pace(key, now):
                 weeks[key] = pace
-    pressure, pacing = pool_pace(weeks, now)
+            elif even := unjudged_week(key, now):
+                unjudged[key] = even
+    pressure, pacing = pool_pace({**unjudged, **weeks}, now)
+    pacing = pacing and bool(weeks)
     if pacing:
         limited = usage.paused()
         spend = tokens.project_dollars(roots, now - turbo.DAY, now)
