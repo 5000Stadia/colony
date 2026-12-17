@@ -178,7 +178,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     episode = hold["episode"]
     tell, opened = notice_state(settings, "throttle", str(root), episode, now)
     choices_tile = tile("throttle", root, view, episode, tell, f"Throttle · {project} waits between turns", facts,
-                        (("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
+                        (("run-now", "Skip this wait · no Throttle here for 6 h"), ("off-until", f"Off until the reset ({date})"),
                          ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
     if view == "inbox":
         return f"<div class='work-notice throttle'>{choices_tile}</div>"
@@ -241,9 +241,8 @@ def throttle_feedback(root, settings, now, result):
         msg = f"Throttle is off everywhere until {usage.when(until)}. It turns back on at the reset."
     elif result == "off-all" and not settings["throttle_enabled"]:
         msg = "Throttle is off for every project."
-    elif result == "run-now" and throttle.load().get("run_until", {}).get(str(root), 0) > now:
-        msg = ("The hold has lifted. A check at least six hours from when you let it run can hold it again "
-               "if every week it can work on is still over the line.")
+    elif result == "run-now" and (free := throttle.load().get("run_until", {}).get(str(root), 0)) > now:
+        msg = f"The wait is over. Throttle leaves this project alone until {usage.when(free)}."
         link = ""
     else:
         return ""

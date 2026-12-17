@@ -22060,7 +22060,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     const foot = page.locator('#notice-throttle-foot');
     assert(await foot.evaluate(el => getComputedStyle(el).position === 'static'), 'chat card is in the conversation flow');
     await foot.locator('summary').tap();
-    await foot.getByRole('button', {name: 'Let it run now'}).waitFor();
+    await foot.getByRole('button', {name: 'Skip this wait · no Throttle here for 6 h'}).waitFor();
     await page.evaluate(async () => {
       window.heldChat = document.getElementById('chat');
       const form = document.querySelector('#notice-throttle-foot form');
