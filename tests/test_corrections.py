@@ -118,9 +118,24 @@ class CorrectionsTest(unittest.TestCase):
         self.assertFalse(c.repeats([a, a]))
         self.assertFalse(c.repeats([a, dict(b, at=ws.iso(self.NOW - 29*c.DAY))]))
         self.assertTrue(c.repeats([a, b]))
-        with self.assertRaises(ValueError):
-            c.parse(json.dumps({"kinds": [{"kind": "Bogus", "cause": "tool", "cases": ["unknown"], "text": "Fix it."}],
-                                "checked": [], "rules": []}), [a, b], [])
+        reading = c.parse(json.dumps({"kinds": [{"kind": "Bogus", "cause": "tool", "cases": ["unknown"], "text": "Fix it."}],
+                                      "checked": [], "rules": []}), [a, b], [])
+        self.assertEqual((reading["kinds"], reading["dropped"]), ([], 1))
+
+    def test_one_slip_in_a_reading_drops_its_row_not_the_reading(self):
+        a, b = self.kind("One kind", 2)["cases"]
+        text = json.dumps({"kinds": [{"kind": "Doors", "cause": "judgment", "cases": [a["id"], b["id"], "made-up"],
+                                      "text": "Doors open the other way here."},
+                                     {"kind": "Long", "cause": "judgment", "cases": [a["id"]], "text": "x" * 2000},
+                                     {"kind": "Gone", "cause": "tool", "cases": ["made-up"], "text": "Fix it."}],
+                           "checked": [], "rules": [{"rule": "u-none", "cases": [a["id"]], "why": "w", "narrow": "n",
+                                                     "tradeoff": "t"}]})
+        reading = c.parse(text, [a, b], [])
+        self.assertEqual([(k["kind"], len(k["cases"])) for k in reading["kinds"]], [("Doors", 2)])
+        self.assertEqual((reading["reviews"], reading["dropped"]), ([], 4))
+        with patch.object(c.architect, "strongest", return_value={"program": "claude", "model": "m", "effort": "low"}):
+            got, measure, complete = c.model_read(self.root, [a, b], [], [], ask=lambda *x, **k: {"text": text})
+        self.assertEqual((len(got["kinds"]), measure["dropped"], complete), (1, 4, False))
 
     def test_no_model_for_empty_week_and_one_chores_pick_for_due_week(self):
         with patch.object(c.architect, "strongest") as strongest:

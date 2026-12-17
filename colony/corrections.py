@@ -174,7 +174,9 @@ def prompt(cases, standing, known):
 
 
 def parse(text, cases, standing):
-    """Validate the whole response before any absence can count as evidence of improvement."""
+    """Validate every row before any absence can count as evidence of improvement. A row the reader got wrong (a case
+    it never saw, a field out of shape) is dropped and counted, so one slip doesn't cost the whole reading; a reading
+    with any dropped is incomplete, and no lesson is retired on its silence."""
     fence = chr(96) * 3
     data = json.loads(text.strip().removeprefix(fence + "json").removesuffix(fence).strip())
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list) for key in ("kinds", "checked", "rules")):
@@ -190,34 +192,48 @@ def parse(text, cases, standing):
             raise ValueError(f"Invalid {key}")
         return " ".join(text.split())
 
+    dropped = 0
+
     def cited(row):
+        nonlocal dropped
         ids = row.get("cases")
-        if (not isinstance(ids, list) or not ids
-                or any(not isinstance(i, str) or i not in by_id for i in ids)):
+        if not isinstance(ids, list):
             raise ValueError("Unknown case in correction reading")
-        return [by_id[i] for i in dict.fromkeys(ids)]
+        known = [i for i in ids if isinstance(i, str) and i in by_id]
+        if not known:
+            raise ValueError("Unknown case in correction reading")
+        if len(known) < len(ids):
+            dropped += 1                      # a case the reader never saw (Dec 16: 1 of 110 cost colony's reading)
+        return [by_id[i] for i in dict.fromkeys(known)]
 
     for row in data["kinds"]:
-        name = field(row, "kind", 110)
-        cause = field(row, "cause", 12)
-        cited_rows = cited(row)
-        if name.casefold() in names or cause not in ("judgment", "tool", "test", "colony"):
-            raise ValueError("Overlapping or unclassified correction kinds")
+        try:
+            name = field(row, "kind", 110)
+            cause = field(row, "cause", 12)
+            if name.casefold() in names or cause not in ("judgment", "tool", "test", "colony"):
+                raise ValueError("Overlapping or unclassified correction kinds")
+            text = field(row, "text", lessons.LONGEST if cause == "judgment" else 600)
+            cited_rows = cited(row)
+        except (ValueError, AttributeError):
+            dropped += 1
+            continue
         names.add(name.casefold())
-        kinds.append({"kind": name, "cause": cause, "cases": cited_rows,
-                      "text": field(row, "text", lessons.LONGEST if cause == "judgment" else 600)})
+        kinds.append({"kind": name, "cause": cause, "cases": cited_rows, "text": text})
     used = Counter(c["id"] for k in kinds for c in k["cases"])
     for kind in kinds:
         kind["cases"] = distinct(c for c in kind["cases"] if used[c["id"]] == 1)
     for row in data["rules"]:
-        rule = field(row, "rule", 32)
-        if rule not in rule_ids:
-            raise ValueError("Unknown standing rule")
-        reviews.append({"rule": rule, "cases": cited(row), "why": field(row, "why", 600),
-                        "narrow": field(row, "narrow", 500), "tradeoff": field(row, "tradeoff", 400)})
+        try:
+            rule = field(row, "rule", 32)
+            if rule not in rule_ids:
+                raise ValueError("Unknown standing rule")
+            reviews.append({"rule": rule, "why": field(row, "why", 600), "narrow": field(row, "narrow", 500),
+                            "tradeoff": field(row, "tradeoff", 400), "cases": cited(row)})
+        except (ValueError, AttributeError):
+            dropped += 1
     return {"kinds": [k for k in kinds if k["cases"]], "reviews": reviews,
-            "checked": [x.casefold() for x in data["checked"]],
-            "ambiguous": sum(n > 1 for n in used.values())}
+            "checked": [x.casefold() for x in data["checked"] if isinstance(x, str)],
+            "ambiguous": sum(n > 1 for n in used.values()), "dropped": dropped}
 
 
 def model_read(root, cases, standing, known, ask=None, now=None):
@@ -237,7 +253,9 @@ def model_read(root, cases, standing, known, ask=None, now=None):
     if consult.answered(answer):
         try:
             reading = parse(answer["text"], packed, standing)
-            return reading, measure, len(cases) == len(packed) and not reading["ambiguous"]
+            if reading["dropped"]:
+                measure["dropped"] = reading["dropped"]
+            return reading, measure, len(cases) == len(packed) and not reading["ambiguous"] and not reading["dropped"]
         except (ValueError, TypeError, AttributeError):
             measure["error"] = "Invalid correction reading"
     return None, measure, False
