@@ -670,6 +670,10 @@ class Provider:
         without one is continued by a wake typed into its idle console (continuation.py)."""
         raise NotImplementedError
 
+    def idle_for_goal(self, client, thread):
+        """Can the watcher confirm that only this goal, with no running turn, keeps its host busy?"""
+        return False
+
     def hand_command(self, model, effort, cwd, out, permissions):
         """The command for a helper handed to it from another program's project (hand.py): its brief on stdin, at work
         in cwd with the project's permissions (unattended: nothing can ask), its final message written to out. None:
@@ -3370,20 +3374,29 @@ class Codex(Provider):
             return True
         try:
             with Client(codex_remote.socket_for(home)) as client:
-                if not codex_remote.idle(client):
-                    return False
-                cursor = None
-                while True:
-                    result = client.call('thread/loaded/list', dict(cursor=cursor, limit=100))
-                    for tid in result['data']:
-                        goal = client.call('thread/goal/get', {'threadId': tid}).get('goal')
-                        if goal and goal.get('status') == 'active':
-                            return False
-                    cursor = result.get('nextCursor')
-                    if not cursor:
-                        return True
+                return self.idle_for_goal(client, None)
         except Exception:
             return False
+
+    def idle_for_goal(self, client, thread):
+        """Only the idle wake may ignore its own loaded thread's goal. Restarts still require full rest."""
+        from . import codex_remote
+        if not codex_remote.idle(client):
+            return False
+        found = thread is None
+        cursor = None
+        while True:
+            result = client.call('thread/loaded/list', dict(cursor=cursor, limit=100))
+            for tid in result['data']:
+                if tid == thread:
+                    found = True
+                    continue
+                goal = client.call('thread/goal/get', {'threadId': tid}).get('goal')
+                if goal and goal.get('status') == 'active':
+                    return False
+            cursor = result.get('nextCursor')
+            if not cursor:
+                return found
 
     def _working_line(self, screen):
         """PROVIDER: Codex draws a timed activity above the composer and clips the interrupt hint on narrow panes."""

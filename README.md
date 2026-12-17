@@ -286,7 +286,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   the board always can.
 - **Work keeps going without you:** an agent idle a while with roadmap work it can start, and nothing of its own
   waiting on you, is told so once, by rule, at any hour (outside yours, to take what doesn't need you); a project
-  can turn it off. When a network drop stops an agent or its helpers, colony tells it to
+  can turn it off. If a checkpoint still shows an active goal after ten idle minutes, Colony checks for any
+  running turns, helpers or commands before reminding the lead to continue. A recent conversation, a pause
+  or a blocking decision still holds the reminder. When a network drop stops an agent or its helpers, colony tells it to
   carry on once the network is back. A console frozen mid-work (its working timer unchanged for 15 minutes)
   is restarted in the same conversation and told to carry on, up to 3 times a day; after that, you hear of it.
 - **Projects talk to each other:** `colony send NAME "…"` (`--ask` for an answer, `--quiet` for a

@@ -403,17 +403,22 @@ def _draining(receipt):
                 and receipt.get('last_status') in (None, 'active')))
 
 
-def missing_handoff(root, version):
-    """An idle lead's own goal ended while its checkpoint still needs to be presented."""
+def missing_handoff(root, version, *, active=False):
+    """An idle lead still owes work on its own active goal, or a handoff after completion."""
     g = lead.info(root)
     mine = str(Path(root).resolve())
     receipt = g['goals'].get(mine, {})
-    if (mine != g['lead'] or g.get('active_checkpoint') != version['id'] or receipt.get('last_status') != 'complete'
-            or receipt.get('completed_scope') != scope(g, root)
+    state = 'active' if active else 'complete'
+    current = scope(g, root)
+    if (mine != g['lead'] or g.get('active_checkpoint') != version['id'] or receipt.get('last_status') != state
+            or not current or current['run'] != version.get('run', 0)
+            or receipt.get('scope' if active else 'completed_scope') != current
             or any(receipt.get(k) for k in ('manual_stop', 'native_stop', 'pending', 'foreign', 'error'))):
         return False
     why = progress.hold(root, root)
     if board.fenced(root) or why not in (None, 'waiting for integration/deployment and review evidence'):
+        return False
+    if active and (why or receipt.get('hold') or receipt.get('objective') != progress.objective(root, root)):
         return False
     if why is None:
         from . import carryon
@@ -427,8 +432,10 @@ def missing_handoff(root, version):
     if not providers.supplies(provider, 'goal_client'):
         return False
     with provider.goal_client(root, timeout=3) as client:
+        if active and not provider.idle_for_goal(client, session['id']):
+            return False
         goal = client.call('thread/goal/get', {'threadId': session['id']}).get('goal')
-    return owned(goal, receipt, session['id']) and goal['status'] == 'complete'
+    return owned(goal, receipt, session['id']) and goal['status'] == state
 
 
 def _quiet(root, g, receipt, tid, desired, reason):

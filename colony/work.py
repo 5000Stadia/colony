@@ -180,6 +180,14 @@ class Work:
         return set(self.items) | {f"R{n}" for text in words for n in jobs.ITEM.findall(text.replace("_", " "))}
 
     @property
+    def idle_except_host(self):
+        """For a checkpoint wake only. The caller must verify the host's turns and goals separately."""
+        from . import lingering
+        return (self.live and self.snap.get("state") == "idle" and not self.handed and not self.items
+                and not on_screen(self.snap) and not console.switching(self.root, self.name)
+                and not lingering.commands(self.root, self.name))
+
+    @property
     def only_background(self):
         """The lead's turn is over and only helpers or commands are known to run."""
         if self.turn and not self.snap.get("resting"):

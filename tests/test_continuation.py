@@ -28,10 +28,15 @@ class Goals:
         self.reject = False
         self.result_status = None
         self.sequence = 0
+        self.threads = {}
 
     def call(self, method, params):
         self.calls.append((method, deepcopy(params)))
+        if method == 'thread/loaded/list':
+            return dict(data=list(self.threads))
         tid = params['threadId']
+        if method == 'thread/read':
+            return dict(thread=dict(status=dict(type=self.threads[tid])))
         if method == 'thread/goal/get':
             if self.before_get:
                 self.before_get(self, tid)
@@ -591,6 +596,61 @@ class ContinuationTest(unittest.TestCase):
         lead.update(self.root, lambda g: g['checkpoints'][0].update(run=2))
         self.reconcile()
         self.assertEqual(self.client.setters()[-1]['status'], 'active')
+
+    def test_idle_active_goal_wakes_once_only_for_its_own_quiet_host(self):
+        from colony import carryon, lingering
+        goal = self.own()
+        self.client.threads = {self.tid: 'idle', 'other': 'idle'}
+        with (patch.object(board, 'projects', return_value=[self.root]),
+              patch.object(console, 'running', return_value=True),
+              patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}),
+              patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),
+              patch.object(console, 'switching', return_value=None), patch.object(codex_remote, 'alive', return_value=True),
+              patch.object(lingering, 'commands', return_value=[]) as commands,
+              patch.object(console, 'type_into', return_value=True) as send):
+            self.assertTrue(carryon.work.of(self.root).busy, 'the goal still protects the console from restart')
+            carryon._idle.clear()
+            self.addCleanup(carryon._idle.clear)
+            carryon.tick(now=0)
+            carryon.tick(now=carryon.IDLE - 1)
+            send.assert_not_called()
+            for state in ('active', 'unknown'):
+                self.client.threads['other'] = state
+                carryon.tick(now=700)
+            self.client.threads['other'] = 'idle'
+            self.client.goals['other'] = dict(status='active')
+            carryon.tick(now=710)
+            del self.client.goals['other']
+            for state in ('paused', 'usageLimited', 'blocked', 'complete'):
+                goal['status'] = state
+                carryon.tick(now=720)
+            goal['status'] = 'active'
+            goal['createdAt'] += 1
+            carryon.tick(now=730)
+            goal['createdAt'] -= 1
+            commands.return_value = [dict(pid=12)]
+            carryon.tick(now=740)
+            commands.return_value = []
+            with patch.object(carryon, 'talking', return_value=True):
+                carryon.tick(now=750)
+            with patch.object(progress, 'hold', return_value='blocking decision'):
+                carryon.tick(now=760)
+            with patch('colony.hand.running', return_value=[dict(program='codex')]):
+                carryon.tick(now=770)
+            send.assert_not_called()
+            carryon.tick(now=800)
+            send.assert_called_once()
+            self.assertIn('M1 is active', send.call_args.args[1])
+            self.assertEqual(self.client.setters(), [])
+            carryon._idle.clear()
+            carryon.tick(now=900)
+            carryon.tick(now=1600)
+            send.assert_called_once()
+            self.client.goals[self.tid]['status'] = 'complete'
+            self.reconcile()
+            carryon.tick(now=1700)
+            self.assertEqual(send.call_count, 2, 'completion still gets its own handoff')
+            self.assertIn('ended', send.call_args.args[1])
 
     def test_an_idle_lead_gets_one_handoff_after_native_completion_before_presentation(self):
         from colony import carryon

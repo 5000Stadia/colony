@@ -1,8 +1,8 @@
 """Carry on: an agent sitting idle with roadmap work it can start is told so, by rule, with no model.
 
 Once a project's console has sat idle a while, with nothing typed into it and no one looking at it, no choice drawn
-on its screen, the person not talking with it lately, no version under way (that carries on by itself), its program
-not at a usage limit, and roadmap items it owns that can start (not done, not under Later, nothing they wait on
+on its screen, the person not talking with it lately, its program not at a usage limit, and roadmap items it
+owns that can start (not done, not under Later, nothing they wait on
 unfinished, no decision about them open, not at the person's try), colony types one short wake into its console: those
 items, and to carry on with the smartest next one or record what holds it where this rule reads it (a gate on the
 item, or "on hold" in its text), since a reply is read by no one. A wait on the person (a gate, a question, a try)
@@ -10,9 +10,10 @@ holds only its own item (R227): the wake names what waits, so nothing is built o
 stays on their list (only their own words answer it, cli._persons). Once per stretch: it is woken again only after
 something has changed (a commit, the plan, the person's words); that memory is the project's own carryon.jsonl, so a
 restart of the board forgets nothing. An idle lead with helpers or background work gets a wake only for a new set of
-ready items its helpers do not hold. An item the person parked (its text says so) is not work to start. A lead whose
-plan has just run out (nothing open outside Later, nothing with the person) is told once to choose the next milestone,
-as the roadmap guide asks. A project can turn it off (its carry_on setting).
+ready items its helpers do not hold. For a version under way, check the actual turns before reminding an idle
+lead to continue its own goal or finish its handoff. An item the person parked is not work to start. A lead whose
+plan has just run out (nothing open outside Later, nothing with the person) is told once to review Later against
+work already done. A project can turn it off (its carry_on setting).
 """
 import collections
 import functools
@@ -223,8 +224,13 @@ def tick(now=None):
             continue
         try:
             current = work.of(root, name=name, now=now)
-            busy = bool(current.busy)
             version = progress.under_way(root)
+            # An active goal blocks restarts even between turns. Only the wake may look past it,
+            # after checking the live goal and every thread on its host below.
+            active = version and continuation.status(root).get('last_status') == 'active'
+            if active and (now - first < IDLE or not current.idle_except_host):
+                continue
+            busy = not active and bool(current.busy)
             check_order, plan_end, rests = False, None, []
             if busy:
                 # Generic wakes while helpers ran mostly went nowhere (80 nudges, 69 ending within three steps).
@@ -242,13 +248,15 @@ def tick(now=None):
             else:
                 if state != "idle":
                     continue
-                sig = ('handoff', version['id'], version.get('run', 0)) if version else signature(root)
-                accepted = None if version else accepted_handoff(root)
-                if accepted:
-                    sig = (*sig, accepted)
                 if version:
                     items = version['items']
+                    run = version['id'], version.get('run', 0)
+                    sig = ('idle-goal', *run, *signature(root)) if active else ('handoff', *run)
                 else:
+                    sig = signature(root)
+                    accepted = accepted_handoff(root)
+                    if accepted:
+                        sig = (*sig, accepted)
                     items, ordered = roadmap_work(root, rests)
                     if not items and ordered and accepted:
                         if any(r.get('order_checked') == accepted for r in board.read(root, 'carryon.jsonl')):
@@ -264,7 +272,7 @@ def tick(now=None):
             waits = board.waiting_items(root)
             if not wanted(root, handoff=bool(version), waits=waits):
                 continue
-            if version and not continuation.missing_handoff(root, version):
+            if version and not continuation.missing_handoff(root, version, active=active):
                 continue
         except Exception:
             continue
@@ -291,6 +299,9 @@ def tick(now=None):
                     "item.")
             if waits:
                 text += " Take only work already approved to run alongside what waits for the person."
+        elif active:
+            text = (f"[colony] Your goal for {version['id']} is active but no turn is running. "
+                    f"Continue its approved work, present it if verified, or record what holds it. {progress.LEAD_HANDOFF}")
         elif version:
             text = (f"[colony] The goal for {version['id']} ended while its checkpoint is still open. "
                     f"Check what was delivered, finish its handoff, or record what holds it. {progress.LEAD_HANDOFF}")
