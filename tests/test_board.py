@@ -2814,6 +2814,44 @@ process.stdout.write(JSON.stringify({
             self.assertEqual(board.chat_feed("0", self.root, to="s2020-01-01T00:00:00Z-0"),
                              board.chat_feed("0", self.root), "one in neither: as it was")
 
+    def test_chat_shows_the_notices_of_the_time_its_turns_cover(self):
+        # Dec 17: the latest twenty notices and the latest twenty turns, side by side, put days of colony's notices at
+        # the top of a chat whose turns covered hours, the conversation they came in hidden behind Show earlier
+        board.track(self.root)
+        path = Path(self.tmp.name) / "t.jsonl"
+        path.write_text("\n".join(json.dumps(l) for n in range(30) for l in (
+            {"type": "user", "message": {"content": f"question {n}"}, "timestamp": f"2026-10-19T10:{n:02d}:00Z"},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": f"answer {n}"}]}})))
+        def notice(i, at):
+            board.append(self.root, "line.jsonl", {"k": f"notice-roadmap-p{i}", "t": f"notice-roadmap-p{i}", "at": at,
+                                                   "text": f"A milestone closed: m{i}", "author": "colony",
+                                                   "notice": {"id": f"p{i}", "title": f"m{i}", "view": "roadmap",
+                                                              "heading": "A milestone closed: "}})
+        notice("old", "2026-10-18T09:00:00Z")
+        notice("hidden", "2026-10-19T10:05:30Z")
+        notice("shown", "2026-10-19T10:15:30Z")
+        for i in range(25):                      # a busy stretch: more notices than turns shown, all in their time
+            notice(f"busy{i}", f"2026-10-19T10:20:{i:02d}Z")
+        pin = lambda i: f"data-k='notice-roadmap-p{i}'"
+        with patch("colony.context.session", return_value={"provider": "claude", "id": "s", "path": str(path)}):
+            feed = board.chat_feed("0", self.root)
+            self.assertNotIn(">question 9<", feed, "the latest twenty turns")
+            self.assertIn(pin("shown"), feed)
+            self.assertTrue(all(pin(f"busy{i}") in feed for i in range(25)), "every notice of the time shown")
+            self.assertNotIn(pin("hidden"), feed, "a notice from among the turns not shown waits with them")
+            self.assertNotIn(pin("old"), feed)
+            self.assertLess(feed.index(">question 10<"), feed.index(pin("shown")))
+            self.assertIn("Show earlier", feed)
+            every = board.chat_feed("0", self.root, 60)
+            self.assertLess(every.index(pin("old")), every.index(">question 0<"), "before the conversation, before it")
+            self.assertLess(every.index(">question 5<"), every.index(pin("hidden")))
+            self.assertLess(every.index(pin("hidden")), every.index(">question 6<"))
+            self.assertNotIn("Show earlier", every)
+            back = board.chat_feed("0", self.root, to="notice-roadmap-phidden")
+            self.assertIn(pin("hidden"), back, "a notice gone to brings the turns of its time")
+            self.assertIn(">question 5<", back)
+            self.assertNotIn(">question 4<", back)
+
     def test_chat_holds_the_latest_turns_and_an_unchanged_feed_is_not_sent_again(self):
         # a long day's forty turns, sent whole every few seconds, made a page the person's phone kept reloading
         board.track(self.root)

@@ -8554,13 +8554,26 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
         shown = min(MOST, max(shown, next((len(turns) - i for i, t in enumerate(turns) if t["at"] == at), 0)))
     out = []
     with _RECLOCK:
-        notices = sorted(line_rows(root)["notices"].values(), key=lambda row: row["at"])
-    notice_count = max(shown, next((len(notices) - i for i, row in enumerate(notices) if row["k"] == to), 0))
-    if len(turns) > shown or len(notices) > notice_count:
+        notices = sorted(line_rows(root)["notices"].values(), key=lambda row: iso_epoch(row["at"]))
+    gone_to = next((row for row in notices if row["k"] == to), None)
+    if gone_to:                                  # a notice being gone to: the turns back to its time with it
+        shown = min(MOST, max(shown, sum(1 for t in turns if iso_epoch(t["at"]) >= iso_epoch(gone_to["at"])) + 1))
+    # the notices of the time the turns shown cover, the rest behind Show earlier with the turns of theirs (Dec 17:
+    # the latest twenty of each, side by side, put days of colony's notices at the top of a chat whose turns covered
+    # hours, the conversation they came in hidden; and hid a busy project's latest notices among the turns shown)
+    if len(turns) > shown:
+        since = iso_epoch(turns[-shown]["at"])
+        kept = [row for row in notices if iso_epoch(row["at"]) >= since]
+    else:                                        # the conversation from its start: before it, the latest few
+        since = iso_epoch(turns[0]["at"]) if turns else float("inf")
+        before = [row for row in notices if iso_epoch(row["at"]) < since]
+        reach = max(shown, len(before) - before.index(gone_to) if gone_to in before else 0)
+        kept = before[-reach:] + [row for row in notices if iso_epoch(row["at"]) >= since]
+    if len(turns) > shown or len(kept) < len(notices):
         out.append(f"<div class='earlier' data-k='earlier'><button type='button' class='quiet more' "
                    f"data-n='{min(MOST, shown + MORE)}'>Show earlier</button></div>")
     turns = turns[-shown:]
-    pending = iter(notices[-notice_count:])
+    pending = iter(kept)
     notice = next(pending, None)
 
     def notices_through(at):
