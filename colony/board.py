@@ -15418,6 +15418,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             return self.wfile.write(data)
+        if url.path == "/connections/search":
+            from . import hosted
+            start = q.get("start", ["0"])[0]
+            if not re.fullmatch(r"[0-9]{1,9}", start):
+                return self._send(400, b"Invalid page.")
+            return self._send(200, hosted.catalogue(q.get("q", [""])[0][:100], int(start)).encode())
         reg = registry()
         if url.path in ("/inbox", "/inbox/feed"):
             from . import inbox
@@ -18100,6 +18106,18 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
 :is(form.options, div.optset) input[type=text], :is(form.options, div.optset) input:not([type]) { font:inherit; padding:5px 8px; border-radius:7px;
   border:1px solid var(--line); background:var(--bg); color:var(--ink); min-width:0; flex:1 1 220px; max-width:100% }
 :is(form.options, div.optset) button { align-self:flex-start }
+#service-check :is(input, select, button) { min-height:44px }
+#service-check #service-name { flex:none; width:100% }
+.service-bar, .service-pages { display:flex; align-items:center; justify-content:space-between; gap:8px }
+#service-check .service-bar { margin-bottom:-8px }
+#service-check :is(.service-bar,.service-pages) button { background:var(--sunk); color:var(--accent) }
+#service-results:not([hidden]) { display:grid; gap:6px; grid-template-columns:minmax(0, 1fr) }
+#service-check .service-choice { display:flex; gap:2px 10px; flex-wrap:wrap; align-items:baseline; padding:9px 12px;
+  border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); text-align:left; overflow-wrap:anywhere }
+#service-check .service-choice:is(:hover,:focus-visible), #service-check div.service-choice { border-color:var(--accent) }
+.service-choice small { margin-left:auto } .service-choice .checked { color:var(--accent); font-weight:600 }
+.service-choice span { width:100%; font-size:.93em }
+.service-pages:empty { display:none }
 /* Settings: each part folded to its name and where it stands */
 details.conn { border-top:1px solid var(--line); padding:10px 14px; overflow-wrap:anywhere }
 details.conn summary { cursor:pointer; padding:12px 0 }

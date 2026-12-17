@@ -384,8 +384,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Account choices apply when the console reloads at idle. A change of keys invalidates outstanding approvals.
   Program-provided apps still use the program’s sign-in. For separate mailboxes, use a local connector
   that accepts explicit mailbox credentials. These settings cannot isolate programs running as the same user.
-  **Check a service** on Connections or `colony connect --request Linear --about "Review one issue"` checks
-  existing connections, setup information and a local copy of hosted listings from the official MCP registry.
+  Under **Check a service** on Connections, browse or search the local catalogue. **Setup reviewed** shows
+  what the vendor documents. **Unverified listing** shows a publisher domain from the official MCP registry
+  whose ownership and sign-in still need checking. Select a result or enter any service name, choose a project
+  and tap **Check setup**. Projects can also use `colony connect --request Linear --about "Review one issue"`.
   The daily update fetches public listings without sending project requests. Results appear in **From colony**.
   Open a result to see what setup requires. A match grants no access. Hosted sign-in is still under development.
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its

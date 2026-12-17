@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -930,6 +931,121 @@ class HostedTest(BoardBase):
             hosted.invoke(self.root, self.key, "get_issue", {"id": "one"})
         self.assertEqual(hosted.requests()[self.key]["state"], "review")
         self.assertFalse(self.service.calls)
+
+    def test_local_catalogue_pages_refresh_and_keep_publisher_identity(self):
+        directory = hosted.hosted_directory.path()
+        self.assertIn("registry is unavailable", self.page("/connections/search?q=linear"))
+        self.assertIn("Setup reviewed", self.page("/connections/search?q=linear"))
+        long = "com.example/" + "a" * 100
+        entries = {"com.example/linear": "example.com", "net.other/linear": "other.net", long: "example.com"}
+        entries.update({f"com.example/tool-{i}": "example.com" for i in range(42_000)})
+        directory.write_text(json.dumps(dict(entries=entries, since="today")))
+        first = self.page("/connections/search?q=tool")
+        second = self.page("/connections/search?q=tool&start=6")
+        self.assertIn("1–6 of 42,000", first)
+        self.assertIn("7–12 of 42,000", second)
+        self.assertLess(len(first), 3000)
+        self.assertFalse(set(re.findall("data-service='(.*?)'", first)) & set(re.findall("data-service='(.*?)'", second)))
+        self.assertNotIn("com.example/tool-1", self.page("/connections"))
+        matches = self.page("/connections/search?q=LINEAR")
+        self.assertLess(matches.index("Setup reviewed"), matches.index("Unverified listing"))
+        self.assertIn("data-service='com.example/linear'", matches)
+        self.assertEqual(matches.count("Unverified listing"), 2)
+        self.assertIn("other.net", self.page("/connections/search?q=other.net"))
+        self.assertFalse(hosted.requests())
+        self.assertFalse(self.service.sessions)
+        key = hosted.request(self.root, "com.example/linear")
+        hosted.request(self.root, long)
+        hosted.prepare()
+        row = hosted.requests()[key]
+        self.assertIn("example.com", row["result"])
+        self.assertNotIn("other.net", row["result"])
+        self.assertNotIn("card", row)
+        self.assertFalse(self.service.sessions)
+        directory.write_text(json.dumps(dict(entries={}, since="tomorrow")))
+        self.assertIn("No match", self.page("/connections/search?q=other.net"))
+        self.assertNotIn("Unverified listing", self.page("/connections/search?q=linear"))
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
+    def test_catalogue_on_phone_and_desktop(self):
+        other = self.root.parent / "trees"
+        other.mkdir()
+        board.track(other)
+        hosted.hosted_directory.path().write_text(json.dumps(dict(
+            entries={"com.example/linear": "example.com", "org.sample/calendar": "sample.org"}, since="today")))
+        request = hosted.request
+
+        def checked(*args):
+            key = request(*args)
+            hosted.prepare()
+            return key
+
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome',args:['--no-sandbox']});
+  try {
+    const [base, shots] = process.argv.slice(1);
+    for (const width of [390,320,1280]) {
+      const p = await browser.newPage({viewport:{width,height:844},hasTouch:true,isMobile:width<500,
+        colorScheme:width===320?'dark':'light'});
+      p.setDefaultTimeout(6000);
+      const errors = [], searches = [];
+      p.on('pageerror',e=>errors.push(e.message));
+      p.on('request',r=>{
+        const u = new URL(r.url());
+        if (u.pathname === '/connections/search') searches.push([...u.searchParams.keys()]);
+        if (u.origin !== base) errors.push(u.origin);
+      });
+      await p.goto(base+'/connections');
+      const box=p.locator('#service-check'), service=box.locator('[name=service]'), project=box.locator('select');
+      assert.equal(await project.inputValue(),'');
+      await project.selectOption({label:'trees'});
+      await box.locator('[name=reason]').fill('Example for '+width);
+      await box.getByText('Browse',{exact:true}).tap();
+      await box.getByText('Next',{exact:true}).tap();
+      await box.getByText('Previous',{exact:true}).tap();
+      await box.getByText('Atlassian',{exact:true}).waitFor();
+      await service.fill('linear');
+      const reviewed=box.locator('[data-service="Linear"]'), listing=box.locator('[data-service="com.example/linear"]');
+      await listing.waitFor();
+      assert.match(await reviewed.innerText(),/Setup reviewed/);
+      assert.match(await listing.innerText(),/Unverified listing/);
+      assert((await listing.boundingBox()).height>=44);
+      assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+      if (shots) await p.screenshot({path:shots+'/catalogue'+width+'.png'});
+      const wanted = width===390 ? 'Linear' : width===320 ? 'com.example/linear' : 'Missing service';
+      if (width===1280) {
+        await service.fill(wanted);
+        await box.getByText(/No match/).waitFor();
+      } else {
+        await (width===390 ? reviewed : listing).tap();
+      }
+      assert.equal(await service.inputValue(),wanted);
+      assert.equal(await project.locator(':checked').innerText(),'trees');
+      assert(searches.length>=4 && searches.every(keys=>keys.join(',')==='q,start'));
+      await box.getByText('Check setup',{exact:true}).tap();
+      await p.waitForURL('**/connections#requests');
+      await p.locator('#service-check a').tap();
+      await p.waitForURL('**/inbox?tab=colony');
+      const row = p.locator('[id^=request-]').filter({hasText:'Example for '+width});
+      await row.waitFor();
+      const text=await row.innerText();
+      assert(text.includes('trees · '+wanted),text);
+      assert.match(text,width===390 ? /Access is off/ : width===320 ? /example.com/ : /No matching publisher/);
+      assert.deepEqual(errors,[]);
+      await p.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+        with patch.object(hosted, "keeper", None), patch.object(hosted, "request", checked):
+            result = subprocess.run(["node", "-e", script, self.url, os.environ.get("COLONY_TEST_SHOTS", "")],
+                                    capture_output=True, text=True, timeout=65)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(hosted.requests()), 3)
+        self.assertFalse(self.service.sessions)
 
     def test_page_and_project_check_setup_without_an_account(self):
         with patch.object(hosted, "keeper", None):

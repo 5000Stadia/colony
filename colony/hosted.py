@@ -5,6 +5,7 @@ Until a separate keeper can enforce project identity and independent approval, t
 grant access. A local stand-in exercises the same flow in tests.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -58,11 +59,74 @@ SETUP = {
 }
 
 
+PAGE_SIZE = 6
+
+
+@lru_cache(maxsize=1)
+def _catalogue(path, stamp):
+    """Search a snapshot until the watcher atomically replaces it. Never cache searches."""
+    index = hosted_directory.load(path)
+    rows = [(name.partition("/")[2], domain, name, False) for name, domain in index["entries"].items()]
+    return sorted(rows), bool(index.get("since"))
+
+
+def catalogue(query, start=0):
+    """Only one page of local matches reaches the phone. Keep publisher names on unreviewed results."""
+    e = board.e
+    path = hosted_directory.path()
+    try:
+        rows, available = _catalogue(path, board.file_stamp(path))
+    except OSError:
+        rows, available = [], False
+    reviewed = [(c.title, c.setup) for c in CARDS.values()]
+    reviewed.extend((title, f"Requires {setup}") for title, (_, setup) in SETUP.items())
+    term = query.strip().lower()
+    slug = connections.slug(term)
+    matches = [(title, detail, title, True) for title, detail in sorted(reviewed)
+               if term in title.lower() or (slug and slug in connections.slug(title))]
+    if term:
+        other = []
+        for row in rows:
+            title, domain, name, _ = row
+            if term in (title, domain, name) or slug == title:
+                matches.append(row)
+            elif term in name or term in domain or (slug and slug in title):
+                other.append(row)
+        matches.extend(other)
+    else:
+        matches.extend(rows)
+    total = len(matches)
+    if start < 0 or start >= total:
+        start = 0
+    end = min(start + PAGE_SIZE, total)
+    out = []
+    if not available:
+        out.append("<small>The registry is unavailable. Only reviewed services are shown.</small>")
+    if not total:
+        return "".join(out) + "<span>No match. You can still check this name for your project.</span>"
+    out.append(f"<small>{start + 1}–{end} of {total:,} · Choose a service</small>")
+    for title, detail, value, checked in matches[start:end]:
+        badge = "Setup reviewed" if checked else "Unverified listing"
+        out.append(f"<button type='button' class='service-choice' data-service='{e(value)}'>"
+                   f"<b>{e(title)}</b><small class='{'checked' if checked else 'muted'}'>{badge}</small>"
+                   f"<span>{e(detail)}</span></button>")
+    out.append("<div class='service-pages'>")
+    for offset, label in ((start - PAGE_SIZE, "Previous"), (end, "Next")):
+        if 0 <= offset < total:
+            out.append(f"<button type='button' data-start='{offset}'>{label}</button>")
+    return "".join(out) + "</div>"
+
+
 def lookup(service, index):
+    wanted = service.lower()
+    if "/" in wanted:
+        domain = index["entries"].get(wanted)
+        if domain:
+            return f"Unverified listing at {domain}. Ownership and sign-in still need review. No access granted."
+        return "This listing is unavailable in the local index. No access granted."
     for title, (domain, setup) in SETUP.items():
         if connections.slug(service) == connections.slug(title):
             return f"{title} offers a hosted service at {domain}. Setup requires {setup}. Access is off."
-    wanted = service.lower()
     matches = {domain for name, domain in index["entries"].items()
                if wanted in (name, domain, domain.split(".")[0], name.partition("/")[2])}
     if matches:
@@ -81,7 +145,9 @@ def request(root, service, reason=""):
     service, reason = service.strip(), reason.strip()
     if not str(root).strip():
         raise ValueError("Choose a project on this board.")
-    if not connections.slug(service) or len(service) > 100 or len(reason) > 500:
+    # A full publisher/service identifier can exceed the free-text limit.
+    if (not connections.slug(service) or len(reason) > 500 or
+            (len(service) > 100 and service not in hosted_directory.load()["entries"])):
         raise ValueError("Give a service name up to 100 characters and a reason up to 500 characters.")
     project = str(Path(root).resolve())
     if Path(project) not in board.projects():
@@ -115,7 +181,9 @@ def prepare():
                 continue
             slug = connections.slug(row["service"])
             existing = services.get(slug)
-            if existing:
+            if "/" in row["service"]:
+                row.update(state="result", result=lookup(row["service"], index))
+            elif existing:
                 row.update(state="result", result=f"{existing['title']} is already listed. Check this project's "
                            "Connections for its access and sign-in settings.")
             elif slug in CARDS:
@@ -269,19 +337,20 @@ class Keeper:
 def panel(projects):
     e = board.e
     options = "".join(f"<option value='{e(p)}'>{e(board.name_of(p))}</option>" for p in projects)
-    titles = sorted([c.title for c in CARDS.values()] + list(SETUP))
-    services = "".join(f"<option value='{e(title)}'></option>" for title in titles)
-    fields = ("<label>Project <select name='project' required><option value=''>Choose a project</option>"
-              + options + "</select></label><label>Service <input required name='service' list='services' "
-              "maxlength='100' placeholder='Linear or Google Calendar'></label>"
-              f"<datalist id='services'>{services}</datalist>"
+    fields = ("<div class='service-bar'><label for='service-name'>Service</label>"
+              "<button type='button' id='service-browse' aria-controls='service-results' "
+              "aria-expanded='false' hidden>Browse</button></div>"
+              "<input required id='service-name' name='service' autocomplete='off' maxlength='100' "
+              "placeholder='Search or enter any service'>"
+              "<div id='service-results' aria-live='polite' hidden></div>"
+              "<label>Project <select name='project' required><option value=''>Choose a project</option>"
+              + options + "</select></label>"
               "<label>What does the project need? <input name='reason' maxlength='500' "
               "placeholder='Leave out passwords and keys'></label>")
-    out = ["<section class='card'><h2>Check a service</h2><p>Check an existing connection, a listed service or a "
-           "publisher in the local MCP registry index. This grants no access. Results appear in "
-           "<a href='/inbox?tab=colony'>From colony</a>.</p>",
-           "<details><summary>Services with setup information</summary><p>" + ", ".join(map(e, titles)) + "</p></details>",
-           board._conn_form("request", fields, "/connections#requests", "Check setup") if projects else
+    out = ["<section class='card' id='service-check'><h2>Check a service</h2>"
+           "<p>Search the local catalogue or enter a name. Checking setup grants no access. "
+           "Results appear in <a href='/inbox?tab=colony'>From colony</a>.</p>",
+           board._conn_form("request", fields, "/connections#requests", "Check setup") + SEARCH if projects else
            "<p>Add a project first.</p>", "</section><div id='requests'>"]
     out.extend(render(key, row, "/connections#requests") for key, row in requests().items())
     return "".join(out) + "</div>"
@@ -331,3 +400,64 @@ def render(key, row, back):
         out.append(button("ack", "Done"))
     out.append(button("dismiss", "Disconnect" if row.get("scope") else "Dismiss"))
     return "".join(out) + "</div>"
+
+
+SEARCH = """
+<script>
+(() => {
+  const input = document.querySelector('#service-name'), results = document.querySelector('#service-results');
+  const browse = document.querySelector('#service-browse');
+  let revision = 0, timer;
+  function reset(open) {
+    clearTimeout(timer);
+    revision++;
+    results.replaceChildren();
+    results.hidden = !open;
+    browse.textContent = open ? 'Close' : 'Browse';
+    browse.setAttribute('aria-expanded', String(open));
+  }
+  async function search(start, focus) {
+    const id = revision;
+    try {
+      const url = '/connections/search?' + new URLSearchParams({q:input.value, start});
+      const r = await fetch(url);
+      if (!r.ok) throw Error();
+      const body = await r.text();
+      if (id !== revision) return;
+      results.innerHTML = body;
+      if (focus) results.querySelector('.service-choice')?.focus();
+    } catch {
+      if (id === revision) results.textContent = 'Search unavailable. You can still check a service by name.';
+    }
+  }
+  browse.hidden = false;
+  browse.onclick = () => {
+    reset(results.hidden);
+    if (!results.hidden) search(0, false);
+  };
+  input.oninput = () => {
+    reset(!!input.value.trim());
+    if (!results.hidden) timer = setTimeout(() => search(0, false), 180);
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Escape') reset(false);
+  };
+  results.onclick = e => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.dataset.service) {
+      input.value = button.dataset.service;
+      reset(true);
+      const preview = document.createElement('div');
+      preview.className = 'service-choice';
+      preview.append(...button.childNodes);
+      results.append(preview);
+      input.form.elements.project.focus();
+    } else {
+      reset(true);
+      search(button.dataset.start, true);
+    }
+  };
+})();
+</script>
+"""
