@@ -24,6 +24,8 @@ from pathlib import Path
 from . import board, providers
 
 DIGEST = 24000          # characters of a section its title is written from
+RECENT_SECTIONS = 40
+RAW_PAGE_CHARS = 40000
 TITLE_BRIEF = ("Below is one span of a project's conversation: messages to the project's agent (from the person, or "
                "colony's notices), the agent's replies, and the summary its program wrote when it compacted the span, "
                "if there is one. Write the span's title for a ledger an agent will scan to find it later: one line, at "
@@ -345,17 +347,38 @@ def _sorted(led):
     return sorted(led["sections"].values(), key=lambda s: s.get("from") or 0)
 
 
-def ledger_lines(root):
-    """The ledger, oldest first, with each conversation's open span last."""
+def ledger_lines(root, all_sections=False):
+    """Recent sections in order plus the latest open span, or the whole ledger."""
     led = scan(root)
-    out = [f"{s['id']:12} {_span(s.get('from'), s.get('to')):18} {s.get('title') or '(not titled yet)'}"
-           for s in _sorted(led)]
+    sections = [(s.get("from") or 0,
+                 f"{s['id']:12} {_span(s.get('from'), s.get('to')):18} {s.get('title') or '(not titled yet)'}")
+                for s in _sorted(led)]
+    opened = []
     for path, seen in led["scans"].items():
-        if seen.get("from") and Path(path).exists():
-            sid, live = _name(path, seen["n"]), time.time() - Path(path).stat().st_mtime < 6 * 3600
-            when = _day(seen["from"]) + " – now" if live else _span(seen["from"], seen.get("to"))
-            out.append(f"{sid:12} {when:18} " + ("(open: the conversation's current span)" if live else
-                                                  "(its conversation's last span, never compacted)"))
+        if not seen.get("from"):
+            continue
+        try:
+            modified = Path(path).stat().st_mtime
+        except FileNotFoundError:
+            continue
+        sid, live = _name(path, seen["n"]), time.time() - modified < 6 * 3600
+        when = _day(seen["from"]) + " – now" if live else _span(seen["from"], seen.get("to"))
+        label = "(open: the conversation's current span)" if live else "(its conversation's last span, never compacted)"
+        opened.append((modified, seen["from"], f"{sid:12} {when:18} {label}"))
+    if all_sections:
+        return [line for _, line in sections] + [line for _, _, line in opened]
+
+    current = []
+    if opened:
+        opened.sort(key=lambda span: span[0])
+        current.append(opened.pop()[2])
+    sections.extend((started, line) for _, started, line in opened)
+    recent = sorted(sections, key=lambda s: s[0])[-RECENT_SECTIONS:]
+    out = [line for _, line in recent] + current
+    older = len(sections) - len(recent)
+    if older:
+        out.append(f'{older} older {"section" if older == 1 else "sections"} · '
+                   'colony history --search "words" or colony history --all')
     return out
 
 
@@ -370,21 +393,52 @@ def _prose(root, led, sid):
     return None
 
 
-def show(root, sid, raw=False):
+def _raw_page(text, sid, page):
+    pages = [text]
+    if len(text) + (not text.endswith("\n")) > RAW_PAGE_CHARS:
+        # The page numbers can be at most as wide as the character count. Reserve a line for navigation.
+        last = len(text)
+        footer = f"\nPage {last} of {last}. Next page: colony history {sid} --raw --page {last}\n"
+        room = RAW_PAGE_CHARS - len(footer)
+        pages = []
+        start = 0
+        while start < len(text):
+            end = start + room
+            if end < len(text):
+                # A line longer than a page must be split to keep the output bounded.
+                end = text.rfind("\n", start, end) + 1 or end
+            pages.append(text[start:end])
+            start = end
+
+    total = len(pages)
+    if not 1 <= page <= total:
+        raise ValueError(f"page {page} is out of range for section {sid} (1–{total})")
+    out = pages[page - 1]
+    if total == 1:
+        return out
+    if not out.endswith("\n"):
+        out += "\n"
+    out += f"Page {page} of {total}."
+    if page < total:
+        out += f" Next page: colony history {sid} --raw --page {page + 1}"
+    return out
+
+
+def show(root, sid, raw=False, page=1):
     led = scan(root)
     sec = led["sections"].get(sid)
     text = _prose(root, led, sid)
     if text is None:
         raise KeyError(sid)
     if raw:
-        return text
+        return _raw_page(text, sid, page)
     head = (f"{sid} · {_span(sec.get('from'), sec.get('to'))} · {sec.get('title') or '(not titled yet)'}"
             if sec else f"{sid} · open: the conversation's current span")
     said = [b for b in re.split(r"(?m)^(?=— )", text) if b.startswith("— ") and b.split("\n", 1)[0].endswith(" message")]
     said = [b if len(b) <= 620 else b[:600] + " …\n" for b in said]
     return "\n".join([head, ""] + ([f"Summary written when it was compacted:\n{sec['summary']}", ""] if sec and sec.get("summary") else [])
                      + [f"The {len(said)} messages to the agent in it:", "".join(said),
-                        f"All its prose: colony history {sid} --raw ({len(text) // 1000}k characters)."])
+                        f"Read its prose: colony history {sid} --raw ({len(text) // 1000}k characters in total)."])
 
 
 def search(root, words, limit=12):
