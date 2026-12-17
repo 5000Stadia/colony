@@ -36,29 +36,36 @@ def gauge_row(kind, label, used, expected, *, early=None):
             f"<span class='g-tick' style='left:{tick:g}%'></span></span><span class='g-cap'>{e(caption)}</span></span>")
 
 
-def band(kind, root, view, settings, now, *, episode, what, until, title, facts, choices, gauge_rows):
-    """A band always shows while its kind acts. The tile opens automatically until answered or silenced."""
-    scope = str(root)
+def notice_state(settings, kind, scope, episode, now):
     muted = silences(settings, kind, now)
     tell = (("never" if muted[""] is None else "tell-all") if "" in muted else
             "tell-project" if scope in muted else "each")
     answered = episode in settings["notice_answers"].get(kind, {}).get(scope, {})
-    opened = " open" if tell == "each" and not answered else ""
+    return tell, tell == "each" and not answered
+
+
+def tile(kind, root, view, episode, tell, title, facts, choices):
     acts = "".join(f"<button name='choice' value='{e(code)}'{' class=main' if i == 0 else ''}>{e(label)}</button>"
                    for i, (code, label) in enumerate(choices))
     asks = "".join(f"<button name='choice' value='{code}' aria-pressed='{str(tell == code).lower()}'>{e(label)}</button>"
                    for code, label in TELL)
     fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in
-                     (("kind", kind), ("project", scope), ("view", view), ("episode", episode)))
-    gauge = f"<span class='gauge'>{gauge_rows}</span>" if gauge_rows else ""
-    return (f"<details class='work-notice {e(kind)}' data-episode='{e(episode)}'"
-            f" data-auto-open='{str(bool(opened)).lower()}' id='notice-{e(kind)}'{opened}>"
-            f"<summary><span class='notice-tag'>{e(KINDS[kind].upper())}</span><span class='notice-what'>{e(what)}</span>"
-            f"<span class='notice-more'>{e(until)} <span aria-hidden='true'>▾</span></span>{gauge}</summary>"
-            f"<div class='notice-tile'><h3>{e(title)}</h3><ul>" + "".join(f"<li>{e(fact)}</li>" for fact in facts)
+                     (("kind", kind), ("project", root), ("view", view), ("episode", episode)))
+    return (f"<div class='notice-tile'><h3>{e(title)}</h3><ul>" + "".join(f"<li>{e(fact)}</li>" for fact in facts)
             + f"</ul><form method='post' action='/work-notice'>{fields}<div class='notice-label'>This time</div>"
               f"<div class='notice-choices'>{acts}</div><div class='notice-label'>Tell me</div>"
-              f"<div class='notice-choices'>{asks}</div></form></div></details>")
+              f"<div class='notice-choices'>{asks}</div></form></div>")
+
+
+def band(kind, *, episode, what, until, gauge_rows, choices_tile, opened, foot=False):
+    """The header's tile opens automatically until answered or silenced."""
+    gauge = f"<span class='gauge'>{gauge_rows}</span>" if gauge_rows else ""
+    anchor = f"notice-{kind}" + ("-foot" if foot else "")
+    return (f"<details class='work-notice {e(kind)}' data-episode='{e(episode)}'"
+            f" data-auto-open='{str(opened).lower()}' id='{anchor}'{' open' if opened else ''}>"
+            f"<summary><span class='notice-tag'>{e(KINDS[kind].upper())}</span><span class='notice-what'>{e(what)}</span>"
+            f"<span class='notice-more'>{until} <span class='notice-caret' aria-hidden='true'>▾</span></span>{gauge}</summary>"
+            f"{choices_tile}</details>")
 
 
 def turbo_episode(key, pace):
@@ -85,13 +92,15 @@ def turbo_band(root, view, settings, now):
     elif pace.get("expected") is not None:
         used += f" {pace['expected']:.0f}% is expected by now. On day {pace['day']}, Turbo starts at {pace['threshold']} points behind pace and stays on until the week catches up."
     work = ", ".join(f"research on {want[k]}" if k == "research" else turbo.WORDS[k] for k in want)
-    return band("turbo", root, view, settings, now, episode=turbo_episode(key, pace),
-                what=f"{what}: this project is turned up", until=f"until {turbo.stamp(reset)}",
-                title=f"Turbo: {project} is turned up",
+    episode = turbo_episode(key, pace)
+    tell, opened = notice_state(settings, "turbo", str(root), episode, now)
+    choices = (("fine", "Fine"), ("off-until", f"Off until the reset ({time.strftime('%a %b %-d', time.localtime(reset))})"),
+               ("off-project", "Off for this project"), ("off-program", f"Off for {label} everywhere"))
+    choices_tile = tile("turbo", root, view, episode, tell, f"Turbo: {project} is turned up",
+                        (used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."), choices)
+    return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
                 gauge_rows=gauge_row("turbo", label, pace.get("used"), pace.get("expected")),
-                facts=(used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."),
-                choices=(("fine", "Fine"), ("off-until", f"Off until the reset ({time.strftime('%a %b %-d', time.localtime(reset))})"),
-                         ("off-project", "Off for this project"), ("off-program", f"Off for {label} everywhere")))
+                choices_tile=choices_tile, opened=opened)
 
 
 def turbo_feedback(root, settings, now, result, program):
@@ -120,7 +129,11 @@ def throttle_turn(hold):
     return ""
 
 
-def throttle_band(root, view, settings, now, hold):
+def countdown(lift_at, fallback="until the pace allows"):
+    return f"<span data-lift-at='{e(lift_at or 0)}'>{e(fallback)}</span>"
+
+
+def throttle_band(root, view, settings, now, hold, *, foot=False):
     if not hold:
         return ""
     project = board.name_of(root)
@@ -137,23 +150,66 @@ def throttle_band(root, view, settings, now, hold):
                   f"{usage.when(w['runs_out'])}, {w['early']:.1f} h before its reset ({reset}).")
         facts.append(f"{label} has used {w['used']:g}% of its week. {runout} Its line is {w['line']:.1f} h early.")
     weeks = len(hold["weeks"])
+    if not foot and (turn := throttle_turn(hold)):
+        facts.append(turn[0].upper() + turn[1:] + ".")
     facts += ["The line is one hour early for each day left until the reset, plus one hour.",
               "The time is an estimate if use stays low. Colony checks every minute. Your own messages go through at once."]
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
-    return band("throttle", root, view, settings, now, episode=hold["episode"],
+    episode = hold["episode"]
+    tell, opened = notice_state(settings, "throttle", str(root), episode, now)
+    choices_tile = tile("throttle", root, view, episode, tell, f"Throttle · {project} waits between turns", facts,
+                        (("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
+                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
+    if view == "inbox":
+        return f"<div class='work-notice throttle'>{choices_tile}</div>"
+    return band("throttle", episode=episode,
                 what=("Both weeks would run out early" if weeks == 2 else
                       "All available weeks would run out early" if weeks > 2 else "Its week would run out early")
                      + " · waiting between turns",
-                until=throttle_turn(hold) or "until the pace allows", title=f"Throttle · {project} waits between turns", facts=facts,
-                gauge_rows="".join(rows),
-                choices=(("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
-                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
+                until=countdown(hold.get("lift_at"), "until the pace allows" if foot else
+                                throttle_turn(hold) or "until the pace allows"),
+                gauge_rows="".join(rows), choices_tile=choices_tile, opened=opened and not foot, foot=foot)
 
 
 def bands(root, view, settings, now):
-    """The bands and the status card's time, from the same recorded hold."""
+    """The bands, chat card and status line from the same recorded hold."""
     hold = throttle.project_status(root, throttle.load(), settings, now)
-    return turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now, hold), throttle_turn(hold)
+    return dict(work_bands=turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now, hold),
+                throttle_turn=(throttle_turn(hold) or "waiting between turns") if hold else "",
+                throttle_lift_at=hold.get("lift_at") if hold else None,
+                chat_throttle=throttle_band(root, view, settings, now, hold, foot=True) if view == "chat" else "")
+
+
+def active_holds(roots, settings, now):
+    state = throttle.load()
+    return {root: hold for root in roots if str(root) in state.get("projects", {}) and root.is_dir()
+            and (hold := throttle.project_status(root, state, settings, now))}
+
+
+def pace_labels(root, state, settings, now, hold):
+    labels = {}
+    if hold:
+        labels["throttle"] = "Throttle: " + (throttle_turn(hold) or "waiting between turns")
+    if root.is_dir() and turbo.project_status(root, state, settings, now):
+        labels["turbo"] = "Turbo on"
+    return labels
+
+
+def throttle_unread(holds, settings, now):
+    return any(notice_state(settings, "throttle", str(root), hold["episode"], now)[1]
+               for root, hold in holds.items())
+
+
+def throttle_inbox(holds, settings, now):
+    if not holds:
+        return ""
+    lift = min((h["lift_at"] for h in holds.values() if h.get("lift_at")), default=None)
+    count = len(holds)
+    summary = f"Throttle · {count} project{'s wait' if count != 1 else ' waits'}"
+    if lift:
+        summary += f" · {throttle_turn({'lift_at': lift})}"
+    return (f"<details class='card inown' data-k='inbox-throttle'><summary>{e(summary)}</summary>"
+            + "".join(throttle_band(root, "inbox", settings, now, hold) for root, hold in holds.items()) + "</details>")
 
 
 def throttle_feedback(root, settings, now, result):
@@ -254,8 +310,10 @@ def project_post(reg, form):
         raise ValueError("No such project")
     with board.board_lock("registry"):
         result = chooser(board.registry(), root, form, time.time())
-    anchor = "notice-result" if result else f"notice-{kind}"
     view = form.get("view")
+    if view == "inbox":
+        return "/inbox?tab=colony"
+    anchor = "notice-result" if result else f"notice-{kind}"
     if view in ("chat", "console", "connections", "library", "roadmap", "showcase"):
         result["view"] = view
     params = "&" + urllib.parse.urlencode(result) if result else ""

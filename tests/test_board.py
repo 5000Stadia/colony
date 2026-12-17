@@ -14189,8 +14189,9 @@ class PhonePageTest(HoursBase):
                       "folded to its line, beside the pill, however wide")
         self.assertIn("html.cpsmall .chat details.needs[open] { bottom:calc(var(--stko, 64px) + 4px)", board.CSS,
                       "open, the full width above the pill: beside a wide one it was left half the screen")
-        self.assertIn("'--stko', Math.round(lift + playerRoom)", board.PLAYER)
-        self.assertIn("'--stk', Math.round(lift + (mini ? 8 : bar.offsetHeight))", board.PLAYER, "on the player, or on the box where it is shut")
+        self.assertIn("'--stko', Math.round(Math.max(ownRoom, lift + playerRoom))", board.PLAYER)
+        self.assertIn("'--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : bar.offsetHeight)))", board.PLAYER,
+                      "the panel clears the player and the chat composer")
         # an answer typed in it: the keyboard parts the visible part from the page, which hid it and took the typing
         # (the person: "if I tap it it immediately ejects focus and I can't type anything"); it stays, at the top
         self.assertIn("nd.contains(document.activeElement) && document.activeElement.matches('textarea, input')", board.PLAYER)
@@ -21754,6 +21755,115 @@ const {chromium} = require('/opt/colony-test-playwright');
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', shots], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(outbox.waiting(self.root), [], "taken out of the line, so it never goes")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_throttle_marks_countdown_and_chat_foot_on_a_phone(self):
+        from colony import throttle, turbo
+        board.track(self.root)
+        other = self.ferns()
+        now = time.time()
+        reset = now + 86400
+        week = dict(used=80, expected=63, early=4, reset=reset, runs_out=reset - 14400, recent=False, line=2)
+        hold = dict(episode="first", at=now, since=now, reset=reset, lift_at=now + 6730,
+                    reason="Holding automatic turns", weeks={"claude": week, "codex": week})
+        board.save_json(throttle.path(), {"projects": {str(self.root): hold}})
+        board.save_json(turbo.path(), {"claude": dict(on=True, at=now, resets_at=reset,
+                                                     projects={str(other): {"boost": {"lead": {"model": "fixture"}}}})})
+        rows = [{"type": "assistant", "timestamp": f"2026-10-24T10:{i:02d}:30.000Z",
+                 "message": {"role": "assistant", "content": [{"type": "text", "text": f"Answer {i}."}]}}
+                for i in range(24)]
+        ContextLineTest.session(self, "claude", rows)
+        board.add_gate(self.root, "Keep the old export?")
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    const [base, shots] = process.argv.slice(1);
+    const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, reducedMotion: 'reduce'});
+    const assert = (ok, why) => { if (!ok) throw new Error(why); };
+    const shot = (name) => page.screenshot({path: shots + '/r306-' + name + '.png'});
+    const clock = (where) => page.locator(where + ' [data-lift-at]');
+    const turbo = page.locator('nav .proj .pace-mark.turbo'), pause = page.locator('nav .proj .pace-mark.throttle');
+    let liftAt;
+    await page.route('**/status?*', async (route) => {
+      if (liftAt === undefined) return route.continue();
+      const response = await route.fetch(), json = await response.json();
+      if (json.throttle_lift_at) json.throttle_lift_at = liftAt;
+      await route.fulfill({response, json});
+    });
+    await page.addInitScript(() => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        const foot = document.querySelector('#notice-throttle-foot');
+        if (!foot || window.firstFoot || getComputedStyle(foot).visibility !== 'visible') return;
+        const latest = [...document.querySelectorAll('#chat .say')].at(-1).getBoundingClientRect();
+        const f = foot.getBoundingClientRect(), needs = document.querySelector('#chat details.needs').getBoundingClientRect();
+        const box = document.querySelector('#gc:not([hidden]) .gcrow') || document.querySelector('#composer');
+        const b = box.getBoundingClientRect(), nav = document.querySelector('nav').getBoundingClientRect();
+        window.firstFoot = {latest: latest.toJSON(), foot: f.toJSON(), needs: needs.toJSON(), box: b.toJSON(),
+          nav: nav.bottom, end: document.scrollingElement.scrollHeight - innerHeight, y: scrollY, height: innerHeight};
+      };
+      const frame = () => { channel.port2.postMessage(null); if (!window.firstFoot) requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    });
+    await page.goto(base + '/?p=0&view=overview');
+    await turbo.waitFor(); await pause.waitFor();
+    assert(await turbo.getAttribute('aria-label') === 'Turbo on', 'Turbo is named');
+    assert(/^Throttle: next automatic turn about /.test(await pause.getAttribute('title')), 'Throttle has its estimate');
+    const marksFit = await page.locator('nav .proj .pace-mark').evaluateAll((marks) => marks.every(mark => {
+      const r = mark.getBoundingClientRect(), dot = mark.closest('.pname').querySelector('.sdot').getBoundingClientRect();
+      return r.width <= 10 && r.right <= dot.left && r.left >= 0 && dot.right <= innerWidth;
+    }));
+    assert(marksFit, 'both marks fit to the left of their dots');
+    await shot('strip');
+    const header = clock('#notice-throttle');
+    await page.locator('#notice-throttle').evaluate(el => { el.open = false; });
+    const first = await header.textContent();
+    const seconds = text => text.match(/\d+/g).map(Number).reduce((a, b) => 60 * a + b, 0);
+    await shot('countdown-first');
+    await page.waitForFunction(first => document.querySelector('#notice-throttle [data-lift-at]').textContent !== first, first);
+    const second = await header.textContent();
+    assert(seconds(first) - seconds(second) === 1, `${first} → ${second}`);
+    await shot('countdown-second');
+    assert(await clock('.status-throttle').textContent() === second, 'status card uses the same clock');
+    liftAt = Date.now() / 1000 - 1;
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-lift-at]')]
+      .every(el => el.textContent === 'next automatic turn is about due'));
+    liftAt = undefined;
+
+    await page.goto(base + '/?p=0&view=chat');
+    await page.waitForFunction(() => window.firstFoot);
+    await shot('chat-foot');
+    const {latest, foot: card, needs, box, nav, end, y, height} = await page.evaluate(() => window.firstFoot);
+    assert(latest.top >= nav && latest.bottom <= card.top && card.bottom <= needs.top + 1 && needs.bottom <= box.top + 1 &&
+      box.height > 0 && box.bottom <= height && Math.abs(y - end) <= 1,
+      'first visible frame shows the chat foot in order: ' + JSON.stringify({latest, card, needs, box, nav, end, y, height}));
+    const foot = page.locator('#notice-throttle-foot');
+    assert(await foot.evaluate(el => getComputedStyle(el).position === 'static'), 'chat card is in the conversation flow');
+    await foot.locator('summary').tap();
+    await foot.getByRole('button', {name: 'Let it run now'}).waitFor();
+    await page.evaluate(async () => {
+      window.heldChat = document.getElementById('chat');
+      const form = document.querySelector('#notice-throttle-foot form');
+      const fields = new URLSearchParams(new FormData(form));
+      fields.set('choice', 'run-now');
+      await fetch(form.action, {method: 'POST', body: fields, redirect: 'manual'});
+    });
+    await foot.waitFor({state: 'detached'}); await pause.waitFor({state: 'detached'});
+    assert(await page.evaluate(() => document.getElementById('chat') === window.heldChat), 'the poll removes the hold without a reload');
+    assert(await turbo.isVisible(), 'clearing Throttle keeps the Turbo mark');
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = Path(os.environ.get("COLONY_TEST_ARTIFACTS") or self.tmp.name)
+        shots.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', str(shots)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_a_long_chat_first_shows_at_its_end(self):

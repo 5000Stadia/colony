@@ -3385,7 +3385,13 @@ def also_called(root, settings=False):
             if settings else tap)
 
 
-def project_row(i, p, sub=""):
+def pace_marks(labels):
+    return "".join(
+        f"<span class='pace-mark {kind}' role='img' aria-label='{e(labels[kind])}' title='{e(labels[kind])}'></span>"
+        for kind in ("turbo", "throttle") if kind in labels)
+
+
+def project_row(i, p, sub="", *, marks=""):
     """One project in a list (the front page, a nest's), one design everywhere, the whole row a link to
     it: its state, its name, what it is at, what waits on the person; and under it, given one, what it is for. The
     board's poll keeps the state, the line and the count current."""
@@ -3396,6 +3402,7 @@ def project_row(i, p, sub=""):
     tint = PALETTE.get(colour(p)) if p.exists() else None        # its colour, for its ready light
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
     return (f"<a class='prow' href='{project_url(p)}'{tint}><span class='prowline'>"
+            f"<span class='pace-marks' data-p='{i}'>{marks}</span>"
             f"<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
             f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
             f"<span class='badge gate pbadge' data-p='{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
@@ -3404,7 +3411,7 @@ def project_row(i, p, sub=""):
             + (f"<span class='psub'>{e(sub)}</span>" if sub else "") + "</a>")
 
 
-def home_project(i, p, glance, lines, needs, links):
+def home_project(i, p, glance, lines, needs, links, marks):
     """A project's version in one line, with its tree, state and measures underneath."""
     from . import inbox, lead
     state = on_now_html(lines)
@@ -3425,13 +3432,15 @@ def home_project(i, p, glance, lines, needs, links):
     else:
         details = state + measures
     cards = f"<div class='hneeds'>{needs}</div>" if needs else ""
-    return f"<section class='hproj{'' if needs else ' quiet'}'>{project_row(i, p)}{details}{cards}</section>"
+    return f"<section class='hproj{'' if needs else ' quiet'}'>{project_row(i, p, marks=marks)}{details}{cards}</section>"
 
 
 def home_list(reg):
     """Every project, with its version at a glance and its waiting cards answerable right there."""
-    from . import inbox
+    from . import inbox, notices, turbo
     plist = projects(reg)
+    settings, at, state = reg["settings"], time.time(), turbo.load()
+    holds = notices.active_holds(plist, settings, at)
     tree = {p["pid"]: p for p in inbox.glance(reg)}
     choices = model_changes(pending_only=True)
     waiting, quiet, resting = [], [], {}
@@ -3446,7 +3455,8 @@ def home_list(reg):
         if rest and not needs and not (glance and glance["versions"]):
             resting.setdefault(rest, []).append(p)
         else:
-            (waiting if needs else quiet).append(home_project(i, p, glance, lines, needs, links))
+            marks = pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))
+            (waiting if needs else quiet).append(home_project(i, p, glance, lines, needs, links, marks))
     top = notices_html("/") + "".join([choices] if choices else [])
     return (top + "".join(waiting)
             + ("<h2>Nothing waiting on you</h2>" if waiting and quiet else "") + "".join(quiet) + resting_html(resting)
@@ -3481,23 +3491,23 @@ def usage_brief(now=None):
 def today_html(reg):
     """The front page's opening (R200): what waits on the person in every project and from colony itself, each
     program's week, and Catch me up."""
+    from . import notices, turbo
     plist = [p for p in projects(reg) if p.exists()]
+    state, at = turbo.load(), time.time()
+    holds = notices.active_holds(plist, reg["settings"], at)
     counts = [card_counts(p) for p in plist]
-    need, tries, own = sum(c[0] for c in counts), sum(c[1] for c in counts), own_rows()
+    need, tries = sum(c[0] for c in counts), sum(c[1] for c in counts)
+    own = own_rows(notices.throttle_unread(holds, reg["settings"], at))
     tried = f" <span class='ttry'>Ready to try <span class='badge try'>{tries}</span></span>" if tries else ""
     asks = (f"<a class='tneeds' href='/inbox'>Needs you <span class='badge gate'>{need}</span>{tried}</a>" if need else
             f"<a class='tneeds calm' href='/inbox'>Nothing needs you{tried}</a>")
     # what colony itself asks, its own count (the person, Nov 26): it read 4 under Needs you while no project did
     asks += f"<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>{own}</span></a>" if own else ""
     use = usage_brief()
-    from . import notices, throttle, turbo
-    state, at = turbo.load(), time.time()
     turned = [f"<a href='{e(project_url(p) + '&view=overview#notice-turbo')}'>{e(name_of(p))}</a>" for p in plist
               if turbo.project_status(p, state, reg["settings"], at)]
-    holds = throttle.load()
     waiting = [f"<a href='{e(project_url(p) + '&view=overview#notice-throttle')}'>{e(name_of(p))}</a> "
-               f"({e(notices.throttle_turn(hold) or 'waiting between turns')})" for p in plist
-               if (hold := throttle.project_status(p, holds, reg["settings"], at))]
+               f"({e(notices.throttle_turn(hold) or 'waiting between turns')})" for p, hold in holds.items()]
     return (f"<div class='card today'><div class='tasks'>{asks}</div>"
             + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
             + ("<div class='today-turbo'><b>Turbo on:</b> " + ", ".join(turned) + " turned up</div>" if turned else "")
@@ -4157,8 +4167,10 @@ HOME_PAGE = -5           # the front page: every project and what each needs of 
 
 
 def sidebar(reg, pid):
-    from . import mail
+    from . import mail, notices, turbo
     plist = projects(reg)
+    settings, at, state = reg["settings"], time.time(), turbo.load()
+    holds = notices.active_holds(plist, settings, at)
     addresses = mail.names(plist)
     side, total, to_try, listed = [], 0, 0, {}
     for here, members in nav_groups(plist):
@@ -4173,15 +4185,16 @@ def sidebar(reg, pid):
             work = at_work(p, titles=True) if p.exists() else ""
             tint = PALETTE.get(colour(p)) if p.exists() else None
             tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
+            marks = f"<span class='pace-marks' data-p='{i}'>{pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))}</span>"
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
-                         f"data-address='{e(addresses[p])}'><span class='pname'>"
+                         f"data-address='{e(addresses[p])}'><span class='pname'>{marks}"
                          f"<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
                          f"{helper_html(i, helper_dots(p, snap) if p.exists() else [])}"
                          f"<span class='sline' id='sline-{i}'>{e(snap.get('shown') or (snap.get('behind') or snap['state'] if snap['state'] != 'off' else ''))}"
                          f"{' · ' + e(work) if work and (snap['state'] != 'off' or snap.get('shown')) else e(work)}</span></a>")
-            listed[i] = (p, dot(snap), waiting, work, tint)
+            listed[i] = (p, dot(snap), waiting, work, tint, marks)
         # each project a box of its own, the pinned first: no nest chip, nothing that slides out
         side += [c.replace("class='proj", "class='proj pinchip", 1) for c in chips] if here == PINNED else chips
     # the front page first: on a phone it is a slim bar of its own above the band, the board's links at its right;
@@ -4200,7 +4213,8 @@ def sidebar(reg, pid):
     # Add project is at the foot of the front page, Connections and Models are rows of Settings (none opened in two weeks)
     # (R200) what colony itself asks has a count of its own, the third, outlined: it doesn't make the Inbox glow
     # (R208) each of the three kinds its own icon, its count in a bubble on it
-    side.append("<div class='navfoot'>" + inbox_links({"needs": total, "try": to_try, "colony": own_rows()})
+    own = own_rows(notices.throttle_unread(holds, settings, at))
+    side.append("<div class='navfoot'>" + inbox_links({"needs": total, "try": to_try, "colony": own})
                 + "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'><svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='round' aria-hidden='true'><path d='M10.3 5.1L10.7 2.5L13.3 2.5L13.7 5.1L15.7 5.9L17.8 4.3L19.7 6.2L18.1 8.3L18.9 10.3L21.5 10.7L21.5 13.3L18.9 13.7L18.1 15.7L19.7 17.8L17.8 19.7L15.7 18.1L13.7 18.9L13.3 21.5L10.7 21.5L10.3 18.9L8.3 18.1L6.2 19.7L4.3 17.8L5.9 15.7L5.1 13.7L2.5 13.3L2.5 10.7L5.1 10.3L5.9 8.3L4.3 6.2L6.2 4.3L8.3 5.9z'/><circle cx='12' cy='12' r='3'/></svg></span></a></div>")
     # on a phone the front page's link is a bar of its own above the band: the list button at its left, then the projects' boxes,
     # which scroll alone; scrolled past the pinned boxes, a 📌 floats beside the button and brings them back
@@ -4259,10 +4273,10 @@ def band_list(plist, pid, listed):
     for i, _ in by_activity(plist):
         if i not in listed:
             continue
-        p, st, waiting, work, tint = listed[i]
+        p, st, waiting, work, tint, marks = listed[i]
         here = homes.get(str(p.resolve()), "") if p.exists() else ""
         rows.append(f"<a class='prow bandrow{' on' if i == pid else ''}' href='{project_url(p)}' data-i='{i}' "
-                    f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>"
+                    f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>{marks}"
                     f"<span class='sdot msdot {st}' data-p='{i}'></span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
                     f"<span class='pwork' data-p='{i}'>{e(work)}</span>"
                     f"<span class='badge gate pbadge' data-p='{i}'{'' if waiting else ' hidden'}>{waiting}</span></span>"
@@ -6294,12 +6308,17 @@ PLAYER = """
     document.documentElement.style.setProperty('--cph', bar.offsetHeight + 'px');
     // a chat's Needs you floats on the player: placed from the page's foot, so shown only as the page is
     const nd = document.querySelector('.chat details.needs'), ns = nd && nd.querySelector('summary');
+    // A held chat shows its card above Needs you. Leave the chat's own box clear even when its sticky edge
+    // sits higher at the end of the page than it does while scrolling.
+    const ownRoom = nd && gc.hidden && own?.offsetHeight && document.getElementById('notice-throttle-foot')
+      ? own.offsetHeight + Math.max(parseFloat(getComputedStyle(own).bottom) || 0,
+                                    parseFloat(getComputedStyle(own.closest('main')).paddingBottom) || 0) : 0;
     // on top of the stack: on the player, on the box where the player is at rest, beside the pill where only that shows
     document.documentElement.classList.toggle('apart', !plain); document.documentElement.classList.toggle('cpsmall', mini && !bar.hidden);
-    document.documentElement.style.setProperty('--stk', Math.round(lift + (mini ? 8 : bar.offsetHeight)) + 'px');
+    document.documentElement.style.setProperty('--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : bar.offsetHeight))) + 'px');
     document.documentElement.style.setProperty('--pillw', (mini ? pill.offsetWidth : 0) + 'px');
     // opened beside a wide pill it was left half the screen: open, it takes the full width, above the pill
-    document.documentElement.style.setProperty('--stko', Math.round(lift + playerRoom) + 'px');
+    document.documentElement.style.setProperty('--stko', Math.round(Math.max(ownRoom, lift + playerRoom)) + 'px');
     // never over a box, a field or a button (a fresh install's test: the ♪ sat on a reply's Send at a desk, and on the Add
     // project form on a phone): with one under it, the pill steps aside until the page has moved on
     bar.classList.toggle('cpaside', mini && !docked && !bar.hidden && fieldUnder(pill));
@@ -7021,9 +7040,34 @@ document.addEventListener('toggle', async (ev) => {
 POLL = """
 let pollReading = false, pollLeft = false, pollAbort = null, pollTimer = 0;
 const pollBody = document.body;
-let polledBands;
+const polledBands = new Map();
+function tickThrottle() {
+  const now = Date.now() / 1000;
+  pollBody.querySelectorAll('[data-lift-at]').forEach((el) => {
+    const at = Number(el.dataset.liftAt); if (!at) return;
+    const seconds = Math.ceil(at - now);
+    const pad = (n) => String(n).padStart(2, '0');
+    const time = Math.floor(seconds / 3600) + ':' + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
+    const text = seconds <= 0 ? 'next automatic turn is about due' : 'next automatic turn in ' + time;
+    if (el.textContent !== text) el.textContent = text;
+  });
+}
+tickThrottle();
+const throttleTimer = setInterval(tickThrottle, 1000);
+function updateWorkBand(box, html) {
+  if (!box || html === undefined || html === polledBands.get(box)) return false;
+  if (html && box.contains(document.activeElement)) return false;
+  const previous = new Map([...box.querySelectorAll('details')].map(d => [d.id, d]));
+  box.innerHTML = html;
+  polledBands.set(box, html);
+  for (const d of box.querySelectorAll('details')) {
+    const old = previous.get(d.id);
+    if (old && old.dataset.episode === d.dataset.episode && old.dataset.autoOpen === d.dataset.autoOpen) d.open = old.open;
+  }
+  return true;
+}
 document.addEventListener('colony-leave', () => {
-  pollLeft = true; clearInterval(pollTimer); if (pollAbort) pollAbort.abort();
+  pollLeft = true; clearInterval(pollTimer); clearInterval(throttleTimer); if (pollAbort) pollAbort.abort();
 }, {once: true});
 async function poll() {
   if (document.hidden || pollReading || pollLeft || document.body !== pollBody) return;
@@ -7035,20 +7079,21 @@ async function poll() {
       + (bands ? '&notice_view=' + encodeURIComponent(tabs.dataset.view) : '') : '/status';
     const r = await fetch(url, {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
     const st = await r.json(); if (pollLeft || document.body !== pollBody) return;
-    if (bands && st.work_bands !== undefined && st.work_bands !== polledBands
-        && (!st.work_bands || !bands.contains(document.activeElement))) {
-      const previous = new Map([...bands.querySelectorAll('details')].map(d => [d.id, d]));
-      bands.innerHTML = polledBands = st.work_bands;
-      for (const d of bands.querySelectorAll('details')) {
-        const old = previous.get(d.id);
-        if (old && old.dataset.episode === d.dataset.episode && old.dataset.autoOpen === d.dataset.autoOpen) d.open = old.open;
-      }
-    }
+    const headerChanged = updateWorkBand(bands, st.work_bands);
+    const footChanged = updateWorkBand(pollBody.querySelector('#chat-throttle'), st.chat_throttle);
     const throttle = pollBody.querySelector('.status-throttle');
     if (throttle && st.throttle_turn !== undefined) {
-      const text = st.throttle_turn ? 'Throttle: ' + st.throttle_turn : '';
-      if (throttle.textContent !== text) throttle.textContent = text;
+      const clock = throttle.querySelector('[data-lift-at]');
+      clock.dataset.liftAt = st.throttle_lift_at || 0;
+      if (!st.throttle_lift_at && clock.textContent !== st.throttle_turn) clock.textContent = st.throttle_turn;
       throttle.hidden = !st.throttle_turn;
+    }
+    if (st.throttle_lift_at !== undefined) {
+      pollBody.querySelectorAll('.work-notice.throttle [data-lift-at]').forEach((el) => {
+        el.dataset.liftAt = st.throttle_lift_at || 0;
+        if (!st.throttle_lift_at) el.textContent = 'until the pace allows';
+      });
+      tickThrottle();
     }
     if (tabs && st.view_marks) {
       let changed = false;
@@ -7094,6 +7139,9 @@ async function poll() {
           d.title = h.title; box.append(d); });
         if (hs.length > 6) { const m = document.createElement('b'); m.className = 'hdmore'; m.textContent = '+' + (hs.length - 6); box.append(m); } });
       if (dot) dot.className = 'sdot ' + dc;
+      if (s.pace_marks !== undefined) document.querySelectorAll(`.pace-marks[data-p="${i}"]`).forEach((el) => {
+        if (el.paceHTML !== s.pace_marks) el.innerHTML = el.paceHTML = s.pace_marks;
+      });
       document.querySelectorAll(`.msdot[data-p="${i}"]`).forEach((d) => { d.className = 'sdot msdot ' + dc; d.title = s.shown || s.behind || s.state; });
       document.querySelectorAll(`.pwork[data-p="${i}"]`).forEach((x) => { x.textContent = s.work || ''; });
       document.querySelectorAll(`.pbadge[data-p="${i}"]`).forEach((x) => { x.hidden = !s.waiting; x.textContent = s.waiting; });
@@ -7119,6 +7167,7 @@ async function poll() {
     });
     reorder(st.nav);
     if (window.bandRecent) bandRecent(st.recent);
+    if (headerChanged || footChanged) pollBody.querySelector('main')?.dispatchEvent(new Event('colony-work-bands'));
   } catch (e) {}
   finally { pollReading = false; pollAbort = null; }
 }
@@ -8372,7 +8421,7 @@ def activity_notice_html(key, root, row):
 NEEDS_X = ("<button type='button' class='needsx' aria-label='Close'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' "
            "stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>")
 
-def chat_feed(key, root, shown=SHOWN, to=""):
+def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
     `shown` turns, with a button for earlier ones above them; and back to the turn of part `to`, where that is further
@@ -8573,6 +8622,8 @@ def chat_feed(key, root, shown=SHOWN, to=""):
         provider = providers.of(root)
         found = provider.choice(console.screen(name))
         held_up = not providers.paused_goal_choice(provider, found)
+    # /status owns the card. The feed keeps its place before the Needs you panel.
+    out.append(f"<div id='chat-throttle'>{throttle_card}</div>")
     if asks or rest:
         decided = "".join(f"<details class='need' open data-k='g{e(g['id'])}'><summary>"
                           f"<button type='button' class='needplay' data-t='g{e(g['id'])}' "
@@ -8835,13 +8886,14 @@ def when_choice(root=None, form="", default="now", *, card=False):
             "</select></span>")
 
 
-def chat_page(key, root):
+def chat_page(key, root, *, throttle_card=""):
     """Chat: the conversation, kept current, and a box to send into it, as Message does into its console."""
     from . import voice
     if PERSONS_LOOK.get() and voice.ready():
         threading.Thread(target=voice.warm, daemon=True).start()     # loaded before the first ▷
     return (f"<div class='chat' id='chat' data-key='{e(key)}' data-name='{e(name_of(root))}' "
-            f"data-voice='{1 if voice.ready() else 0}' data-queue='{1 if queue_keys(key, root) else 0}'>{chat_feed(key, root)}</div>"
+            f"data-voice='{1 if voice.ready() else 0}' data-queue='{1 if queue_keys(key, root) else 0}'>"
+            f"{chat_feed(key, root, throttle_card=throttle_card)}</div>"
             f"<form class='composer' id='composer'><input type='hidden' name='p' value='{e(key)}'>"
             "<ol class='gclist' hidden></ol>"
             "<div class='replying' hidden><span></span><button type='button' class='unreply' aria-label='Not a reply'>✕</button></div>"
@@ -8889,7 +8941,7 @@ CHAT = """
   const atEnd = () => { const seen = shownTo();
     return typingNow() ? seen - form.offsetHeight >= lastBottom() - 40 : seen >= document.body.scrollHeight - 80; };
   // It follows new messages only while the person is at the end; scrolled up, it stays where they are.
-  let stick = !document.querySelector('.work-notice[open], #notice-result') && !location.hash.startsWith('#notice-');
+  let stick = !document.querySelector('.work-notice.turbo[open], #notice-result') && !location.hash.startsWith('#notice-');
   // at the end, a pull further down goes nowhere, with no bounce (it moved what floats and jumped the page about);
   // at the top the phone's pull to refresh stays
   const ended = () => document.documentElement.classList.toggle('atend', window.scrollY > 40 && atEnd());
@@ -8897,7 +8949,11 @@ CHAT = """
   // The latest is the last message. Typing, the page has room below it (so it never ends above the keyboard, where a
   // phone measures the visible part short), and the latest is brought just above the box.
   const typingNow = () => document.body.classList.contains('typing') || document.documentElement.classList.contains('media-open');
-  const lastBottom = () => { const el = box.lastElementChild; return el ? el.getBoundingClientRect().bottom + window.scrollY : 0; };
+  const lastBottom = () => {
+    let el = box.lastElementChild;
+    while (el && !el.offsetHeight) el = el.previousElementSibling;
+    return el ? el.getBoundingClientRect().bottom + window.scrollY : 0;
+  };
   const toEnd = () => { if (!typingNow()) return window.scrollTo({top: document.body.scrollHeight, behavior: 'instant'});
     if (document.documentElement.classList.contains('media-open')) return;
     const by = lastBottom() + form.offsetHeight + 24 - shownTo();
@@ -9004,7 +9060,11 @@ CHAT = """
         .replace(/(class="readqueue"[^>]* aria-pressed=)"true"/, '$1"false"');
       [...box.children].forEach((c) => { if (!c.classList.contains('mine')) {
         const k = as(c.outerHTML); have.set(k, (have.get(k) || []).concat([c])); } });
-      box.replaceChildren(...[...t.content.children].map((n) => { const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n; }));
+      const throttle = box.querySelector('#chat-throttle');
+      box.replaceChildren(...[...t.content.children].map((n) => {
+        if (n.id === 'chat-throttle' && throttle) return throttle;
+        const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n;
+      }));
       workTime(); keep(); if (window.colonyPlayer) window.colonyPlayer.placed();
       open.forEach((k) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = true; });
       shut.forEach((k) => { const d = k && box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = false; });
@@ -9034,6 +9094,11 @@ CHAT = """
   const where = () => { down.hidden = atEnd(); };
   window.addEventListener('scroll', where, {passive: true});
   main?.addEventListener('colony-chat-ready', () => { if (stick) toEnd(); ended(); where(); }, {once: true});
+  main?.addEventListener('colony-work-bands', () => {
+    P.placed();
+    if (stick && !box.querySelector('.say.reading')) toEnd();
+    where();
+  });
   // When the player opens or the message box finds its seat, the latest still clears what floats above it.
   document.addEventListener('colony-player-room', () => {
     if (!opening() && stick && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
@@ -9903,16 +9968,16 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     root = plist[pid]
     from . import notices
     at, settings_values = time.time(), reg["settings"]
-    band, throttle_turn = notices.bands(root, view, settings_values, at)
+    pace = notices.bands(root, view, settings_values, at)
     result = (notices.turbo_feedback(root, settings_values, at, turbo_result, turbo_program) if turbo_result
               else notices.throttle_feedback(root, settings_values, at, throttle_result) if throttle_result else "")
-    bands = f"<div class='work-notices'><div id='work-bands'>{band}</div>{result}</div>"
+    bands = f"<div class='work-notices'><div id='work-bands'>{pace['work_bands']}</div>{result}</div>"
     if view == "connections":                # reached from its Settings: no tab of its own
         return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
                      + project_connections(pid, root))
     if view == "chat":
         return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
-                     + chat_page(str(pid), root), chat=True)
+                     + chat_page(str(pid), root, throttle_card=pace["chat_throttle"]), chat=True)
     if view == "console":
         message = message_form(pid, plist, "msgbox")
         if not providers.installed(providers.of(root)) and not console.live(root):
@@ -9949,7 +10014,8 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     waiting = card_counts(root)[0] if view == "overview" else 0
     front = view == "overview"
     lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
-                               versions=progress_panel(root, pid), throttle_turn=throttle_turn) if front else "")
+                               versions=progress_panel(root, pid), throttle_turn=pace["throttle_turn"],
+                               throttle_lift_at=pace["throttle_lift_at"]) if front else "")
     new_entries = view_new_entries(root, view)
     out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
@@ -11926,10 +11992,11 @@ ASLEEP_SAYS = ("Asleep after a day with nothing to do. Its next message wakes it
                "sleeps, the Claude and ChatGPT apps can't reach it.")
 
 
-def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn=""):
+def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn="", throttle_lift_at=None):
     """The project's status: working / needs you / idle / off, as its console shows it; what it is at, from its
     roadmap (never its console's spinner words); its background agents; and, given the count, when nothing waits on
     the person, that it doesn't (what does is listed just below)."""
+    from .notices import countdown
     act = snap.get("activity") or {}
     agents = "".join(f"<div class='agent{' current' if a['current'] else ''}'><span>{'●' if a['current'] else '○'} {e(a['name'])}</span>"
                      f"<span class='muted'>{e(a['detail'])}</span></div>" for a in act.get("agents", []))
@@ -11937,7 +12004,7 @@ def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn=
             f"<span class='sdot {dot(snap)}'></span><b>{e(snap.get('shown') or snap.get('behind') or snap['state'])}</b>"
             f"<span class='muted'>{(' · ' + e(work)) if work else ''}</span></div>"
             f"<div class='status-throttle muted'{' hidden' if not throttle_turn else ''}>"
-            f"{('Throttle: ' + e(throttle_turn)) if throttle_turn else ''}</div>"
+            f"Throttle: {countdown(throttle_lift_at, throttle_turn)}</div>"
             f"<div class='asleep muted'{'' if snap.get('shown') else ' hidden'}>{e(ASLEEP_SAYS)}</div>"
             f"<div class='agents'>{agents}</div>"
             + ("" if waiting is None else f"<div class='waits muted'{' hidden' if waiting else ''}>Nothing waits on you.</div>")
@@ -12158,13 +12225,15 @@ def nest_page(reg, name, view=""):
     demos gathered in one place, each marked with the project it came from (open and comment there). Tabs, as a
     project's, where it has more than its overview: the map of who owns what, the links, the demos (on Backbone, one
     after another, they made a long scroll on a phone, the person's note at R247's try)."""
-    from . import nest
+    from . import nest, notices, turbo
     plist = projects(reg)
     n = nest.nests().get(name)
     if n is None:
         return shell(reg, -2, f"<h1>No nest named {e(name)}</h1><p class='muted'>colony nest NAME PROJECT... makes one.</p>")
     at = {str(p.resolve()): i for i, p in enumerate(plist)}
     members = [(at[m], plist[at[m]]) for m in n.get("members", []) if m in at]
+    settings, now, state = reg["settings"], time.time(), turbo.load()
+    holds = notices.active_holds([p for _, p in members], settings, now)
     vision = n.get("vision", "").strip()
     out = [f"<h1>{e(name)} nest</h1>",
            "<h2>Shared vision</h2><div class='card'>" + (prose(vision) if vision else "<p class='muted'>No shared vision yet: the why these projects build toward together. Agree it "
@@ -12177,7 +12246,8 @@ def nest_page(reg, name, view=""):
         sub = first_sentence_of(roadmap(p)["vision"] or roadmap(p)["goal"]) if p.exists() else ""
         if str(p.resolve()) == n.get("flagship"):
             sub = "Flagship: holds the nest's whole. " + sub
-        out.append(project_row(i, p, sub))
+        marks = pace_marks(notices.pace_labels(p, state, settings, now, holds.get(p)))
+        out.append(project_row(i, p, sub, marks=marks))
     back = f"<input type='hidden' name='back' value='/nest?n={e(urllib.parse.quote(name))}'>"
     others = [(i, p) for i, p in enumerate(plist) if str(p.resolve()) not in n.get("members", [])]
     out.append("<details class='more'><summary>Add or take out projects</summary><ul class='folders'>"
@@ -13162,10 +13232,10 @@ def needs_page(reg):
                  f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('needs'), '/needs');</script>")
 
 
-def own_rows():
+def own_rows(throttle_unread=False):
     """How many of colony's own things wait on the person (a model change, a connection to approve, a pairing
     offered): counted with the rest, listed under the Inbox's stack."""
-    return int(bool(model_changes(pending_only=True))) + len(colony_waits())
+    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread)
 
 
 def colony_waits():
@@ -14323,7 +14393,7 @@ STATUS_SECONDS = 1.0
 
 def status_payload(reg, plist):
     """Coalesce devices' status polls, with one fresh console snapshot per project and no model calls."""
-    from . import signin
+    from . import notices, signin, turbo
     key = (str(home()), json.dumps(reg, sort_keys=True), tuple((str(p), p.exists()) for p in plist))
     with _STATUS_LOCK:        # only /status waits here; sending, pages and the player use no status lock
         if _STATUS.get('key') == key and time.monotonic() - _STATUS['at'] < STATUS_SECONDS:
@@ -14337,7 +14407,12 @@ def status_payload(reg, plist):
                                  to_try=tries, work=at_work(p, titles=True)))
             else:
                 rows.append(dict(name=name_of(p), project=str(p), state='off', lines=[], waiting=0, work=''))
-        body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist), own=own_rows(),
+        settings, at, state = reg["settings"], time.time(), turbo.load()
+        holds = notices.active_holds(plist, settings, at)
+        for p, row in zip(plist, rows):
+            row["pace_marks"] = pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))
+        own = own_rows(notices.throttle_unread(holds, settings, at))
+        body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist), own=own,
                                recent=[i for i, _ in by_activity(plist)],
                                reconnect=[providers.get(k).label for k, s in signin.states().items()
                                           if s['state'] == 'reconnect'])).encode()
@@ -15222,7 +15297,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if view := (q.get("notice_view") or [""])[0]:
                     from . import notices
-                    data["work_bands"], data["throttle_turn"] = notices.bands(root, view, reg["settings"], time.time())
+                    data.update(notices.bands(root, view, reg["settings"], time.time()))
                 body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -17179,12 +17254,21 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .work-notice > summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:9px 14px;
   border:1px solid var(--line); border-radius:8px; cursor:pointer; color:var(--notice-ink); background:var(--notice-bg) }
 .work-notice > summary::-webkit-details-marker { display:none }
+#chat-throttle:empty, .pace-marks:empty { display:none }
+.pace-marks { display:inline-flex; align-items:center; gap:3px; flex:none; margin-right:-3px }
+.pace-mark { display:inline-block; flex:none; width:9px; height:9px }
+.pace-mark.turbo { color:var(--own); position:relative }
+.pace-mark.turbo::before, .pace-mark.turbo::after { content:''; position:absolute; right:0; height:2px; background:currentColor; border-radius:2px }
+.pace-mark.turbo::before { top:2px; width:7px }
+.pace-mark.turbo::after { top:6px; width:9px }
+.pace-mark.throttle { color:var(--flag); width:7px; border-inline:2px solid currentColor }
+@media (max-width:700px) { nav .proj.on .pace-marks { background:var(--card); padding:2px; border-radius:3px } }
 .notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
 .work-notice.throttle .notice-tag::before { content:""; display:inline-block; width:3px; height:10px; margin-right:6px;
   border-inline:3px solid currentColor; box-sizing:content-box }
 .notice-what { flex:1 1 150px; min-width:0; color:var(--ink); font-size:14px }
-.notice-more { margin-left:auto; font-size:13px }
-.notice-more span { display:inline-block } .work-notice[open] .notice-more span { transform:rotate(180deg) }
+.notice-more { margin-left:auto; font-size:13px; font-variant-numeric:tabular-nums }
+.notice-caret { display:inline-block } .work-notice[open] .notice-caret { transform:rotate(180deg) }
 .work-notice .gauge { flex:1 1 100%; min-width:0; display:grid; gap:7px; margin-top:2px }
 .work-notice .g-row { display:grid; grid-template-columns:76px minmax(0, 1fr); align-items:center;
   gap:4px 8px; font-size:12.5px; color:var(--ink) }
