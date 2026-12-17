@@ -66,6 +66,7 @@ class CorrectionsTest(unittest.TestCase):
                 c.apply(self.root, self.root, [self.root], read, self.NOW, self.NOW - c.WEEK, True, reported)
         send.assert_called_once()
         self.assertTrue(send.call_args.kwargs["dev"])
+        self.assertEqual(send.call_args.kwargs["by"], "colony", "colony's read, not the project's agent")
         self.assertEqual(len(board.notes(self.root)), 2)
         self.assertTrue(all(n["quiet"] for n in board.notes(self.root)))
         # a fault to check and fix, carried as colony's read: not a retired steward's rule to put to the person
