@@ -324,7 +324,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Automatic considers the eligible lead that used the most in the last four hours. It moves at a break, with a
   handoff for the next program. Colony waits four hours before moving another lead for pace and at least seven
   days before moving the same lead for pace. A program hitting its limit can also trigger a handoff. A pinned
-  project waits for its reset and a project you paused stays put.
+  project waits for its reset and a project you paused stays put. Before every handoff, including one you request,
+  Colony checks both main models at their selected efforts on the same Intelligence Index. The destination must
+  match the current score or reach the low end of the lead's target range. If either score is missing or the
+  destination falls short, the lead stays where it is.
 - **Turbo:** when a program's weekly usage runs behind pace by more than 12, 9, 6 and 3 points on days 3 to 6
   of its week (not in the first two days; on the last, by its hourly forecast, aiming for 99% the hour before the
   reset), projects with queued work can go deeper on approved work or research a topic you type.

@@ -1352,18 +1352,22 @@ def _tick(root, check):
             defer(root, job, str(err), unknown=dispatched)
 
 
-def move(root, to, *, automatic=None, automatic_kind='pace'):
+def move(root, to, *, automatic=None, automatic_kind='pace', requested=None):
     """Move the project's own agent to another program at a break (R189): its agent writes a
     carry-over; then its console stops, the project's program becomes `to`, and that program starts a
     fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
-    from . import pool
-    to = providers.key(providers.get(to))
+    from . import pool, usage
+    to = providers.key(providers.get(to, strict=True))
     s = session(root)
     if not s or s['provider'] == to:
         raise ValueError(f"it already runs on {providers.get(to).label}" if s else 'no conversation of its yet')
     why = pool.agent_room(to, root)
     if why:
         raise ValueError(f'{providers.get(to).label} has no room for it: {why}')
+    if not automatic:
+        target, why = usage.lead_match(root, to, requested=requested)
+        if not target:
+            raise ValueError(why)
     with locked(root):
         st = read(file(root))
         job = st.get('job') or {}
@@ -1377,6 +1381,8 @@ def move(root, to, *, automatic=None, automatic_kind='pace'):
             st['job']['automatic_kind'] = automatic_kind
             if due_refresh:
                 st['job']['refresh_due'] = True
+        elif requested is not None:
+            st['job']['requested_pick'] = requested
         st.pop('retry_after', None)
         atomic_json(file(root), st)
     return st['job']
@@ -1527,6 +1533,12 @@ def _move(root, job, s):
     to = job['move_to']
     kind = job.get('automatic_kind', 'pace')
     now = time.time()
+    if providers.key(providers.of(root)) != s['provider']:
+        return defer(root, job, 'The source program changed during the handoff.')
+    why = pool.agent_room(to, root)  # A week can fill while the carry is written.
+    if why:
+        return defer(root, job, f'{providers.get(to).label} has no room for it now: {why}')
+    # Recheck the launch pair after the carry. Both automatic paths go through lead_match too.
     if job.get('automatic'):
         if kind == 'spent':
             held = usage.paused().get(str(root), {})
@@ -1541,14 +1553,16 @@ def _move(root, job, s):
             target, why = usage.pace_move(root, now)
         if target != to:
             return defer(root, job, f'Automatic move deferred: {why}')
-    why = pool.agent_room(to, root)                     # looked at again as it goes: a week can fill while the carry is written
-    if why:
-        return defer(root, job, f'{providers.get(to).label} has no room for it now: {why}')
+    else:
+        target, why = usage.lead_match(root, to, requested=job.get('requested_pick'))
+        if target != to:
+            return defer(root, job, f'Move deferred: {why}')
     with locked(root):
         st = read(file(root))
-        job = st.get('job') or {}
-        if job.get('phase') != 'moving':
+        current = st.get('job') or {}
+        if current.get('phase') != 'moving' or current.get('id') != job['id'] or current.get('move_to') != to:
             return
+        job = current
         details = move_details(root)
         carry = job.get('carry') or ''
         saved = carries(st).get(s['id'], {}).get('topics') or {}
@@ -1573,7 +1587,9 @@ def _move(root, job, s):
     console.forget_conversation(root, to)           # a fresh conversation there, the carry-over in it
     changes = {'provider': to}
     own = board.project_settings(root)[1]
-    if own.get('model') and not selection.concrete(to, own):
+    if 'requested_pick' in job:
+        changes.update(job['requested_pick'])
+    elif own.get('model') and not selection.concrete(to, own):
         changes.update(model=None, effort=None)         # a different program cannot launch that project's old pair
     board.project_settings(root, changes)
     usage.remember(root, s['provider'], to, kind if job.get('automatic') else 'hand')
@@ -1582,7 +1598,7 @@ def _move(root, job, s):
     reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
     if job.get('automatic'):
         reason += f" ({job['automatic']})" if kind == 'spent' else f" by pace ({job['automatic']})"
-    if 'model' in changes:
+    if 'requested_pick' not in job and 'model' in changes:
         reason += f". Using the destination's main pick because it cannot run {own['model']}"
     log(root, job, 'moved', reason,
         **({'unasked': job['unasked']} if job.get('unasked') else {}))

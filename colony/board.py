@@ -16086,15 +16086,24 @@ class Handler(BaseHTTPRequestHandler):
                     if shown != current:               # the project moved since this form was opened
                         for field in ("model", "effort", "remote"):
                             changes.pop(field, None)
-                if mode in providers.PROVIDERS and mode != program_mode(root, own) and mode != current:
+                # Both controls can change the program. Keep a destination model off the outgoing console.
+                direct = changes.get("provider")
+                target = mode if mode in providers.PROVIDERS and mode != program_mode(root, own) else direct
+                if direct and direct != target:
+                    raise ValueError("Choose the same program for Provider and pinned placement.")
+                if target and target != current:
                     from . import context
-                    if mode not in program_choices(root):
+                    if target not in program_choices(root):
                         raise ValueError("That program cannot run this project here.")
                     if context.session(root):
-                        context.move(root, mode)
+                        if direct:
+                            pick = {k: changes.pop(k) for k in ("model", "effort")}
+                            context.move(root, target, requested=pick)
+                        else:
+                            context.move(root, target)
                         changes.pop("provider", None)  # the handoff changes it at the next break
                     else:
-                        changes["provider"] = mode
+                        changes["provider"] = target
                 project_settings(root, changes)
             except KeyError:
                 return self._send(400, b'Invalid project setting')

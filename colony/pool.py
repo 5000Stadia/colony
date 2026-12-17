@@ -563,11 +563,9 @@ def _measured(value):
     return ev.get("score"), ev.get("cost")
 
 
-def crossing_score(home):
+def crossing_score(score, target):
     """The other program can match the home score or reach the low end of its target's spread."""
     from . import intelligence
-    score, _ = _measured(home)
-    target = home.get("target")
     return min(score, target - intelligence.SPREAD) if score is not None and target is not None else score
 
 
@@ -653,7 +651,7 @@ def choose(root, tier, now=None):
     score, cost = _measured(mine)
     if score is None:
         return out
-    minimum = crossing_score(mine)
+    minimum = crossing_score(score, mine.get("target"))
     if preferred := priority(root, now):
         name, key = preferred
         if not _shut(root, key, now) and not usage.builds_stop(key, now):

@@ -41,6 +41,7 @@ class PoolTest(unittest.TestCase):
                     "used": self.weeks[key][0], "resets_at": self.weeks[key][1]}}}),
                 (pool, "holds", lambda key, now=None: self.holds.get(key)),
                 (usage, "week_limits", lambda root: {}),
+                (usage, "lead_scores", lambda src, mine, dst, theirs: (mine["evidence"]["score"], theirs["evidence"]["score"])),
                 (selection, "helper", lambda root, tier: dict(self.home, own=False)),
                 (selection, "pin_of", lambda root, role, family=None: None),
                 (selection, "auto", lambda family, role, root=None: self.other)):

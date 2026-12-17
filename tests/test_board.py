@@ -9751,6 +9751,8 @@ class UsageTest(BoardBase):
         self.enterContext(patch.object(context, "transcript", return_value={"tokens": None}))
         self.enterContext(patch.object(selection, "main", return_value={"evidence": {"score": 58}, "target": 57}))
         destination = {"evidence": {"score": 57}}
+        self.enterContext(patch.object(usage, "lead_scores", side_effect=lambda src, mine, dst, theirs:
+                                       (mine["evidence"]["score"], theirs["evidence"]["score"])))
         self.enterContext(patch.object(selection, "resolve", return_value=destination))
         return self.enterContext(patch.object(context, "move", wraps=context.move)), destination
 
@@ -9929,6 +9931,15 @@ class UsageTest(BoardBase):
             self.assertEqual(board.program_mode(self.root), "codex")
             save(program_mode="auto")
             self.assertEqual(board.program_mode(self.root), "auto")
+            save(provider="codex", model_pick="new-main:high")
+            move.assert_called_with(self.root, "codex", requested={"model": "new-main", "effort": "high"})
+            self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
+            self.assertNotEqual(board.project_settings(self.root)[1].get("model"), "new-main")
+            move.side_effect = ValueError("below the main target")
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                save(provider="codex", model_pick="auto")
+            self.assertEqual(err.exception.code, 409)
+            self.assertEqual(board.project_settings(self.root)[0]["provider"], "claude")
 
     def test_a_pause_holds_a_refresh_but_not_the_move_out_of_the_paused_program(self):
         from colony import context, usage

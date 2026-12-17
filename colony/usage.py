@@ -974,7 +974,7 @@ def destination_margin(root, key, now):
 
 
 def _automatic_move(root, now, *, hold=None):
-    from . import pool, providers, selection
+    from . import pool, providers
     now = time.time() if now is None else now
     if board.paused(root):
         return None, "the project is paused"
@@ -1017,21 +1017,47 @@ def _automatic_move(root, now, *, hold=None):
     if shut:
         return None, f"{destination}: {shut}"
 
-    # Project model pins cannot follow a lead to a program that cannot run that model.
-    own = board.project_settings(root)[1]
-    if own.get("model") and not selection.concrete(other, own):
-        return None, f"this project's chosen model runs on {label}"
+    target, match = lead_match(root, other, automatic=True)
+    return target, f"{reason}. {match}" if target else match
+
+
+def lead_scores(source, mine, other, theirs):
+    """Compare both launch pairs on one current index. Pins have no saved evidence and Auto's can age."""
+    from . import bench, intelligence
+    scores = {(p["family"], p["model"], p["effort"]): p["score"]
+              for p in intelligence.candidates(bench.records(), bench.runnable())}
+    return (scores.get((source, mine["model"], mine.get("effort"))),
+            scores.get((other, theirs["model"], theirs.get("effort"))))
+
+
+def lead_match(root, other, *, automatic=False, requested=None):
+    """Check the main pick the destination will actually launch, including a Settings choice of Auto."""
+    from . import pool, providers, selection
+    source = providers.key(providers.of(root))
+    destination = providers.get(other).label
+    pin = requested if requested is not None else board.project_settings(root)[1]
+    if requested is None and pin.get("model") and not selection.concrete(other, pin):
+        if automatic:
+            return None, f"this project's chosen model runs on {providers.get(source).label}"
+        pin = {}  # A hand move clears a project pin the destination cannot run.
+    if not pin.get("model"):
+        pin = selection.pin_of(None, "main", other)
     try:
         mine = selection.main(root)
-        theirs = selection.resolve(other, "main", selection.pin_of(root, "main", other), root)
+        theirs = selection.resolve(other, "main", pin, root)
+        home, score = lead_scores(source, mine, other, theirs)
     except selection.Unavailable as err:
         return None, str(err)
-    minimum, score = pool.crossing_score(mine), pool._measured(theirs)[0]
-    if minimum is None or score is None:
-        return None, "the main picks are not both measured"
+    except (OSError, ValueError) as err:
+        return None, f"could not read the main model choices and scores: {err}"
+    if home is None or score is None:
+        missing = mine if home is None else theirs
+        effort = f" at {missing['effort']}" if missing.get("effort") else ""
+        return None, f"no comparable Intelligence Index score for {missing['model']}{effort}"
+    minimum = pool.crossing_score(home, mine.get("target"))
     if score < minimum:
         return None, f"{destination}'s main pick scores {score:g}, below {minimum:g}"
-    return other, f"{reason}. Its main pick scores {score:g} (needs {minimum:g})"
+    return other, f"{destination}'s main pick scores {score:g} (needs {minimum:g})"
 
 
 def go(root, to, why):

@@ -1264,6 +1264,7 @@ class ThrottleTest(TurboBase):
         with patch.object(board, "program_mode", return_value="auto"), \
                 patch.object(board, "program_choices", return_value={"claude", "codex"}), \
                 patch.object(pool, "agent_room", return_value=None), \
+                patch.object(usage, "lead_scores", return_value=(50, 50)), \
                 patch.object(selection, "main", return_value=pick), patch.object(selection, "resolve", return_value=pick):
             home = pool.week_position("claude", self.now)["pressure"]
             away = pool.week_position("codex", self.now)["pressure"]

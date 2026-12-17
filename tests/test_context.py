@@ -702,7 +702,87 @@ class ContextTest(unittest.TestCase):
             self.assertTrue(any(line.startswith('rollout.1 ') for line in history.ledger_lines(self.root)))
             self.assertIn('Could the new export keep its old URL?', history.show(self.root, 'rollout.1', raw=True))
 
+    def lead_market(self):
+        from colony import bench, providers, selection
+        picks = {'codex': dict(model='source', effort='high', target=59.5),
+                 'claude': dict(model='destination', effort='high', evidence={'score': 65})}
+        rows = [dict(model=pick['model'], effort='high', value=score, version='5', date='2026-12-17',
+                     benchmark='Intelligence Index', domain='overall', unit='points', kind='independent',
+                     source=bench.API_SOURCE, url='test') for pick, score in zip(picks.values(), (61, 58))]
+        self.enterContext(patch.object(bench, 'records', return_value=rows))
+        self.enterContext(patch.object(providers, 'usable', return_value=True))
+        self.enterContext(patch.object(providers, 'available', side_effect=lambda p: [
+            (picks[providers.key(p)]['model'], 'Main')]))
+        self.enterContext(patch.object(providers, 'efforts_of', return_value=['high', 'low']))
+        self.enterContext(patch.object(selection, 'auto', side_effect=lambda family, role, root=None: picks[family]))
+        return rows
+
+    def test_a_hand_move_requires_the_selected_effort_on_the_current_index(self):
+        from colony import pool
+        rows = self.lead_market()
+        with patch.object(pool, 'agent_room', return_value=None):
+            for pick in ({'model': 'destination', 'effort': 'low'}, {'model': 'missing', 'effort': 'high'}):
+                with self.assertRaisesRegex(ValueError, 'comparable|unavailable'):
+                    context.move(self.root, 'claude', requested=pick)
+            rows[1]['version'] = '4'
+            with self.assertRaisesRegex(ValueError, 'comparable'):
+                context.move(self.root, 'claude')
+            self.assertNotIn('job', context.read(context.file(self.root)))
+
+    def test_a_move_rechecks_the_actual_scores_after_the_carry_before_changing_anything(self):
+        from colony import lead_moves, pool, usage
+        rows = self.lead_market()
+        self.enterContext(patch.object(pool, 'agent_room', return_value=None))
+        self.enterContext(patch.object(lead_moves, 'selected', return_value={'to': 'claude'}))
+        self.enterContext(patch.object(lead_moves, 'bad_times', return_value=[]))
+        self.enterContext(patch.object(usage, 'pressure_gap', return_value=(True, 'room')))
+        self.enterContext(patch.object(usage, 'builds_stop', return_value=None))
+        self.enterContext(patch.object(pool, '_shut', return_value=None))
+        self.enterContext(patch.object(usage, 'destination_margin', return_value=70))
+        paused = self.enterContext(patch.object(usage, 'paused', return_value={}))
+        forgot = self.enterContext(patch.object(console, 'forget_conversation'))
+        reload = self.enterContext(patch.object(console, 'reload'))
+        for kind, value in (('hand', 57), ('hand', None), ('pace', 57), ('spent', 57)):
+            with self.subTest(kind=kind, value=value):
+                if kind == 'spent':
+                    paused.return_value[str(self.root)] = dict(
+                        provider='codex', window='weekly', moving='claude', resets_at=time.time() + 86400)
+                rows[1]['value'] = 58
+                job = context.move(self.root, 'claude', automatic=None if kind == 'hand' else 'room',
+                                   automatic_kind=kind)
+                job.update(phase='moving', carry='Continue the invoice.')
+                atomic_json(context.file(self.root), {'job': job})
+                rows[1]['value'] = value
+                context._move(self.root, job, self.s)
+                saved = context.read(context.file(self.root))['job']
+                self.assertEqual((saved['phase'], saved['carry']), ('deferred', job['carry']))
+                self.assertIn('57, below 57.5' if value else 'no comparable', saved['reason'])
+                self.assertEqual(board.project_settings(self.root)[0]['provider'], 'codex')
+                self.assertNotIn(str(self.root), usage.moves())
+                forgot.assert_not_called()
+                reload.assert_not_called()
+
+    def test_a_destination_pin_waits_for_the_move_and_must_match_the_source_pin(self):
+        from colony import pool
+        rows = self.lead_market()
+        self.enterContext(patch.object(pool, 'agent_room', return_value=None))
+        board.project_settings(self.root, {'model': 'source', 'effort': 'high'})
+        requested = {'model': 'destination', 'effort': 'high'}
+        with self.assertRaisesRegex(ValueError, '58, below 61'):
+            context.move(self.root, 'claude', requested=requested)
+        rows[1]['value'] = 61
+        job = context.move(self.root, 'claude', requested=requested)
+        self.assertEqual(board.project_settings(self.root)[1]['model'], 'source')
+        job.update(phase='moving', carry='Continue the invoice.')
+        atomic_json(context.file(self.root), {'job': job})
+        with patch.object(console, 'forget_conversation'), patch.object(console, 'reload'), \
+                patch.object(board, 'deploy'), patch.object(context, 'first_word'):
+            context._move(self.root, job, self.s)
+        own = board.project_settings(self.root)[1]
+        self.assertEqual((own['provider'], own['model'], own['effort']), ('claude', 'destination', 'high'))
+
     def test_a_topic_close_preserves_the_pending_provider_handoff(self):
+        self.lead_market()
         from colony import pool
         self.usage(400_000)
         with patch.object(pool, 'agent_room', return_value=None):
@@ -877,9 +957,10 @@ class ContextTest(unittest.TestCase):
         self.assertIn('Do not resend.', context.file(self.root, 'context-carried.md').read_text())
 
     def test_an_agent_moves_to_another_program_at_a_break_and_takes_its_conversation_there(self):
+        self.lead_market()[0]['value'] = 58
         # R189: the project's own agent moves programs, its carry-over and recent exchanges with it, no second project
         from colony import continuation, pool
-        board.project_settings(self.root, {'provider': 'codex', 'program_mode': 'codex', 'model': 'gpt-6.2-astra'})
+        board.project_settings(self.root, {'provider': 'codex', 'program_mode': 'codex', 'model': 'source', 'effort': 'high'})
         self.message('user', 'Build the invoice page.'); self.message('assistant', 'Built; its tests pass.')
         self.usage(30_000)
         with patch.object(pool, 'agent_room', return_value='its week is used up'):
@@ -947,6 +1028,7 @@ class ContextTest(unittest.TestCase):
                              'a late hook from the old program takes nothing')
 
     def test_a_move_asked_mid_turn_waits_for_the_turn_and_no_refresh_takes_its_place(self):
+        self.lead_market()
         # Nov 27: a move asked while the agent's turn ran was put off, never taken up again, and replaced by the
         # next context refresh, so the agent stayed where it was
         from colony import continuation, pool
@@ -975,6 +1057,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(context.read(context.file(self.root))['job'].get('move_to'), 'claude')
 
     def test_native_compaction_restores_the_source_and_keeps_its_queued_move(self):
+        self.lead_market()
         from colony import continuation, pool
         self.message('user', 'Keep the invoice blue.')
         self.message('assistant', 'The invoice is blue.')
@@ -998,10 +1081,9 @@ class ContextTest(unittest.TestCase):
         self.assertEqual((job['phase'], job.get('move_to')), ('requested', 'claude'))
 
     def test_automatic_move_uses_a_new_break_and_the_existing_carry_over(self):
-        from colony import continuation, hand, lead_moves, pool, providers, selection, usage, wakes, work
+        self.lead_market()
+        from colony import continuation, hand, lead_moves, pool, providers, usage, wakes, work
         weeks = {'codex': 75, 'claude': 5}
-        picks = {'codex': {'evidence': {'score': 61}, 'target': 59.5},
-                 'claude': {'evidence': {'score': 58}}}
 
         def reading(key):
             return {'at': time.time(), 'windows': {'weekly': {'used': weeks[key],
@@ -1009,8 +1091,6 @@ class ContextTest(unittest.TestCase):
 
         with patch.object(providers, 'usable', return_value=True), \
                 patch.object(usage, 'reading', side_effect=reading), \
-                patch.object(selection, 'main', return_value=picks['codex']), \
-                patch.object(selection, 'resolve', return_value=picks['claude']), \
                 patch.object(context, 'safe', return_value=True), \
                 patch.object(lead_moves, 'selected', return_value={'to': 'claude'}), \
                 patch.object(continuation, 'hold', return_value=True), \
@@ -1112,7 +1192,8 @@ class ContextTest(unittest.TestCase):
         """A Codex-led project whose program answers no call any more (its console takes the words and answers
         nothing), Claude Code's week with room, and the watcher's passes a minute apart on a clock of the test's own:
         returns (passes, typed), passes(n) running n of them and saying whether the agent has moved."""
-        from colony import providers, selection, usage
+        from colony import providers, usage
+        self.lead_market()
         board.save_registry({'projects': [str(self.root)], 'settings': {'provider': 'codex', 'messaging': False}})
         board.project_settings(self.root, {'provider': 'codex', 'program_mode': 'auto'})
         clock = [time.time()]
@@ -1123,7 +1204,6 @@ class ContextTest(unittest.TestCase):
                   patch.object(usage, 'reading', side_effect=lambda k: {
                       'at': clock[0], 'windows': weeks[k], 'credits': credits and k == 'codex'} if k in weeks else None),
                   patch.object(providers, 'usable', return_value=True),
-                  patch.object(selection, 'resolve', return_value={'evidence': {'score': 58}}),
                   patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False),
                   patch.object(console, 'drafting', return_value=False), patch.object(console, 'busy', return_value=None),
                   patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}),
