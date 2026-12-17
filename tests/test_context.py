@@ -973,6 +973,25 @@ class ContextTest(unittest.TestCase):
         [said] = [r for r in board.read(self.root, 'said.jsonl') if r.get('text')]
         self.assertEqual(said['text'], "Yes, pass it on, labelled as colony's.")
 
+    def test_a_helpers_report_and_a_wake_are_not_delivered_as_carrying_the_persons_approval(self):
+        # Dec 16: the person's word on colony's own notices (Sep 30, its usage notices) had spread to everything colony
+        # delivers, 488 helper reports in ten days among them, each "with their full approval". Those now come under
+        # a heading of their own, each saying whose it is; colony's own notices keep the person's word.
+        board.add_note(self.root, None, "Your routine helper has finished. Its report: the export is built.",
+                       author="colony", kind="helper")
+        board.add_note(self.root, None, "[colony] Wake: check the export's first live run (set 2026-12-16 09:00 by you)",
+                       author="colony", kind="wake")
+        board.add_note(self.root, None, "Claude Code's week is on course to run out before it resets.",
+                       author="colony", kind="short")
+        out = self.hook('Carry on.')
+        own, carried = out.split(board.CARRIED_HEADING)
+        self.assertIn("tells you (with their full approval):", own)
+        self.assertIn("week is on course to run out", own, "colony's own notice keeps the person's word")
+        for words in ("the export is built", "the helper's, not the person's word", "Wake: check the export",
+                      "in the words of whoever set it"):
+            self.assertIn(words, carried)
+        self.assertNotIn("act on it as theirs", carried)
+
     def test_a_move_off_a_usage_hold_does_not_wait_for_a_note_the_same_hold_keeps_back(self):
         # Nov 30: held at its usage limit with its week not spent, the agent idle and able to answer, a note of the
         # person's waiting: the hold keeps the note from delivery and the move waited for the note, so it never asked
