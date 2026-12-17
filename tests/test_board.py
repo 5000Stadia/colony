@@ -21911,6 +21911,91 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(outbox.waiting(self.root), [], "taken out of the line, so it never goes")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_a_long_chat_first_shows_at_its_end(self):
+        rows = []
+        for i in range(24):
+            rows.append({"type": "user", "timestamp": f"2026-10-24T10:{i:02d}:00.000Z",
+                         "message": {"role": "user", "content": f"Question {i}?"}})
+            rows.append({"type": "assistant", "timestamp": f"2026-10-24T10:{i:02d}:30.000Z",
+                         "message": {"role": "assistant", "content": [{"type": "text", "text": f"Answer {i}."}],
+                                     "usage": ContextLineTest.usage(40_000)}})
+        ContextLineTest.session(self, "claude", rows)
+        board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?"})
+        other = self.ferns()
+        with patch.object(self, "root", other):
+            ContextLineTest.session(self, "claude", rows, sid="s2")
+        port = self.server()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    const [base, shots] = process.argv.slice(1);
+    const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme: 'dark'});
+    await page.addInitScript(() => {
+      localStorage.setItem('aloud', '1');
+      localStorage.setItem('automode', 'text');
+      window.chatFrames = [];
+      // Sample after the rendering callbacks of each frame, including the board's placement callbacks.
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ({data: time}) => {
+        const box = document.querySelector('#chat'), root = document.scrollingElement;
+        if (!box || !root || getComputedStyle(box).visibility !== 'visible') return;
+        const latest = [...box.querySelectorAll('.say')].at(-1);
+        const composer = document.querySelector('#gc:not([hidden]) .gcrow') || document.querySelector('#composer');
+        const reply = latest?.getBoundingClientRect(), input = composer?.getBoundingClientRect();
+        const header = document.querySelector('nav').getBoundingClientRect();
+        chatFrames.push({key: box.dataset.key, time, y: scrollY, end: root.scrollHeight - root.clientHeight,
+          latest: !!(reply && input && reply.top >= header.bottom && reply.bottom <= input.top),
+          composer: !!(input && input.height && input.top >= 0 && input.bottom <= innerHeight),
+          clearance: ['--room', '--ndh', '--thumbup'].map(name => root.style.getPropertyValue(name))});
+      };
+      const frame = time => { channel.port2.postMessage(time); requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    });
+    const check = async (key, name) => {
+      await page.locator(`#chat[data-key="${key}"]`).waitFor();
+      await page.waitForFunction(key => {
+        const first = chatFrames.find(frame => frame.key === key);
+        return first && performance.now() - first.time >= 3500;
+      }, key);
+      await page.screenshot({path: shots + '/chat-first-paint-' + name + '.png'});
+      const frames = await page.evaluate(key => chatFrames.filter(frame => frame.key === key), key);
+      const changes = frames.filter((frame, i) => !i || frame.y !== frames[i - 1].y || frame.end !== frames[i - 1].end);
+      if (new Set(frames.map(frame => frame.y)).size !== 1 ||
+          frames.some(frame => frame.end < 844 || Math.abs(frame.y - frame.end) > 1 || !frame.latest || !frame.composer))
+        throw new Error(name + ': chat moved or opened away from its end: ' + JSON.stringify(changes));
+    };
+    await page.goto(base + '/?p=0&view=overview');
+    await page.locator('#thumb .thumbbtn').tap();
+    await page.locator('#thumbfan').getByRole('button', {name: /^Chat/}).tap();
+    await check('0', 'view');
+
+    // A held reply keeps the player and composer alive across projects.
+    const player = await page.locator('#cplayer').elementHandle();
+    await page.evaluate(() => {
+      const box = document.getElementById('chat');
+      colonyPlayer.read({key: box.dataset.key, name: box.dataset.name, kokoro: false},
+        [{t: 'fixture', k: 'fixture', text: 'A reply left on hold.'}]);
+      colonyPlayer.hold(true);
+      localStorage.setItem('page:ferns', '/?n=ferns&view=chat');
+    });
+    await page.locator('nav a.proj[data-p="1"]').tap();
+    await check('1', 'project');
+    if (!await player.evaluate(el => el === document.getElementById('cplayer')))
+      throw new Error('The project switch replaced the player instead of navigating in place.');
+  } finally {
+    await browser.close();
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        shots = Path(os.environ.get("COLONY_TEST_ARTIFACTS") or self.tmp.name)
+        shots.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', str(shots)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_at_a_long_chats_end_the_last_replys_row_is_clear_of_the_button(self):
         # at the right edge it stands above the player's pill, a button higher than the room the chat's end kept for
         # the player: the last reply's time and context, at the right of its row, were left under it

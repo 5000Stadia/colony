@@ -4535,7 +4535,7 @@ def voice_on(reg=None):
     return (reg or registry())["settings"].get("read_aloud", True) is not False
 
 
-def shell(reg, pid, body, wide=False):
+def shell(reg, pid, body, wide=False, *, chat=False):
     from . import media
     return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
             f"<title>Colony</title><meta name='application-name' content='Colony'>"
@@ -4545,7 +4545,9 @@ def shell(reg, pid, body, wide=False):
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
             f"<script src='/static/player.js?v={player_version()}' data-nests='{e(json.dumps(nests_for_box(reg)))}'"
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
-            f"<main{' class=wide' if wide else ''}>{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script></body></html>")
+            f"<main{' class=wide' if wide else ''}{' data-chat-opening' if chat else ''}>"
+            f"{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}"
+            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script>{CHAT_REVEAL if chat else ''}</body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -8962,6 +8964,7 @@ def chat_page(key, root):
 CHAT = """
 (() => {
   const box = document.getElementById('chat'), key = box.dataset.key, form = document.getElementById('composer');
+  const main = box.closest('main'), opening = () => main?.hasAttribute('data-chat-opening');
   const P = window.colonyPlayer, ta = form.querySelector('textarea'), held = document.getElementById('chatheld');
   const addressChanged = () => {
     const here = toThisChat();
@@ -8987,19 +8990,19 @@ CHAT = """
   // at the end, a pull further down goes nowhere, with no bounce (it moved what floats and jumped the page about);
   // at the top the phone's pull to refresh stays
   const ended = () => document.documentElement.classList.toggle('atend', window.scrollY > 40 && atEnd());
-  window.addEventListener('scroll', () => { stick = atEnd(); ended(); }, {passive: true});
+  window.addEventListener('scroll', () => { if (!opening()) { stick = atEnd(); ended(); } }, {passive: true});
   // The latest is the last message. Typing, the page has room below it (so it never ends above the keyboard, where a
   // phone measures the visible part short), and the latest is brought just above the box.
   const typingNow = () => document.body.classList.contains('typing') || document.documentElement.classList.contains('media-open');
   const lastBottom = () => { const el = box.lastElementChild; return el ? el.getBoundingClientRect().bottom + window.scrollY : 0; };
-  const toEnd = () => { if (!typingNow()) return window.scrollTo(0, document.body.scrollHeight);
+  const toEnd = () => { if (!typingNow()) return window.scrollTo({top: document.body.scrollHeight, behavior: 'instant'});
     if (document.documentElement.classList.contains('media-open')) return;
     const by = lastBottom() + form.offsetHeight + 24 - shownTo();
     // a scroll the phone makes while its keyboard is up shifts the whole page for a moment (the bar at the top slips
     // away and back): only a real move is made, by what it needs from where the eye is (counting the keyboard's pan
     // twice swung it back and forth at each look, the bar with it)
     if (Math.abs(by) > 4) window.scrollBy(0, Math.max(by, -window.scrollY)); };
-  if (stick) toEnd();
+  if (stick && !opening()) toEnd();
   let last = box.innerHTML, pending = [];
   // what was just sent shows at once, faded, until the conversation has it (a busy agent takes it up mid-turn)
   // counted against what was there when it was sent, so the same words sent again still show
@@ -9127,9 +9130,10 @@ CHAT = """
   const down = document.getElementById('toend');
   const where = () => { down.hidden = atEnd(); };
   window.addEventListener('scroll', where, {passive: true});
+  main?.addEventListener('colony-chat-ready', () => { if (stick) toEnd(); ended(); where(); }, {once: true});
   // When the player opens or the message box finds its seat, the latest still clears what floats above it.
   document.addEventListener('colony-player-room', () => {
-    if (stick && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
+    if (!opening() && stick && !typingNow() && !document.body.classList.contains('gctyping')) toEnd();
     where();
   });
   down.addEventListener('click', () => window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'}));
@@ -9501,7 +9505,7 @@ CHAT = """
     draw();
   });
   // opening something (a decision, a run of work) keeps the reader where they are: it no longer follows the end
-  box.addEventListener('toggle', () => { stick = atEnd(); P.placed(); }, true);
+  box.addEventListener('toggle', () => { if (!opening()) stick = atEnd(); P.placed(); }, true);
   // typing an answer in the floating Needs you: once the keyboard is up, the box scrolls in itself to the text
   box.addEventListener('focusin', (ev) => { const d = ev.target.closest('details.needs'); if (!d || !ev.target.matches('textarea, input')) return;
     setTimeout(() => { const by = ev.target.getBoundingClientRect().bottom + 12 - d.getBoundingClientRect().bottom; if (by > 0) d.scrollTop += by; }, 400); });
@@ -9585,6 +9589,20 @@ CHAT = """
   });
 })();
 """
+
+
+# At the end of the shell, after the player and thumb have placed the floating controls. The chat keeps its layout
+# while concealed, so the first frame that shows it can be positioned with the room those controls actually take.
+CHAT_REVEAL = """<script>
+(() => {
+  const main = document.querySelector('main[data-chat-opening]');
+  requestAnimationFrame(() => {
+    if (!main?.isConnected) return;
+    main.dispatchEvent(new Event('colony-chat-ready'));
+    main.removeAttribute('data-chat-opening');
+  });
+})();
+</script>"""
 
 
 def message_form(pid, plist, cls):
@@ -9997,7 +10015,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
                      + project_connections(pid, root))
     if view == "chat":
         return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
-                     + chat_page(str(pid), root))
+                     + chat_page(str(pid), root), chat=True)
     if view == "console":
         message = message_form(pid, plist, "msgbox")
         if not providers.installed(providers.of(root)) and not console.live(root):
@@ -16669,6 +16687,7 @@ nav .proj.on .rename-project { color:inherit; opacity:.8 }
 /* Chat, as the app shows a conversation: the person's messages in bubbles at the right, the agent's prose in full, each
    run of work folded to a line, colony's notices small; a rounded box at the bottom to send */
 .chat { display:flex; flex-direction:column; gap:12px; max-width:760px; margin:8px auto 0; padding-bottom:12px; font-size:16px; line-height:1.55 }
+@media (scripting: enabled) { main[data-chat-opening] { visibility:hidden } }
 .chat .msg.you { align-self:flex-end; max-width:86%; padding:10px 14px; border-radius:20px; background:var(--sunk);
   border:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere }
 .chat .msg.colony { align-self:center; max-width:92%; padding:3px 12px; border-radius:999px; background:var(--sunk);
