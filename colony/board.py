@@ -16668,15 +16668,15 @@ CSS = """
 /* a length, so the page's scripts read the room under the box as pixels whatever sum gives it */
 @property --board-foot { syntax:'<length>'; inherits:true; initial-value:0px }
 /* one concept, one colour (the person, Nov 29): needs you purple, ready to try blue, colony's own yellow; the flag's
-   amber is for warnings */
+   amber is for warnings; Turbo and Throttle share the pace colour (the person, Dec 16), set here alone */
 :root { color-scheme: light dark; --bg:#fbfaf8; --card:#fff; --ink:#1a1a19; --muted:#6b6a66; --line:#e4e1db;
   --board-accent:#2f5d50; --accent:var(--board-accent); --flag:#8a5a1e; --flag-bg:#fdf3e3; --sunk:#f4f3f0;
   --try:#2f6aa8; --try-bg:#e8f0fa; --own:#9c6606; --own-bg:#fef7ea; --needs:#7650a8; --needs-bg:#f2ecf9;
-  --ready:#2e8b57; --off:#c0392b; }
+  --pace:#8a5a1e; --pace-bg:#fdf3e3; --ready:#2e8b57; --off:#c0392b; }
 @media (prefers-color-scheme: dark) { :root { --bg:#16171a; --card:#1e2024; --ink:#e8e6e2; --muted:#9a9791;
   --line:#2f3238; --board-accent:#7fb5a2; --accent:var(--board-accent); --flag:#d8a55f; --flag-bg:#2b2317; --sunk:#24262b;
   --try:#86b4e8; --try-bg:#1b2633; --own:#e4b04a; --own-bg:#2b2317; --needs:#bba0e2; --needs-bg:#272033;
-  --ready:#5cc98a; --off:#ef6f63; } }
+  --pace:#d8a55f; --pace-bg:#2b2317; --ready:#5cc98a; --off:#ef6f63; } }
 * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); display:flex; min-height:100vh;
   font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
 /* A phone zooms in on a box typed into whose words are under 16px, and stays zoomed after (the person had to pinch
@@ -17361,19 +17361,19 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .work-notices { flex:0 0 100%; min-width:0; margin:6px 0; overflow-wrap:anywhere }
 .work-notices:not(:has(.work-notice)) { display:none }
 @media (max-width:700px) { .work-notice { scroll-margin-top:calc(var(--navh, 0px) + 8px) } }
-.work-notice.turbo { --notice-ink:var(--own); --notice-bg:var(--own-bg) }
-.work-notice.throttle { --notice-ink:var(--flag); --notice-bg:repeating-linear-gradient(135deg,var(--flag-bg) 0 14px,color-mix(in srgb,var(--flag) 9%,var(--flag-bg)) 14px 28px) }
+.work-notice.turbo { --notice-ink:var(--pace); --notice-bg:var(--pace-bg) }
+.work-notice.throttle { --notice-ink:var(--pace); --notice-bg:repeating-linear-gradient(135deg,var(--pace-bg) 0 14px,color-mix(in srgb,var(--pace) 9%,var(--pace-bg)) 14px 28px) }
 .work-notice > summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:9px 14px;
   border:1px solid var(--line); border-radius:8px; cursor:pointer; color:var(--notice-ink); background:var(--notice-bg) }
 .work-notice > summary::-webkit-details-marker { display:none }
 #chat-throttle:empty, .pace-marks:empty { display:none }
 .pace-marks { display:inline-flex; align-items:center; gap:3px; flex:none; margin-right:-3px }
 .pace-mark { display:inline-block; flex:none; width:9px; height:9px }
-.pace-mark.turbo { color:var(--own); position:relative }
+.pace-mark.turbo { color:var(--pace); position:relative }
 .pace-mark.turbo::before, .pace-mark.turbo::after { content:''; position:absolute; right:0; height:2px; background:currentColor; border-radius:2px }
 .pace-mark.turbo::before { top:2px; width:7px }
 .pace-mark.turbo::after { top:6px; width:9px }
-.pace-mark.throttle { color:var(--flag); width:7px; border-inline:2px solid currentColor }
+.pace-mark.throttle { color:var(--pace); width:7px; border-inline:2px solid currentColor }
 @media (max-width:700px) { nav .proj.on .pace-marks { background:var(--card); padding:2px; border-radius:3px } }
 .notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
 .work-notice.throttle .notice-tag::before { content:""; display:inline-block; width:3px; height:10px; margin-right:6px;
@@ -17386,9 +17386,9 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
   gap:4px 8px; font-size:12.5px; color:var(--ink) }
 .work-notice .g-bar { position:relative; height:12px; border-radius:6px; background:var(--card);
   border:1px solid color-mix(in srgb,var(--notice-ink) 30%,var(--line)); overflow:hidden }
-.work-notice .g-used { position:absolute; inset:0 auto 0 0; background:var(--notice-ink); opacity:.85 }
+.work-notice .g-used { position:absolute; inset:0 auto 0 0; background:var(--prov, var(--notice-ink)); opacity:.85 }
 .work-notice .g-gap { position:absolute; inset-block:0;
-  background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--notice-ink) 45%,transparent) 0 3px,transparent 3px 6px);
+  background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--prov, var(--notice-ink)) 45%,transparent) 0 3px,transparent 3px 6px);
   animation:notice-shimmer 1.4s ease-in-out infinite alternate }
 .work-notice .g-gap.over-used {
   background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--card) 75%,transparent) 0 3px,transparent 3px 6px) }

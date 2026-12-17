@@ -262,6 +262,7 @@ class Provider:
     # --- what it is: shown in the forms and settings, and checked installed before it's offered (all required)
     program = site = label = instructions = None   # its command, where to get it, its name, the file it reads a
     #                                                 project's instructions from (two sharing a folder differ)
+    accent = None                      # its maker's brand colour, for the bar of its week where Turbo and Throttle show
     models, efforts = (), ()           # suggestions, any value can be typed: models as (id, name) pairs
     aliases, efforts_for = {}, {}      # names it takes for models; the efforts a model takes, where they differ
     reports_cost = True                # whether consult() reports dollars, not only tokens
@@ -814,6 +815,7 @@ class ClaudeCode(Provider):
         return turn_usage.claude(path, effort, model)
 
     label = "Claude Code"
+    accent = "#D97757"
     # Its queue, from its documentation (interactive mode, v2.1.281 on): Ctrl+X Ctrl+S sends what is queued now
     # (work that can go to the background goes on there), Up on the box's first line takes it back into the box.
     queue_keys = {"now": ["C-x", "C-s"], "back": ["Up"], "clear": "C-u"}
@@ -2222,6 +2224,7 @@ class Codex(Provider):
         from . import turn_usage
         return turn_usage.codex(path, effort, model)
     label = "Codex"
+    accent = "#10A37F"
     program, site = "codex", "https://developers.openai.com/codex"
     reports_cost = False                      # codex exec reports tokens, not dollars
     aliases = {}

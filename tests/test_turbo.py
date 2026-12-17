@@ -764,7 +764,7 @@ class NoticeTest(TurboBase):
         self.assertIn("aria-label='Turbo on'", json.loads(board.status_payload(reg, [self.root]))["projects"][0]["pace_marks"])
         pace = turbo.load()["claude"]
         self.assertEqual(page.count("class='g-row'"), 1)
-        self.assertIn("class='g-row'><span>Claude Code</span>", page)
+        self.assertIn("class='g-row' style='--prov:#D97757'><span>Claude Code</span>", page)
         self.assertIn("20% used · 57% expected by now · 37 points of room", page)
         self.assertIn(f"20% of its week. 57% is expected by now. On day {pace['day']}, "
                       f"Turbo starts at {pace['threshold']} points", page)
@@ -1013,6 +1013,19 @@ class ThrottleTest(TurboBase):
                 self.assertEqual(hold["reset"], now + min(left, 25) * HOUR)
                 self.assertEqual(hold["lift_at"], now + clears_in * HOUR)
 
+    def test_a_week_too_new_for_its_expected_mark_still_shows_its_bar(self):
+        row = notices.gauge_row("throttle", "Codex", 45, None, early=89.6)
+        self.assertIn("class='g-row'><span>Codex</span>", row)
+        self.assertIn("45% used · runs out 90 h early", row)
+        self.assertNotIn("g-tick", row)
+        self.assertEqual(notices.gauge_row("turbo", "Codex", 45, None), "")
+        row = notices.gauge_row("throttle", "Codex", 45, 21.3, early=89.6, line=6.5, accent="#10A37F")
+        self.assertIn("class='g-row' style='--prov:#10A37F'><span>Codex</span>", row, "the bar takes its provider's colour")
+        self.assertIn("45% used &gt; 21% expected · runs out 90 h early &gt; 6.5 h line", row)
+        self.assertIn("g-tick", row)
+        self.assertIn("runs out 2.8 h early = 2.8 h line",
+                      notices.gauge_row("throttle", "Codex", 45, 21, early=2.84, line=2.81), "a sign the shown figures bear out")
+
     def test_an_exhausted_week_estimates_its_reset(self):
         self.alt_available = False
         self.read_at(self.now, used=100)
@@ -1035,10 +1048,10 @@ class ThrottleTest(TurboBase):
         page = board.render(reg, 0, "overview")
         self.assertIn("id='notice-throttle' open", page)
         self.assertEqual(page.count("class='g-row'"), 2)
-        self.assertIn("class='g-row'><span>Claude Code</span>", page)
-        self.assertIn("class='g-row'><span>Codex</span>", page)
-        self.assertIn("80% used · 57% expected by now · runs out 52 h early", page)
-        self.assertIn("80% used · 58% expected by now · runs out 50 h early", page)
+        self.assertIn("class='g-row' style='--prov:#D97757'><span>Claude Code</span>", page)
+        self.assertIn("class='g-row' style='--prov:#10A37F'><span>Codex</span>", page)
+        self.assertIn("80% used &gt; 57% expected · runs out 52 h early &gt; 4.0 h line", page)
+        self.assertIn("80% used &gt; 58% expected · runs out 50 h early &gt; 3.9 h line", page)
         turn = f"next automatic turn about {usage.when(hold['lift_at'])}"
         self.assertIn(f"<li>Next{turn[4:]}.</li>", page)
         self.assertIn(f"class='status-throttle muted'>Throttle: <span data-lift-at='{hold['lift_at']}'>{turn}", page)
@@ -1078,15 +1091,17 @@ class ThrottleTest(TurboBase):
         with patch.object(time, "time", return_value=later):
             self.assertIn("id='notice-throttle'", board.render(reg, 0, "chat"))
 
-    def test_the_gauge_omits_a_held_week_without_expected_pace(self):
+    def test_a_held_week_in_its_first_two_days_shows_its_expected_mark(self):
         self.resets = self.now + 5.5 * DAY
         self.read_at(self.now, used=80)
         throttle.tick(self.now)
-        self.assertIsNone(self.status()["weeks"]["claude"]["expected"])
+        self.assertAlmostEqual(self.status()["weeks"]["claude"]["expected"], 99 * 36 / 167, places=6,
+                               msg="Turbo waits two days to judge pace; Throttle's bar shows where pace stands")
         page = board.render(board.registry(), 0, "roadmap")
         self.assertIn("Both weeks would run out early", page)
-        self.assertEqual(page.count("class='g-row'"), 1)
-        self.assertIn("class='g-row'><span>Codex</span>", page)
+        self.assertEqual(page.count("class='g-row'"), 2)
+        self.assertEqual(page.count("class='g-tick'"), 2)
+        self.assertIn("80% used &gt; 21% expected", page)
 
     def test_a_project_paused_by_the_person_is_not_held_by_throttle(self):
         board.pause_project(self.root)
