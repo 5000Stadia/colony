@@ -94,6 +94,8 @@ def _sample(roots):
     """The machine's CPU time so far and each unit's, with memory by owner as it is now."""
     b = base()
     f = [int(x) for x in _read(PROC / "stat").split("\n", 1)[0].split()[1:9]]
+    if len(f) < 5:
+        return None
     tick = os.sysconf("SC_CLK_TCK")
     info = {k: int(v.split()[0]) * 1024 for k, v in (line.split(":", 1) for line in _read(PROC / "meminfo").splitlines() if ":" in line)}
     own = _read(PROC / "self" / "cgroup").strip().splitlines()
@@ -101,7 +103,7 @@ def _sample(roots):
     names = {console.session_name(r): r for r in roots}
     folders = [(board.workdir(r), r) for r in roots]
     cpu, mem = {}, {}
-    for unit in _units(b):
+    for unit in _units(b) if b else ():
         try:
             inode = unit.stat().st_ino
         except FileNotFoundError:
@@ -114,19 +116,23 @@ def _sample(roots):
                 ram=info.get("MemTotal", 0), free=info.get("MemAvailable", 0))
 
 
-def reading(roots):
+def reading(roots, *, totals=False):
     """{cpu, mem, disk}: each {whole, parts [(owner, amount)], rest, free}; owners ("project", root) or colony's.
     CPU in shares of the whole machine, over the time since the last look; memory and disk in bytes. None where this
-    system keeps no such accounts."""
-    if base() is None:
+    system keeps no such accounts, unless totals also allows the host counters alone."""
+    if not totals and base() is None:
         return None
     with _lock:
         now, prev = _sample(roots), _last.get("sample")
+        if now is None:
+            return None
         if prev and now["at"] - prev["at"] < SOON and _last.get("said"):
             return dict(_last["said"], disk=disk(roots))
         if not prev or now["at"] - prev["at"] > STALE:
             time.sleep(0.25)
             prev, now = now, _sample(roots)
+            if now is None:
+                return None
         span = max(now["total"] - prev["total"], 1e-9)
         busy = max(0.0, 1 - (now["idle"] - prev["idle"]) / span)
         # Dec 10, 2026: an exited scope's old total canceled its replacement's CPU time.

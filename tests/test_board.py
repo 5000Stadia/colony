@@ -15108,13 +15108,12 @@ class FrontPageTest(BoardBase):
         foot = side.split("<div class='navfoot'>")[1].split("</div>")[0]
         self.assertEqual(re.findall(r"href='([^']+)'", foot), ["/inbox", "/inbox?tab=try", "/inbox?tab=colony", "/settings"],
                          "the bar: the Inbox, a link to each of its parts (R208), and Settings")
-        # All projects is the front page now (the person, 2026-11-27): at its foot the usage card as it was, the week's
-        # line above going down to it, the archived folded to a line, and Add project; its old address comes here
+        # Overview still has the usage summary below the projects. Its usage link opens the full page.
         home = board.home_page(board.registry())
         self.assertIn("href='/add'>+ Add project</a>", home, "Add project is at the front page's foot")
         self.assertIn("<section id='usage'>", home)
         self.assertLess(home.index("id='home'"), home.index("<section id='usage'>"), "under the projects")
-        self.assertIn("class='tusage' href='#usage'", board.today_html(board.registry()))
+        self.assertIn("class='tusage' href='/usage'", board.today_html(board.registry()))
         self.assertIn("href='/models'", board.settings_page(board.registry()), "Models is reached from Settings")
         # what waits from colony itself has a count of its own, the third (the person, Nov 26), and its own part
         from colony import inbox
@@ -15138,6 +15137,130 @@ class FrontPageTest(BoardBase):
         self.assertIn("<a class='inkind colony none' id='inbox-colony' href='/inbox?tab=colony' title='From colony' "
                       "aria-label='From colony: 0'><span class='inico'>", board.sidebar(board.registry(), 0), "shown at 0, dim")
         self.assertIn("<span id='badge-own' class='bubble' hidden>0</span>", board.sidebar(board.registry(), 0), "no bubble")
+
+class UsagePageTest(BoardBase):
+    def setUp(self):
+        super().setUp()
+        from colony import cores, pool, resources, tokens, usage
+        board.track(self.root)
+        board.project_settings(self.root, {"color": "amber"})
+        now = time.time()
+        self.resets = now + 3600
+        limits = {"claude": {"5-hour": {"used": 28, "resets_at": now + 1200},
+                             "weekly": {"used": 64, "resets_at": self.resets}},
+                  "codex": {"weekly": {"used": 37, "resets_at": now + 26 * 3600}}}
+        hour = int(now) // 3600 * 3600
+        tokens._save(dict(looked=now, hours={
+            f"{hour}|claude|{self.root}": [9_000_000, 0, 0, 0],
+            f"{hour}|claude|colony:consult": [3_000_000, 0, 0, 0],
+            f"{hour}|codex|{self.root}": [64_000_000, 0, 0, 0],
+            f"{hour}|codex|colony:models": [10_000_000, 0, 0, 0],
+        }))
+        project = ("project", self.root)
+        cpu = dict(resources._whole(1, [(project, .25), (resources.COLONY, .05)], .5), cores=16)
+        mem = resources._whole(32e9, [(project, 7e9), (resources.COLONY, 2e9)], 18e9)
+        disk = dict(resources._whole(1e12, [(project, 120e9), (resources.COLONY, 30e9)], 480e9), at=now)
+        self.placement = "New builds start on Codex now, with more of its week to spare."
+        for fixture in (
+            patch.object(usage, "read", side_effect=lambda key: limits.get(key, {})),
+            patch.object(providers, "usable", return_value=True),
+            patch.object(resources, "reading", return_value=dict(cpu=cpu, mem=mem, disk=disk)),
+            patch.object(cores, "total", return_value=16),
+            patch.object(cores, "held", return_value=[(2, {"pid": 17, "label": "Unit tests"}),
+                                                      (3, {"pid": 17, "label": "Unit tests"}),
+                                                      (0, {"pid": 18, "label": "Quick check"})]),
+            patch.object(pool, "board_line", return_value=self.placement),
+            patch.object(board, "_HAIR", {"at": 0, "html": ""}),
+        ):
+            fixture.start()
+            self.addCleanup(fixture.stop)
+
+    def test_usage_has_programs_and_this_computer_without_the_project_list(self):
+        with patch.object(board, "sidebar") as sidebar:
+            page = board.usage_page(board.registry())
+        sidebar.assert_not_called()
+        self.assertIn("<a href='/'>← Back to board</a>", page)
+        self.assertNotIn("All projects", page)
+        self.assertNotIn("class='proj", page)
+        self.assertIn("<h2>Programs</h2>", page)
+        self.assertIn("Claude Code</h3>", page)
+        self.assertIn("Codex</h3>", page)
+        clock = time.strftime("%-I:%M %p" if time.localtime(self.resets)[:3] == time.localtime()[:3] else "%a %-I:%M %p",
+                              time.localtime(self.resets))
+        self.assertIn(f"64% used · resets {clock}", page)
+        self.assertIn("37% used · resets", page)
+        self.assertIn(f"{self.root.name} <b>48%</b>", page)
+        self.assertIn("Colony itself <b>16%</b>", page)
+        self.assertIn("class='tokens'", page)
+        self.assertIn("Consultants, judges and audits</td>", page)
+        self.assertIn(self.placement, page)
+        self.assertIn("<h2>This computer</h2>", page)
+        self.assertIn("8.0 of 16 cores busy", page)
+        self.assertIn(f"{self.root.name} <b>4.0 cores</b>", page)
+        self.assertIn("3 of 16 reserved", page)
+        self.assertIn("Unit tests <b>2 slots</b>", page)
+        self.assertIn("Quick check <b>1 slot</b>", page)
+        self.assertIn("18.0 GB of 32.0 GB in use · 14.0 GB free", page)
+        self.assertIn("520 GB free", page)
+        self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
+        self.assertNotIn(board.PALETTE["amber"][0], page)
+
+    def test_weekly_limits_show_while_the_first_token_count_is_pending(self):
+        _tokens.path().unlink()
+        page = board.usage_page(board.registry())
+        self.assertIn("64% used · resets", page)
+        self.assertIn("class='unattributed' style='width:64.00%'", page)
+        self.assertIn("Counting tokens in the background", page)
+        self.assertNotIn("class='tokens'", page)
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_usage_opens_from_the_hairlines_and_directly_on_phone_and_desktop(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const [base, artifacts] = process.argv.slice(1);
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    for (const [width, height, phone] of [[390, 844, true], [1440, 960, false]]) {
+      const page = await browser.newPage({viewport: {width, height}, isMobile: phone, hasTouch: phone});
+      await page.goto(base);
+      await Promise.all([page.waitForURL(base + '/usage'), page.locator('nav a.hair').click()]);
+      const response = await page.goto(base + '/usage');
+      assert.equal(response.status(), 200);
+      assert.equal(await page.locator('h1').textContent(), 'Usage');
+      assert.equal(await page.locator('nav, .bandpop, .proj').count(), 0);
+      assert.equal(await page.locator('table.tokens').count(), 2);
+      assert.match(await page.locator('#computer').innerText(), /8\.0 of 16 cores busy[\s\S]+3 of 16 reserved[\s\S]+520 GB free/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const programs = await page.locator('.usage-columns > section').first().boundingBox();
+      const computer = await page.locator('#computer').boundingBox();
+      if (phone) assert(computer.y >= programs.y + programs.height);
+      else assert(computer.x >= programs.x + programs.width && computer.y === programs.y);
+      await page.screenshot({path: artifacts + '/usage-' + width + '.png', fullPage: true});
+      if (phone) {
+        await page.getByRole('link', {name: 'This computer'}).click();
+        assert.equal(new URL(page.url()).hash, '#computer');
+      }
+      await Promise.all([page.waitForURL(base + '/'), page.getByRole('link', {name: 'Back to board'}).click()]);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+        artifacts = Path(os.environ.get("COLONY_TEST_ARTIFACTS") or self.tmp.name)
+        artifacts.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{httpd.server_address[1]}", str(artifacts)],
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class ComputerTest(BoardBase):
     """This computer at a glance (R209): each project's CPU and memory from its consoles' scopes and the units working

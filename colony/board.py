@@ -3611,7 +3611,7 @@ def today_html(reg):
     waiting = [f"<a href='{e(project_url(p) + '&view=overview#notice-throttle')}'>{e(name_of(p))}</a> "
                f"({e(notices.throttle_turn(hold) or 'waiting between turns')})" for p, hold in holds.items()]
     return (f"<div class='card today'><div class='tasks'>{asks}</div>"
-            + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
+            + (f"<a class='tusage' href='/usage'>{e(use)}</a>" if use else "")
             + ("<div class='today-turbo'><b>Turbo on:</b> " + ", ".join(turned) + " turned up</div>" if turned else "")
             + ("<div class='today-throttle'><b>Throttle on:</b> " + ", ".join(waiting) + "</div>" if waiting else "")
             + catch_up_html() + "</div>")
@@ -3847,14 +3847,14 @@ def home_foot(reg):
             + "<p class='homeadd'><a class='go' href='/add'>+ Add project</a></p>")
 
 
-def computer_html(plist):
+def computer_html(plist, *, test_slots=False):
     """This computer (R209, the person's ask, Nov 29: CPU, memory and disk, near live, split by project, then everything
     else, then what is free): a bar each, drawn as Usage's are, each project in its own colour, colony itself
     and everything else in Usage's greys for them, free the empty track; under each its parts by name and amount.
-    None where the system keeps no accounts to read it from."""
+    On Usage, include the test pool even where project-level accounts are unavailable."""
     from . import resources
-    got = resources.reading(plist)
-    if not got:
+    got = resources.reading(plist, totals=test_slots)
+    if not got and not test_slots:
         return ""
     paint, say = usage_paint()
     key = lambda who: ("project", Path(who[1]).name) if who[0] == "project" else who
@@ -3879,9 +3879,21 @@ def computer_html(plist):
         return (f"<div class='uwin'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
                 f"<div class='ubar' role='img' aria-label='{e(title)}: {e(head)}'>{seg}</div>"
                 f"<div class='ulegend'>{legend}</div>{note}</div>")
-    cpu, mem, disk = got["cpu"], got["mem"], got["disk"]
-    out = [bar("CPU", f"{pct(1 - cpu['free'])} busy · {cpu['cores']} cores", cpu, pct),
-           bar("Memory", f"{gb(mem['whole'] - mem['free'])} of {gb(mem['whole'])} in use · {gb(mem['free'])} free", mem, gb)]
+    out = []
+    if got:
+        cpu, mem = got["cpu"], got["mem"]
+        if test_slots and cpu["cores"]:
+            n = cpu["cores"]
+            cores_used = lambda share: "<0.1" if 0 < share * n < 0.1 else f"{share * n:.1f}"
+            out.append(bar("CPU", f"{cores_used(1 - cpu['free'])} of {n} cores busy", cpu, lambda share: f"{cores_used(share)} cores"))
+        else:
+            out.append(bar("CPU", f"{pct(1 - cpu['free'])} busy · {cpu['cores']} cores", cpu, pct))
+        out.append(bar("Memory", f"{gb(mem['whole'] - mem['free'])} of {gb(mem['whole'])} in use · {gb(mem['free'])} free", mem, gb))
+    else:
+        out.append("<p class='muted'>CPU and memory readings are unavailable.</p>")
+    if test_slots:
+        out.append(test_slots_html())
+    disk = got["disk"] if got else resources.disk(plist)
     if disk:
         note = ("<p class='muted ucount'>Counting each project's share, in the background: a minute or two.</p>" if not disk["at"]
                 else f"<p class='muted ucount'>Each project's share as counted at {e(time.strftime('%-I:%M %p', time.localtime(disk['at'])))}"
@@ -3890,6 +3902,23 @@ def computer_html(plist):
     return ("<h2>This computer</h2><div class='card'>" + "".join(out)
             + "<p class='muted ucount'>A project's part is its console and all it started; on disk, its folder, its "
               "temp folder and its conversations. Colony itself is the board and what it runs. Live while this page is open.</p></div>")
+
+
+def test_slots_html():
+    """The test pool's reservations, grouped by the label shown by colony run --status."""
+    from . import cores
+    try:
+        total = cores.total()
+        held = cores.held(cores=total)
+    except OSError:
+        return "<p class='muted'>Test slots are unavailable.</p>"
+    runs = {}
+    for _, who in held:
+        label = who.get("label") or (f"PID {who['pid']}" if who.get("pid") else "Unknown run")
+        runs[label] = runs.get(label, 0) + 1
+    labels = "".join(f"<span class='uk'>{e(label)} <b>{n} {'slot' if n == 1 else 'slots'}</b></span>" for label, n in runs.items())
+    return (f"<div class='uwin'><div class='uhead'><b>Test slots</b><span class='muted'>{len(held)} of {total} reserved</span></div>"
+            + (f"<div class='ulegend'>{labels}</div>" if labels else "") + "</div>")
 
 
 def scratch_note(gb):
@@ -4562,13 +4591,17 @@ def voice_on(reg=None):
     return (reg or registry())["settings"].get("read_aloud", True) is not False
 
 
+def board_head(title="Colony"):
+    return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+            f"<title>{e(title)}</title><meta name='application-name' content='Colony'>"
+            f"<meta name='apple-mobile-web-app-title' content='Colony'><meta name='colony-player' content='{player_version()}'>"
+            f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>")
+
+
 def shell(reg, pid, body, wide=False, *, chat=False):
     from . import media
-    return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
-            f"<title>Colony</title><meta name='application-name' content='Colony'>"
-            f"<meta name='apple-mobile-web-app-title' content='Colony'><meta name='colony-player' content='{player_version()}'>"
-            f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
-            f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
+    return (board_head()
+            + f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
             f"<style>{own_colour(reg, pid)}{'' if voice_on(reg) else NO_VOICE}</style></head><body{proj_attr(reg, pid)}>"
             f"<script src='/static/player.js?v={player_version()}' data-nests='{e(json.dumps(nests_for_box(reg)))}'"
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
@@ -10381,7 +10414,7 @@ def usage_paint():
     """Who spent a program's limit, in colour and by name: (paint, say), each taking an owner as tokens.spent keys it.
     A project in its own colour, colony itself and outside colony in greys, any other in a spare tone."""
     plist = projects(registry())
-    tint = {Path(p).name: PALETTE.get(colour(p)) for p in plist}
+    tint = {Path(p).name: PALETTE.get("slate" if (c := colour(p)) == "amber" else c) for p in plist}
     # tokens are kept by each project's folder; a project renamed on the board is called by its name (Nov 26: one
     # renamed was shown by its folder's old name, with no card of that name anywhere)
     called = {Path(p).name: name_of(p) for p in plist}
@@ -10449,15 +10482,14 @@ def hair_html(reg=None):
     return html
 
 
-def tokens_html(brief=False):
+def tokens_html(brief=False, *, heading=None):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
     a week, colony's own overhead apart. Brief (the front page): the bars alone, and the way to the rest (Usage)."""
     from . import providers as pv, tokens, usage
     looked = tokens.looked()
-    if not looked:
-        return ("<h2>Tokens</h2><div class='card'><p class='muted'>Counting: the first look reads the week's transcripts, "
-                "in the background. Back in a minute.</p></div>")
+    heading = heading or ("Usage" if brief else "Tokens")
+    start = f"<h2>{e(heading)}</h2><div class='card'>"
     ws = [w for w, _ in tokens.WINDOWS]
     paint, say = usage_paint()
     dot = lambda c: f"--c:{c[0]};--cd:{c[1]}"
@@ -10469,27 +10501,35 @@ def tokens_html(brief=False):
     for key, prov in pv.PROVIDERS.items():
         limits = usage.read(key)
         rows, totals, reads = tokens.windows(prog=key)
-        if not limits and not any(totals.values()):
-            continue
         bars = []
         for name, v in sorted(limits.items(), key=lambda x: x[0] != "5-hour"):      # the session's window first
-            span, used = tokens.SPANS.get(name), float(v.get("used") or 0)
-            if not span or not v.get("resets_at"):
+            span, reset = tokens.SPANS.get(name), v.get("resets_at")
+            if not span or v.get("used") is None:
                 continue
-            parts = window_parts(key, used, v["resets_at"] - span)
+            used = float(v["used"])
+            parts = window_parts(key, used, reset - span) if looked and reset and used else []
             seg = "".join(f"<span style='width:{p:.2f}%;{dot(paint(who))}' title='{e(say(who))}: {p:.1f}% of the limit'></span>"
                           for who, p, _ in parts)
+            if not seg and used:
+                seg = f"<span class='unattributed' style='width:{used:.2f}%'></span>"
             shown = [x for x in parts if x[1] >= 0.5] or parts[:3]
             rest = sum(p for who, p, _ in parts if (who, p, _) not in shown)
             legend = ("".join(f"<span class='uk'><i style='{dot(paint(who))}'></i>{e(say(who))} <b>{p:.0f}%</b>"
                               f"<span class='muted'> · {sh:.0%} of the used</span></span>" for who, p, sh in shown)
                       + (f"<span class='uk muted'>others {rest:.1f}%</span>" if rest >= 0.05 else "")
-                      if parts else "<span class='muted'>Nothing from this machine in this window: the use came from elsewhere "
-                                    "(its app, another device).</span>")
+                      if parts else "")
+            if used and looked and reset and not parts:
+                legend = "<span class='muted'>No tokens recorded from this machine in this window.</span>"
+            when = f"resets {e(clock(reset))}" if reset else "reset time unavailable"
             bars.append(f"<div class='uwin'><div class='uhead'><b>{e(name.capitalize())} window</b><span class='muted'>"
-                        f"{used:g}% used · resets {e(clock(v['resets_at']))}</span></div>"
+                        f"{used:g}% used · {when}</span></div>"
                         f"<div class='ubar' role='img' aria-label='{used:g}% of the {e(name)} limit used'>{seg}</div>"
-                        f"<div class='ulegend'>{legend}</div></div>")
+                        + (f"<div class='ulegend'>{legend}</div>" if legend else "") + "</div>")
+        if not bars and not (looked and any(totals.values())):
+            continue
+        out.append(f"<h3 class='uprog'>{e(prov.label)}</h3>" + "".join(bars))
+        if brief or not looked:
+            continue
         of = lambda kind: sorted(((n, v) for (k, n), v in rows.items() if k == kind), key=lambda x: (-x[1]["7 d"], x[0]))
         mine = of("colony")
         over = {w: sum(v[w] for _, v in mine) for w in ws}
@@ -10502,37 +10542,45 @@ def tokens_html(brief=False):
                     + "<tr class='all'><td>Overhead, of all</td>"
                     + "".join(f"<td>{over[w] / totals[w]:.1%}</td>" if totals[w] else "<td>–</td>" for w in ws) + "</tr>" if mine else "")
                  + "</table>")
-        out.append(f"<h3 class='uprog'>{e(prov.label)}</h3>" + "".join(bars) + ("" if brief else table))
+        out.append(table)
+    if not looked:
+        out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
+    if not out:
+        out.append("<p class='muted'>No program usage readings yet.</p>")
     if brief:
-        return ("<h2>Usage</h2><div class='card'>" + "".join(out)
+        return (start + "".join(out)
                 + "<p><a href='/usage'>Tokens by project, and colony's own →</a></p></div>")
+    if not looked:
+        return start + "".join(out) + "</div>"
     weights = " ".join(f"{pv.PROVIDERS[k].label}: a cache read {w[1]:g}x new input, a cache write {w[2]:g}x, output {w[3]:g}x."
                        for k, w in tokens.WEIGHTS.items() if k in pv.PROVIDERS)
-    return ("<h2>Tokens</h2><div class='card'>" + "".join(out)
-            + "<p class='muted'>Each window's used part is split by what this machine's sessions spent in it, weighed as the "
+    return (start + "".join(out)
+            + f"<p class='muted ucount'>As of {e(time.strftime('%-I:%M %p', time.localtime(looked)))}.</p>"
+              "<details class='usage-notes'><summary>How tokens are counted</summary>"
+              "<p class='muted'>Each window's used part is split by what this machine's sessions spent in it, weighed as the "
               f"program's prices weigh tokens. {e(weights)} Use from elsewhere (its app, "
               "another device) isn't seen here, so it falls to those shown. The tables count tokens as they are, mostly cache "
               f"reads (the conversation read again at each turn): {cached['24 h'] / every['24 h'] if every['24 h'] else 0:.0%} of the last day. "
               "Colony itself is the asks it makes (consultants, measure judges, connection audits, model "
-              "checks, research) and, in older records, its retired steward; its notes inside a project's own session count as the project's. As of "
-              f"{e(time.strftime('%-I:%M %p', time.localtime(looked)))}.</p></div>")
+              "checks, research) and, in older records, its retired steward. Its notes inside a project's own session count as "
+              "the project's.</p></details></div>")
 
 
 def usage_page(reg):
-    """Usage: what the programs' limits hold and who spent it, every project and colony itself, for anyone's colony."""
+    """The programs' limits and the machine's resources, in a page of their own."""
     from . import pool
     try:
         where = pool.board_line()
     except Exception:
         where = ""
-    placed = (f"<div class='card'><p>Each new build goes to the program with the most of its week to spare. A week in its "
-              "last day is used up first, since what is left of it is lost at its reset; a program spending faster than "
-              f"its week allows is spared.</p><p>{e(where)}</p><p class='muted'>A project that set its own model or "
-              "limit keeps it.</p></div>" if where else "")
-    # the hairlines under the top bar are drawn from the weekly bars below (R177); their switch is with the board's own
-    placed += ("<p class='muted'>The hairlines under the top bar are each program's weekly bar below, drawn thin. "
-               "<a href='/settings#set-board'>Off in Settings</a>.</p>" if hair_html(reg) else "")
-    return shell(reg, -2, "<h1>Usage</h1>" + placed + tokens_html())
+    placed = f"<p class='card usage-placement'>{e(where)}</p>" if where else ""
+    return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
+            "<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a></div></header>"
+            "<main><div class='usage-title'><h1>Usage</h1><a href='#computer'>This computer ↓</a></div>"
+            f"<div class='usage-columns'><section>{tokens_html(heading='Programs')}{placed}</section>"
+            f"<section id='computer'>{computer_html(projects(reg), test_slots=True)}</section></div></main>"
+            f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1');</script>"
+            "</body></html>")
 
 
 def project_usage(root):
@@ -15473,7 +15521,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/home/feed":
             return self._send(200, home_list(reg).encode())
         if url.path == "/home/computer":                         # this computer's bars, kept current (R209)
-            return self._send(200, computer_html(projects(reg)).encode())
+            return self._send(200, computer_html(plist, test_slots=q.get("slots") == ["1"]).encode())
         if url.path == "/needs":
             if "p" in q:                                   # one project's Waiting on you
                 return self._send(200, waiting_html(pid, plist[pid]).encode())
@@ -17399,12 +17447,34 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 @media (prefers-color-scheme: dark) { .hair .hl span { background:var(--cd, var(--muted)) } }
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
+.ubar span.unattributed { --c:var(--muted); --cd:var(--muted) }
 .ulegend { display:flex; flex-wrap:wrap; gap:3px 12px; margin-top:6px; font-size:12.5px }
 .ulegend i, table.tokens i.key { display:inline-block; width:9px; height:9px; border-radius:2px; background:var(--c); margin-right:5px; vertical-align:0 }
 @media (prefers-color-scheme: dark) { .ubar span, .ulegend i, table.tokens i.key { background:var(--cd) } }
 .ulegend i.free { background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line) } .ucount { margin:5px 0 0; font-size:12.5px }
 table.tokens tr.sub td:has(> i.key) { position:relative; padding-left:30px } table.tokens i.key { position:absolute; left:14px; top:.62em }
 table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; text-align:left }
+.usage-page { display:block; --accent:var(--board-accent); --usage-width:1160px; --usage-gutter:clamp(12px, 3vw, 32px) }
+.usage-header { background:var(--card); border-bottom:1px solid var(--line); padding-top:env(safe-area-inset-top) }
+.usage-header > div, .usage-page main { max-width:var(--usage-width); margin-inline:auto; padding-inline:var(--usage-gutter) }
+.usage-header > div, .usage-title { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.usage-header a, .usage-title a { display:inline-flex; align-items:center; min-height:44px; font-size:14px }
+.usage-page main { padding-top:16px }
+.usage-title h1 { margin:0; font-size:28px }
+.usage-title a { display:none }
+.usage-columns { display:grid; grid-template-columns:minmax(0, 1.25fr) minmax(0, 1fr); gap:24px }
+.usage-columns h2 { margin-top:12px }
+.usage-page .uk { min-width:0; overflow-wrap:anywhere }
+.usage-page .usage-placement { margin-top:0 }
+.usage-page table.tokens + .ucount { margin-top:12px }
+.usage-notes { margin-top:6px; color:var(--muted); font-size:13px }
+.usage-notes summary { cursor:pointer }
+.usage-notes p { margin:6px 0 0 }
+@media (max-width:760px) {
+  .usage-columns { grid-template-columns:minmax(0, 1fr); gap:14px }
+  .usage-title a { display:inline-flex }
+  .usage-page .card { padding-inline:12px }
+}
 
 .chat .say.reading { background:color-mix(in srgb, var(--accent) 9%, transparent); box-shadow:0 0 0 8px color-mix(in srgb, var(--accent) 9%, transparent);
   border-radius:4px }
