@@ -109,29 +109,41 @@ def _early_path():
     return board.home() / "usage" / "early.json"
 
 
+def _early_marks():
+    from .jsonfiles import read_dict
+    return read_dict(_early_path())
+
+
+def _early_reset(key, mark, now):
+    used, resets = week(key)
+    if used is None:
+        return False
+    previous = mark.get("resets_at")
+    if previous and ((resets and resets > previous + 3600) or (previous <= now and not mark.get("notice"))):
+        return True
+    if resets and resets <= now:
+        return False                  # a posted prompt waits for evidence of reset, not the clock alone
+    # A dip has to hold before it counts. Compare also with the reading that prompted a reset.
+    high = max(mark.get("used", 0), mark.get("notice_used", 0))
+    return used < high - RESET_DROP and (began(key, now)[0] or 0) >= mark.get("at", now)
+
+
 def early(key, now=None):
     """Whether the person resets a program's week as soon as it is used up (colony turbo --early). The mark goes by
     itself once a reading shows that reset: its use fallen far below what it was when marked, its reset moved on, or
-    its reset passed. A missing reading, or one a few points or minutes off, is no reset: on Nov 24 the mark went at
-    92%, the week unreset, and builds stopped going there."""
-    try:
-        marks = json.loads(_early_path().read_text())
-    except (OSError, ValueError):
-        return False
-    m = marks.get(key)
+    its reset passed before a prompt was posted. A missing reading, or one a few points or minutes off, is no reset:
+    on Nov 24 the mark went at 92%, the week unreset, and builds stopped going there."""
+    m = _early_marks().get(key)
     if not m:
         return False
     now = now or time.time()
-    used, resets = week(key)
-    if used is None:
-        return True
-    moved = (resets and m.get("resets_at") and resets > m["resets_at"] + 3600) or (
-        m.get("resets_at") and m["resets_at"] <= now)
-    # a fall in its use is the reset only once it holds (began): one misread 0% would take the mark off for good
-    cut = used < m.get("used", 0) - RESET_DROP and (began(key, now)[0] or 0) >= m.get("at", now)
-    if moved or cut:
-        mark_early(key, False)
-        return False
+    if _early_reset(key, m, now):
+        with board.board_lock("early-weeks"):
+            marks = _early_marks()
+            if marks.get(key) == m:
+                _replace_early(marks, key, None)
+                return False
+        return bool(_early_marks().get(key))
     return True
 
 
@@ -141,28 +153,51 @@ def full(key, now=None):
     that runs on credits past its limit stops short of it."""
     if not early(key, now):
         return False
-    try:
-        return bool((json.loads(_early_path().read_text()).get(key) or {}).get("full"))
-    except (OSError, ValueError):
-        return False
+    return bool((_early_marks().get(key) or {}).get("full"))
+
+
+def _replace_early(marks, key, mark):
+    old = marks.pop(key, {})
+    if old.get("notice"):
+        board.dismiss_notice(old["notice"], by="colony")
+    if mark:
+        marks[key] = mark
+    board.save_json(_early_path(), marks)
 
 
 def mark_early(key, on=True, now=None, full=False):
     """Mark a program's week to be used up now, for the person's reset of it (on), or take the mark off; full: to
     its very limit, credits or not."""
-    try:
-        marks = json.loads(_early_path().read_text())
-    except (OSError, ValueError):
-        marks = {}
-    if on:
-        used, resets = week(key)
-        if used is None:
-            raise ValueError(f"no reading of {providers.get(key).label}'s week yet")
-        marks[key] = dict({"at": now or time.time(), "used": used, "resets_at": resets}, **({"full": True} if full else {}))
-    else:
-        marks.pop(key, None)
-    _early_path().parent.mkdir(parents=True, exist_ok=True)
-    _early_path().write_text(json.dumps(marks))
+    with board.board_lock("early-weeks"):
+        mark = None
+        if on:
+            used, resets = week(key)
+            if used is None:
+                raise ValueError(f"no reading of {providers.get(key).label}'s week yet")
+            mark = dict(at=now or time.time(), used=used, resets_at=resets, full=full)
+        _replace_early(_early_marks(), key, mark)
+
+
+def remind_early(now=None):
+    """Prompt once per mark when its weekly reading reaches the planned stop."""
+    now = time.time() if now is None else now
+    if not _early_marks():
+        return
+    with board.board_lock("early-weeks"):
+        marks = _early_marks()
+        for key, mark in list(marks.items()):
+            if _early_reset(key, mark, now):
+                _replace_early(marks, key, None)
+                continue
+            used, resets = week(key)
+            if mark.get("notice") or used is None or (resets and resets <= now):
+                continue
+            if used >= (100 if mark.get("full") else CEILING):
+                program = providers.get(key).label
+                mark["notice"] = board.notice(f"{program}'s week is used up as planned: apply your reset now.",
+                                               early_reset=key)
+                mark["notice_used"] = used
+                board.save_json(_early_path(), marks)
 
 
 def _priorities_path():

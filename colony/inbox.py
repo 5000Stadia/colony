@@ -598,10 +598,12 @@ def html(reg, at=1, part="needs", only=""):
     out = [board.notices_html(base), tabs(part, {"needs": len(needs), "try": len(tries), "colony": own}, base)]
     if part == "colony":                              # colony's own (R200): its third count, apart from the projects'
         cards = board.colony_cards(base)              # each with its answers in place (the person, Nov 26)
+        reminders = board.notices_html(base, early_reset=True)
         out.append(notices.throttle_inbox(holds, settings, now))
+        out.append(reminders)
         if cards:
             out.append("<p class='muted intry'>Colony itself asks these, apart from any project.</p>" + cards)
-        elif not holds:
+        elif not holds and not reminders:
             out.append("<p class='muted'>Nothing from colony waits on you.</p>")
         return "".join(out)
     pool = tries if part == "try" else needs

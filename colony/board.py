@@ -4543,13 +4543,14 @@ def local_path(back, fallback):
     return back if back.startswith("/") and not back.startswith(("//", "/\\")) and "\r" not in back and "\n" not in back else fallback
 
 
-def notices_html(back="/"):
+def notices_html(back="/", *, early_reset=False):
     """The notices, each a line with its Dismiss, at the top of the front page and of Needs you."""
     return "".join(
         f"<div class='card notice' role='status'><form method='post' action='/notice/dismiss'>"
         f"<input type='hidden' name='id' value='{e(r['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
         f"<span>{e(r['text'])} <span class='muted'>{e(on_day(r['at']))}</span></span> "
-        "<button class='quiet'>Dismiss</button></form></div>" for r in notices())
+        "<button class='quiet'>Dismiss</button></form></div>"
+        for r in notices() if bool(r.get("early_reset")) == early_reset)
 
 
 def signin_notice():
@@ -13517,7 +13518,8 @@ def needs_page(reg):
 def own_rows(throttle_unread=False):
     """How many of colony's own things wait on the person (a model change, a connection to approve, a pairing
     offered): counted with the rest, listed under the Inbox's stack."""
-    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread)
+    resets = sum(bool(row.get("early_reset")) for row in notices())
+    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread) + resets
 
 
 def colony_waits():
