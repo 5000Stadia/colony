@@ -10,17 +10,21 @@ import re
 import secrets
 import time
 
-from . import board, console, providers, work
+from . import board, console, history, providers, work
 from .codex_transfer import atomic_json
 from .jsonfiles import read_json as read
 
 SOFT = .60
 TAIL_EXCHANGES = 4
 TAIL_BUDGET = 5_000  # UTF-8 bytes are a conservative token upper bound for text
-CARRY_BUDGET = 3_000   # what a carry-over is asked to fit
-CARRY_SLACK = 600      # taken past it: refused, one a few bytes over cost its turn and the refresh an hour (three of
-                       # some 600 by Nov 29, all under 100 bytes over); its overrun comes out of the tail's room
+OPEN_BUDGET = CLOSED_BUDGET = 2_500
+OPEN_HEADING = "Still open, in the agent's words:"
+CLOSED_HEADING = "Topics closed in this conversation, in the agent's words:"
+CARRY_BUDGET = OPEN_BUDGET + CLOSED_BUDGET
+MOVE_CARRY_BUDGET = 3_000
+CARRY_SLACK = 600      # a tagged carry-over can run a little long; any overrun comes out of the tail's room
 OUTPUT_BUDGET = 9_000
+RESTORATION_OVERHEAD = 1_000  # room for the restoration's framing and source details
 TIMEOUT = 15 * 60
 COOLDOWN = 3600
 # R230: a refresh due while a turn runs stays recorded through it, so continuation is held as the turn ends (Codex's
@@ -28,7 +32,7 @@ COOLDOWN = 3600
 # end (a transcript that missed its end) stops holding after this long, and the size's refresh waits COOLDOWN.
 TURN_WAIT = 3600
 LIVE = ('due', 'requested', 'ready', 'compacting', 'prepared', 'emitted', 'unknown', 'moved')
-TRANSCRIPT_VERSION = 3
+TRANSCRIPT_VERSION = 4
 # R144: the agent closes a topic when it ends (colony topic-closed). Below the floor a closed topic's detail costs
 # little to keep, and clearing it costs about what it saves (measured Nov 25: a refreshed conversation starts at 63-77k,
 # and is written back to the cache at twice the price); the conversation is reminded once as it passes each reminder
@@ -47,6 +51,8 @@ FOCUS = ('Keep what the open work needs; a closed topic leaves only its conclusi
          'Keep the paths of files, pictures and pages still in use, and what each is for.')
 _cache = {}
 _breaks = {}
+_quiet_windows = {}
+_quiet_errors = {}
 
 
 def file(root, name='context.json'):
@@ -157,7 +163,7 @@ def _transcript(s, cache_file):
     key = (str(path), s['provider'])
     cached = read(cache_file) or _cache.get(key)
     if cached and cached.get('version') != TRANSCRIPT_VERSION:
-        cached = None  # Older cursors lack native turn/input/phase evidence; read it once from the source.
+        cached = None  # Read again with the current command and turn evidence.
     if cached:
         cached['markers'] = set(cached['markers'])
         cached.pop('summary_carries', None)
@@ -167,7 +173,7 @@ def _transcript(s, cache_file):
     if not cached or cached['inode'] != stat.st_ino or cached['offset'] > stat.st_size:
         cached = dict(version=TRANSCRIPT_VERSION, inode=stat.st_ino, offset=0, exchanges=[], current=None, tokens=None,
                       window=None, usage_at=0, call_at=None, markers=set(), summary='', compact=0, carries={}, preserved=[],
-                      turn=None, turn_input=False, pending=False, turn_ended=0)
+                      turn=None, turn_input=False, pending=False, turn_ended=0, line=0)
         _cache[key] = cached
     if cached['offset'] == stat.st_size:
         return cached
@@ -178,6 +184,7 @@ def _transcript(s, cache_file):
             if not line or not line.endswith('\n'):
                 break
             cached['offset'] = stream.tell()
+            cached['line'] += 1
             try:
                 event = json.loads(line)
             except ValueError:
@@ -206,8 +213,27 @@ def _transcript(s, cache_file):
                     cached['pending'] = message['stop_reason'] not in ('end_turn', 'stop_sequence')
                     if not cached['pending']:
                         cached['turn_ended'] = cached['offset']
+                        cached['turn_ended_at'] = event.get('timestamp')
                 if event.get('type') in ('user', 'assistant') and not event.get('isMeta') and not event.get('isCompactSummary'):
                     role, text = event['type'], _text(message.get('content'))
+                # PROVIDER: local command records can start with command-message, and can follow the raw invocation.
+                command = text
+                if event.get('type') == 'user' and event.get('isMeta') and '<command-name>' in line:
+                    command = _text(message.get('content'))
+                if event.get('type') == 'user' and command.lstrip().startswith('<command-') and re.fullmatch(
+                        r'\s*(?:<(command-name|command-message|command-args)>.*?</\1>\s*)+', command, re.S):
+                    name = re.search(r'<command-name>(/[^<\s]+)</command-name>', command)
+                    args = re.search(r'<command-args>(.*?)</command-args>', command, re.S)
+                    exchange = cached['current']
+                    if name and exchange and len(exchange) == 1 and exchange[0]['text'].split() == (
+                            name[1] + ' ' + (args[1] if args else '')).split():
+                        cached['exchanges'].pop()
+                        previous = cached.pop('command_previous', {})
+                        if previous.get('displaced'):
+                            cached['exchanges'].insert(0, previous['displaced'])
+                        cached['input'] = previous.get('input')
+                    cached['current'] = None
+                    continue
             elif s['provider'] == 'codex':
                 payload = event.get('payload') or {}
                 if event.get('type') == 'response_item' and payload.get('type') == 'message':
@@ -249,6 +275,12 @@ def _transcript(s, cache_file):
                     cached['current'] = None
                     continue
                 exchange = [dict(role='user', text=text)]
+                if s['provider'] == 'claude':
+                    cached.pop('command_previous', None)
+                    if text.lstrip().startswith('/'):
+                        cached['command_previous'] = dict(input=cached.get('input'), displaced=(
+                            cached['exchanges'][0] if len(cached['exchanges']) == TAIL_EXCHANGES else None))
+                    cached['input'] = dict(input_line=cached['line'], input_at=event.get('timestamp'), input_kind='personal')
                 cached['exchanges'].append(exchange)
                 cached['exchanges'] = cached['exchanges'][-TAIL_EXCHANGES:]
                 cached['current'] = exchange
@@ -370,6 +402,49 @@ def carries(st):
     return kept
 
 
+def with_discussion(text, span):
+    return text + f'\n\nTheir discussion: colony history {span}' if span else text
+
+
+def save_carry(root, st, sid, text, topics=None, discussion=None):
+    written = board.now()
+    entry = dict(text=text, at=written)
+    if topics is not None:
+        entry['topics'] = topics
+    if discussion:
+        entry['discussion'] = discussion
+    kept = {key: c for key, c in carries(st).items() if key != sid}
+    st['carries'] = dict(list(kept.items())[-3:] + [(sid, entry)])
+    st.pop('carry', None)
+    file(root, 'context-carried.md').write_text(with_discussion(text, discussion) + '\n')
+    return written
+
+
+def topic_parts(st, job, s, snap):
+    current = dict(source=s['path'], boundary=snap['compact'])
+    saved = (carries(st).get(s['id']) or {}).get('topics')
+    if saved is not None:
+        if saved['source'] == s['path'] and saved['boundary'] == snap['compact']:
+            return dict(saved)
+    elif job.get('session') == s['id'] and job.get('closed') and job.get('phase') in ('ready', 'requested'):
+        # A closing queued by the previous version stored just the rendered closed section.
+        current['closed'] = job.get('carry', '').removeprefix(CLOSED_HEADING + '\n')
+    return current
+
+
+def topic_carry(topics):
+    parts = []
+    if topics.get('open'):
+        parts.append(OPEN_HEADING + '\n' + topics['open'])
+    if topics.get('closed'):
+        parts.append(CLOSED_HEADING + '\n' + topics['closed'])
+    return '\n\n'.join(parts)
+
+
+def restoration_budget(carry):
+    return max(0, min(TAIL_BUDGET, OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(carry.encode())))
+
+
 def restoration_slot(st, session_id):
     """A move and a native restoration can be outstanding in the same source conversation."""
     job = st.get('job') or {}
@@ -397,19 +472,34 @@ def carry_reply(root, key, payload):
         if not match:
             return False
         carry = match[1].strip()
-        if not carry or len(carry.encode()) > CARRY_BUDGET + CARRY_SLACK:
-            job.update(phase='deferred', reason=f'Carry-over was empty or too large ({len(carry.encode()):,} bytes).')
+        size = len(carry.encode())
+        open_only = job.get('closed')
+        budget = OPEN_BUDGET if open_only else (MOVE_CARRY_BUDGET if job.get('move_to') else CARRY_BUDGET) + CARRY_SLACK
+        if not carry or size > budget:
+            reason = (f'Open topics need 1 to {budget:,} bytes (received {size:,}).' if open_only else
+                      f'Carry-over was empty or too large ({size:,} bytes).')
+            job.update(phase='deferred', reason=reason)
             st['retry_after'] = time.time() + COOLDOWN
             log(root, job, 'deferred', job['reason'])
         else:
+            topics = (carries(st).get(job['session']) or {}).get('topics')
+            s = session(root)
+            discussion = None
+            if open_only:
+                topics = topic_parts(st, job, s, transcript(s))
+                topics['open'] = carry
+                carry = topic_carry(topics)
+                discussion = topics.get('discussion')
+                job['has_open'] = True
+            if not job.get('move_to'):
+                discussion = discussion or history.current_span(root, s['path'], program(root))
+                if open_only and discussion:
+                    topics['discussion'] = discussion
             carry_turn = payload.get('turn_id')
             if key == 'codex' and not carry_turn:
-                carry_turn = transcript(session(root)).get('turn')
-            job.update(phase='ready', carry=carry, written=board.now(), carry_turn=carry_turn)
-            kept = {sid: c for sid, c in carries(st).items() if sid != job['session']}
-            st['carries'] = dict(list(kept.items())[-3:] + [(job['session'], dict(text=carry, at=job['written']))])
-            st.pop('carry', None)
-            file(root, 'context-carried.md').write_text(carry + '\n')
+                carry_turn = transcript(s).get('turn')
+            written = save_carry(root, st, job['session'], carry, topics=topics, discussion=discussion)
+            job.update(phase='ready', carry=carry, written=written, carry_turn=carry_turn, discussion=discussion)
         atomic_json(file(root), st)
     return True
 
@@ -436,7 +526,7 @@ def before_compact(root, key, payload):
             st.pop('carry', None)
             own = st['carries'].get(s['id']) or {}
             job = dict(id=secrets.token_hex(8), session=s['id'], carry=own.get('text', ''), written=own.get('at'),
-                       automatic=True)
+                       discussion=own.get('discussion'), automatic=True)
         try:
             tail_snap = snap
             # PROVIDER: Codex opens an empty turn for manual compaction before PreCompact.
@@ -445,12 +535,14 @@ def before_compact(root, key, payload):
             if (key == 'codex' and snap.get('turn') and snap.get('current') is None
                     and not snap.get('turn_input', True)):
                 tail_snap = dict(snap, turn=None)
-            over = max(0, len((job.get('carry') or '').encode()) - CARRY_BUDGET)
-            recent = tail(tail_snap, TAIL_BUDGET - over, skip_pending=job.get('automatic', False), source=s['path'])
+            recent = tail(tail_snap, restoration_budget(job.get('carry') or ''),
+                          skip_pending=job.get('automatic', False), source=s['path'])
         except ValueError as err:
             # Never interrupt a native emergency compaction. Keep the source recoverable.
             recent = []
             job['tail_deferred'] = str(err)
+        if job.get('phase') != 'prepared':
+            job['prepared_at'] = time.time()
         job.update(phase='prepared', tail=recent, before=snap['tokens'], source=s['path'], boundary=snap['offset'])
         st[slot] = job
         atomic_json(file(root), st)
@@ -465,14 +557,15 @@ def historical(root, job, *, omit_carry=False):
         omit_carry = False
     else:
         opening = (f'[{marker}] Historical context restored after compaction, not a new request. ')
+    carry = ('The native summary already retains this carry-over (in its summary, or the messages it kept word for word); '
+             'its text is not repeated here.' if omit_carry else
+             f"Carry-over recorded {job.get('written') or 'before this refresh'}:\n{job.get('carry') or '(none)'}")
     text = (opening + 'Do not redo actions from these exchanges. Current user instructions take precedence. '
             + ('' if job.get('from_provider') else
                'The carry-over may predate the native summary; use that summary for newer progress. ')
             + 'Read the current Vision, roadmap, notes and gates for durable project state. Recent sections: colony history. '
             'Search all sections: colony history --search WORDS. An item\'s dates and history: colony history --item R#.\n'
-            + ('The native summary already retains this carry-over (in its summary, or the messages it kept word for word); '
-               'its text is not repeated here.\n\n' if omit_carry else
-               f"Carry-over recorded {job.get('written') or 'before this refresh'}:\n{job.get('carry') or '(none)'}\n\n"))
+            + with_discussion(carry, job.get('discussion')) + '\n\n')
     text += '\n\n'.join(m['text'] if m['role'] == 'trimmed' else m['role'] + ' (verbatim historical text):\n' + m['text']
                         for m in job.get('tail', []))
     if job.get('tail_deferred'):
@@ -518,56 +611,76 @@ def started(job, now):
         return now
 
 
-def close_topic(root, note, parked=False):
-    """R144: the agent closed a topic. Its closing line becomes the carry-over, and the context is refreshed at the
-    agent's next pause through the same refresh the size threshold uses. Returns what to tell the agent."""
-    note = (note or '').strip()
-    if not note:
+def close_topic(root, note=None, parked=False, *, open_text=None):
+    """Record the open topics, a closing line, or both. A closing above the floor queues a refresh."""
+    if (note is not None and not note.strip()) or (note is None and open_text is None):
         raise ValueError('Write what the topic settled, or which item it was parked in and its open question.')
+    if open_text is not None:
+        open_text = open_text.strip()
+        if not open_text:
+            raise ValueError('Write where each open topic stands and its open question, or use --open "nothing open".')
+        size = len(open_text.encode())
+        if size > OPEN_BUDGET:
+            raise ValueError(f'Shorten the open topics to {OPEN_BUDGET:,} bytes or fewer (they are {size:,}).')
     s = session(root)
     if not s or s['provider'] != providers.key(program(root)):
-        raise ValueError("This project's conversation isn't registered with colony yet; nothing to clear.")
-    tokens, window = occupancy(root, s, transcript(s))
+        raise ValueError("This project's conversation isn't registered with colony yet.")
+    snap = transcript(s)
+    tokens, window = occupancy(root, s, snap)
     floor, _ = sizes(window)
-    if tokens is None or tokens < floor:
-        # nothing is written here, and it says so (a project's report, Nov 23: "what you filed is kept" read as the
-        # closing line being kept, and two lines of what still waited were in no carry-over)
-        return (f"Nothing cleared, and this line is not kept: the conversation is small ({(tokens or 0) // 1000}k tokens, "
-                f"under {floor // 1000}k), so the topic stays in your context as it is and a later refresh summarizes it "
-                "with the rest. What still waits belongs in your own files (an item's notes), not in this line.")
-    prefix = 'Parked: ' if parked else 'Settled: '
-    line = prefix + note
+    small = ''
+    if note is not None and (tokens is None or tokens < floor):
+        small = (f'The topic stays in context ({(tokens or 0) // 1000}k tokens, under {floor // 1000}k). '
+                 'Colony saves closing lines when the conversation is large enough to refresh.')
+        note = None
+        if open_text is None:
+            return small
     with locked(root):
         st = read(file(root)) or dict(last=time.time())
         job = st.get('job') or {}
         if job.get('move_to') and job.get('phase') in LIVE + ('moving',):
             label = providers.get(job['move_to']).label
             raise ValueError(f'The handoff to {label} will carry this conversation at the next break. '
-                             'Close the topic after the handoff.')
+                             'Update its topics after the handoff.')
         mine = job.get('session') == s['id']
         if mine and job.get('phase') in ('compacting', 'prepared', 'emitted', 'unknown'):
             ago = int((time.time() - started(job, time.time())) // 60)
             raise ValueError(f'A refresh of this conversation is under way (started {ago} minutes ago); it finishes at '
-                             'your next pause, or gives up 15 minutes after it started. Close the topic again then.')
-        earlier = job.get('carry', '') if mine and job.get('closed') and job.get('phase') == 'ready' else ''
-        base = (earlier or 'Topics closed in this conversation, in the agent\'s words:') + '\n- '
-        carry = base + line
-        if len(carry.encode()) > CARRY_BUDGET:
-            # Say the room, so a later closing in a run of them isn't found by subtraction (a project's report: five
-            # refused calls, two closings cut to a pointer).
-            room = max(0, CARRY_BUDGET - len((base + prefix).encode()))
-            raise ValueError(f'Shorten the closing line to {room:,} bytes or fewer (it is {len(note.encode()):,})'
-                             + (f': the topics closed before it since the last pause hold {len(earlier.encode()):,} of '
-                                f'the {CARRY_BUDGET:,} they share.' if earlier else '.'))
-        job = st['job'] = dict(id=job['id'] if earlier else secrets.token_hex(8), session=s['id'], phase='ready',
-                               closed=True, before=tokens, reason='topic closed', carry=carry, written=board.now())
-        kept = {sid: c for sid, c in carries(st).items() if sid != s['id']}
-        st['carries'] = dict(list(kept.items())[-3:] + [(s['id'], dict(text=carry, at=job['written']))])
-        st.pop('carry', None)
-        file(root, 'context-carried.md').write_text(carry + '\n')
-        log(root, job, 'topic closed', 'parked' if parked else 'settled')
+                             'your next pause, or gives up 15 minutes after it started. Update its topics then.')
+        topics = topic_parts(st, job, s, snap)
+        if open_text is not None:
+            topics['open'] = open_text
+        if note is not None:
+            note = note.strip()
+            earlier = topics.get('closed', '')
+            base = (earlier + '\n' if earlier else '') + ('- Parked: ' if parked else '- Settled: ')
+            room = CLOSED_BUDGET - len(base.encode())
+            size = len(note.encode())
+            if size > room:
+                raise ValueError(f'Shorten the closing line to {max(0, room):,} bytes or fewer (it is {size:,}). '
+                                 f'The closing lines share {CLOSED_BUDGET:,} bytes.')
+            topics['closed'] = base + note
+        carry = topic_carry(topics)
+        discussion = topics.get('discussion') or history.current_span(root, s['path'], program(root))
+        if discussion:
+            topics['discussion'] = discussion
+        written = save_carry(root, st, s['id'], carry, topics=topics, discussion=discussion)
+        pending = mine and job.get('closed') and job.get('phase') in ('ready', 'requested')
+        if pending or note is not None:
+            if not pending:
+                job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], closed=True, before=tokens,
+                                       reason='topic closed')
+            job.update(phase='ready', carry=carry, written=written, has_open=bool(topics.get('open')), discussion=discussion)
+            if note is not None:
+                log(root, job, 'topic closed', 'parked' if parked else 'settled')
         atomic_json(file(root), st)
-    return f'Closed. Colony clears it from your context at your next pause ({tokens // 1000}k tokens now).'
+    if note is None:
+        return ('Open topics recorded. ' + small).rstrip()
+    said = f'Closed. Colony refreshes your context at your next pause ({tokens // 1000}k tokens now).'
+    if not topics.get('open'):
+        said += (' Before ending this reply, run colony topic-closed --open "where each open topic stands and its open '
+                 'question", or colony topic-closed --open "nothing open".')
+    return said
 
 
 def reminder(root, st):
@@ -589,7 +702,7 @@ def reminder(root, st):
     st['reminded'] = dict(seen, at=sorted(set(seen['at']) | set(marks)))
     atomic_json(file(root), st)
     return (f"[colony] This conversation is at {tokens // 1000}k tokens. Has a topic ended? If so, close it within "
-            f'this reply, as `{board.GUIDES / "topics.md"}` says; if not, carry on: size alone is no reason.')
+            f'this reply and record what stays open, as `{board.GUIDES / "topics.md"}` says.')
 
 
 def on_prompt(root, key, payload):
@@ -640,26 +753,40 @@ def delivered(root, payload):
             atomic_json(file(root), st)
 
 
-def safe(root, why=None):
+def safe(root, why=None, details=None):
     """Whether a refresh may be sent into the console now. `why`, a list, is given the reason it may not (R230: a
     refresh that waited unlogged for a free console left nothing to say why)."""
-    reason = unsafe(root)
+    reason = unsafe(root) if details is None else unsafe(root, details)
     if reason and why is not None:
         why.append(reason)
     return not reason
 
 
-def unsafe(root):
+def unsafe(root, details=None):
     """Why a refresh may not be sent into the console now, or ''."""
     from . import mail, throttle, usage as limits
     if why := throttle.reason(root):
+        if details is not None:
+            details['reason'] = 'throttled'
         return why
     name = seat(root)
     if not console.running(name):
+        if details is not None:
+            details.update(reason='console_off', state='off', attached=False, draft=False, resting=False)
         return 'Its console is not running.'
-    if console.attached(name):
+    attached = console.attached(name)
+    draft = console.drafting(name) if not attached or details is not None else False
+    screen = None
+    if details is not None:
+        screen = console.snapshot(root, name=name, lines=1)
+        details.update(state=screen['state'], attached=attached, draft=draft, resting=bool(screen.get('resting')))
+    if attached:
+        if details is not None:
+            details['reason'] = 'console_attached'
         return 'Its console is open on a screen.'
-    if console.drafting(name):
+    if draft:
+        if details is not None:
+            details['reason'] = 'console_draft'
         return 'Text is being written in its box.'
     held = limits.paused()
     leaving = (read(file(root)).get('job') or {}).get('move_to')
@@ -667,26 +794,41 @@ def unsafe(root):
     # how its work goes on elsewhere, and the carry-over is one short turn on what that program has left
     # a turn over while its helpers still work is no turn to wait for: a lead that waits hours on them would otherwise
     # pass its cache's hour, and the report that wakes it write the whole conversation back (R193, Nov 28)
-    screen = console.snapshot(root, name=name, lines=1)
+    if screen is None:
+        screen = console.snapshot(root, name=name, lines=1)
     if screen['state'] != 'idle' and not screen.get('resting'):
+        if details is not None:
+            details['reason'] = 'console_state'
         return f"Its console's screen reads {screen['state']}, not idle."
     if str(root) in held and not (leaving and leaving != held[str(root)].get('provider')):
+        if details is not None:
+            pause = held[str(root)]
+            details.update(reason='usage_pause', threshold=limits.week_limits(root).get(pause.get('provider')),
+                           reset_at=_context_time(pause.get('resets_at')))
         return 'A usage pause holds it.'
     if str(root) in held and (mail.blocker(root) or {}).get('code') == 'usage-pause':
         # only a move gets here (above): it doesn't wait for what the same hold keeps from delivery, or it waits till
         # the week resets (Nov 30); the carry-over request takes nothing with it (holds_delivery), and what was kept
         # reaches the new session at its first prompt. Urgent mail the hold lets through is still waited for.
-        urgent = any(not m['delivered_at'] and m.get('urgent') for m in mail.inbox(root))
+        urgent = next((m for m in mail.inbox(root) if not m['delivered_at'] and m.get('urgent')), None)
+        if urgent and details is not None:
+            details.update(reason='mail_waiting', input_id=urgent.get('id'), mail_wake=True)
         return 'Urgent mail waits to be delivered first.' if urgent else ''
     # quiet mail, like a quiet note, waits for the next turn or the idle mark (quiet_mark), never for the refresh:
     # waited for, it held the refresh, the refresh held the turn, and the project sat (Dec 2)
-    if any(not n['delivered_at'] and not n.get('quiet') for n in board.open_notes(root)):
+    note = next((n for n in board.open_notes(root) if not n['delivered_at'] and not n.get('quiet')), None)
+    if note:
+        if details is not None:
+            details.update(reason='note_waiting', input_id=note.get('id'))
         return 'A note waits to be delivered first.'
     # Dec 10: the watcher kept plain HOLD mail for the next turn, and the refresh held that same turn.
     pending = [m for m in mail.inbox(root) if not m['delivered_at'] and not m.get('quiet')]
     if pending:
         verdicts = mail.verdicts(root)
-        if any(verdicts.get(m['id'], {}).get('wake', True) for m in pending):
+        blocking = next((m for m in pending if verdicts.get(m['id'], {}).get('wake', True)), None)
+        if blocking:
+            if details is not None:
+                details.update(reason='mail_waiting', input_id=blocking['id'], mail_wake=True, quiet=False)
             return 'Mail waits to be delivered first.'
     return ''
 
@@ -720,7 +862,7 @@ def refreshing(root):
         except (OSError, ValueError, KeyError):
             return True
         return not (snap['turn_ended'] > snap['compact'] > job['boundary'])
-    if job.get('closed') and job['phase'] == 'ready':
+    if job.get('closed') and job['phase'] == 'ready' and not job.get('asked'):
         try:
             tokens, window = occupancy(root, s, transcript(s))
         except (OSError, ValueError, KeyError):
@@ -729,17 +871,27 @@ def refreshing(root):
     return True
 
 
-def due(root, st, tokens, window, now, quiet=None):
+def due(root, st, tokens, window, now, quiet=None, details=None):
     """The one test that both holds continuation for a new refresh and starts it. `quiet`: seconds since the
     conversation's last model call."""
-    if now < st.get('retry_after', 0) or st.get('await_usage') is not None or st.get('ineffective') or tokens is None:
-        return None
+    for held, reason in ((now < st.get('retry_after', 0), 'cooldown'),
+                         (st.get('await_usage') is not None, 'awaiting_usage'),
+                         (st.get('ineffective'), 'ineffective_restoration'), (tokens is None, 'missing_usage')):
+        if held:
+            if details is not None:
+                details['reason'] = reason
+            return None
     if window and tokens >= window * SOFT:
+        if details is not None:
+            details['reason'] = 'context_threshold'
         return 'context threshold'
     life = program(root).cache_life
     if life and quiet is not None and tokens >= QUIET_FLOOR and life * QUIET[0] <= quiet < life * QUIET[1]:
         from . import mail
-        if any(quiet_waiting(root)) and not mail.blocker(root):
+        waiting_mail, waiting_notes = quiet_waiting(root)
+        if (waiting_mail or waiting_notes) and not mail.blocker(root):
+            if details is not None:
+                details.update(reason='idle_mark_delivery', input_id=(waiting_mail or waiting_notes)[0].get('id'), quiet=True)
             return None             # the idle mark gives them a turn first; the refresh comes at the next quiet stretch
         return 'quiet before its cache runs out'
     return None
@@ -820,20 +972,121 @@ def first_word(root):
 
 
 def tick(root):
+    check = dict(last_checked_at=time.time(), stage='session', session=None, program=None,
+                 last_call_at=None, tokens=None, context_window=None)
+    try:
+        _tick(root, check)
+    except (OSError, ValueError, KeyError) as err:
+        check.update(reason='read_error', error=type(err).__name__)
+        raise
+    finally:
+        _quiet_window(root, check)
+
+
+def _context_time(seconds):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(seconds)) if seconds is not None else None
+
+
+def _quiet_log(root, check):
+    fields = {key: value for key, value in check.items() if key not in ('start', 'end', 'done', 'stage')}
+    for key in ('last_call_at', 'last_checked_at'):
+        fields[key] = _context_time(fields.get(key))
+    board.append(root, 'context-history.jsonl', dict(at=board.now(), status='quiet_refresh_window',
+                 project=Path(root).name, **fields))
+
+
+def _quiet_job(check, job):
+    reason = job.get('reason')
+    if job.get('move_to'):
+        cause = 'provider_move'
+    elif job.get('closed'):
+        cause = 'topic_closed'
+    elif reason == 'quiet before its cache runs out':
+        cause = 'quiet_refresh'
+    elif reason == 'context threshold':
+        cause = 'context_threshold'
+    else:
+        cause = 'native_compaction'
+    check.update(job_id=job.get('id'), phase=job['phase'], job_cause=cause,
+                 move_to=job.get('move_to'), last_wait=job.get('waiting'))
+
+
+def _quiet_window(root, check):
+    """Keep the last evaluation for each open window, and write its decision once."""
+    previous = _quiet_windows.get(root)
+    now = check['last_checked_at']
+    anchor = check.get('last_call_at')
+    same = previous and all(previous.get(key) == check.get(key) for key in ('session', 'program', 'last_call_at'))
+    error = None
+    if check.get('reason') == 'read_error':
+        error = (check['session'], check['program'], check['stage'], check['error'])
+    repeated_error = error is not None and _quiet_errors.get(root) == error
+    if error:
+        _quiet_errors[root] = error
+    else:
+        _quiet_errors.pop(root, None)
+    pending = previous and not previous.get('done')
+    if pending:
+        if anchor is None and previous['start'] <= now < previous['end']:
+            previous.update(last_checked_at=now, reason=check.get('reason', 'missing_usage'))
+            if error:
+                previous.update(error=check['error'], error_stage=check['stage'])
+            return
+        if now >= previous['end'] or (anchor is not None and not same):
+            closed_at = anchor if previous['session'] == check['session'] and anchor is not None else now
+            if now >= previous['end'] or closed_at >= previous['start']:
+                _quiet_log(root, dict(previous, outcome='skipped', reason=previous.get('reason', 'window_not_observed')))
+            previous['done'] = True
+    if error and not repeated_error and not (check.get('start', now + 1) <= now < check['end']):
+        _quiet_log(root, dict(check, outcome='error', error_stage=check['stage']))
+    if check.get('end', 0) <= now or (same and previous.get('done')):
+        return
+    if check.get('outcome') == 'dispatched':
+        _quiet_log(root, check)
+        check['done'] = True
+    _quiet_windows[root] = check
+
+
+def _tick(root, check):
     from . import throttle
     first_word(root)
     s = session(root)
-    if not s or s['provider'] != providers.key(program(root)):
+    selected = program(root)
+    check.update(program=providers.key(selected), session=s['id'] if s else None)
+    if not s or s['provider'] != check['program']:
+        check['reason'] = 'provider_mismatch' if s else 'no_session'
         return
+    check['stage'] = 'transcript'
     snap = transcript(s)
     tokens, window = occupancy(root, s, snap)
+    now = time.time()
+    called = snap.get('call_at')
+    quiet = now - called if called is not None else None
+    check.update(last_checked_at=now, last_call_at=called, tokens=tokens, context_window=window, stage='refresh')
+    if selected.cache_life and called is not None and (tokens is None or tokens >= QUIET_FLOOR):
+        check.update(start=called + selected.cache_life * QUIET[0], end=called + selected.cache_life * QUIET[1])
+    in_window = check.get('start', now + 1) <= now < check['end']
+
+    def blocked(reason, wait=None, **details):
+        if in_window:
+            check.update(details)
+            if check.get('reason') != 'existing_job':
+                check['reason'] = reason
+            if wait:
+                check['last_wait'] = wait
+
+    def blocked_on_turn(why, snapshot):
+        if in_window and why.startswith('The latest personal exchange'):
+            blocked('unanswered_exchange', why, last_turn_end_at=snapshot.get('turn_ended_at'), **(snapshot.get('input') or {}))
+        else:
+            blocked('provider_turn', why)
+
     budget = min(TAIL_BUDGET, int((window or 200_000) * .08))
     try:
         tail(snap, budget, source=s['path'])
         unfinished = ''
     except ValueError as err:
         unfinished = str(err)
-    now = time.time()
     throttled = throttle.reason(root, now)
     # The watcher's first look at a conversation is its baseline. Past work in an idle console is no new break.
     turn = (s['id'], snap['inode'], snap['turn_ended'])
@@ -856,9 +1109,14 @@ def tick(root):
         if native.get('session') == s['id'] and native.get('phase') == 'emitted' and native['id'] in snap['markers']:
             restored(root, st, 'native_compaction')
         phase = job.get('phase')
-        if phase == 'emitted' and job['id'] in snap['markers']:
+        dispatch = job.get('asked', job.get('prepared_at'))
+        prepared_timed_out = (phase == 'prepared' and job.get('session') == s['id'] and not job.get('move_to')
+                              and job.get('source', s['path']) == s['path'] and dispatch is not None and now - dispatch >= TIMEOUT)
+        completion = transcript(s) if prepared_timed_out else snap
+        if phase in ('prepared', 'emitted') and job['id'] in completion['markers']:
             restored(root, st)
             phase = 'restored'
+            prepared_timed_out = False
         if st.get('await_usage') is not None and snap['usage_at'] > st['await_usage']:
             log(root, job, 'usage after restoration', after=tokens)
             st.pop('await_usage', None)
@@ -867,17 +1125,21 @@ def tick(root):
                 log(root, job, 'deferred', st['ineffective'], after=tokens)
         if window and tokens is not None and tokens < window * SOFT:
             st.pop('ineffective', None)
-        reason = due(root, st, tokens, window, now, now - snap['call_at'] if snap.get('call_at') else None)
+        reason = due(root, st, tokens, window, now, quiet, check if in_window else None)
+        if in_window and phase in LIVE + ('moving',):
+            _quiet_job(check, job)
+            if check['job_cause'] != 'quiet_refresh' or job.get('at', 0) < check['start']:
+                check['reason'] = 'existing_job'
         mute = None if throttled else silent(root, job, s, now)
         # a move waits for the turn instead (Nov 27: put off, it was never taken up again, and the next refresh replaced it),
         # and so does a refresh still due (R230), for a while
         through = phase == 'due' and reason and now - job.get('at', now) < TURN_WAIT
         closed = phase == 'ready' and job.get('closed')
         closed_expired = False
-        if unfinished and closed and window and tokens is not None and tokens >= window * SOFT:
-            # Dec 10: a closed topic took the place of a size refresh and kept holding continuation after a
-            # missing turn end. Start the same waiting limit when the watcher first sees it at that size.
-            closed_expired = now - job.setdefault('at', now) >= TURN_WAIT
+        if unfinished and closed and (job.get('asked') or (window and tokens is not None and tokens >= window * SOFT)):
+            # A closing holds continuation at the refresh size or after its request is sent. Limit the wait when a
+            # turn end never arrives, as for a refresh due while a turn runs.
+            closed_expired = now - job.setdefault('at', job.get('asked') or now) >= TURN_WAIT
         if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not through and (
                 closed_expired or not (closed or (phase == 'ready' and carry_finishing(job, snap)))):
             if (phase == 'due' and reason) or closed_expired:
@@ -894,6 +1156,18 @@ def tick(root):
             job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'])
+        elif prepared_timed_out and completion['compact'] <= job.get('boundary', completion['offset']):
+            # Re-read under the state lock before releasing the slot a completion hook may still need.
+            kept = carries(st)
+            if job.get('carry'):
+                kept.setdefault(s['id'], dict(text=job['carry'], at=job.get('written')))
+            st['carries'] = kept
+            job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
+            st['retry_after'] = now + COOLDOWN
+            log(root, job, 'deferred', job['reason'], reason_code='compaction_completion_missing', phase='prepared',
+                prepared_at=_context_time(job.get('prepared_at')), dispatch_at=_context_time(job.get('asked')),
+                boundary_at_dispatch=job.get('boundary'), last_boundary=completion['compact'])
+            blocked('compaction_completion_missing', job['reason'], phase='prepared')
         elif phase == 'moved' and now - (job.get('told_at') or job.get('moved_at', now)) > TIMEOUT and not throttled:
             job.update(phase='deferred', reason='The moved agent never took its carry-over; it is kept.')
             log(root, job, 'deferred', job['reason'])
@@ -905,10 +1179,13 @@ def tick(root):
             # input becomes idle: held only once the turn had ended, Codex's goal had begun the next one (R230)
             job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], phase='due', before=tokens, reason=reason,
                                    at=now)
+            if in_window:
+                _quiet_job(check, job)
         elif phase == 'due' and reason:
             job['before'] = tokens                   # what it refreshes, when it does
         atomic_json(file(root), st)
     if throttled:
+        blocked('throttled', throttled)
         return
     due_refresh = job.get('phase') == 'due' and not job.get('move_to')
     if fresh_break and not unfinished and (due_refresh or job.get('phase') not in LIVE + ('moving',)):
@@ -918,6 +1195,9 @@ def tick(root):
             try:
                 job = move(root, to, automatic=why)
                 mute = silent(root, job, s, now)
+                if in_window:
+                    _quiet_job(check, job)
+                    check['reason'] = 'existing_job'
             except ValueError:
                 pass                   # another handoff or refresh took this break
     if job.get('automatic') and job.get('phase') in ('due', 'requested', 'ready'):
@@ -937,11 +1217,13 @@ def tick(root):
     if job.get('phase') not in ('due', 'ready'):
         return
     if unfinished:
+        blocked_on_turn(unfinished, snap)
         return waiting(root, job, unfinished)
     snap = transcript(s)
     try:
         tail(snap, budget, source=s['path'])
     except ValueError as err:
+        blocked_on_turn(str(err), snap)
         # a closed topic waits for the turn that closed it, and any after it, to end; a refresh still due, for the turn
         # that has just begun
         if (job.get('phase') == 'due' and not job.get('move_to')) or (
@@ -951,12 +1233,17 @@ def tick(root):
         return
     from . import continuation
     if not continuation.hold(root, reason='context refresh'):
+        blocked('continuation_busy')
         defer(root, job, 'Native work did not stop; refresh postponed.')
         return
     why = []
-    if not safe(root, why):
+    safety = {} if in_window else None
+    if not (safe(root, why, safety) if in_window else safe(root, why)):
+        if safety is not None:
+            blocked(safety.pop('reason', 'console_busy'), why[0] if why else None, **safety)
         return waiting(root, job, why[0] if why else 'The console was not free.')
     if job.get('move_to') and job.get('phase') == 'ready' and work.of(root, name=seat(root)).with_console:
+        blocked('console_work', 'Work running with the console must finish before the move.')
         return              # a move restarts the console, and what it still runs out of sight would end with it (Nov
                             # 24: a project's full suites, run in the background, were cut off): it waits for them
     action, ident = None, job['id']
@@ -964,36 +1251,62 @@ def tick(root):
         st = read(file(root))
         job = st.get('job') or {}
         if job.get('id') != ident or job.get('phase') not in ('due', 'ready'):
+            blocked('job_changed')
             return
+        snap = transcript(s)
         try:
-            recent = tail(transcript(s), budget, source=s['path'])
+            recent = tail(snap, min(budget, restoration_budget(job.get('carry') or '')), source=s['path'])
         except ValueError as err:
+            blocked_on_turn(str(err), snap)
             job.update(phase='deferred', reason=str(err))
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', str(err))
         else:
-            action = 'carry' if job['phase'] == 'due' else 'move' if job.get('move_to') else 'compact'
+            if job['phase'] == 'due' or (job.get('closed') and not job.get('has_open')):
+                action = 'carry'
+            else:
+                action = 'move' if job.get('move_to') else 'compact'
             job.update(tail=recent, asked=now, phase=dict(carry='requested', move='moving').get(action, 'compacting'))
         atomic_json(file(root), st)
-    if action and not safe(root):
+    if action and not (safe(root, details=safety) if in_window else safe(root)):
+        if safety is not None:
+            blocked(safety.pop('reason', 'console_busy'), 'Input became busy before dispatch.', **safety)
         defer(root, job, 'Input became busy before dispatch; refresh postponed.')
         return
     if action:
+        snap = transcript(s)
         try:
-            tail(transcript(s), budget, source=s['path'])
+            tail(snap, budget, source=s['path'])
         except ValueError as err:
+            blocked_on_turn(str(err), snap)
             defer(root, job, str(err))
             return
     if action == 'move':
         return _move(root, job, s)
     if action == 'carry':
-        prompt = (f'[colony] Context carry-over ({job["id"]}). Write a short carry-over of what the current Vision, '
-                  'roadmap, notes and gates do not hold: unfinished intent, constraints/preferences, what remains '
-                  'authorized, actions already completed or with uncertain outcomes, and rejected approaches with '
-                  'their reasons. Do not redo work. Under 350 words and 3000 UTF-8 bytes. Reply only inside '
+        if job.get('move_to'):
+            request = ('Write a short carry-over of what the current Vision, roadmap, notes and gates do not hold: '
+                       'unfinished intent, constraints/preferences, what remains authorized, actions already completed '
+                       'or with uncertain outcomes, and rejected approaches with their reasons. '
+                       f'Under 350 words and {MOVE_CARRY_BUDGET} UTF-8 bytes.')
+        elif job.get('closed'):
+            request = ('In your own words, give each still-open topic, where it stands and its open question. '
+                       f'Use up to {OPEN_BUDGET:,} UTF-8 bytes, or write "nothing open".')
+        else:
+            request = ('Write one line per topic that ended and has not been closed, saying what it settled or where '
+                       'it was parked. Then cover each still-open topic in your own words, giving where it stands and '
+                       'its open question. Keep unfinished intent, constraints, permissions and uncertain outcomes '
+                       'that the current Vision, roadmap, notes and gates do not hold. Give open topics most of the reply. '
+                       f'Use up to {OPEN_BUDGET:,} UTF-8 bytes for open topics and {CLOSED_BUDGET:,} for closing lines. '
+                       f'Put "{OPEN_HEADING}" first, with your open topics (or "nothing open"), '
+                       f'followed by "{CLOSED_HEADING}" and the closing lines.')
+        prompt = (f'[colony] Context carry-over ({job["id"]}). {request} Do not redo work. Reply only inside '
                   f'<colony-carry id="{job["id"]}">...</colony-carry>. Colony records it before refreshing context.')
         if not console.type_into(seat(root), prompt):
             defer(root, job, 'Carry-over request was not sent; refresh postponed.')
+            blocked('dispatch_failed')
+        elif in_window and check.get('reason') != 'existing_job' and job['reason'] == 'quiet before its cache runs out':
+            check.update(outcome='dispatched', reason='quiet_refresh', job_id=job['id'], phase=job['phase'])
     elif action == 'compact':
         dispatched = False
         try:
@@ -1020,7 +1333,7 @@ def tick(root):
 
 def move(root, to, *, automatic=None, automatic_kind='pace'):
     """Move the project's own agent to another program at a break (R189): its agent writes a
-    carry-over as at a refresh; then its console stops, the project's program becomes `to`, and that program starts a
+    carry-over; then its console stops, the project's program becomes `to`, and that program starts a
     fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
     from . import pool, usage
     to = providers.key(providers.get(to))
@@ -1158,7 +1471,7 @@ def _unasked(root, job, s, why):
             carry = unasked_carry(root, s, carries(st).get(s['id']) or {}, why)
             job.update(written=board.now(), unasked=why)
         try:
-            recent = unanswered_tail(snap, TAIL_BUDGET - max(0, len(carry.encode()) - CARRY_BUDGET), s['path'])
+            recent = unanswered_tail(snap, restoration_budget(carry), s['path'])
         except ValueError as err:
             recent, job['tail_deferred'] = [], str(err)
         job.update(carry=carry, tail=recent, source=s['path'], asked=time.time(), phase='moving')
@@ -1232,7 +1545,12 @@ def defer(root, job, reason, unknown=False):
 
 
 def tick_all():
-    for root in board.projects():
+    roots = board.projects()
+    present = set(roots)
+    for observations in (_quiet_windows, _quiet_errors):
+        for gone in observations.keys() - present:
+            del observations[gone]
+    for root in roots:
         try:
             tick(root)
         except (OSError, ValueError, KeyError):
