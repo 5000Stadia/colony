@@ -1651,18 +1651,41 @@ setInterval(() => document.querySelectorAll('.timer.running').forEach((t) => {
 
 
 def layout(road):
-    """Columns by how far along the chain an item sits, rows in the order the roadmap lists them."""
+    """Place each branch below its parents. Keep unrelated work in its own rows, without implied edges."""
+    from collections import deque
     its = items(road)
-    depth = {}
-    def d(iid, seen=()):
-        if iid not in depth:
-            deps = [a for a in its[iid]["after"] if a in its and a not in seen]
-            depth[iid] = 1 + max((d(a, seen + (iid,)) for a in deps), default=-1)
-        return depth[iid]
-    cols = {}
-    for iid in its:
-        cols.setdefault(d(iid), []).append(iid)
-    return {iid: (c, r) for c, ids in cols.items() for r, iid in enumerate(ids)}
+    children = {i: [] for i in its}
+    pending = {}
+    for i, it in its.items():
+        parents = {a for a in it["after"] if a in its and a != i}
+        pending[i] = len(parents)
+        for a in parents:
+            children[a].append(i)
+    # A queue avoids recursion on long plans. Break a circular reference for positioning only.
+    roots = deque(i for i in its if not pending[i])
+    unseen = dict.fromkeys(its)
+    depth, rows = {}, {}
+    while unseen:
+        i = roots.popleft() if roots else next(iter(unseen))
+        if i not in unseen:
+            continue
+        del unseen[i]
+        level = max((depth[a] + 1 for a in its[i]["after"] if a in depth), default=0)
+        depth[i] = level
+        if children[i] or any(a in its for a in its[i]["after"]):
+            rows.setdefault(level, []).append(i)
+        for child in children[i]:
+            pending[child] -= 1
+            if pending[child] == 0:
+                roots.append(child)
+    # Half steps center a lone parent above a fork and a join under its branches.
+    pos = {i: (col - (len(row) - 1) / 2, level) for level, row in rows.items() for col, i in enumerate(row)}
+    independent = [i for i in its if i not in pos]
+    for start in range(0, len(independent), 2):
+        row = independent[start:start + 2]
+        for col, i in enumerate(row):
+            pos[i] = (col - (len(row) - 1) / 2, len(rows) + start // 2)
+    return pos
 
 
 def items(road):
@@ -10399,9 +10422,6 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
             out.append(f"<script>{STATUS_TAPS}{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
-        if any(it["links"] for it in its.values()):
-            out.append("<details class='mapbox'><summary>Map of the roadmap (it branches)</summary>"
-                       + roadmap_map(road, pid, all_notes, gs, root) + "</details>")
         from . import hints
         every, kept = hints.cached(root), hints.settled(root, road)
         found = [h for h in every if h[0] not in kept]
@@ -10784,9 +10804,6 @@ def queue_html(pid, root):
                 for i in left) + "</ul>")
     return (f"<details class='card fold' id='queue'><summary><h3>Queue</h3><span class='muted'>{count} open</span></summary>"
             + "".join(parts) + "</details>") if parts else ""
-
-
-W, H, GX, GY = 172, 56, 38, 16
 
 
 def library_html(pid, root, q="", *, new_entries=(), lib=""):
@@ -11280,7 +11297,8 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
     if lead and not building(lead):
         lead = next((m for m in planned if any(shown(i) in ("todo", "verify") for i in m["items"])), lead)
     summaries = _summaries(root) if root else {}
-    out = [_plan_progress(ms, lead), _plan_statuses(ms, times, root)]
+    tree = roadmap_map(road, lead) if root else ""
+    out = [_plan_progress(ms, lead, tree=bool(tree)), tree, "<div id='plan-cards'>", _plan_statuses(ms, times, root)]
     if lead is not None:
         out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries, waiting))
     rest = [m for m in planned if m is not lead]
@@ -11319,10 +11337,13 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
         caption = f"{len(ideas)} idea{'s' * (len(ideas) != 1)}" if ideas else "No ideas saved"
         out.append(f"<details class='card fold mlater'><summary><h3>Later</h3><span class='muted'>{caption}</span>"
                    f"</summary>{notes or '<p>Tell the agent what to revisit and when.</p>'}</details>")
+    out.append("</div>")
+    if tree:
+        out.append(f"<script src='/static/roadmap-tree.js?v={_tree_version()}'></script>")
     return "".join(out)
 
 
-def _plan_progress(milestones, lead):
+def _plan_progress(milestones, lead, *, tree=False):
     """One segment per nonempty milestone, weighted by its item count."""
     milestones = sorted((m for m in milestones if m["items"]), key=_plan_is_later)   # drawn order: Later at the end
     milestone_count = sum(not _plan_is_later(m) for m in milestones)
@@ -11372,7 +11393,12 @@ def _plan_progress(milestones, lead):
         chips.insert(0, "<a class='mplan-chip done' href='#plan-completed'>"
                      "<span class='mplan-check' aria-hidden='true'>✓</span>"
                      f"<span class='mplan-name'>{complete_count} finished</span></a>")
-    return (f"<div class='mplan'><div>All milestones · <b>{complete_count} of {milestone_count} done</b>"
+    toggle = ("<button type='button' class='tree-toggle' aria-controls='plan-tree' aria-expanded='false' hidden>"
+              "<svg width='18' height='18' viewBox='0 0 24 24' stroke='currentColor' fill='none' stroke-width='2' aria-hidden='true'>"
+              "<rect x='9' y='2' width='6' height='6' rx='2'/><path d='M12 8v4m-7 4v-4h14v4'/>"
+              "<rect x='2' y='16' width='6' height='6' rx='2'/><rect x='16' y='16' width='6' height='6' rx='2'/>"
+              "</svg><span>Tree</span></button>") if tree else ""
+    return (f"<div class='mplan'>{toggle}<div>All milestones · <b>{complete_count} of {milestone_count} done</b>"
             f" · {done}/{total} items</div><div class='mplan-bar'>"
             + "".join(segment for _, segment, _, _ in segments)
             + f"</div><div class='mplan-chips{' compact' if compact else ''}{' long' if long_plan else ''}'>"
@@ -11612,44 +11638,33 @@ def item_body(root, it, fallback):
     return f"<p>{e(fallback)}</p>" if fallback is not None else ""
 
 
-def roadmap_map(road, pid, all_notes, gs, root=None):
-    """The roadmap as a map: left to right in the order items build on each other, branches where an
-    item says `(after ...)`. Hover for a card; click for the item's page."""
-    its, pos = items(road), layout(road)
-    cols = max((c for c, _ in pos.values()), default=0) + 1
-    rows = max((r for _, r in pos.values()), default=0) + 1
-    width, height = cols * (W + GX), rows * (H + GY) + 110    # room below for the hover card
-    xy = lambda iid: (pos[iid][0] * (W + GX), pos[iid][1] * (H + GY) + 5)
-    edges = []
-    for iid, it in its.items():
-        for a in it["after"]:
-            if a in pos:
-                (x1, y1), (x2, y2) = xy(a), xy(iid)
-                x1, y1, y2 = x1 + W, y1 + H / 2, y2 + H / 2
-                edges.append(f"<path d='M{x1},{y1} C{x1 + GX / 2},{y1} {x2 - GX / 2},{y2} {x2},{y2}'/>")
-    from collections import Counter
-    from . import lead
-    query = project_query(root if root is not None else pid)
-    folder = lead.plan_root(root) / lead.DETAILS if root is not None else None
-    notes_by_item = Counter((n["anchor"] or {}).get("item") for n in all_notes)
-    gates_by_item = Counter(g.get("item") for g in gs if due(g))
-    nodes = []
-    for iid, it in its.items():
-        x, y = xy(iid)
-        n_notes, n_gates = notes_by_item[iid], gates_by_item[iid]
-        desc = item_details(root, iid, folder) or it.get("desc", "")
-        flags = (f"<span class='badge gate'>{n_gates} waiting</span>" if n_gates else "") + \
-                (f"<span class='badge'>{n_notes} notes</span>" if n_notes else "")
-        nodes.append(
-            f"<a class='node {it['state']}' href='/item?{query}&id={e(iid)}' style='left:{x}px;top:{y}px;width:{W}px;height:{H}px'>"
-            f"<span class='nid'>{e(it['milestone'])}</span><span class='ntext'>{e(lead_clause(it['text'], 90))}</span>"
-            f"{'<span class=dot></span>' if n_gates else ''}"
-            f"<span class='pop'><b>{e(lead_clause(it['text'], 90))}</b><span class='st {it['state']}'>{LABEL[it['state']]}</span>"
-            f"<span>{e(short(' '.join(desc.split()), 240) or 'No description yet.')}</span>{flags}</span></a>")
-    legend = " · ".join(f"<b>{e(m['id'])}</b> {e(m['title'])}" for m in road["milestones"])
-    return (f"<div class='card mapcard'><div class='legend'>{legend}</div><div class='mapwrap'><div class='map' "
-            f"style='width:{width}px;height:{height}px'><svg width='{width}' height='{height}'>{''.join(edges)}</svg>"
-            f"{''.join(nodes)}</div></div></div>")
+@lru_cache(maxsize=1)
+def _tree_version():
+    from .media import STATIC
+    return hashlib.sha256(STATIC.joinpath("roadmap-tree.js").read_bytes()).hexdigest()[:12]
+
+
+def roadmap_map(road, lead):
+    """The title, state and destination are already in the status lists. Add just the geometry and edges."""
+    pos = layout(road)
+    if not pos:
+        return ""
+    nodes = [[iid, *pos[iid], it["after"], int(bool(it["links"]))] for iid, it in items(road).items()]
+    options = "".join(f"<option value='{e(m['id'])}'{' selected' if m is lead else ''}>"
+                      f"{e(m['id'])}{' · ' + e(m['title']) if m['title'] else ''}</option>"
+                      for m in road["milestones"] if m["items"])
+    return (f"<section id='plan-tree' aria-label='Roadmap tree' hidden data-nodes='{e(json.dumps(nodes, separators=(',', ':')))}'>"
+            "<div class='tree-tools'>"
+            f"<select aria-label='Jump to milestone'>{options}</select>"
+            "<button type='button' data-zoom='-1' aria-label='Zoom out'>−</button>"
+            "<button type='button' data-zoom='1' aria-label='Zoom in'>+</button>"
+            "<button type='button' class='tree-home' aria-label='Center current work' title='Center current work'>"
+            "<svg viewBox='0 0 24 24' width='21' height='21' fill='none' stroke='currentColor' stroke-width='2' aria-hidden='true'>"
+            "<circle cx='12' cy='12' r='7'/><circle cx='12' cy='12' r='2'/><path d='M12 1v4m0 14v4M1 12h4m14 0h4'/></svg></button></div>"
+            "<div class='tree-window' tabindex='0' role='region' aria-label='Work flows down. Scroll to explore.'>"
+            "<div class='tree-space'><div class='tree-plot'></div></div></div>"
+            "<div class='tree-key'><span>Prerequisite</span><span>Plan order</span></div>"
+            "<div class='tree-info' aria-live='polite'></div></section>")
 
 
 def research_badge(it):
@@ -17178,7 +17193,6 @@ a.itemref { overflow-wrap:anywhere }
 details.item { border-top:1px solid var(--line); padding:6px 0 } details.item summary { cursor:pointer }
 .st { display:inline-block; min-width:44px; font-size:12px; color:var(--muted) } .item.done summary { color:var(--muted) }
 .item.doing .st { color:var(--accent); font-weight:600 } .item.held .st { color:var(--muted) } .item.verify .st, .st.verify { color:var(--try); font-weight:600 }
-.node.verify { border-color:var(--try) }
 .note { margin:8px 0 0 18px; padding:6px 10px; background:var(--sunk); border-radius:7px }
 /* one project in a list, the whole row a link: state, name, what it is at, what waits; under it, what it is for */
 .nestmap .nmtop { font-size:14px; padding:2px 0 10px; text-align:center }
@@ -17272,6 +17286,57 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mbar .doing, .mlegend .doing { background:color-mix(in srgb, var(--accent) 45%, var(--card)) }
 .mbar .held, .mlegend .held { background:repeating-linear-gradient(135deg, var(--sunk) 0 3px, var(--muted) 3px 4px, var(--sunk) 4px 6px) }
 .mbar .todo, .mlegend .todo { background:var(--line) }
+/* The plan's tree shares the item states and the agent's live indicator with its cards. */
+.tree-toggle:not([hidden]) { float:right; display:flex; align-items:center; justify-content:center; gap:5px;
+  min-height:44px; padding:0 11px; margin:-2px 0 0 9px; font-weight:650; font-size:14px; border-radius:13px;
+  background:color-mix(in srgb,var(--accent) 10%,var(--card)); color:var(--accent); border:1px solid color-mix(in srgb,var(--accent) 32%,var(--card)) }
+.tree-toggle[aria-expanded=true] svg { display:none }
+.tree-toggle[aria-expanded=true]::before { content:''; width:15px; height:12px; background:repeating-linear-gradient(currentColor 0 2px,transparent 2px 5px) }
+.mplan-chips { clear:both }
+.mplan-chips[hidden], #plan-cards[hidden], #plan-tree[hidden] { display:none }
+#plan-tree { clear:both; margin:0 0 16px; border:1px solid var(--line); background:var(--card); border-radius:17px; overflow:hidden }
+.tree-tools { display:flex; align-items:center; gap:4px; padding:7px }
+.tree-tools select { min-width:0; flex:1; height:44px; text-overflow:ellipsis; border:0; font:inherit; font-size:14px; font-weight:650; color:var(--ink); background:var(--card) }
+.tree-tools button, .tree-info button { display:grid; place-items:center; padding:0; min-width:44px; min-height:44px; color:var(--ink); background:var(--sunk); border-radius:11px }
+.tree-tools button { font:500 23px/1 system-ui } .tree-tools button:disabled { opacity:.4 }
+.tree-window { overflow:auto; height:clamp(275px,min(54svh, 100svh - 385px),680px); cursor:grab; border-block:1px solid var(--line);
+  background:radial-gradient(circle,color-mix(in srgb,var(--muted) 21%,transparent) 1px,transparent 1.2px) center / 17px 17px local,
+    color-mix(in srgb,var(--sunk) 76%,var(--card)) }
+.tree-window:active { cursor:grabbing }
+.tree-space { position:relative; margin:auto; overflow:clip; min-height:100% }
+.tree-plot { position:absolute; top:0; left:0; transform-origin:0 0; user-select:none }
+.tree-plot svg { position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:var(--muted); stroke-width:2; pointer-events:none }
+.tree-plot .sequence { stroke-dasharray:4 5; stroke-width:1.6 }
+.tree-plot path.done, .tree-plot path.doing { stroke:var(--accent) }
+.tree-plot path.verify { stroke:var(--try) }
+.twig { position:absolute; padding:10px 12px; background:var(--card); border:1.5px dashed var(--muted); border-radius:15px;
+  display:flex; flex-direction:column; gap:6px; color:var(--ink); text-align:left; font:600 14px/18px system-ui; overflow:hidden }
+.twig b { display:flex; align-items:center; width:100%; gap:6px; font-size:12px; color:var(--muted) }
+.twig i { display:grid; place-items:center; width:18px; height:18px; font:700 15px/1 system-ui }
+.twig small { margin-left:auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 11px ui-monospace,monospace }
+.twig > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; overflow-wrap:anywhere }
+.twig.done { background:color-mix(in srgb,var(--accent) 12%,var(--card)); border:1.5px solid color-mix(in srgb,var(--accent) 45%,var(--card)) }
+.twig.done b, .twig.doing b { color:var(--accent) }
+.twig.done i { background:var(--accent); color:var(--card); border-radius:50%; font-size:12px }
+.twig.held { border-style:solid; border-color:var(--line); background:repeating-linear-gradient(135deg,var(--card) 0 5px,var(--sunk) 5px 7px) }
+.twig.verify { border:2px solid var(--try) } .twig.verify b { color:var(--try) }
+.twig.doing { border:2px solid var(--accent); box-shadow:0 4px 18px color-mix(in srgb,var(--accent) 20%,transparent) }
+.twig.doing::after { content:''; position:absolute; left:0; bottom:0; width:100%; height:4px; background:var(--accent) }
+.twig[aria-pressed=true] { outline:2px solid var(--ink); outline-offset:3px }
+.twig:focus-visible, .twig:hover { outline:3px solid var(--accent); outline-offset:3px }
+@keyframes tree-sweep { from { transform:translateX(-100%) } to { transform:translateX(255%) } }
+@keyframes tree-halo { 65%,100% { box-shadow:0 0 0 8px transparent } }
+@media (prefers-reduced-motion:no-preference) {
+  main:has(.mcard .msdot.working) .twig.doing::after { width:40%; animation:tree-sweep 2.4s ease-in-out infinite; border-radius:4px }
+  main:has(.mcard .msdot.working) .twig.doing i { border-radius:50%; box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 50%,transparent); animation:tree-halo 2.4s ease-out infinite }
+}
+.tree-key { display:flex; justify-content:center; gap:16px; flex-wrap:wrap; padding:9px 0; color:var(--muted); font-size:12px }
+.tree-key span::before { content:''; display:inline-block; width:24px; border-top:2px solid; vertical-align:middle; margin-right:6px }
+.tree-key span + span::before { border-top-style:dashed }
+.tree-info { padding:0 12px 8px; font-size:14px; color:var(--muted) }
+.tree-info a { display:flex; min-height:44px; align-items:center; font-weight:650; overflow-wrap:anywhere }
+.tree-info div { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; margin:3px 10px 2px 0; font-size:13px }
+.tree-info button { font:600 13px system-ui; padding-inline:8px }
 .mplan { margin:0 0 8px; color:var(--muted); font-size:13px; line-height:18px; font-variant-numeric:tabular-nums }
 .mplan b { color:var(--ink) }
 .mplan-bar { display:flex; flex-wrap:wrap; gap:0 3px; position:relative }
@@ -17420,8 +17485,8 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .lane { border:1px solid var(--line); border-radius:12px; padding:8px 10px } .lane p { margin:4px 0 }
 .lanebar { height:5px; border-radius:3px; background:var(--line); margin:5px 0; overflow:hidden } .lanebar i { display:block; height:100%; background:var(--accent) }
 .kindnote { margin:12px 0 2px; font-size:12px; text-transform:uppercase; letter-spacing:.05em }
-.mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:12px }
-@media (max-width:700px) { .mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }   /* phones only: on a computer --navh is the sticky sidebar's full height, which would push the card off screen */
+.mplan, .mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:12px }
+@media (max-width:700px) { .mplan, .mcard[id], details[id^='ms-'], #plan-completed { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }   /* phones only: on a computer --navh is the sticky sidebar's full height, which would push the card off screen */
 details.item > summary .jd { vertical-align:middle; margin-right:4px } .ititle { font-weight:500 } .iid { font-size:12px }
 .donefold > summary { cursor:pointer } .pieces { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 }
 .piece { font-size:12px; border:1px solid var(--line); border-radius:6px; padding:2px 6px } .piece.done { background:var(--line) }
@@ -18312,8 +18377,8 @@ body.copying .keys .selectall { display:block }
   -webkit-user-select:text; user-select:text; -webkit-overflow-scrolling:touch }
 #term { height:calc(100vh - 130px); border-radius:10px; overflow:hidden; background:#16171a; padding:6px }
 #console-state { margin:12px; color:#d7d4ce } #console-state a { color:inherit }
-.mapbox > summary, .ms > summary { cursor:pointer; list-style:none; display:flex; align-items:baseline; gap:12px }
-.mapbox > summary { color:var(--accent); font-size:13px; margin-bottom:10px } .ms > summary h3 { margin:0 }
+.ms > summary { cursor:pointer; list-style:none; display:flex; align-items:baseline; gap:12px }
+.ms > summary h3 { margin:0 }
 .ms[open] > summary { margin-bottom:6px } .ms > summary .msdot { align-self:center }
 /* what people and agents write can hold a long unbroken word (a flag, a path, a URL): it breaks rather than widen a
    phone's page (anywhere, in what they write; at the edge, everywhere else, which never squeezes a row's label to a
@@ -18337,17 +18402,7 @@ svg.chart circle.other { fill:var(--muted); opacity:.45 } .chartkey i.otherkey {
 .chartsw .all, .chartsw:has(.chartall input:checked) .mine { display:none } .chartsw:has(.chartall input:checked) .all { display:block }
 ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
 .timer { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap } .timer.running { color:var(--accent) } .done-group > .ms { padding:6px 0 0 12px } .item .body { padding:4px 0 6px 18px } .item .body p { margin:4px 0 }
-.legend { font-size:13px; color:var(--muted); margin-bottom:10px } .mapwrap { overflow-x:auto; padding-bottom:6px }
-.map { position:relative } .map svg { position:absolute; left:0; top:0 } .map path { fill:none; stroke:var(--line); stroke-width:2 }
-.node { position:absolute; display:flex; flex-direction:column; justify-content:center; gap:2px; padding:6px 10px;
-  border-radius:9px; border:1.5px solid var(--line); background:var(--card); color:var(--ink); text-decoration:none; font-size:13px }
-.node:hover { border-color:var(--accent); z-index:5 } .node.done { background:var(--sunk); color:var(--muted) }
-.node.doing { border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent) }
-.nid { font-size:11px; color:var(--muted) } .ntext { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .dot { position:absolute; top:6px; right:8px; width:8px; height:8px; border-radius:50%; background:var(--flag) }
-.pop { display:none; position:absolute; left:0; top:calc(100% + 6px); width:260px; padding:10px 12px; border-radius:9px;
-  background:var(--card); border:1px solid var(--line); box-shadow:0 6px 20px rgba(0,0,0,.14); color:var(--ink);
-  flex-direction:column; gap:5px; white-space:normal } .node:hover .pop { display:flex }
 .st.done { color:var(--muted) } .st.doing { color:var(--accent); font-weight:600 } .st.todo { color:var(--ink) }
 .navfoot .short { display:none } nav .navrow { display:contents }
 /* A phone: the sidebar becomes one row of chips (dot, name, waiting count), then + and ⚙; it scrolls sideways. */

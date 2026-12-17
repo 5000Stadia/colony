@@ -3571,14 +3571,99 @@ class ProjectRoadmapLayoutTest(BoardBase):
             mocked.start()
             self.addCleanup(mocked.stop)
 
-    def test_the_first_milestone_follows_the_notes_chip_and_precedes_the_map_and_record(self):
+    def test_tree_places_forks_joins_and_independent_items_without_extra_dependencies(self):
+        road = board.roadmap(None, "## M1 — Garden · menu\n- [x] R1 Ground\n- [~] R2 Sow (after R1)\n"
+                             "- [ ] R3 Irrigate (after R1)\n- [ ] R4 Harvest (after R2, R3)\n"
+                             "- [ ] R5 Budget (related: R1)\n## Later\n- Save compost\n")
+        coords = board.layout(road)
+        self.assertEqual(coords, {"R1": (0, 0), "R2": (-.5, 1), "R3": (.5, 1), "R4": (0, 2), "R5": (0, 3)})
+        self.assertEqual(board.items(road)["R5"]["after"], [])
+        cycle = board.roadmap(None, "## M1 — Draft\n- [ ] R1 One (after R2)\n- [ ] R2 Two (after R1)\n")
+        self.assertEqual(len(set(board.layout(cycle).values())), 2)
+        chain = board.roadmap(None, "## M1 — Long\n" + "".join(f"- [ ] R{i} Part\n" for i in range(1500)))
+        self.assertEqual(board.layout(chain)["R1499"], (0, 1499))
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
+    def test_roadmap_tree_on_phone_and_desktop(self):
+        (self.root / "ROADMAP.md").write_text(
+            "## M1 — Watering on schedule\n- [x] R1 Plan the garden\n- [~] R2 Install irrigation\n"
+            "- [ ] R3 Lay drip lines (after R2)\n- [x] R4 Connect rain barrel (after R2)\n"
+            "- [?] R5 Test the water flow (after R3, R4)\n## M2 — Planting\n"
+            "- [~] R6 Mulch, on hold: rain\n- [ ] R7 Plant <peas>\n")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome', args:['--no-sandbox']});
+  try {
+    const [base, shots] = process.argv.slice(1);
+    for (const width of [390, 320, 1280]) {
+      const page = await browser.newPage({viewport:{width,height:844},hasTouch:true,isMobile:width<500,
+        colorScheme:width===320?'dark':'light',reducedMotion:width===320?'reduce':'no-preference'});
+      page.setDefaultTimeout(5000);
+      page.on('pageerror',err=>console.error(err));
+      await page.goto(base + '/?n=plants&view=roadmap');
+      const button=page.locator('.tree-toggle'), tree=page.locator('#plan-tree');
+      assert(await tree.isHidden());
+      assert.equal(await tree.locator('.twig').count(),0);
+      assert((await button.boundingBox()).height>=44);
+      if (shots) await page.screenshot({path:shots+'/list'+width+'.png'});
+      await button.tap();
+      await tree.locator('.twig.doing').waitFor();
+      assert.equal(await tree.locator('path.required').count(),4);
+      assert.equal(await tree.locator('path.sequence').count(),3);
+      assert.equal(await tree.locator('.twig.held').count(),1);
+      assert.equal(await tree.locator('.twig[aria-pressed=true]').getAttribute('data-item'),'R2');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+      assert(await tree.locator('.twig').evaluateAll(bs=>bs.every(b=>b.getBoundingClientRect().height>=44)));
+      await page.locator('.mcard .msdot').first().evaluate(d=>d.className='sdot msdot working');
+      const moving=()=>tree.locator('.twig.doing').evaluate(b=>getComputedStyle(b,'::after').animationName);
+      assert.equal(await moving(),width===320?'none':'tree-sweep');
+      if (shots) await page.screenshot({path:shots+'/tree'+width+'.png'});
+      await page.locator('.mcard .msdot').first().evaluate(d=>d.className='sdot msdot idle');
+      assert.equal(await moving(),'none');
+      await tree.locator('[data-item=R3]').tap();
+      assert.match(await tree.locator('.tree-info').textContent(),/RequiresR2UnlocksR5/);
+      await tree.locator('.tree-info button').last().press('Enter');
+      assert.match(await tree.locator('.tree-info a').textContent(),/R5/);
+      await tree.locator('select').selectOption('M2');
+      assert.equal(await tree.locator('[aria-pressed=true]').getAttribute('data-item'),'R7');
+      assert.match(await tree.locator('.tree-info a').textContent(),/Plant <peas>/);
+      await tree.locator('.tree-home').tap();
+      const transform=()=>tree.locator('.tree-plot').evaluate(b=>b.style.transform);
+      const initial=await transform();
+      await tree.locator('[data-zoom="1"]').tap();
+      assert.notEqual(await transform(),initial);
+      await tree.locator('.tree-info a').tap();
+      await page.waitForURL('**/item?**id=R2');
+      await page.goBack();
+      await tree.locator('.twig.doing').waitFor();
+      assert.notEqual(await transform(),initial);
+      await button.press('Enter');
+      assert(await tree.isHidden() && await page.locator('#plan-cards').isVisible());
+      await page.goto(base + '/?n=plants&view=roadmap&from=review#tree');
+      await tree.locator('.twig.doing').waitFor();
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{httpd.server_address[1]}',
+                                 os.environ.get('COLONY_TEST_SHOTS', '')], capture_output=True, text=True, timeout=65)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_tree_and_first_milestone_follow_the_notes_chip_and_precede_the_record(self):
         page = board.render(board.registry(), 0, "roadmap")
         first = page.index("id='ms-M1'")
         self.assertLess(page.index("1 of your notes waiting"), first)
         for marker in ("class='versions'", "class='vision'", "class='card measures'",
                        "class='card fold warnings'", "id='waitingbox'"):
             self.assertNotIn(marker, page)
-        landmarks = (first, page.index("<details class='mapbox'>"), page.index("id='history'"),
+        landmarks = (page.index("class='tree-toggle'"), page.index("id='plan-tree'"), first, page.index("id='history'"),
                      page.index("id='messages'"))
         self.assertEqual(sorted(landmarks), list(landmarks))
 

@@ -204,6 +204,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 - **The roadmap** shows progress across milestones. Tap a status count under the progress bar to see the
   matching items grouped by milestone. Tap it again to collapse, or tap another status to switch. Each open
   milestone has its own counts and an **All items** list.
+  **Tree** opens the plan on a zoomable canvas. Solid branches show named prerequisites, dashed lines
+  show sequence order, and independent items stand apart. Tap a card to see its links or open the item.
+  Use the milestone picker to jump or the target button to return to current work. **List** returns to the cards.
   **Later** holds deferred ideas at the end of the plan. The agent saves each as a plain bullet in `ROADMAP.md`
   so it stays out of progress counts and schedules. When planning resumes, the agent compares the notes with
   planned and finished work. When the agreed work runs out, you choose which remaining ideas to plan.

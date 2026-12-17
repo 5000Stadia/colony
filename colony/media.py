@@ -17,7 +17,7 @@ def version():
 
 def asset(name):
     """Only shipped assets, never a user-supplied filesystem path (also works in colony.pyz)."""
-    allowed = {'media.js', 'media.css'} | set(json.loads(STATIC.joinpath('pdfjs-assets.json').read_text()))
+    allowed = {'media.js', 'media.css', 'roadmap-tree.js'} | set(json.loads(STATIC.joinpath('pdfjs-assets.json').read_text()))
     if name not in allowed:
         return None
     kind = {'js': 'text/javascript', 'mjs': 'text/javascript', 'css': 'text/css', 'wasm': 'application/wasm'}
