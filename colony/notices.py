@@ -16,18 +16,30 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def gauge_row(kind, label, used, expected, *, early=None):
-    # Throttle's bar needs only the use and the forecast: in a week's first two days there is no expected mark yet,
-    # and a hold that counted that week still shows it (Dec 16: a band said both weeks and drew one)
+def hours(h):
+    return f"{h:.1f}" if h < 10 else f"{h:.0f}"
+
+
+def versus(a, b):
+    return ">" if a > b else "<" if a < b else "="
+
+
+def gauge_row(kind, label, used, expected, *, early=None, line=None, accent=None):
+    # Throttle's bar needs only the use and the forecast (a band said both weeks and drew one, Dec 16); its caption
+    # writes out the comparisons that hold the week, so each bar shows why it counts
     if used is None or (kind == "throttle" and early is None) or (kind != "throttle" and expected is None):
         return ""
     if kind == "throttle":
-        gap = f"runs out {early:.0f} h early"
-    elif expected - used < 0:
-        gap = f"{used - expected:.0f} points ahead of pace"
+        pace = f" {versus(round(used), round(expected))} {expected:.0f}% expected" if expected is not None else ""
+        runs = f"runs out {hours(early)} h early"
+        if line is not None:
+            sign = "=" if hours(early) == hours(line) else versus(early, line)
+            runs += f" {sign} {hours(line)} h line"
+        caption = f"{used:g}% used{pace} · {runs}"
     else:
-        gap = f"{expected - used:.0f} points of room"
-    caption = f"{used:g}% used · " + (f"{expected:.0f}% expected by now · " if expected is not None else "") + gap
+        gap = (f"{used - expected:.0f} points ahead of pace" if expected - used < 0 else
+               f"{expected - used:.0f} points of room")
+        caption = f"{used:g}% used · {expected:.0f}% expected by now · {gap}"
     fill = max(0, min(100, used))
     marks = ""
     if expected is not None:
@@ -35,7 +47,9 @@ def gauge_row(kind, label, used, expected, *, early=None):
         gap_class = "g-gap over-used" if fill > tick else "g-gap"
         marks = (f"<span class='{gap_class}' style='left:{min(fill, tick):g}%;width:{abs(tick - fill):g}%'></span>"
                  f"<span class='g-tick' style='left:{tick:g}%'></span>")
-    return (f"<span class='g-row'><span>{e(label)}</span><span class='g-bar' aria-hidden='true'>"
+    # the bar takes its provider's colour; the band around it keeps Turbo and Throttle's own
+    tint = f" style='--prov:{e(accent)}'" if accent else ""
+    return (f"<span class='g-row'{tint}><span>{e(label)}</span><span class='g-bar' aria-hidden='true'>"
             f"<span class='g-used' style='width:{fill:g}%'></span>{marks}</span>"
             f"<span class='g-cap'>{e(caption)}</span></span>")
 
@@ -103,7 +117,8 @@ def turbo_band(root, view, settings, now):
     choices_tile = tile("turbo", root, view, episode, tell, f"Turbo: {project} is turned up",
                         (used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."), choices)
     return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
-                gauge_rows=gauge_row("turbo", label, pace.get("used"), pace.get("expected")),
+                gauge_rows=gauge_row("turbo", label, pace.get("used"), pace.get("expected"),
+                                     accent=providers.get(key).accent),
                 choices_tile=choices_tile, opened=opened)
 
 
@@ -144,7 +159,8 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     facts, rows = [], []
     for key, w in hold["weeks"].items():
         label = providers.get(key).label
-        rows.append(gauge_row("throttle", label, w.get("used"), w.get("expected"), early=w.get("early")))
+        rows.append(gauge_row("throttle", label, w.get("used"), w.get("expected"), early=w.get("early"),
+                              line=w.get("line"), accent=providers.get(key).accent))
         if w.get("used") is None or w.get("early") is None:
             continue
         reset = usage.when(w["reset"])

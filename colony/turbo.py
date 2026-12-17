@@ -54,14 +54,15 @@ def window_start(resets_at, length, began):
     return began if began and began[0] > resets_at - length else (resets_at - length, 0)
 
 
-def expected(resets_at, now, length=WEEK, began=None):
-    """How much of a window should be used by now to reach 99% the hour before it resets; None in the first two days. began:
+def expected(resets_at, now, length=WEEK, began=None, *, wait=FROM):
+    """How much of a window should be used by now to reach 99% the hour before it resets; None in the first two days
+    (wait: Throttle's bar shows the mark from the start, Dec 16, since it only draws what holds a project). began:
     (when, its use then) where the week was cut back partway (pool.began): judged from there, not from a week before
     its reset (Dec 9: Claude's week, reset on Monday evening, read 11 points behind at 57% when it was on course to
     run out a day early)."""
     start, base = window_start(resets_at, length, began)
     elapsed, length = now - start, resets_at - start
-    if elapsed < FROM * length / WEEK or now >= resets_at or length <= HOUR:     # a cut-back week waits less
+    if elapsed < wait * length / WEEK or now >= resets_at or length <= HOUR:     # a cut-back week waits less
         return None
     return min(TARGET, base + (TARGET - base) * elapsed / (length - HOUR))
 

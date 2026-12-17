@@ -50,7 +50,7 @@ def over_line(key, now):
     if now - began[0] < turbo.DAY:
         return None
     if forecast := _forecast(key, now, used, reset):
-        return dict(forecast, used=used, expected=turbo.expected(reset, now, began=began), reset=reset)
+        return dict(forecast, used=used, expected=turbo.expected(reset, now, began=began, wait=0), reset=reset)
 
 
 def lift_at(key, week, now):
