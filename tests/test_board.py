@@ -15263,6 +15263,22 @@ class UsagePageTest(BoardBase):
         self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
         self.assertNotIn(board.PALETTE["amber"][0], page)
 
+    def test_usage_marks_even_pace_on_each_window_and_honors_a_week_cut(self):
+        from colony import pool
+        # A weekly cut to 20% an hour ago with an hour left puts even pace at 60%.
+        with patch.object(pool, "began", return_value=(self.clock - 3600, 20)), patch.object(time, "time", return_value=self.clock):
+            page = board.tokens_html()
+            self.assertEqual(page.count("class='g-tick'"), 3)
+            self.assertIn("class='g-gap over-used' style='left:60%;width:4%'", page)
+            self.assertIn("Even pace · 60%", page)
+            self.assertIn("class='g-gap' style='left:28%;width:65.3333%'", page)
+            self.assertIn("Even pace · 93%", page)
+            self.assertNotIn("class='g-tick'", board.tokens_html(brief=True))
+        for reset in (None, self.clock - 1, self.clock):
+            bar = board.usage_bar("codex", "weekly", 0, reset, "", self.clock)
+            self.assertNotIn("Even pace", bar)
+            self.assertNotIn("g-tick", bar)
+
     def test_safe_pause_explains_what_triggers_it_and_when_work_resumes(self):
         for overall, cap, expected in (("98", "99", "98% of its 5-hour allowance or 98% of its week"),
                                        ("97", "95.5", "95.5% of its 5-hour allowance or 97% of its week"),
@@ -15338,6 +15354,7 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.scratch_line(1, True, {}), ("The daily scratch check is running.", True))
         self.assertEqual(pacing.scratch_line(1, False, {"at": now, "removal": 1, "freed": {"count": 2}}),
                          ("The last check cleared 2 scratch entries.", False))
+        self.assertIn("new 24-hour rule starts at the next check", pacing.scratch_line(1, False, {"at": now, "removal": 3})[0])
         self.assertEqual(pacing.scratch_line(0, False, {"at": now, "due": {"count": 3}}),
                          ("Counting eligible entries without clearing them. The last check found 3 eligible.", False))
 
@@ -15545,6 +15562,19 @@ class ComputerTest(BoardBase):
                                              + size[str(scratch)], str(inner): size[str(inner)]})
         self.assertEqual(saved["colony"], size[str(board.home())] - size[str(resources._saved())], "the count's own file after")
 
+    def test_disk_totals_follow_the_filesystem_even_before_the_next_folder_count(self):
+        from colony import resources
+        from types import SimpleNamespace
+        st = SimpleNamespace(f_frsize=1000, f_blocks=1000, f_bfree=300, f_bavail=250)
+        resources._saved().write_text(json.dumps(dict(at=time.time(), projects={str(self.root): 500000})))
+        with patch.object(resources.os, "statvfs", return_value=st), patch.object(resources, "_count") as count:
+            before = resources.disk([self.root])
+            self.assertEqual((before["free"], before["reserved"], before["rest"]), (250000, 50000, 200000))
+            st.f_bfree, st.f_bavail = 800, 750
+            after = resources.disk([self.root])
+            self.assertEqual((after["free"], after["reserved"], after["rest"], after["parts"]), (750000, 50000, 200000, []))
+            count.assert_not_called()
+
     def test_a_shared_worktree_is_counted_once_under_its_own_project(self):
         from colony import maintenance, resources
         shared = Path(self.tmp.name) / "helper"
@@ -15595,11 +15625,16 @@ class ComputerTest(BoardBase):
         with patch.object(resources, "reading", return_value=got):
             self.assertIn("Old scratch the daily check would clear: 41.0 GB. Unclaimed scratch accounts for 11.0 GB.",
                           board.computer_html(board.projects(board.registry())))
+        got["disk"]["reserved"] = 80e9
+        got["disk"]["rest"] -= 80e9
         maintenance._keep({"at": time.time(), "removal": 3, "due": {"bytes": 0}, "freed": {"bytes": 41e9, "count": 7},
                            "unclaimed": {"freed": {"bytes": 11e9, "count": 2}}})
         with patch.object(resources, "reading", return_value=got):
-            self.assertIn("The daily check cleared 41.0 GB last night. Unclaimed scratch accounts for 11.0 GB.",
-                          board.computer_html(board.projects(board.registry())))
+            card = board.computer_html(board.projects(board.registry()))
+            self.assertIn("Last cleanup,", card)
+            self.assertIn("41.0 GB cleared (after 72 hours untouched). Unclaimed scratch accounts for 11.0 GB.", card)
+            self.assertIn("System reserved <b>80.0 GB</b>", card)
+            self.assertIn("1.2 TB of 2.0 TB used · 700 GB free", card)
         self.assertNotIn("id='computer'", board.home_page(board.registry()), "no accounts to read: no card")
 
 

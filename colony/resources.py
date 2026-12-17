@@ -168,7 +168,9 @@ def disk(roots):
         st = os.statvfs(Path.home())
     except OSError:
         return None
-    whole, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+    whole = st.f_blocks * st.f_frsize
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    available = max(0, min(st.f_bfree, st.f_bavail)) * st.f_frsize
     try:
         got = json.loads(_saved().read_text())
     except (OSError, ValueError):
@@ -179,7 +181,13 @@ def disk(roots):
     rows = {str(r): r for r in roots}
     parts = [(("project", rows[k]), v) for k, v in (got.get("projects") or {}).items() if k in rows]
     parts += [(COLONY, got["colony"])] if got.get("colony") else []
-    out = _whole(whole, parts, whole - free)
+    # An older folder count can exceed the entire disk's live usage after a cleanup.
+    # Keep the filesystem totals authoritative until the next scheduled count.
+    if sum(v for _, v in parts) > used:
+        parts = []
+    out = _whole(whole, parts, used)
+    out["reserved"] = whole - used - available
+    out["free"] = available
     out["at"] = got.get("at")
     return out
 

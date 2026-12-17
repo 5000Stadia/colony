@@ -150,7 +150,10 @@ def scratch_line(days, running, state):
         return "Counting eligible entries without clearing them." + last, False
     if state.get("at") and state.get("removal"):
         count = (state.get("freed") or {}).get("count", 0)
-        return f"The last check cleared {count} scratch {'entry' if count == 1 else 'entries'}.", False
+        line = f"The last check cleared {count} scratch {'entry' if count == 1 else 'entries'}."
+        if days != state["removal"]:
+            line += f" The new {days * 24}-hour rule starts at the next check."
+        return line, False
     return "Waiting for the next daily check to clear eligible scratch.", False
 
 
@@ -243,7 +246,8 @@ def html(settings, roots, now):
                     "Off by default. Turn on if you plan to reset a program early. Colony tries to use its remaining allowance first.",
                     early_switches(programs, marks, "/usage#early-reset"), values=True))
     rows.append(row("scratch-clearing", "Scratch clearing", scratch_line(days, maintenance.running(), maintenance.state()),
-                    "Set how many days temporary files can sit untouched before daily cleanup. Off counts them without deleting them.",
+                    f"Cleanup runs daily at {maintenance.HOUR[0]}:{maintenance.HOUR[1]:02d} a.m. on this computer. "
+                    "Set how many days temporary files can sit untouched. Off counts them without deleting them.",
                     value_form("scratch-clearing", field("scratch_clear", days, "Scratch age in days", unit=" day" if days == 1 else " days")),
                     values=True))
     return "<h2>Pacing dials</h2><div class='card pacing-card'>" + "".join(rows) + "</div>"

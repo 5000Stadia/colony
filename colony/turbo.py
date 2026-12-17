@@ -840,7 +840,7 @@ def line(key, now=None, named=True):
     p = judged(key, now, rec.get("on"))
     if p["expected"] is None:
         return f"{head}turbo off ({p['why']})"
-    use = (f"{head}{p['used']:g}% used, {p['expected']:.0f}% expected, "
+    use = (f"{head}{p['used']:g}% used, {p['expected']:.0f}% at even pace, "
            f"{hours_text(p['ahead_hours'], p['left_hours'])}")
     if p["early"]:
         return f"{use} · turbo on, {EARLY_WHY}"

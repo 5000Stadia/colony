@@ -16,11 +16,19 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
+def gauge_marks(used, expected):
+    """The moving stripe between actual use and the even-pace tick."""
+    fill, tick = (max(0, min(100, value)) for value in (used, expected))
+    gap_class = "g-gap over-used" if fill > tick else "g-gap"
+    return (f"<i class='{gap_class}' style='left:{min(fill, tick):g}%;width:{abs(tick - fill):g}%'></i>"
+            f"<i class='g-tick' style='left:{tick:g}%'></i>")
+
+
 def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False,
               accent=None, phase=None, forecast=None, early_hours=None, reset=None):
     if used is None or expected is None:
         return ""
-    caption = f"{used:g}% used, {expected:.0f}% expected"
+    caption = f"{used:g}% used, {expected:.0f}% at even pace"
     if on_schedule and phase is None:
         caption += f", on schedule to use its week, {left_hours:.0f} h left"
     elif position is not None and phase not in ("finishing", "used_up"):
@@ -39,12 +47,7 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
     elif phase == "used_up":
         caption += f", used up, resets {usage.when(reset)}"
     fill = max(0, min(100, used))
-    marks = ""
-    if expected is not None:
-        tick = max(0, min(100, expected))
-        gap_class = "g-gap over-used" if fill > tick else "g-gap"
-        marks = (f"<span class='{gap_class}' style='left:{min(fill, tick):g}%;width:{abs(tick - fill):g}%'></span>"
-                 f"<span class='g-tick' style='left:{tick:g}%'></span>")
+    marks = gauge_marks(used, expected)
     # the bar takes its provider's colour; the band around it keeps Turbo and Throttle's own
     tint = f" style='--prov:{e(accent)}'" if accent else ""
     return (f"<span class='g-row'{tint}><span>{e(label)}</span><span class='g-bar' aria-hidden='true'>"
@@ -107,7 +110,7 @@ def turbo_band(root, view, settings, now):
         if pace.get("hold"):
             used += " Turbo is waking no new work while the week is on course to run out early."
     elif pace.get("expected") is not None:
-        used += f" {pace['expected']:.0f}% is expected by now. On day {pace['day']}, Turbo starts at {pace['threshold']} points behind pace and stays on until the week catches up."
+        used += f" {pace['expected']:.0f}% would be even pace now. On day {pace['day']}, Turbo starts at {pace['threshold']} points behind pace and stays on until the week catches up."
     work = ", ".join(f"research on {want[k]}" if k == "research" else turbo.WORDS[k] for k in want)
     episode = turbo_episode(key, pace)
     tell, opened = notice_state(settings, "turbo", str(root), episode, now)

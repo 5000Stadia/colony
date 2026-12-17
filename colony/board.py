@@ -3865,15 +3865,21 @@ def computer_html(plist, *, test_slots=False):
     def bar(title, head, part, fmt, note=""):
         whole = part["whole"] or 1
         pieces = [(key(w), v) for w, v in part["parts"]] + [(rest_key, part["rest"])]
+        rest_label = "Everything else" if part["parts"] else "Used"
+        reserved = part.get("reserved", 0)
         seg = "".join(f"<span style='width:{v / whole * 100:.2f}%;{dot(paint(w))}' "
-                      f"title='{e(say(w) if w != rest_key else 'Everything else')}: {e(fmt(v))}'></span>"
+                      f"title='{e(say(w) if w != rest_key else rest_label)}: {e(fmt(v))}'></span>"
                       for w, v in pieces if v / whole >= 0.001)
+        if reserved:
+            seg += (f"<span class='disk-reserved' style='width:{reserved / whole * 100:.2f}%' "
+                    f"title='Reserved by the filesystem: {e(fmt(reserved))}'></span>")
         mine = sum(v for _, v in pieces[:-1]) or 1           # named: a share of the bar, or of what colony's hold (on
         shown = [(w, v) for w, v in pieces[:-1] if v / whole >= 0.005 or v / mine >= 0.05]  # a big disk, all slivers)
         others = sum(v for w, v in pieces[:-1]) - sum(v for _, v in shown)
         legend = ("".join(f"<span class='uk'><i style='{dot(paint(w))}'></i>{e(say(w))} <b>{e(fmt(v))}</b></span>" for w, v in shown)
                   + (f"<span class='uk muted'>others {e(fmt(others))}</span>" if others / whole >= 0.001 else "")
-                  + f"<span class='uk'><i style='{dot(paint(rest_key))}'></i>Everything else <b>{e(fmt(part['rest']))}</b></span>"
+                  + f"<span class='uk'><i style='{dot(paint(rest_key))}'></i>{rest_label} <b>{e(fmt(part['rest']))}</b></span>"
+                  + (f"<span class='uk'><i class='disk-reserved'></i>System reserved <b>{e(fmt(reserved))}</b></span>" if reserved else "")
                   + f"<span class='uk'><i class='free'></i>Free <b>{e(fmt(part['free']))}</b></span>")
         return (f"<div class='uwin'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
                 f"<div class='ubar' role='img' aria-label='{e(title)}: {e(head)}'>{seg}</div>"
@@ -3894,10 +3900,12 @@ def computer_html(plist, *, test_slots=False):
         out.append(test_slots_html())
     disk = got["disk"] if got else resources.disk(plist)
     if disk:
-        note = ("<p class='muted ucount'>Counting each project's share, in the background: a minute or two.</p>" if not disk["at"]
-                else f"<p class='muted ucount'>Each project's share as counted at {e(time.strftime('%-I:%M %p', time.localtime(disk['at'])))}"
-                     " (every half hour); used and free as they are now." + scratch_note(gb) + "</p>")
-        out.append(bar("Disk", f"{gb(disk['whole'] - disk['free'])} of {gb(disk['whole'])} used · {gb(disk['free'])} free", disk, gb, note))
+        shares = ("Counting each project's share in the background." if not disk["at"] else
+                  f"Project shares counted at {e(time.strftime('%-I:%M %p', time.localtime(disk['at'])))} (every half hour)."
+                  if disk["parts"] else "Project shares unavailable until the next count.")
+        note = f"<p class='muted ucount'>Live totals. {shares}{scratch_note(gb)}</p>"
+        used = disk["whole"] - disk["free"] - disk.get("reserved", 0)
+        out.append(bar("Disk", f"{gb(used)} of {gb(disk['whole'])} used · {gb(disk['free'])} free", disk, gb, note))
     return ("<h2>This computer</h2><div class='card'>" + "".join(out)
             + "<p class='muted ucount'>A project's part is its console and all it started; on disk, its folder, its "
               "temp folder and its conversations. Colony itself is the board and what it runs. Live while this page is open.</p></div>")
@@ -3927,7 +3935,9 @@ def scratch_note(gb):
     got = maintenance.state()
     if got.get("removal"):
         freed = (got.get("freed") or {}).get("bytes", 0)
-        line = f" The daily check cleared {gb(freed)} last night." if freed else ""
+        at = time.strftime("%b %-d at %-I:%M %p", time.localtime(got["at"])) if got.get("at") else ""
+        size = gb(freed) if freed >= 1e9 else f"{freed / 1e6:.0f} MB" if freed >= 1e6 else "<1 MB" if freed else "0 MB"
+        line = f" Last cleanup{', ' + at if at else ''} · {e(size)} cleared (after {got['removal'] * 24} hours untouched)."
         key = "freed"
     else:
         due = (got.get("due") or {}).get("bytes", 0)
@@ -10482,6 +10492,21 @@ def hair_html(reg=None):
     return html
 
 
+def usage_bar(key, name, used, reset, segments, now, *, brief=False):
+    """Keep the project split visible beneath the same pace marks as the work notices."""
+    from . import notices, pool, providers, tokens, turbo
+    bar = (f"<div class='ubar' role='img' aria-label='{used:g}% of the {e(name)} limit used'>"
+           f"{segments}</div>")
+    if brief or not reset or reset <= now:
+        return bar
+    began = pool.began(key, now, reset) if name == "weekly" else None
+    expected = turbo.expected(reset, now, tokens.SPANS[name], began)
+    accent = providers.get(key).accent or "var(--ink)"
+    return (f"<div class='u-pace' style='--prov:{e(accent)};--tick:{expected:g}%'>"
+            f"<div class='u-track'>{bar}{notices.gauge_marks(used, expected)}</div>"
+            f"<div class='u-even'>Even pace · {expected:.0f}%</div></div>")
+
+
 def tokens_html(brief=False, *, heading=None):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
@@ -10498,6 +10523,7 @@ def tokens_html(brief=False, *, heading=None):
                                      + "".join(f"<td>{num(v.get(w, 0))}</td>" for w in ws) + "</tr>")
     clock = lambda ts: time.strftime("%-I:%M %p" if time.localtime(ts)[:3] == time.localtime()[:3] else "%a %-I:%M %p", time.localtime(ts))
     out, (_, every, cached) = [], tokens.windows()
+    now, has_pace = time.time(), False
     for key, prov in pv.PROVIDERS.items():
         limits = usage.read(key)
         rows, totals, reads = tokens.windows(prog=key)
@@ -10520,10 +10546,12 @@ def tokens_html(brief=False, *, heading=None):
                       if parts else "")
             if used and looked and reset and not parts:
                 legend = "<span class='muted'>No tokens recorded from this machine in this window.</span>"
+            if not brief and reset and reset > now:
+                has_pace = True
             when = f"resets {e(clock(reset))}" if reset else "reset time unavailable"
             bars.append(f"<div class='uwin'><div class='uhead'><b>{e(name.capitalize())} window</b><span class='muted'>"
                         f"{used:g}% used · {when}</span></div>"
-                        f"<div class='ubar' role='img' aria-label='{used:g}% of the {e(name)} limit used'>{seg}</div>"
+                        + usage_bar(key, name, used, reset, seg, now, brief=brief)
                         + (f"<div class='ulegend'>{legend}</div>" if legend else "") + "</div>")
         if not bars and not (looked and any(totals.values())):
             continue
@@ -10543,6 +10571,9 @@ def tokens_html(brief=False, *, heading=None):
                     + "".join(f"<td>{over[w] / totals[w]:.1%}</td>" if totals[w] else "<td>–</td>" for w in ws) + "</tr>" if mine else "")
                  + "</table>")
         out[-1].append(table)
+    if has_pace:
+        start += ("<p class='muted u-explain'>The marker shows how much you’d have used by now "
+                  "at a steady rate to reach 100% at reset.</p>")
     out = ["<div class='usage-program'>" + "".join(parts) + "</div>" for parts in out]
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
@@ -17541,10 +17572,18 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
 .ubar span.unattributed { --c:var(--muted); --cd:var(--muted) }
+.u-explain { font-size:14px; margin:0 0 12px }
+.u-track { position:relative }
+.u-track .g-gap { border-radius:4px }
+.u-pace .u-track .g-tick { border-radius:2px; box-shadow:0 0 0 1px var(--card); top:-2px; bottom:-4px }
+.u-even { position:relative; left:clamp(0%, calc(var(--tick) - 5em), 100% - 10em); width:10em;
+  margin-top:5px; text-align:center; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums }
 .ulegend { display:flex; flex-wrap:wrap; gap:3px 12px; margin-top:6px; font-size:12.5px }
 .ulegend i, table.tokens i.key { display:inline-block; width:9px; height:9px; border-radius:2px; background:var(--c); margin-right:5px; vertical-align:0 }
 @media (prefers-color-scheme: dark) { .ubar span, .ulegend i, table.tokens i.key { background:var(--cd) } }
 .ulegend i.free { background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line) } .ucount { margin:5px 0 0; font-size:12.5px }
+.ubar span.disk-reserved, .ulegend i.disk-reserved {
+  background:repeating-linear-gradient(135deg,var(--muted) 0 2px,var(--sunk) 2px 4px) }
 table.tokens tr.sub td:has(> i.key) { position:relative; padding-left:30px } table.tokens i.key { position:absolute; left:14px; top:.62em }
 table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; text-align:left }
 .usage-page { display:block; --accent:var(--board-accent); --usage-width:1160px; --usage-gutter:clamp(12px, 3vw, 32px) }
@@ -17717,15 +17756,15 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .work-notice .g-bar { position:relative; height:12px; border-radius:6px; background:var(--card);
   border:1px solid color-mix(in srgb,var(--notice-ink) 30%,var(--line)); overflow:hidden }
 .work-notice .g-used { position:absolute; inset:0 auto 0 0; background:var(--prov, var(--notice-ink)); opacity:.85 }
-.work-notice .g-gap { position:absolute; inset-block:0;
+:is(.work-notice,.u-pace) .g-gap { position:absolute; inset-block:0;
   background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--prov, var(--notice-ink)) 45%,transparent) 0 3px,transparent 3px 6px);
   animation:notice-shimmer 1.4s ease-in-out infinite alternate }
-.work-notice .g-gap.over-used {
+:is(.work-notice,.u-pace) .g-gap.over-used {
   background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--card) 75%,transparent) 0 3px,transparent 3px 6px) }
-.work-notice .g-tick { position:absolute; inset-block:0; width:2px; background:var(--ink); transform:translateX(-50%) }
+:is(.work-notice,.u-pace) .g-tick { position:absolute; inset-block:0; width:2px; background:var(--ink); transform:translateX(-50%) }
 .work-notice .g-cap { grid-column:2; color:var(--muted); font-size:12px }
 @keyframes notice-shimmer { from { opacity:.35 } to { opacity:1 } }
-@media (prefers-reduced-motion: reduce) { .work-notice .g-gap { animation:none } }
+@media (prefers-reduced-motion: reduce) { :is(.work-notice,.u-pace) .g-gap { animation:none } }
 .notice-tile { margin:8px 0; padding:12px 14px; border:1px solid var(--line); border-left:4px solid var(--notice-ink);
   border-radius:10px; background:var(--card); font-size:14px }
 .notice-tile h3 { margin:0 0 6px; font-size:15px }

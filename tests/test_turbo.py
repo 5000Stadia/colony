@@ -717,7 +717,7 @@ class TurboTest(TurboBase):
     def test_the_board_shows_the_pace_and_takes_the_options(self):
         self.assertTrue(turbo.tick(self.now))
         page = board.settings_page(board.registry())
-        self.assertIn("Pace: 20% used, 57% expected, 62 h behind pace, 72 h left · turbo on until it resets", page)
+        self.assertIn("Pace: 20% used, 57% at even pace, 62 h behind pace, 72 h left · turbo on until it resets", page)
         self.assertIn("name='turbo_claude' value='on' checked", page)
         self.assertIn("Turbo: Claude Code: 20% used", board.models_page(board.registry()))
         form = board.project_settings_form(0, {}, root=self.root)
@@ -726,7 +726,7 @@ class TurboTest(TurboBase):
         usage.folder().mkdir(parents=True, exist_ok=True)
         (usage.folder() / "claude.json").write_text(json.dumps(self.readings["claude"]))    # for the command, run apart
         out = self.cli("turbo").stdout
-        self.assertIn("Claude Code: 20% used, 57% expected, 62 h behind pace, 72 h left · turbo on", out)
+        self.assertIn("Claude Code: 20% used, 57% at even pace, 62 h behind pace, 72 h left · turbo on", out)
         self.assertIn("  plants: going deeper; last note", out, "the command reads the real default: no stronger models")
         self.assertRegex(out, r"; research advice .+ \(turbo-advice-\d{4}-\d{2}-\d{2}\.md\)")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
@@ -788,8 +788,8 @@ class NoticeTest(TurboBase):
         pace = turbo.load()["claude"]
         self.assertEqual(page.count("class='g-row'"), 1)
         self.assertIn("class='g-row' style='--prov:#D97757'><span>Claude Code</span>", page)
-        self.assertIn("20% used, 57% expected, 62 h behind pace, 72 h left", page)
-        self.assertIn(f"20% of its week. 57% is expected by now. On day {pace['day']}, "
+        self.assertIn("20% used, 57% at even pace, 62 h behind pace, 72 h left", page)
+        self.assertIn(f"20% of its week. 57% would be even pace now. On day {pace['day']}, "
                       f"Turbo starts at {pace['threshold']} points", page)
         self.assertIn("this project is turned up for going deeper.", page,
                       "it says what Turbo did: a note sent, and no stronger models to give")
@@ -1360,7 +1360,7 @@ class ThrottleTest(TurboBase):
     def test_the_bar_shows_the_even_pace_mark_and_hours(self):
         row = notices.gauge_row("Codex", 45, 21, position=24, ahead_hours=40.7, left_hours=132.72, accent="#10A37F")
         self.assertIn("class='g-row' style='--prov:#10A37F'><span>Codex</span>", row)
-        self.assertIn("45% used, 21% expected, 24 points (41 h) ahead, 133 h left", row)
+        self.assertIn("45% used, 21% at even pace, 24 points (41 h) ahead, 133 h left", row)
         self.assertIn("g-tick", row)
         row = notices.gauge_row("Codex", 45, 50, position=-5, ahead_hours=-8.4, left_hours=84)
         self.assertIn("5 points (8 h) behind, 84 h left", row)
@@ -1385,8 +1385,8 @@ class ThrottleTest(TurboBase):
         self.assertIn(f"Together {hold['blend']:.1f} points ahead of pace, past the "
                       f"{hold['tolerance']:.1f}-point ({hold['tolerance_hours']:.1f} h) tolerance", page)
         self.assertIn(f"At this project’s spend mix ({hold['factor']:.1f}×)", page)
-        self.assertIn("80% used, 57% expected, 23 points (38 h) ahead, 72 h left", page)
-        self.assertIn("80% used, 59% expected, 21 points (36 h) ahead, 70 h left", page)
+        self.assertIn("80% used, 57% at even pace, 23 points (38 h) ahead, 72 h left", page)
+        self.assertIn("80% used, 59% at even pace, 21 points (36 h) ahead, 70 h left", page)
         turn = f"next automatic turn about {usage.when(hold['lift_at'])}"
         self.assertIn(f"<li>Next{turn[4:]}.</li>", page)
         self.assertIn(f"class='status-throttle muted'>Throttle: <span data-lift-at='{hold['lift_at']}'>{turn}", page)
@@ -1431,7 +1431,7 @@ class ThrottleTest(TurboBase):
         self.assertIn("points ahead of pace, past the", page)
         self.assertEqual(page.count("class='g-row'"), 2)
         self.assertEqual(page.count("class='g-tick'"), 2)
-        self.assertIn("80% used, 21% expected, 59 points (98 h) ahead, 132 h left", page)
+        self.assertIn("80% used, 21% at even pace, 59 points (98 h) ahead, 132 h left", page)
 
     def test_a_project_paused_by_the_person_is_not_held_by_throttle(self):
         board.pause_project(self.root)
