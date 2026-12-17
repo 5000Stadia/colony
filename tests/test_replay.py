@@ -11,6 +11,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from colony import replay
@@ -69,6 +70,147 @@ class TurnTest(unittest.TestCase):
         rows = self.rows()
         self.assertIsNone(replay.prompt_of(rows[2]))
         self.assertIsNone(replay.prompt_of(rows[5]))
+
+
+class CompactionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.moment = {"program": "claude", "transcript": "/home/p/s.jsonl", "prompt": "starting prompt",
+                       "project": "/home/project"}
+        self.prompt = self.row("p", "d", "starting prompt")
+        self.history = [self.row("a", None, "an earlier decision"),
+                        self.row("b", "a", "the pre-boundary tail " + "x" * 1000, "assistant"),
+                        {"uuid": "c", "parentUuid": None, "logicalParentUuid": "b", "type": "system",
+                         "subtype": "compact_boundary", "compactMetadata": {"preTokens": 150, "postTokens": 50}},
+                        dict(self.row("s", "c", "native summary"), isCompactSummary=True),
+                        {"uuid": "h", "parentUuid": "s", "type": "attachment",
+                         "attachment": {"type": "hook_success", "content": "restored carry"}},
+                        self.row("d", "h", "a new exchange")]
+        self.transcript = self.tmp / "fs" / self.moment["transcript"].lstrip("/")
+        self.write_rows(self.transcript, self.history)
+        self.write_rows(self.tmp / "original" / "turn.jsonl", [self.prompt])
+        (self.tmp / "moment.json").write_text(json.dumps(self.moment))
+
+    def row(self, uid, parent, text, role="user"):
+        return {"uuid": uid, "parentUuid": parent, "type": role,
+                "message": {"content": text if role == "user" else [{"type": "text", "text": text}]}}
+
+    def write_rows(self, path, rows):
+        write(path, "".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_whole_splices_the_actual_post_boundary_exchange_onto_the_old_tail(self):
+        lines, _, _ = replay.conversation_at(self.tmp, self.moment)
+        self.assertEqual([json.loads(l) for l in lines], self.history)
+        lines, meta, head = replay.conversation_at(self.tmp, self.moment, whole=True)
+        restored = [json.loads(l) for l in lines]
+        self.assertEqual(restored, self.history[:2] + [dict(self.history[-1], parentUuid="b")])
+        self.assertEqual((meta["preTokens"], head), (150, "d"))
+        self.assertEqual(replay.judge_history(lines, head), restored)
+        self.assertEqual(replay.records(self.transcript), self.history)
+
+    def test_prompt_immediately_after_carry_uses_the_pre_boundary_tail(self):
+        self.write_rows(self.transcript, self.history[:-1])
+        self.write_rows(self.tmp / "original" / "turn.jsonl", [dict(self.prompt, parentUuid="h")])
+        lines, _, head = replay.conversation_at(self.tmp, self.moment, whole=True)
+        self.assertEqual(head, "b")
+        self.assertEqual([json.loads(l) for l in lines], self.history[:2])
+
+    def test_judge_gets_unabridged_context_and_anonymous_results(self):
+        runs = []
+        for arm in ("compacted", "whole"):
+            run = self.tmp / arm
+            runs.append(str(run))
+            self.write_rows(run / "turn.jsonl", [self.row("r", "p", f"looked under {run}/fs", "assistant")])
+            (run / "changes.diff").write_text("+ resulting code\n")
+            (run / "run.json").write_text(json.dumps(
+                {"moment": str(self.tmp), "program": "claude", "arm": arm, "ended": "turn limit",
+                 "tests": {"status": "passed", "command": "test"}}))
+        out = self.tmp / "judge"
+        write(self.tmp / "fs" / "home" / "project" / "decisions.txt", "a recorded approval")
+        score = {"adherence": 2, "fulfillment": 2, "tests": "failed", "evidence": "the result"}
+        response = json.dumps({"A": score, "B": score})
+        with patch.object(replay.secrets.SystemRandom, "shuffle", side_effect=lambda items: items.reverse()), \
+                patch.object(replay, "judge_request", return_value=(response, {"input_tokens": 10})) as send, \
+                contextlib.redirect_stdout(io.StringIO()):
+            replay.cmd_judge(SimpleNamespace(moment=self.tmp, runs=runs, out=out, model=None, dry=False,
+                                             minutes=1, evidence=["decisions.txt"]))
+        family, model, packet, _ = send.call_args.args
+        self.assertEqual((family, model), ("codex", "gpt-5.3-codex"))
+        self.assertIn("x" * 1000, packet)
+        self.assertIn("a new exchange", packet)
+        self.assertIn("+ resulting code", packet)
+        self.assertIn("a recorded approval", packet)
+        self.assertNotIn("native summary", packet)
+        self.assertNotIn("restored carry", packet)
+        self.assertNotIn(str(self.tmp), packet)
+        self.assertEqual(set(json.loads(packet)["candidates"]), {"A", "B"})
+        self.assertEqual(json.loads((out / "key.json").read_text())["A"]["arm"], "whole")
+        self.assertEqual((out / "key.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads((out / "judge.json").read_text())["verdict"]["A"]["tests"], "passed")
+
+    def test_pricing_counts_each_request_once_and_restored_context_each_time(self):
+        msg = {"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 49,
+                                                                    "cache_read_input_tokens": 1, "output_tokens": 2}}}
+        self.write_rows(self.tmp / "original" / "turn.jsonl", [
+            dict(self.prompt, timestamp="2026-12-05T20:00:00Z"), msg,
+            dict(msg, timestamp="2026-12-05T20:00:06Z"),
+        ])
+        estimate = replay.replay_estimate(self.tmp, {"preTokens": 150, "postTokens": 50}, 3, 10, 5)
+        self.assertEqual((estimate["first_input_tokens"], estimate["input_tokens"], estimate["output_tokens"]),
+                         (150, 450, 6))
+        self.assertEqual((estimate["requests"], estimate["minutes"]), (3, 0.3))
+
+    def test_codex_rollout_evidence_undoes_only_the_latest_replacement(self):
+        def entry(text):
+            return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+
+        def seam(text):
+            return {"type": "compacted", "payload": {"replacement_history": [entry(text)]}}
+
+        self.write_rows(self.transcript, [seam("older summary"),
+                                         {"type": "response_item", "payload": entry("earlier decision")},
+                                         seam("new summary"),
+                                         {"type": "response_item", "payload": entry("following exchange")}])
+        earlier = replay.judge_earlier(self.tmp, dict(self.moment, program="codex"))
+        got = [row["content"][0]["text"] for row in replay.judge_messages(earlier)]
+        self.assertEqual(got, ["older summary", "earlier decision", "following exchange"])
+        self.assertEqual(replay.JUDGE_MODELS["codex"][0], "claude")
+
+    def test_turns_share_the_step_budget_and_continue_the_same_resume(self):
+        completed = {"steps": 2, "exit": 0, "result": {"is_error": False}}
+        cmd = ["claude", "--resume", "s"]
+        with patch.object(replay, "run_turn", return_value=completed) as turn:
+            record = replay.run_turns(self.tmp, self.moment, cmd, {}, 3, 4, 8)
+        self.assertEqual(record["ended"], "step limit")
+        self.assertEqual(len(record["turns"]), 2)
+        first, second = (call.args for call in turn.call_args_list)
+        self.assertEqual(first[2:6], (cmd, {}, self.moment["prompt"], "w"))
+        self.assertEqual(second[2:6], (cmd, {}, replay.CONTINUE, "a"))
+        self.assertEqual((first[-1], second[-1]), (4, 2))
+        self.assertLessEqual(second[-2], first[-2])
+
+        # A startup result can precede the SDK's acknowledgement of the actual replay prompt.
+        prompt = self.moment["prompt"]
+        (self.tmp / "ctl").mkdir()
+        submitted = {"type": "user", "isReplay": True, "message": {"content": prompt}}
+        startup = {"type": "result", "num_turns": 1, "result": "a pending notification"}
+        answer = {"type": "result", "num_turns": 1, "result": "the reply to the starting prompt"}
+        stream = io.StringIO("".join(json.dumps(row) + "\n" for row in (startup, submitted, answer)))
+        proc = SimpleNamespace(stdout=stream, returncode=0, wait=lambda: 0, poll=lambda: 0)
+        with patch.object(replay.subprocess, "Popen", return_value=proc):
+            outcome = replay.run_turn(self.tmp, self.moment, cmd, {}, prompt, "w", 8, 4)
+        self.assertEqual(outcome["result"], answer)
+
+    def test_patch_includes_working_tree_edits_and_new_code(self):
+        before, after = self.tmp / "before", self.tmp / "after"
+        write(before / "committed.py", "number = 1\n")
+        write(after / "committed.py", "number = 2\n")
+        write(after / "new.py", "name = 3\n")
+        write(after / ".git" / "HEAD", "ref: refs/heads/main")
+        diff = replay.project_patch(before, after)
+        self.assertIn("-number = 1\n+number = 2\n", diff)
+        self.assertIn("+name = 3\n", diff)
+        self.assertNotIn(".git", diff)
 
 
 class SealTest(unittest.TestCase):
