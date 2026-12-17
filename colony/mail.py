@@ -13,6 +13,7 @@ import re as _re
 import secrets
 import sys
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from . import board
@@ -234,6 +235,22 @@ def messages(root):
 def inbox(root):
     me = address(root)
     return [m for m in messages(root) if m["to"] == me]
+
+
+def read_inbox(root):
+    """Inbox rows for readers that only inspect them."""
+    root = Path(root)
+    try:
+        rows = _messages_at(root, board.file_stamp(root / ".board" / FILE))
+    except FileNotFoundError:
+        return []
+    me = address(root)
+    return [m for m in rows if m["to"] == me]
+
+
+@lru_cache(maxsize=16)
+def _messages_at(root, stamp):
+    return messages(root)
 
 
 def unanswered(root):

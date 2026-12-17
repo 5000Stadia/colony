@@ -6,6 +6,7 @@ records live beside the board registry, never in a branch's .board directory.
 from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -33,21 +34,18 @@ def records():
         return {}
 
 
-_SEEN = (None, None)        # the records as last parsed, with the bytes they came from
-
-
 def _current():
-    """The records for reading, parsed again only when the file's bytes changed: a page asks for its groups hundreds
-    of times (the front page 437, each parse of the whole file: 4 s of a page's CPU, Nov 29). Not to be changed."""
-    global _SEEN
+    """The records for reading, with the disk read shared until the file changes."""
+    path = location()
     try:
-        raw = location().read_bytes()
+        return _records_at(path, board.file_stamp(path))
     except FileNotFoundError:
         return {}
-    seen = _SEEN
-    if seen[0] != raw:
-        seen = _SEEN = (raw, json.loads(raw))
-    return seen[1]
+
+
+@lru_cache(maxsize=4)
+def _records_at(path, stamp):
+    return json.loads(path.read_bytes())
 
 
 @contextmanager
@@ -69,7 +67,12 @@ def _group(root):
 
 
 def group(root):
-    return board.plain_copy(_group(str(Path(root).resolve())))
+    return board.plain_copy(read_group(root))
+
+
+def read_group(root):
+    """The shared record for callers that only inspect it."""
+    return _group(str(Path(root).resolve()))
 
 
 def info(root):

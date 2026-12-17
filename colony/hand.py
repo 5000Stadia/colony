@@ -14,6 +14,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -437,19 +438,64 @@ def left(job):
             f"you need, then `git worktree remove {path}`." + (f" Its commits:\n{log}" if log else ""))
 
 
+_running_lock = threading.Lock()
+_running_reads = {}
+
+
+def _job_stamp(path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _running_records(directory):
+    with _running_lock:
+        try:
+            st = directory.stat()
+            version = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+            now = time.monotonic()
+            previous, checked, records, active = _running_reads.get(directory, (None, 0, {}, {}))
+            if (previous == version and now - checked < 1
+                    and all(_job_stamp(directory / name) == records[name][0] for name in active)):
+                return active.values()
+            updated, active = {}, {}
+            # Job state changes normally replace the file. Check running jobs on each look and other files once a
+            # second so in-place edits are seen too.
+            with os.scandir(directory) as entries:
+                for entry in sorted(entries, key=lambda entry: entry.name):
+                    if not (entry.name.startswith("h") and entry.name.endswith(".json")):
+                        continue
+                    try:
+                        stamp = _job_stamp(entry)
+                        if stamp is None:
+                            continue
+                        was, record = records.get(entry.name, (None, None))
+                        if was != stamp:
+                            job = json.loads(Path(entry.path).read_text())
+                            record = ((board.epoch(job.get("resumed") or job["at"]), job)
+                                      if isinstance(job, dict) and job.get("state") == "running" else None)
+                        updated[entry.name] = stamp, record
+                        if record is not None:
+                            active[entry.name] = record
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            _running_reads.pop(directory, None)
+            return ()
+        _running_reads[directory] = version, now, updated, active
+        while len(_running_reads) > 128:
+            _running_reads.pop(next(iter(_running_reads)))
+        return active.values()
+
+
 def running(root, now=None):
     """The project's handed helpers still at work: [job]. A run is stopped by LONGEST, so a job marked running long
     past it was cut off with its runner (a reboot) and is not counted."""
     now = time.time() if now is None else now
-    out = []
-    for path in sorted(folder(root).glob("h*.json")):
-        try:
-            job = json.loads(path.read_text())
-            if job.get("state") == "running" and now - board.epoch(job.get("resumed") or job["at"]) < LONGEST + 600:
-                out.append(job)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return out
+    return [board.plain_copy(job) for started, job in _running_records(folder(root))
+            if now - started < LONGEST + 600]
 
 
 def runners():

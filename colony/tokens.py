@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from . import board
@@ -23,6 +24,8 @@ TMP = re.compile(r"^/tmp/colony-([a-z]+)-")
 ASKS = {"consult": "Consultants, judges and audits", "models": "Model checks", "token": "Model checks", "scout": "Steward's scouts",
         "research": "Research passes", "screen": "Research screens", "qbranch": "Guide upkeep (the research department, removed)"}
 _lock = threading.Lock()
+_worker_lock = threading.Lock()
+_worker = None
 
 
 def path():
@@ -39,6 +42,23 @@ def load():
         return json.loads(path().read_text())
     except (OSError, ValueError):
         return {"files": {}, "hours": {}}
+
+
+def _reading():
+    location = path()
+    try:
+        return _reading_at(location, board.file_stamp(location))
+    except (OSError, ValueError):
+        return {"hours": {}}
+
+
+@lru_cache(maxsize=2)
+def _reading_at(location, stamp):
+    return json.loads(location.read_text())
+
+
+def looked():
+    return _reading().get("looked")
 
 
 def _save(state):
@@ -278,15 +298,24 @@ def sources(keep=KEEP):
     return [(f, prog) for _, f, prog in sorted(found, key=lambda x: x[0], reverse=True)]    # the newest first
 
 
+def kick():
+    """The watcher keeps usage current with at most one background reader."""
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=update, name="colony-tokens", daemon=True)
+            _worker.start()
+
+
 def update(budget=BUDGET):
     """Read what the transcripts gained since the last look, within the budget; drop hours older than the week."""
     if not _lock.acquire(blocking=False):
         return False
-    held = _file_lock()
-    if held is None:                                    # another process is writing the record: the next look reads
-        _lock.release()
-        return False
+    held = None
     try:
+        held = _file_lock()
+        if held is None:                                 # another process is writing the record
+            return False
         state, end = load(), time.time() + budget
         files, done = state["files"], True
         place = _Places([Path(p) for p in board.projects(board.registry())], old_steward())
@@ -333,7 +362,8 @@ def update(budget=BUDGET):
         _save(state)
         return done
     finally:
-        held.close()
+        if held is not None:
+            held.close()
         _lock.release()
 
 
@@ -417,7 +447,7 @@ def spent(prog, since, now=None):
     tokens: {owner: weight}. A window's start falls within an hour: the hour it falls in counts whole."""
     roots = [Path(p) for p in board.projects(board.registry())]
     w, out, steward, mine = WEIGHTS.get(prog, (1, 0.1, 1, 5)), {}, old_steward(), {}
-    for k, v in load()["hours"].items():
+    for k, v in _reading()["hours"].items():
         hour, p, cwd = k.split("|", 2)
         if p == prog and int(hour) + 3600 > since:
             who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))   # each folder asked once
@@ -433,7 +463,7 @@ def windows(now=None, prog=None):
     roots = [Path(p) for p in board.projects(board.registry())]
     steward, mine = old_steward(), {}
     rows, reads, totals = {}, {w: 0 for w, _ in WINDOWS}, {w: 0 for w, _ in WINDOWS}
-    for k, v in load()["hours"].items():
+    for k, v in _reading()["hours"].items():
         hour, prog_, cwd = k.split("|", 2)
         if prog and prog_ != prog:
             continue

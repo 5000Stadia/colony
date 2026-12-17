@@ -30,6 +30,9 @@ from pathlib import Path
 from . import console, hours, pins, providers, showcase
 from .project_names import name_of
 
+# A GET shares what it reads for the lifetime of the request.
+PAGE_READS = contextvars.ContextVar("page_reads", default=None)
+
 MILESTONE = re.compile(r"^##\s+(M\d+(?:\.\d+)?)\s*[—–-]+\s*(.+?)\s*$")      # M3, and M3.5 between M3 and M4
 ITEM = re.compile(r"^\s*-\s*\[( |x|X|~|\?)\]\s*(R\d+)\s+(.+?)(?:\s*\(after\s+([R\d,\s]+)\))?\s*$")
 STATE = {" ": "todo", "~": "doing", "?": "verify", "x": "done", "X": "done"}
@@ -219,16 +222,30 @@ SKELETON = """# Roadmap
 
 def colony_folder():
     """The portable folder, once marked. A separate test board never adopts the person's layout."""
-    folder = Path.home() / "Colony"
     override = os.environ.get("COLONY_BOARD_HOME")
+    reads = PAGE_READS.get()
+    if reads is None:
+        return _colony_folder(override)
+    key = ("colony_folder", os.environ.get("HOME"), override)
+    if key not in reads:
+        reads[key] = _colony_folder(override)
+    return reads[key]
+
+
+def _colony_folder(override):
+    folder = Path.home() / "Colony"
     if override and Path(override).expanduser().absolute() != folder / "home":
         return None
     return folder if (folder / "COLONY.json").is_file() else None
 
 
 def home():
-    folder = colony_folder()
-    path = Path(os.environ.get("COLONY_BOARD_HOME", folder / "home" if folder else Path.home() / ".config" / "colony"))
+    override = os.environ.get("COLONY_BOARD_HOME")
+    if override is not None:
+        path = Path(override)
+    else:
+        folder = colony_folder()
+        path = folder / "home" if folder else Path.home() / ".config" / "colony"
     if os.environ.get("COLONY_TEST_FORBIDS") == str(path):
         # The test suite names the person's own home as it starts (tests/__init__.py). On Oct 31 a thread left running
         # by one test read another test's registry and, once that test's home was unset, wrote it over theirs: their
@@ -629,10 +646,16 @@ PALETTE = {"green": ("#2f5d50", "#7fb5a2"), "forest": ("#2e5a2e", "#8fc48f"), "s
 
 def colour(root):
     """The project's chosen colour, or None for the board's own."""
+    path = Path(root) / ".board" / "settings.json"
     try:
-        c = json.loads((Path(root) / ".board" / "settings.json").read_text()).get("color")
+        return _colour_at(path, file_stamp(path))
     except (OSError, ValueError):
         return None
+
+
+@lru_cache(maxsize=64)
+def _colour_at(path, stamp):
+    c = json.loads(path.read_text()).get("color")
     return c if c in PALETTE else None
 
 
@@ -1239,6 +1262,11 @@ def read(root, name):
     return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
 
 
+def file_stamp(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def append(root, name, record):
     """One line, whole: agents and the board may write at the same moment, so each append holds a lock."""
     import fcntl
@@ -1262,17 +1290,49 @@ def epoch(stamp):
 
 _ROADMAPS = {}                # a plan as read, kept until its text changes: every page reads every project's
 _ROADMAPS_LOCK = threading.Lock()   # the watcher, the pages and the architect's thread all read plans
-_HELD = {}                    # whether an item's words hold it, by those words
 
 
 def roadmap(root, text=None):
     """The live shared vision (or legacy goal), milestones and their items."""
-    if text is None:
-        from . import lead
-        path = lead.plan_path(root)
-        text = path.read_text() if path.exists() else ""
+    return plain_copy(_roadmap_view(root, text))
+
+
+def _roadmap_view(root, text=None):
+    """The plan for readers that only inspect it. Reuse even the detail-file checks within a request."""
+    reads = PAGE_READS.get() if text is None else None
+    if reads is None:
+        return _read_roadmap(root, text)
+    key = ("roadmap", str(root))
+    if key not in reads:
+        reads[key] = _read_roadmap(root, text)
+    return reads[key]
+
+
+def _plan_text(path):
+    try:
+        return _plan_text_at(path, file_stamp(path))
+    except FileNotFoundError:
+        return ""
+
+
+@lru_cache(maxsize=64)
+def _plan_text_at(path, stamp):
+    return path.read_text()
+
+
+@lru_cache(maxsize=2000)
+def _item_held(words, details):
+    return item_held(words, details)
+
+
+def _read_roadmap(root, text):
     from . import lead
-    shared = lead.info(root) if root else None
+    shared = lead.read_group(root) if root else None
+    canonical = Path(shared["canonical"]) if shared else Path(root).resolve() if root else None
+    if canonical is not None and shared is None:
+        shared = {"owners": {}, "lead": str(canonical)}
+    if text is None:
+        text = _plan_text(canonical / "ROADMAP.md")
     # who owns which item reads into it too: only that, not the whole record with its history
     key = (text, json.dumps(shared and {"owners": shared["owners"], "lead": shared["lead"]}, sort_keys=True, default=str))
     got = _ROADMAPS.get(key)
@@ -1282,17 +1342,20 @@ def roadmap(root, text=None):
             _ROADMAPS[key] = got
             while len(_ROADMAPS) > 200:
                 _ROADMAPS.pop(next(iter(_ROADMAPS)))
-    got = plain_copy(got)                        # a caller's changes never reach the next reader
-    folder = Path(shared["canonical"]) / lead.DETAILS if root else None   # found once: each lookup reads lead's records
-    for it in (i for m in got["milestones"] for i in m["items"] if root and i["state"] in ("todo", "doing")):
-        # a hold written only in its details file holds it for every reader, carry-on and turbo alike
-        words = (it["text"] + "\n" + it["desc"], item_details(root, it["id"], folder))
-        if words not in _HELD:                   # scanned once while its words stand: every page reads every plan
-            _HELD[words] = item_held(*words)
-            while len(_HELD) > 2000:
-                _HELD.pop(next(iter(_HELD)))
-        it["held"] = _HELD[words]
-    return got
+    if canonical is None:
+        return got
+    folder = canonical / lead.DETAILS
+    milestones = []
+    for milestone in got["milestones"]:
+        entries = []
+        for item in milestone["items"]:
+            if item["state"] in ("todo", "doing"):
+                held = _item_held(item["text"] + "\n" + item["desc"], item_details(root, item["id"], folder))
+                if held != item["held"]:
+                    item = dict(item, held=held)
+            entries.append(item)
+        milestones.append(dict(milestone, items=entries))
+    return dict(got, milestones=milestones)
 
 
 def predecessors_done(item, items):
@@ -1376,28 +1439,20 @@ def _roadmap(text, shared, *, order_only=False):
     return {"goal": goal, "vision": part['text'], "milestones": milestones}
 
 
-_DETAILS = {}                 # an item's details file as read, kept until it changes: (path) -> (stamp, text)
-
-
 def item_details(root, iid, folder=None):
     """The item's full text from its details file beside the plan (roadmap/R1.md), or "" without one (R143). `folder`,
     the plan's details folder where the caller has it, saves reading lead's records for each item."""
     from . import lead
     try:
         path = folder / (iid + ".md") if folder else lead.details_path(root, iid)
-        st = path.stat()
+        return _details_at(path, file_stamp(path))
     except (OSError, TypeError, ValueError, KeyError):
         return ""
-    stamp = (st.st_mtime_ns, st.st_size)
-    got = _DETAILS.get(str(path))
-    if got is None or got[0] != stamp:
-        try:
-            got = _DETAILS[str(path)] = (stamp, path.read_text(errors="replace").strip())
-        except OSError:
-            return ""
-        while len(_DETAILS) > 2000:
-            _DETAILS.pop(next(iter(_DETAILS)))
-    return got[1]
+
+
+@lru_cache(maxsize=2000)
+def _details_at(path, stamp):
+    return path.read_text(errors="replace").strip()
 
 
 def item_full(root, it):
@@ -1420,7 +1475,7 @@ def item_times(root):
         seen = None                                  # kept before items knew when they moved: read the history again
     if seen and any("dated" not in r for r in seen.values()):
         seen = dated(seen, history_times(root))      # kept before items were dated from git (R171): once
-    out = moved(seen if seen is not None else history_times(root), items(roadmap(root)), time.time())
+    out = moved(seen if seen is not None else history_times(root), items(_roadmap_view(root)), time.time())
     if out != kept and PERSONS_LOOK.get():            # against what was kept (Nov 29: compared with the dated copy, a
         #                                              quiet project's dates were never kept, its history read every pass)
         with board_lock("items"):              # read afresh: another page or the watcher may have written meanwhile
@@ -1436,6 +1491,8 @@ def item_times(root):
 def plain_copy(v):
     """A copy of data shaped as JSON is (dicts, lists, plain values) at a fraction of copy.deepcopy's cost: a page
     copies the same plans and records hundreds of times."""
+    if type(v) in (str, int, float, bool, type(None)):
+        return v
     if isinstance(v, dict):
         return {k: plain_copy(x) for k, x in v.items()}
     if isinstance(v, list):
@@ -1607,15 +1664,28 @@ def asks(root, gs=None):
     """The turns that asked the person something and haven't had an answer: at most the latest one. One whose questions only
     repeat gates open when it was asked is answered when those are settled, by the person or a default that stood:
     the board is where they answer, and they may never write in that console again."""
+    path = Path(root) / ".board" / "asks.jsonl"
+    try:
+        out = _open_asks_at(path, file_stamp(path))
+    except FileNotFoundError:
+        return []
+    if not out:
+        return []
+    gs = gates(root) if gs is None else gs
+    return [plain_copy(a) for a in out if not settled_on_board(a, gs)]
+
+
+@lru_cache(maxsize=64)
+def _open_asks_at(path, stamp):
     out = {}
-    for e in read(root, "asks.jsonl"):
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        e = json.loads(line)
         if e["type"] == "ask":
-            out[e["id"]] = dict(e)
+            out[e["id"]] = e
         elif e["type"] == "answered":
             out.pop(e["of"], None)
-    if out:
-        gs = gates(root) if gs is None else gs
-        out = {k: a for k, a in out.items() if not settled_on_board(a, gs)}
     return list(out.values())
 
 
@@ -1645,7 +1715,9 @@ def _own_gates(ask, gs):
     """The gates a turn's question is about by its own word: the ones it opened, and any it names where it asks
     (its last paragraph: "It's on your board as g3ec7ae89")."""
     last = ([b for b in re.split(r"\n\s*\n", ask["text"]) if b.strip()] or [""])[-1]
-    return [g for g in gs if g["id"] in ask.get("gates", ()) or re.search(rf"\b{re.escape(g['id'])}\b", last)]
+    named = set(ask.get("gates", ()))
+    return [g for g in gs if g["id"] in named
+            or (g["id"] in last and re.search(rf"\b{re.escape(g['id'])}\b", last))]
 
 
 def covering(ask, gs):
@@ -1880,8 +1952,38 @@ def gates(root):
     it is no one's question yet. An item that isn't on the roadmap doesn't hold a question back. One opened outside
     the person's active hours keeps `held` (its `held_until`) until those begin, and then reaches them with the rest.
     `answered_by` is colony where a default stood, the person otherwise."""
-    out, later, clock = {}, None, now()
-    for e in read(root, "gates.jsonl"):
+    path = Path(root) / ".board" / "gates.jsonl"
+    try:
+        out = _gates_at(path, file_stamp(path))
+    except FileNotFoundError:
+        return []
+    if not out:
+        return []
+    later, clock = None, now()
+    # one the person replied on is the agent's to take up: off their list until it settles it, asks it again, or
+    # finishes with their reply and leaves it as it was (then it is theirs again)
+    replied = {(n.get("anchor") or {}).get("gate") for n in _notes_view(root)
+               if n.get("author") == "person" and not n.get("addressed_at") and not n.get("reply")}
+    result = []
+    for base in out:
+        g = plain_copy(base)
+        g["awaiting"] = g["id"] in replied and not g["answer"]
+        if g.get("when"):
+            if later is None:
+                later = {iid for iid, it in items(_roadmap_view(root)).items() if it["state"] == "todo"}
+            g["waits_for"] = g["when"] if g["when"] in later else None
+        g["not_yet"] = g["from"] if g.get("from", "") > clock else None      # dated from a day to come (R160)
+        result.append(g)
+    return result
+
+
+@lru_cache(maxsize=64)
+def _gates_at(path, stamp):
+    out = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        e = json.loads(line)
         if e["type"] == "gate":
             out[e["id"]] = dict(e, answer=None, answered_at=None, point_decisions=None, note_id=None, comment="",
                                 cleared=False, answered_by=None)
@@ -1892,17 +1994,6 @@ def gates(root):
                                 answered_by=e.get("author", "person"))
         elif e["type"] == "held" and e["of"] in out:            # the person's hours changed: released at the new ones
             out[e["of"]]["held_until"] = e["until"]
-    # one the person replied on is the agent's to take up: off their list until it settles it, asks it again, or
-    # finishes with their reply and leaves it as it was (then it is theirs again)
-    replied = {(n.get("anchor") or {}).get("gate") for n in notes(root)
-               if n.get("author") == "person" and not n.get("addressed_at") and not n.get("reply")}
-    for g in out.values():
-        g["awaiting"] = g["id"] in replied and not g["answer"]
-        if g.get("when"):
-            if later is None:
-                later = {iid for iid, it in items(roadmap(root)).items() if it["state"] == "todo"}
-            g["waits_for"] = g["when"] if g["when"] in later else None
-        g["not_yet"] = g["from"] if g.get("from", "") > clock else None      # dated from a day to come (R160)
     return list(out.values())
 
 
@@ -1913,12 +2004,15 @@ def due(g):
 
 
 def notes(root):
+    return plain_copy(_notes_view(root))
+
+
+def _notes_view(root):
     path = Path(root) / ".board" / "notes.jsonl"
     try:
-        st = path.stat()
+        return _notes_at(Path(root), file_stamp(path))
     except FileNotFoundError:
         return []
-    return plain_copy(_notes_at(Path(root), (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
 
 
 @lru_cache(maxsize=64)
@@ -2836,13 +2930,16 @@ def stand_defaults(root, gs=None):
     if paused(root):
         return []
     gs = gates(root) if gs is None else gs
-    times = item_times(root) if any(g.get("when") and g.get("verdict") for g in gs) else {}
+    eligible = [g for g in gs if g.get("default") and g.get("verdict")
+                and not g.get("points") and not g.get("consult") and due(g)]
+    if not eligible:
+        return []
+    times = item_times(root) if any(g.get("when") for g in eligible) else {}
     clock = epoch(now())
-    ripe = {g["id"] for g in gs if g.get("default") and g.get("verdict") and not g.get("points") and not g.get("consult") and due(g)
-            and stands_at(root, g, times) <= clock}
+    ripe = {g["id"] for g in eligible if stands_at(root, g, times) <= clock}
     ripe -= answering(root) if ripe else set()
     if ripe:                                         # one the person replied on waits for the agent to settle it
-        ripe -= {(n.get("anchor") or {}).get("gate") for n in notes(root) if n.get("author") == "person"}
+        ripe -= {(n.get("anchor") or {}).get("gate") for n in _notes_view(root) if n.get("author") == "person"}
     stood = []
     if ripe:
         with gate_lock(root):
@@ -3012,13 +3109,13 @@ def since(root, seen):
     count = git(root, "rev-list", "--count", "--no-merges", rng).strip()
     moved = []
     if base:
-        before = items(roadmap(root, git(root, "show", f"{base}:ROADMAP.md")))
-        for iid, it in items(roadmap(root)).items():
+        before = items(_roadmap_view(None, git(root, "show", f"{base}:ROADMAP.md")))
+        for iid, it in items(_roadmap_view(root)).items():
             was = before.get(iid, {}).get("state")
             if was != it["state"]:
                 moved.append((iid, was or "new", it["state"], it["text"]))
     opened = [g for g in gates(root) if g["at"] > at]
-    replies = [n for n in notes(root) if n["addressed_at"] and n["addressed_at"] > at]
+    replies = [plain_copy(n) for n in _notes_view(root) if n["addressed_at"] and n["addressed_at"] > at]
     pinned = [p for p in pins.pins(root) if p["at"] > at and p["by"] != "person"]
     shown = [x for x in showcase.entries(root) if x["at"] > at]       # each showing, a new version of one included
     moved_at = stamp(git(root, "log", "-1", "--format=%aI", "--", "ROADMAP.md").strip()) if moved else ""
@@ -3029,9 +3126,6 @@ def since(root, seen):
 # An explicit read-only audit can render the board without recording a visit or running maintenance.
 # Outside an audit request, the watcher and command-line tools keep their usual write behavior.
 PERSONS_LOOK = contextvars.ContextVar("persons_look", default=True)
-# What a page being made has already read, kept for that page alone (a GET; console.snapshot): one page looked at each
-# console three times over, each a run of tmux (the front page, Nov 29: 52 looks at 18 consoles, slow under load)
-PAGE_READS = contextvars.ContextVar("page_reads", default=None)
 
 
 def today_records(path):
@@ -4000,10 +4094,10 @@ def at_work(root, n=70, *, titles=False):
 def _plan(root):
     """Active, next and held items, and any more specific status for this project's line."""
     from . import lead
-    road = roadmap(root)
+    road = _roadmap_view(root)
     its = [i for m in road["milestones"] for i in m["items"]]
     doing = [i for i in its if i["state"] == "doing" and not i.get("held")]
-    g, mine = lead.group(root), str(Path(root).resolve())
+    g, mine = lead.read_group(root), str(Path(root).resolve())
     shared = bool(g and len(g["members"]) > 1)
     if shared:
         own = [i for i in doing if i.get("owner") == mine]
@@ -7431,11 +7525,14 @@ def mail_by_turn(root, turns):
         start = at(t) if t["from"] == "colony" else None
         if start is not None:
             notices.append((i, start, next((x for x in map(at, turns[i + 1:]) if x is not None), float("inf"))))
+    if not notices:
+        return {}
+    oldest = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(min(start for _, start, _ in notices) - 30))
     byturn = {}
     said = [(m["delivered_at"], f"{mail.shown(m['from'])} {'asks' if m['ask'] else 'writes'}:\n{m['text']}")
-            for m in mail.inbox(root) if m.get("delivered_at")]
+            for m in mail.read_inbox(root) if (m.get("delivered_at") or "") >= oldest]
     said += [(n["delivered_at"], f"{note_from(n.get('author'), n.get('from'))}:\n{n['text']}")
-             for n in notes(root) if n.get("delivered_at")]
+             for n in _notes_view(root) if (n.get("delivered_at") or "") >= oldest]
     for delivered, m in sorted(said):                    # each under one notice: the last begun by its delivery
         when = epoch(delivered[:19] + "Z")
         fits = [(i, start) for i, start, end in notices if start - 30 <= when < end]
@@ -9556,12 +9653,12 @@ def wakes_box(root, pid):
 
 def vision_box(root, pid):
     from . import vision
-    road = roadmap(root)
+    road = _roadmap_view(root)
     changes = [r for r in vision.history(root) if r['how'] != 'baseline']
-    current = (prose(road['vision']) if road['vision'] else
+    current = (_vision_prose(road['vision']) if road['vision'] else
                f"<p class='muted'>{e(road['goal']) or 'Shape the vision with your project agent.'}</p>")
     rows = ''.join(f"<li><span class='who'>{e(local_day(r['at'], clock=True))} · {e(r['how'])}</span>"
-                   f"<div>{prose(r['text']) or '(vision cleared)'}</div>"
+                   f"<div>{_vision_prose(r['text']) or '(vision cleared)'}</div>"
                    + (f"<p>{e(r['words'])}</p>" if r.get('words') else '')
                    + (f"<p class='muted'>Reading: {e(r['context'])}</p>" if r.get('context') else '') + '</li>' for r in reversed(changes))
     summary = first_sentence_of(road['vision'] or road['goal'])
@@ -9575,6 +9672,11 @@ def vision_box(root, pid):
             "to consider its effect on the work at hand.</p></form></details>"
             + (f"<details><summary>Vision history ({len(changes)})</summary><ul>{rows}</ul></details>" if changes else '')
             + '</details>')
+
+
+@lru_cache(maxsize=128)
+def _vision_prose(text):
+    return prose(text)
 
 
 def _inline(text):
@@ -9881,6 +9983,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     out = []
     if not plist:
         return shell(reg, pid, "")
+    console.prime_page_screens(plist)
     view = view if view in ("roadmap", "library", "showcase", "console", "chat", "connections") else "overview"  # Today is Overview now
     root = plist[pid]
     from . import notices
@@ -9905,9 +10008,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
                      + vision_box(root, pid)
                      + console.PAGE.format(label=e(providers.of(root).label), path=e(workdir(root)), name=e(console.session_name(root)), pid=pid, back=project_url(root) + "&view=console", token=console.token(), focus='true', scrolled=e(providers.of(root).scrolled_marker)),
                      wide=True)
-    road, gs = roadmap(root), gates(root)
-    all_notes = notes(root)
-    by = lambda key, val: [n for n in all_notes if (n["anchor"] or {}).get(key) == val and not (n["anchor"] or {}).get("gate")]
+    road = _roadmap_view(root)
     done = sum(1 for m in road["milestones"] for i in m["items"] if i["state"] == "done")
     total = sum(len(m["items"]) for m in road["milestones"])
     merged, own = project_settings(root)
@@ -9943,6 +10044,9 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     elif view == "library":                 # what the project knows and has made, found where it is
         out.append(library_html(pid, root, show_all, new_entries=new_entries, lib=lib))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
+        road = plain_copy(road)
+        gs, all_notes = gates(root), _notes_view(root)
+        by = lambda key, val: [n for n in all_notes if (n["anchor"] or {}).get(key) == val and not (n["anchor"] or {}).get("gate")]
         its = items(road)
         unread = [n for n in all_notes if not n["addressed_at"] and not (n["anchor"] or {}).get("gate")]
         mine = [n for n in unread if n.get("author", "person") == "person"]
@@ -10133,10 +10237,8 @@ def tokens_html(brief=False):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
     a week, colony's own overhead apart. Brief (the front page): the bars alone, and the way to the rest (Usage)."""
-    import threading
     from . import providers as pv, tokens, usage
-    threading.Thread(target=tokens.update, daemon=True).start()      # current by the next look
-    looked = tokens.load().get("looked")
+    looked = tokens.looked()
     if not looked:
         return ("<h2>Tokens</h2><div class='card'><p class='muted'>Counting: the first look reads the week's transcripts, "
                 "in the background. Back in a minute.</p></div>")
@@ -10220,7 +10322,7 @@ def usage_page(reg):
 def project_usage(root):
     """A project's tokens in a line on its Overview: over 4 hours, a day and a week, and its share of each limit."""
     from . import providers as pv, tokens, usage
-    if not tokens.load().get("looked"):
+    if not tokens.looked():
         return ""
     me = ("project", Path(root).name)
     rows = tokens.windows()[0].get(me)
@@ -10321,7 +10423,7 @@ def short(text, n=140):
 
 def queue_html(pid, root):
     """The queue: open items outside Later, by milestone, folded behind its count (Later waits for the person)."""
-    road = roadmap(root)
+    road = _roadmap_view(root)
     parts, count = [], 0
     for m in road["milestones"]:
         left = [i for i in m["items"] if i["state"] != "done"]
@@ -10619,8 +10721,7 @@ def item_names(root, n=80):
     text."""
     try:
         from . import lead
-        path = lead.plan_path(root)
-        text = path.read_text() if path.exists() else ""
+        text = _plan_text(lead.plan_path(root))
     except (OSError, TypeError, ValueError, KeyError):
         return {}
     if not text:
@@ -12409,10 +12510,12 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
     held = progress.held_items(p) if shared else set()
     if primary:
         out += progress.waiting(p) if shared else []
-    told = ready_notes(p)
-    for it in (i for i in items(roadmap(p)).values() if primary and i["state"] == "verify" and i['id'] not in held):
+    verify = ([i for i in items(_roadmap_view(p)).values() if i["state"] == "verify" and i["id"] not in held]
+              if primary else [])
+    told = ready_notes(p) if verify else {}
+    for it in verify:
         r = told.get(it["id"], {})
-        it = dict(it, what=r.get("what") or plain(it["text"]), check=r.get("check", ""), open=r.get("open", ""),
+        it = dict(plain_copy(it), what=r.get("what") or plain(it["text"]), check=r.get("check", ""), open=r.get("open", ""),
                   ask=r.get("ask", ""))
         out.append({"kind": "verify", "key": "verify:" + it["id"], "item": it, "summary": f"has {it['id']} ready for your OK: {it['what']}"})
     cleared = dismissed(p)
@@ -14310,6 +14413,7 @@ def status_payload(reg, plist):
     with _STATUS_LOCK:        # only /status waits here; sending, pages and the player use no status lock
         if _STATUS.get('key') == key and time.monotonic() - _STATUS['at'] < STATUS_SECONDS:
             return _STATUS['body']
+        console.prime_page_screens(plist)
         rows = []
         for p in plist:
             if p.exists():
