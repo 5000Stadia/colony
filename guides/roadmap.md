@@ -112,6 +112,10 @@ ones.
 
 ## Finishing an item
 
+If deployment only submits a build, use the command’s wait option or completion notice to get the final
+result for that exact build. With `colony item --integrate`, the `--deploy` command must return that result.
+Before offering the change for review, confirm required checks passed and try it where the person will use it.
+
 Tell the person in three lines: what stands now, and how to see it.
 
 Sort it as you finish, unless the person set this otherwise. What your own check settles is `[x]` on that check,
