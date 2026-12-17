@@ -194,6 +194,17 @@ def row(anchor, title, status, default, control, *, values=False):
             f"<div class='pace-control'>{control}</div></div>")
 
 
+def safe_pause_help(settings):
+    overall, cap = settings["safe_pause"], settings["safe_pause_session"]
+    if not overall:
+        return ("Overall is off, so neither window triggers Safe pause. Week limits and credit stops still apply. "
+                f"Set Overall to {board.DEFAULT_SETTINGS['safe_pause']}% to restore the default.")
+    session = min(overall, cap) if cap else overall
+    return (f"When a program uses {session}% of its 5-hour allowance or {overall}% of its week, "
+            "its projects save progress and pause new work. They resume automatically after the limits reset or usage drops enough. "
+            "The 5-hour window uses the lower of the two settings.")
+
+
 def html(settings, roots, now):
     programs = {k: p for k, p in providers.PROVIDERS.items() if providers.usable(p)}
     state = turbo.load()
@@ -203,37 +214,36 @@ def html(settings, roots, now):
     days = maintenance.allowed()
     throttle_resume = throttle.off_until(settings, now) and settings["throttle_enabled"]
     rows = [row("throttle", "Throttle", throttle_line(settings, now, notices.active_holds(roots, settings, now)),
-                "Default on paces work to reset. Off keeps it moving and may use the week up early.",
+                "On by default. If usage is running ahead, projects wait between automatic turns. Your messages still go through.",
                 switch("throttle_enabled", throttle.enabled(settings, now), "Throttle", "/usage#throttle",
                        resume="/throttle/resume" if throttle_resume else ""))]
     for key, prov in programs.items():
         anchor = f"turbo-{key}"
         resume = turbo.off_until(key, settings, now) and settings["turbo_by"].get(key, True)
         rows.append(row(anchor, f"Turbo · {prov.label}", turbo_line(key, settings, now, state),
-                        "Default on uses spare capacity for queued work. Off keeps the usual pace.",
+                        "On by default. When the week has room to spare, more approved work can run at once.",
                         switch(f"turbo_{key}", not turbo.switched_off(key, settings, now), f"Turbo for {prov.label}",
                                f"/usage#{anchor}", resume="/turbo/resume" if resume else "", program=key)))
-    pause, session = (board.DEFAULT_SETTINGS[k] for k in ("safe_pause", "safe_pause_session"))
     rows.append(row("safe-pause", "Safe pause", safe_pause_line(settings, now, pauses),
-                    f"Default {pause}% overall, {session}% session cap. Work winds down early. Off skips this pause.",
+                    safe_pause_help(settings),
                     value_form("safe-pause", field("safe_pause", settings["safe_pause"], "Overall", unit="%", visible=True)
                                + field("safe_pause_session", settings["safe_pause_session"], "5-hour", unit="%", visible=True)),
                     values=True))
     rows.append(row("week-limit", "Week limit", week_limit_line(settings, now, programs, pauses),
-                    "Default off leaves the whole week available. Set a percentage to reserve the rest.",
+                    "Off by default. Set 80% to stop new work on a program once it has used four fifths of its week.",
                     value_form("week-limit", field("week_pause", board._week_text(settings["week_pause"]),
                                                   "Week limit (%, or program=%)", size=18)), values=True))
     options = "".join(f"<option value='{key}'{' selected' if key == mode else ''}>{label}</option>"
                       for key, label in (("stop", "Stop"), ("use", "Use")))
     rows.append(row("credits", "Credits past a limit", credits_line(mode, now, programs, marks),
-                    "Default Stop pauses before spending credits. Use allows work to continue on credits.",
+                    "Stop (default) pauses before spending credits. Chat queues messages during a credit stop. Use allows paid work past the limit.",
                     value_form("credits", f"<select name='credits' aria-label='Credits past a limit'>{options}</select>"),
                     values=True))
     rows.append(row("early-reset", "Use a week early", early_line(programs, marks),
-                    "Default off follows the scheduled reset. On sends eligible work to the marked week.",
+                    "Off by default. Turn on if you plan to reset a program early. Colony tries to use its remaining allowance first.",
                     early_switches(programs, marks, "/usage#early-reset"), values=True))
     rows.append(row("scratch-clearing", "Scratch clearing", scratch_line(days, maintenance.running(), maintenance.state()),
-                    "Default off counts scratch untouched for 24 hours. Set an age to clear eligible scratch daily.",
+                    "Set how many days temporary files can sit untouched before daily cleanup. Off counts them without deleting them.",
                     value_form("scratch-clearing", field("scratch_clear", days, "Scratch age in days", unit=" day" if days == 1 else " days")),
                     values=True))
     return "<h2>Pacing dials</h2><div class='card pacing-card'>" + "".join(rows) + "</div>"

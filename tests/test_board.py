@@ -15262,6 +15262,20 @@ class UsagePageTest(BoardBase):
         self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
         self.assertNotIn(board.PALETTE["amber"][0], page)
 
+    def test_safe_pause_explains_what_triggers_it_and_when_work_resumes(self):
+        for overall, cap, expected in (("98", "99", "98% of its 5-hour allowance or 98% of its week"),
+                                       ("97", "95.5", "95.5% of its 5-hour allowance or 97% of its week"),
+                                       ("97", "off", "97% of its 5-hour allowance or 97% of its week"),
+                                       ("off", "96", "neither window triggers Safe pause")):
+            board.set_setting("safe_pause", overall)
+            board.set_setting("safe_pause_session", cap)
+            page = board.usage_page(board.registry())
+            self.assertIn(expected, page)
+            self.assertIn("save progress and pause new work" if overall != "off" else
+                          "Week limits and credit stops still apply", page)
+            if overall != "off":
+                self.assertIn("resume automatically after the limits reset or usage drops enough", page)
+
     def test_weekly_limits_show_while_the_first_token_count_is_pending(self):
         _tokens.path().unlink()
         page = board.usage_page(board.registry())

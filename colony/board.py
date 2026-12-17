@@ -14445,8 +14445,9 @@ def settings_page(reg):
     save = "<button form='opts'>Save</button>"
     hours_fields = own(
         f"<label>Safe pause at <input name='safe_pause' value='{e(str(s['safe_pause'] or 'off'))}' size='4'> %</label>"
-        f"<p class='muted'>Of a program's 5-hour or weekly limit: its projects land what's in flight, save their work and "
-        f"tell you where things stand, instead of being cut off mid-task; colony wakes them at the reset.</p>"
+        "<p class='muted'>When a program uses this share of its 5-hour or weekly allowance, its projects save "
+        "progress and pause new work. They resume automatically when the limits clear. Off disables both "
+        "Safe pause thresholds. Week limits and credit stops still apply.</p>"
         f"<label>5-hour session cap <input name='safe_pause_session' value='{e(s['safe_pause_session'] or 'off')}' size='4'> %</label>"
         "<p class='muted'>The session cap can make a 5-hour window pause sooner. Off follows Safe pause.</p>"
         f"<label>Past a limit <select name='credits'>"
