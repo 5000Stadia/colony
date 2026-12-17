@@ -5166,6 +5166,9 @@ PLAYER = """
   const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
+  // Manual playback still has every notice. Auto takes only notices arriving after the switch came on.
+  let savingStatus = false;
+  const autoStatus = (x) => !x.t.startsWith('notice-') || (!savingStatus && firstAt(x) >= Date.parse(L.statusSince));
   let queuedIds = new Set();
   const queued = (p, t) => queuedIds.has(id({p, t}));
   // What is being read is one reply, known by its project and turn, never by its place in a list that shifts (a reading
@@ -5293,7 +5296,7 @@ PLAYER = """
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
     if (!aloud() || !armed) return;
-    const xs = visible(), fresh = xs.filter((x) => !x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed));
+    const xs = visible(), fresh = xs.filter((x) => !x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed) && autoStatus(x));
     if (!fresh.length && !xs.some((x) => x.q)) return;
     S = S || session();
     const added = [];
@@ -5314,7 +5317,7 @@ PLAYER = """
   };
   // the reply to read next: the first in the line the session asked for (Play, a row, Auto as it landed), by its keys;
   // the one being read comes again only for parts that landed in it since it began
-  const wanted = (x) => S.want.has(id(x)) || (aloud() && !!x.q);
+  const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) || autoStatus(x))) || (aloud() && !!x.q);
   const nextUp = () => { if (!S) return null;
     return visible().find((x) => wanted(x) && (!autoPaused() || S.play.has(id(x)))
       && !(N && id(x) === N.id && x.b.every(([k]) => N.blocks.some((b) => b.k === k)))) || null; };
@@ -5650,6 +5653,7 @@ PLAYER = """
     const blocks = await texts(x.p, i, ks);
     if (mine !== opening) return;
     opened = ''; loading = false;
+    if (S && !wanted(x)) return replyDone();   // the switch may have changed while the words loaded
     if (autoPaused() && !(S && S.play.has(i))) { humSync(); return changed(); }
     if (!blocks.length) { if (S) S.want.delete(i); return replyDone(); }      // its words couldn't be had: on to the next
     N = {id: i, p: x.p, t: x.t, name: info.name || '', href: info.href || '', kvoice: info.voice || 'am_echo', kokoro: !!L.ready,
@@ -6044,6 +6048,9 @@ PLAYER = """
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads new replies as they land, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
+    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Roadmap, Library and Showcase notices in Auto</span></span>"
+    + "<input type='checkbox' class='cpstatus' role='switch' aria-label='Automatically read status updates'><span class='cptoggle' aria-hidden='true'></span></label>"
+    + "<span class='cpstatuserror' role='alert' hidden>Couldn’t save. Try again.</span>"
     + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
     + "<button type='button' class='cplink cpsetopen'>Voice, speed, mode<span>›</span></button>"
     + "<button type='button' class='cplink cpheardopen'>History<span>›</span></button></div>"
@@ -6163,6 +6170,7 @@ PLAYER = """
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
     }
     $('.cpauto').checked = aloud();
+    if (!savingStatus) $('.cpstatus').checked = !!L.statusSince;
     const names = L.names || {}, all = Object.keys(names).length, left = (L.out || []).filter((k) => k in names).length;
     $('.cpautofrom').textContent = 'Reads new replies as they land, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
     $('.cpwhichn').textContent = left ? (all - left) + ' of ' + all : 'All';
@@ -6247,6 +6255,17 @@ PLAYER = """
   on($('.cpsum'), 'click', () => summarize(shownLine()));
   on($('.cpundobtn'), 'click', () => undoClear());
   on($('.cpauto'), 'change', () => setAloud($('.cpauto').checked));
+  on($('.cpstatus'), 'change', async ({target}) => {
+    savingStatus = target.disabled = true;
+    $('.cpstatuserror').hidden = true;
+    const r = await fetch('/chat/auto-status', {method: 'POST', body: new URLSearchParams({on: target.checked ? '1' : '0'})}).catch(() => null);
+    const got = r && r.ok ? await r.json().catch(() => null) : null;
+    if (got) L.statusSince = got.statusSince;
+    else $('.cpstatuserror').hidden = false;
+    target.checked = !!L.statusSince;
+    savingStatus = target.disabled = false;
+    tag = ''; look();
+  });
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
   on($('.cpheardopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpheard').hidden = false; heardList(); });
   on($('.cpwhichopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpwhich').hidden = false; whichList(); });
@@ -6966,6 +6985,8 @@ PLAYER = """
     try { navigator.sendBeacon('/chat/measure', new URLSearchParams({m: JSON.stringify(state('player-story'))})); } catch (e) {} }
   // the reading last left on this device: here again, held
   try { const was = get('linenow');
+    // Auto must check the board's current setting before taking up a notice again on a reload.
+    if (was?.N?.seat === 'auto' && was.N.t?.startsWith('notice-')) was.N = null;
     if (was && was.N && Array.isArray(was.N.blocks) && Date.now() - (was.saved || 0) < 12 * 3600e3) { N = was.N;
       if (was.S) S = {want: new Set(was.S.want), play: new Set(was.S.play), auto: new Map(was.S.auto), begun: new Set(was.S.begun)};
       if (was.rerun && Array.isArray(was.rerun.rest) && N.seat === 'heard') rerun = was.rerun;
@@ -8333,11 +8354,13 @@ def line(plist, dev="", arm=""):
     # every project's, since a document or a reply heard before comes from one with nothing waiting
     colors = {p: PALETTE.get(colour(root)) or PALETTE["green"] for p, root, _, _ in got}
     # every project by name, for the player's choice of those Auto reads (R275), and those it leaves out
-    out = set(_voices()["out"])
+    settings = _voices()
+    out = set(settings["out"])
     return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "colors": colors,
             "names": {p: name_of(root) for p, root, _, _ in got},
             "out": [p for p, root, _, _ in got if str(Path(root).resolve()) in out],
-            "pace": reading_pace(), "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
+            "statusSince": settings.get("status_since", ""), "pace": settings.get("pace"),
+            "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
 
 
 def toggle_line_queue(plist, root, turn, dev=""):
@@ -8378,6 +8401,7 @@ def mark_line(plist, how, keys, dev="", view=""):
         raise ValueError(how)
     clear, t, at = (random_secrets.token_hex(4) if how == "cleared" else None), time.time(), now()
     held = [a for a, looked in _LISTEN.values() if t - looked <= CLAIM]
+    status_start = iso_epoch(_voices().get("status_since")) if held and how == "seen" else 0
     out = {"marked": {}, "refused": {}, **({"clear": clear} if clear else {})}
     for p, ks in (keys or {}).items():
         try:
@@ -8394,7 +8418,8 @@ def mark_line(plist, how, keys, dev="", view=""):
                 queued = turn is not None and not any(c not in hs["undone"] for c in hs["queue"][turn]["parts"][k])
                 if not r or (gone and not (queued and how in ("heard", "skipped", "cleared"))):
                     continue                     # not a part of the line (before it began, a question's), or out already
-                if read and any(r["e"] >= a for a in held):
+                audible = k not in rec["notices"] or (status_start and r["e"] >= status_start)
+                if read and audible and any(r["e"] >= a for a in held):
                     out["refused"].setdefault(p, []).append(k)
                     continue
                 rows.append({"k": k, "how": how, "at": at, "dev": str(dev)[:16], "view": str(view)[:24],
@@ -9027,8 +9052,21 @@ def _voices():
         v = {}
     from . import voice
     return {"voice": v.get("voice") or voice.DEFAULT, "pins": v.get("pins") or {},
+            **({"status_since": v["status_since"]} if iso_epoch(v.get("status_since")) else {}),
             **({"pace": v["pace"]} if v.get("pace") in PACES else {}),
             "out": [x for x in v.get("out") or [] if isinstance(x, str)]}
+
+
+def set_auto_status(on):
+    """Share this choice across devices. A later opt-in leaves earlier notices for manual playback."""
+    v = _voices()
+    if on:
+        v.setdefault("status_since", now())
+    else:
+        v.pop("status_since", None)
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / "voice.json").write_text(json.dumps(v, indent=1))
+    return v.get("status_since", "")
 
 
 def auto_reads(root, on=None):
@@ -16445,6 +16483,11 @@ class Handler(BaseHTTPRequestHandler):
             except (StopIteration, ValueError):
                 pass                                   # decided already, or not a choice it offers
             return self._redirect("/needs-you")        # where lessons wait on the person
+        if path == "/chat/auto-status":
+            on = values.get("on", [""])[0]
+            if on not in ("0", "1"):
+                return self._send(400, b"expected 0 or 1")
+            return self._send(200, json.dumps({"statusSince": set_auto_status(on == "1")}).encode())
         if path == "/chat/auto":                         # a project ticked in or out of what Auto reads (R275)
             plist = projects(registry())
             try:

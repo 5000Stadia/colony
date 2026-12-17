@@ -17620,7 +17620,7 @@ const fs = require('node:fs');
   await pressed(queue, true);
   await page.locator('.cppill').tap();
   await order(page, [a, c, b]);
-  await page.locator('.cpsw').tap();
+  await page.locator('.cpsw:has(.cpauto)').tap();
   await page.waitForFunction((words) => window.said.includes(words), b);
   await pressed(queue, false);
   await page.locator('.cpx').tap();
@@ -17678,6 +17678,37 @@ const fs = require('node:fs');
         self.talk(self.root, ("say", self.at(10, 8), "Heard on the phone."))
         self.line(dev="phone", arm=self.at(10, 5))
         self.assertEqual(self.mark("heard", {"0": self.keys(self.line())}, dev="phone")["refused"], {})
+
+    def test_status_speech_is_opt_in_across_devices_and_only_new_notices_are_held_for_auto(self):
+        port = self.serve()
+        base = f"http://127.0.0.1:{port}"
+        def switch(on):
+            req = urllib.request.Request(base + "/chat/auto-status", data=f"on={on}".encode(), headers={"Origin": base})
+            with urllib.request.urlopen(req) as r:
+                return json.load(r)["statusSince"]
+
+        def notice(view, minute):
+            with patch.object(board, "now", return_value=self.at(10, minute)):
+                board.activity_notice(self.root, view, {"id": "test", "title": view}, "Update ")
+
+        self.assertEqual(self.line()["statusSince"], "")
+        notice("roadmap", 1)
+        notice("library", 2)
+        first, previous = self.keys(self.line("phone", self.at(10, 0)))
+        self.assertEqual(self.mark("seen", {"0": [first]})["marked"], {"0": [first]})
+        with patch.object(board, "now", return_value=self.at(10, 3)):
+            self.assertEqual(switch(1), self.at(10, 3))
+        board.reading_pace(1.25)
+        board.auto_reads(self.root, True)
+        notice("showcase", 4)
+        got = self.line("desk")
+        self.assertEqual(got["statusSince"], self.at(10, 3))
+        self.assertEqual(self.keys(got), [previous, "notice-test"])
+        self.assertEqual(self.mark("seen", {"0": self.keys(got)}),
+                         {"marked": {"0": [previous]}, "refused": {"0": ["notice-test"]}})
+        self.assertEqual(switch(0), "")
+        self.assertEqual(self.line()["pace"], 1.25)
+        self.assertEqual(self.mark("seen", {"0": ["notice-test"]})["marked"], {"0": ["notice-test"]})
 
     def test_a_project_left_out_of_auto_waits_under_its_name_for_every_device_and_its_seen_is_never_held(self):
         """R275, the person's ask, Dec 11: the projects Auto reads are ticked in the player. The board keeps the ones left

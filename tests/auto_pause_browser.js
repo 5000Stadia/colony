@@ -16,7 +16,12 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
       localStorage.setItem('armed',JSON.stringify(Date.now()-1000));localStorage.setItem('alive',JSON.stringify(Date.now()));
     }
   });
-  await page.route('**/chat/line?**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({line,
+  let statusSince='';
+  await page.route('**/chat/auto-status',async r=>{
+    statusSince=new URLSearchParams(r.request().postData()).get('on')==='1'?await page.evaluate(()=>new Date().toISOString()):'';
+    await r.fulfill({json:{statusSince}});
+  });
+  await page.route('**/chat/line?**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({line,statusSince,
     projects:{'0':{name:'plants',href:'/fixture/reading-chat'}},total:line.length,ready:false})}));
   await page.route('**/chat/text?**',r=>{
     const keys=new URL(r.request().url()).searchParams.get('k').split(',');
@@ -84,7 +89,31 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.waitForFunction(()=>colonyPlayer.state().reading?.k==='beta');
     await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('Queued beta')).onend());
     await page.waitForFunction(()=>!colonyPlayer.state().reading);await openMenu();
-    await page.locator('.cpsw').click();assert.equal(await page.locator('.cpautohold').isVisible(),false,'Auto Off hides the menu pause control');await closeMenu();
+    const status=page.locator('.cpstatus'),toggle=page.locator('label:has(.cpstatus)');
+    assert.equal(await status.isChecked(),false);
+    const add=async(...turns)=>{
+      const time=await page.evaluate(()=>new Date().toISOString());
+      line.push(...turns.map(t=>({p:'0',t,at:time,w:t,b:[[t,time]]})));
+      await page.clock.fastForward(4100);
+    };
+    line=[];
+    await add('notice-roadmap-old','reply');
+    await page.waitForFunction(()=>colonyPlayer.state().reading?.k==='reply');
+    await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('Queued reply')).onend());
+    await page.waitForFunction(()=>!colonyPlayer.state().reading);
+    line=line.filter(x=>x.t!=='reply');
+    await openMenu();await toggle.tap();await page.waitForFunction(()=>!document.querySelector('.cpstatus').disabled);
+    await page.reload();await page.locator('.cppill').waitFor();await openMenu();
+    await page.waitForFunction(()=>document.querySelector('.cpstatus').checked);
+    assert.equal((await queued()).reading,null,'enabling does not play earlier notices');
+    await add('notice-library-new');
+    await page.waitForFunction(()=>colonyPlayer.state().reading?.k==='notice-library-new');
+    await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('Queued notice-library-new')).onend());
+    await page.waitForFunction(()=>!colonyPlayer.state().reading);
+    line=[];
+    await openMenu();await toggle.tap();await page.waitForFunction(()=>!document.querySelector('.cpstatus').disabled);
+    assert.equal(await status.isChecked(),false);
+    await page.locator('.cpsw:has(.cpauto)').click();assert.equal(await page.locator('.cpautohold').isVisible(),false,'Auto Off hides the menu pause control');await closeMenu();
     assert.deepEqual(errors,[]);console.log('PASS collapsed Auto pause and persistent queue');
   }catch(e){console.error('Page errors:',errors);throw e;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
