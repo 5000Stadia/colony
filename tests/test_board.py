@@ -1855,18 +1855,44 @@ class ChatTest(BoardBase):
         with patch.object(context, "session", return_value=None):
             self.assertIn("<div class='replying' hidden><span></span><button type='button' class='unreply'",
                           board.chat_page("0", self.root), "above the box, hidden till a reply is chosen")
-        self.assertIn("body.set('text', '(Replying to: \"' + replyTo + '\")\\n' + text);", board.CHAT, "its first words go with it")
-        self.assertIn("'Replying to “' + firstWords(text, 2) + '”'", board.CHAT, "above the box: a word or two")
+        self.assertIn("if (replyTo && text && here) body.set('text', '(Replying to: \"' + replyTo + '\")\\n' + text);", board.CHAT,
+                      "its first words go with it")
+        self.assertIn("replyLabel = firstWords(text, 2)", board.CHAT, "above the box: a word or two")
+        self.assertIn("toThisChat() ? 'Replying to “' + replyLabel + '”'", board.CHAT)
         self.assertIn("if (r && r.ok) { answering(''); mine.sent = Date.now(); return setTimeout(refresh, 600); }", board.CHAT,
                       "sent: it's done (and when, should it never reach the conversation)")
         # listening with text on, the player's box stands in for the page's (which is hidden): ↩ goes to the box shown,
         # and that box sends the reply's first words too
         self.assertIn("body.gcon #composer { display:none }", board.CSS)
-        self.assertIn("const theirs = !!(P && P.reply && P.reply(key, said, source));", board.CHAT)
-        self.assertIn("addressChanged(); answering(said, source); ta.focus();", board.CHAT)
-        self.assertIn("reply(key, text, source) { if (gc.hidden) return false;", board.PLAYER)
+        self.assertIn("const theirs = !!(P && P.reply && P.reply(key, said, source, rp.dataset.t, all));", board.CHAT)
+        self.assertIn("addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus();", board.CHAT)
+        self.assertIn("reply(key, text, source, t, all) { if (gc.hidden) return false;", board.PLAYER)
         self.assertIn("const sent = (re ? '(Replying to: \"' + re.words + '\")\\n' : '') + text;", board.PLAYER)
-        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest))", board.PLAYER)
+        self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest, fwd))", board.PLAYER)
+
+    def test_a_reply_forwarded_from_another_project_folds_under_the_persons_words(self):
+        # R308 (the person's idea, Dec 17): in the Chat it reached, the person's message shows their words, the other
+        # agent's reply folded under them as ⌖'s is; one with no words of theirs shows the fold alone, never empty
+        from colony import chat, context
+        block = ("↪ Forwarded by the person from Plants's agent (its reply of 2026-12-17 16:00). These are that agent's "
+                 "words, not the person's:\nThree servers were left running.\n\nI stopped two.\n↪ End of the forwarded reply.")
+        evs = [("you", "Can you take the third?\n\n" + block + "\n\n(Mention: Garden. Reach it with colony send \"Garden\".)",
+                "2026-12-17T16:05:00Z"),
+               ("say", "Yes.", "2026-12-17T16:05:10Z"),
+               ("you", "(Cc: Garden also has this message, so there is no need to pass it on.)\n" + block, "2026-12-17T16:06:00Z"),
+               ("say", "On it.", "2026-12-17T16:06:10Z"),
+               ("you", block, "2026-12-17T16:07:00Z")]
+        with patch.object(context, "session", return_value={"provider": "claude", "path": str(self.root / "t.jsonl")}), \
+                patch.object(chat, "events", return_value=evs):
+            feed = board.chat_feed("0", self.root)
+        fold = ("<details class='pointed forwarded'><summary>↪ Forwarded from Plants</summary>Three servers were left running."
+                "\n\nI stopped two.</details>")
+        self.assertIn("<div class='msg you'>Can you take the third?\n\n(Mention: Garden. Reach it with colony send "
+                      "&quot;Garden&quot;.)" + fold, feed, "their words, what the board added after the reply, then the fold")
+        self.assertIn("<div class='msg you'>(Cc: Garden also has this message, so there is no need to pass it on.)" + fold, feed)
+        self.assertIn("<div class='msg you'>" + fold + "<span class='stamp'", feed, "no words of theirs: the fold alone")
+        self.assertNotIn("These are that agent", feed, "the label is for the agent: the page folds it")
+        self.assertEqual(board.forward_fold("Just words."), ("Just words.", ""))
 
     def test_a_try_at_the_end_of_the_chat_is_named_as_the_bar_names_it(self):
         # the person, Nov 30: Needs you · 1 in Chat while the bar's Needs you showed none; it was a try, which the bar
@@ -15441,6 +15467,109 @@ const fs = require('node:fs');
         self.assertIn("if (method === 'GET' && !how.automatic && pv(doc) && pv(doc) !== pv(document)) { whole(got); return; }",
                       board.PLAYER, "by hand only: a move that follows the reading never stops it")
 
+    # Plants' conversation, as its own record has it, for the forward tests: one turn, a working note folded in it
+    NIGHT = [("you", "How did the night go?", "2026-12-17T16:00:00Z"),
+             ("say", "Looking at the servers.", "2026-12-17T16:00:05Z"),
+             ("step", "Bash(ls)", "2026-12-17T16:00:06Z"),
+             ("say", "Three servers were left running.\n\nI stopped two; the third holds the trial data.", "2026-12-17T16:00:20Z")]
+
+    def forwarding(self):
+        """Plants' record read as its own (patches to use), and the block a forward of its reply carries."""
+        from colony import chat, context
+        plants = self.roots[0]
+        mine = str(plants / "t.jsonl")
+        session = patch.object(context, "session", side_effect=lambda r: {"provider": "claude", "path": mine}
+                               if Path(r) == plants else None)
+        events = patch.object(chat, "events", side_effect=lambda prov, path: self.NIGHT if path == mine else [])
+        when = board.local_day("2026-12-17T16:00:20Z", clock=True)
+        block = (f"↪ Forwarded by the person from Plants's agent (its reply of {when}). These are that agent's words, "
+                 "not the person's:\nThree servers were left running.\n\nI stopped two; the third holds the trial data.\n"
+                 "↪ End of the forwarded reply.")
+        return session, events, block
+
+    def test_a_reply_sent_to_another_project_goes_there_whole_from_its_own_record_as_that_agents_words(self):
+        # R308 (the person's idea, Dec 17): ↩ under Plants' reply, Ledger chosen in To: Ledger's agent gets the reply in
+        # full, read from Plants' record (not the page's rendering), labelled, after the person's words if any
+        plants, ledger, garden = self.roots
+        k = self.keys()
+        session, events, block = self.forwarding()
+        fwd = {"fwd": k["Plants"], "fwd_t": "2026-12-17T16:00:00Z", "fwd_re": "Three servers were left running. I stopped…",
+               "fwd_shown": "Three servers were left running. (as the page showed it)"}
+        self.serve()
+        with session, events, patch.object(console, "ensure", return_value="t"), \
+                patch.object(console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="Can you take the third?", **fwd)[0], 204)
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="", **fwd)[0], 204, "no words of theirs: it still goes")
+            # a reply to its own project, no forward: as ever, byte for byte
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text='(Replying to: "Three servers were…")\nStop the third.')[0], 204)
+            # the record gone: what the page showed, rather than nothing
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="", **dict(fwd, fwd_t="2026-12-01T12:00:00Z"))[0], 204)
+        sent = [c.args[1] for c in paste.call_args_list]
+        self.assertEqual(sent[0], "Can you take the third?\n\n" + block, "their words, then the reply whole, its working note left out")
+        self.assertEqual(sent[1], block)
+        self.assertEqual(sent[2], '(Replying to: "Three servers were…")\nStop the third.')
+        self.assertIn("(its reply of 2026-12-01 ", sent[3])
+        self.assertIn("not the person's:\nThree servers were left running. (as the page showed it)\n↪ End of the forwarded reply.", sent[3])
+        self.assertEqual(board.forward_fold(sent[0])[0], "Can you take the third?", "the label reads back")
+        self.assertEqual([self.person_notes(r) for r in self.roots], [[], [], []], "no copies were asked for")
+        with session, events, patch.object(console, "ensure", return_value="t"), patch.object(console, "paste_into") as paste:
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text="", **fwd)[0], 204, "to its own project, no words: nothing")
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="Hi", fwd="99", fwd_t="x")[0], 204, "no such project: a message")
+        self.assertEqual([c.args[1] for c in paste.call_args_list], ["Hi"])
+
+    def test_a_forwards_copies_carry_the_reply_and_its_own_project_gets_a_reply(self):
+        # Cc on a forward: every project but the reply's own gets the reply whole in its copy; its own, as a reply to
+        # it (with no words of theirs it gets nothing, and no copy names it); a whole nest likewise; and one that
+        # waits to go in carries the forward to its copies when it goes
+        from colony import nest, outbox, usage
+        plants, ledger, garden = self.roots
+        k = self.keys()
+        session, events, block = self.forwarding()
+        fwd = {"fwd": k["Plants"], "fwd_t": "2026-12-17T16:00:00Z", "fwd_re": "Three servers were left running. I stopped…"}
+        reply = '(Replying to: "Three servers were left running. I stopped…")\n'
+        self.serve()
+        with session, events, patch.object(console, "ensure", return_value="t"), \
+                patch.object(console, "paste_into", return_value=True) as paste:
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="Have a look.", cc=f"{k['Plants']},{k['Garden']}", **fwd)[0], 204)
+            # To its own project with a copy elsewhere: the reply as ever (its box puts the first words on), the copy a forward
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text=reply + "Stop it.", cc=k["Garden"], **fwd)[0], 204)
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="", cc=k["Plants"], **fwd)[0], 204)
+        sent = [c.args[1] for c in paste.call_args_list]
+        self.assertEqual(sent[0], "(Cc: Plants and Garden also have this message, so there is no need to pass it on.)\nHave a look.\n\n" + block)
+        self.assertEqual(sent[1], "(Cc: Garden also has this message, so there is no need to pass it on.)\n" + reply + "Stop it.",
+                         "the same as a reply with a copy sent before")
+        self.assertEqual(sent[2], block, "no words: its own project is left out, and named in no copy line")
+        self.assertEqual(self.person_notes(plants), ["(Cc: this is your copy of the person's message to Ledger. Garden also has one. "
+                                                     "There is no need to pass it on.)\n" + reply + "Have a look."])
+        self.assertEqual(self.person_notes(garden), [
+            "(Cc: this is your copy of the person's message to Ledger. Plants also has one. There is no need to pass it on.)\n"
+            "Have a look.\n\n" + block,
+            "(Cc: this is your copy of the person's message to Plants. There is no need to pass it on.)\nStop it.\n\n" + block])
+        nest.join(plants, "Greenhouse")
+        nest.join(garden, "Greenhouse")
+        with session, events:
+            self.assertEqual(self.post("/chat/send", nest="Greenhouse", text="For you both.", **fwd)[0], 204)
+        self.assertEqual(self.person_notes(plants)[-1], "(To the whole Greenhouse nest. Garden also has this message, so there "
+                                                        "is no need to pass it on.)\n" + reply + "For you both.")
+        self.assertEqual(self.person_notes(garden)[-1], "(To the whole Greenhouse nest. Plants also has this message, so there "
+                                                        "is no need to pass it on.)\nFor you both.\n\n" + block)
+        with session, events, patch.object(usage, "turn_hold", return_value="waiting"):
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="Later.", cc=k["Garden"], **fwd)[0], 202)
+        [row] = outbox.waiting(ledger)
+        self.assertIn(block, row["text"])
+        self.assertIn("<details class='pointed forwarded'><summary>↪ Forwarded from Plants</summary>",
+                      board.chat_feed(k["Ledger"], ledger), "waiting to go in, it shows folded already")
+        with patch.object(console, "live", return_value=True), patch.object(console, "paste_into", return_value=True):
+            self.assertEqual(len(outbox.deliver(ledger)), 1)
+        self.assertEqual(self.person_notes(garden)[-1], "(Cc: this is your copy of the person's message to Ledger. There is no "
+                                                        "need to pass it on.)\nLater.\n\n" + block)
+        from colony import parked                    # left for the next turn: kept as it would have gone in, copies too
+        with session, events:
+            self.assertEqual(self.post("/chat/send", p=k["Ledger"], text="", cc=k["Garden"], how="next", **fwd)[0], 202)
+        self.assertEqual(parked.waiting(ledger)[-1]["text"], "(Cc: Garden also has this message, so there is no need to pass it on.)\n" + block)
+        self.assertTrue(board.notes(garden)[-1]["text"].endswith("message to Ledger. There is no need to pass it on.)\n" + block))
+        self.assertTrue(board.notes(garden)[-1].get("low"))
+
     def test_with_its_next_turn_copies_and_a_whole_nest_wait_too_and_nothing_is_pasted(self):
         # the person's message box (the player's, while Auto reads with text) carries the choice too (R214; their
         # screenshot, Nov 30): what they leave for the next turn waits wherever it goes, its copies as low notes
@@ -15677,6 +15806,100 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.serve()
             result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys())], capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_on_a_phone_a_reply_goes_on_to_another_project_from_either_box(self):
+        # R308 (the person's idea, Dec 17): ↩ under Plants' reply, then Ledger in To, in Chat's own box and in the
+        # player's: the line above the box says it forwards, back to Plants it is a reply again, it sends with no
+        # words, and Ledger's Chat shows what reached it with the reply folded under the person's words
+        script = r'''
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const base = process.argv[1], k = JSON.parse(process.argv[2]), shots = process.env.COLONY_TEST_ARTIFACTS;
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const phone = async (aloud) => { const c = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    await c.addInitScript((a) => { try { localStorage.setItem('aloud', a); } catch (e) {} }, aloud); return c.newPage(); };
+  const forwarding = '↪ Forwarding Plants’s reply “Three servers…” to Ledger';
+  // Chat's own box: Auto off
+  let page = await phone('0');
+  await page.goto(base + '/?p=' + k.Plants + '&view=chat');
+  const form = page.locator('#composer'), chip = form.locator('.replying span'), list = form.locator('.gclist');
+  await page.locator('#chat .reply').last().tap();
+  await form.locator('.replying').waitFor({state: 'visible'});
+  assert(await chip.textContent() === 'Replying to “Three servers…”', 'a reply first: ' + await chip.textContent());
+  await form.locator('.gcto').tap();
+  await list.getByRole('button', {name: 'Ledger', exact: true}).tap();
+  assert(await chip.textContent() === forwarding, 'another project chosen: a forward, not dropped: ' + await chip.textContent());
+  await form.locator('.gcto').tap();
+  await list.getByRole('button', {name: 'Plants', exact: true}).tap();
+  assert(await chip.textContent() === 'Replying to “Three servers…”', 'back to its own project: a reply again');
+  await form.locator('.gcto').tap();
+  await list.getByRole('button', {name: 'Ledger', exact: true}).tap();
+  assert(await form.locator('button.send').textContent() === '↑', 'Send, with nothing written');
+  await form.locator('button.send').tap({timeout: 6000});
+  await form.getByRole('status').getByText('Sent to Ledger', {exact: true}).waitFor();
+  assert(await form.locator('.replying').isHidden(), 'sent: the line goes');
+  await page.context().close();
+  // the player's box, standing in for Chat's while Auto reads with text
+  page = await phone('1');
+  await page.goto(base + '/?p=' + k.Plants + '&view=chat');
+  await page.waitForFunction(() => { const g = document.getElementById('gc'); return g && !g.hidden; }, null, {timeout: 10000});
+  const gc = page.locator('#gc'), gre = gc.locator('.gcre');
+  await page.locator('#chat .reply').last().tap();
+  await gre.waitFor({state: 'visible'});
+  assert(await gre.locator('span').textContent() === '↩ Replying to “Three servers were left…”', 'a reply: ' + await gre.textContent());
+  await gc.locator('.gcto').tap();
+  await gc.locator('.gclist').getByRole('button', {name: 'Ledger', exact: true}).tap();
+  const said = await gre.locator('span').textContent();
+  assert(said === '↪ Forwarding Plants’s reply “Three servers were left…” to Ledger', 'a forward: ' + said);
+  const fits = await gre.evaluate((g) => { const s = g.querySelector('span'), r = g.getBoundingClientRect();
+    return s.scrollWidth <= s.clientWidth + 1 && r.left >= 0 && r.right <= 390; });
+  assert(fits, 'the whole line shows on a phone, none of it cut');
+  if (shots) await page.screenshot({path: shots + '/r308-forwarding-player-box.png'});
+  await gc.locator('textarea').fill('Can you take the third?');
+  await gc.locator('.gcsend').tap();
+  await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent === 'Sent to Ledger');
+  assert(await gre.isHidden(), 'sent: the line goes');
+  // what reached Ledger, in its Chat: the person's words, the reply folded under them; the forward alone, not empty
+  await page.goto(base + '/?p=' + k.Ledger + '&view=chat');
+  const msgs = page.locator('#chat .msg.you');
+  await page.locator('#chat details.forwarded').nth(1).waitFor();
+  assert(await msgs.count() === 2, 'both forwards: ' + await msgs.count());
+  const first = await msgs.nth(0).innerText(), second = await msgs.nth(1).innerText();
+  assert(first.startsWith('↪ Forwarded from Plants') && !first.includes('Three servers'), 'alone, its fold shows, shut: ' + first);
+  assert(second.startsWith('Can you take the third?') && second.includes('↪ Forwarded from Plants') && !second.includes('These are'),
+    'their words, the reply folded under them: ' + second);
+  await msgs.nth(1).locator('details.forwarded summary').tap();
+  assert((await msgs.nth(1).innerText()).includes('I stopped two; the third holds the trial data.'), 'opened, the reply whole');
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.waitForTimeout(500);                           // the tap's highlight gone before the picture
+  if (shots) await page.screenshot({path: shots + '/r308-forward-received.png'});
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+'''
+        from colony import chat, context
+        plants, ledger, _ = self.roots
+        block, got = self.forwarding()[2], []
+        paths = {plants: str(plants / "t.jsonl"), ledger: str(ledger / "t.jsonl")}
+
+        def session(root):
+            return {"provider": "claude", "path": paths[Path(root)]} if Path(root) in paths else None
+
+        def events(provider, path):             # what Ledger's console took is what its record has: its Chat shows it
+            if path == paths[plants]:
+                return self.NIGHT
+            return [x for i, text in enumerate(got) for x in (("you", text, f"2026-12-17T16:1{i}:00Z"),
+                                                              ("say", "Taking it.", f"2026-12-17T16:1{i}:05Z"))] if path == paths[ledger] else []
+        with patch.object(context, "session", side_effect=session), patch.object(chat, "events", side_effect=events), \
+                patch.object(console, "ensure", return_value="t"), \
+                patch.object(console, "paste_into", side_effect=lambda box, text, **kw: got.append(text) or True), \
+                patch('colony.voice.ready', return_value=False):
+            self.serve()
+            result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys())], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(got, [block, "Can you take the third?\n\n" + block], "what reached Ledger: the reply whole, as its agent's words")
 
     def test_the_box_on_the_front_page_sends_and_says_to_whom(self):
         plants, ledger, garden = self.roots

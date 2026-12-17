@@ -6552,9 +6552,10 @@ PLAYER = """
     setMode(m) { try { localStorage.setItem('automode', m); } catch (e) {} draw(); if (view) view.mark(); heed(); humSync('a mode chosen'); },
     leave() { follow(null); view = null; },
     // Chat's ↩ while the player's box stands in for the page's: taken here (true), or left to the page's own box
-    reply(key, text, source) { if (gc.hidden) return false;
+    // (its turn, `t`, and its words as shown, `all`: what the board needs to forward it whole, R308)
+    reply(key, text, source, t, all) { if (gc.hidden) return false;
       const w = String(text).split(/\\s+/).filter(Boolean), p = listed().find((x) => String(x.key) === String(key)); if (!w.length || !p) return false;
-      reTo = {key: p.key, words: source || (w.slice(0, 8).join(' ') + (w.length > 8 ? '…' : '')),
+      reTo = {key: p.key, name: p.name, t: t || '', all: String(all || text), words: source || (w.slice(0, 8).join(' ') + (w.length > 8 ? '…' : '')),
         label: w.slice(0, 4).join(' ') + (w.length > 4 ? '…' : '')};
       draft.to = {key: p.key, name: p.name, chosen: true}; keepDraft(); gcDraw(); reDraw(); gta.focus(); return true; },
     // where a chat's project is being read: the reply and part, playing or held
@@ -6619,10 +6620,13 @@ PLAYER = """
   // words going with the message, and the box keeps its project until it is sent or ×. The page's own box alone knew of
   // ↩, and it is hidden while this one is shown: listening, the person's ↩ did nothing they could see, and no message of
   // theirs ever carried a reply's words (2026-11-10)
+  // Another project chosen in To, it is a forward of that reply (R308): the line says whose reply goes to whom, and
+  // back to the reply's own project, a reply again
   const gre = gc.querySelector('.gcre'); let reTo = null;
   const reDraw = () => { gre.hidden = !reTo; gre.innerHTML = '';
-    if (reTo) { const n = document.createElement('span');
-      n.textContent = '↩ Replying to “' + reTo.label + '”';
+    if (reTo) { const n = document.createElement('span'), t = address.target();
+      n.textContent = t && String(t.key) !== String(reTo.key) ? '↪ Forwarding ' + reTo.name + '’s reply “' + reTo.label + '” to ' + t.name
+        : '↩ Replying to “' + reTo.label + '”';
       const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Not a reply');
       x.addEventListener('click', () => { reTo = null; reDraw(); gta.focus(); }); gre.append(n, x); }
     placed(); };
@@ -6634,7 +6638,7 @@ PLAYER = """
     if (N && N.document) return {key: N.p, name: N.projectName || 'Document'};
     return N && L.projects[N.p] ? {key: N.p, name: N.name} : null; };
   const address = recipientPicker(gc, current, () => {
-    if (reTo && String(reTo.key) !== String(address.target()?.key)) { reTo = null; reDraw(); }
+    if (reTo) reDraw();
     keepDraft(); placed();
   }, draft);
   function gcDraw() {
@@ -6693,17 +6697,22 @@ PLAYER = """
     ev.preventDefault(); gc.requestSubmit ? gc.requestSubmit() : gc.querySelector('.gcsend').click(); });
   on(gc, 'submit', async (ev) => { ev.preventDefault();
     const t = address.target(), text = gta.value.trim(), fs = [...gfile.files];
-    if (!text && !fs.length) return;
+    const away = !!(reTo && t && String(reTo.key) !== String(t.key));   // a forward: the reply goes, words or none
+    if (!text && !fs.length && !away) return;
     if (!t) { address.choose(); return; }                    // nowhere to send yet: the list, to choose
     const re = reTo && String(reTo.key) === String(t.key) && text ? reTo : null;
     const sent = (re ? '(Replying to: "' + re.words + '")\\n' : '') + text;
     const also = address.copies(t), keys = also.map((c) => c.key).join(','), who = t.name + (also.length ? ', Cc ' + also.map((c) => c.name).join(', ') : '');
     const dest = t.nest ? {nest: t.nest} : {p: t.key}, how = ghow.value;
+    // to a project not its own, To or a copy: the board forwards that reply whole, from its project's record (R308)
+    const fw = reTo && (away || (re && also.length)) ? reTo : null;
+    const fwd = fw ? {fwd: fw.key, fwd_t: fw.t, fwd_re: fw.words, fwd_shown: fw.all.slice(0, 8000)} : {};
     const held = P.writtenFor();
     const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); body.append('how', how); body.append('held', held); fs.forEach((f) => body.append('file', f));
+    Object.keys(fwd).forEach((f) => body.append(f, fwd[f]));
     gta.value = ''; gfile.value = ''; chosen(); draft.to = null; draft.cc = []; address.close(); keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
-    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest))}).catch(() => null);
-    if (r && r.ok && reTo === re) { reTo = null; reDraw(); }
+    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest, fwd))}).catch(() => null);
+    if (r && r.ok && reTo === (re || fw)) { reTo = null; reDraw(); }
     if (r && r.ok) ghowSet('now');                            // each message starts at Now, as in Chat's own box
     // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself; or left for the next turn, as chosen
     const told = r && r.ok && how === 'next' ? 'Left for the next turn of ' + who + ': it wakes no one'
@@ -7143,15 +7152,16 @@ CHAT_WAIT = 20               # seconds the person's message waits for a console 
 NOT_READY = "Not sent: its console is still starting, so there is nowhere to type it yet. Send this again in a moment."
 
 
-def sent_on(src, text, copied=(), words="", began=None):
+def sent_on(src, text, copied=(), words="", began=None, fwd=None):
     """What follows a message of the person's going into its console, at once or after waiting (R180): what it waited
     on them for is answered there, the message is kept in its record, and each Cc copy goes, none before it does.
-    `began`: when they began writing it (answered_line)."""
+    `began`: when they began writing it (answered_line); `fwd`: the reply it forwards, as each copy's project gets it."""
     answer_asks(src, "in the console")
     answered_line(src, began, text)
     append(src, "messages.jsonl", {"type": "message", "at": now(), "text": text, "to": "console"})
     for root in copied:
-        add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + words, author="person")
+        add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n"
+                 + forwarded(fwd, root, words), author="person")
 
 
 def stopped(root):
@@ -8293,24 +8303,87 @@ def earlier_turns(root, s, at):
     return chat.from_turn(*hit[1], at) if hit[1] else []
 
 
-def _queue_chat_parts(root, at):
-    """Explicit Queue can reach an old reply that Chat has and the line never collected."""
+def _chat_turn(root, at):
+    """The project's turn that began at `at`, as Chat reads it, from this conversation or an earlier one; with what of
+    its prose Chat shows (its working notes folded away), as [(place, text)]. (None, []) where it isn't found, or is
+    a context carry-over."""
     from . import chat, context
     s = context.session(root)
     if not s:
-        return []
+        return None, []
     turns = chat.turns(chat.events(s["provider"], s["path"]))
     if not any(t["at"] == at for t in turns):
         turns = chat.from_turn(s["provider"], s["path"], at) or earlier_turns(root, s, at)
     t = next((t for t in turns if t["at"] == at), None)
     if not t or (t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over (")):
-        return []
+        return None, []
     last_step = max((j for j, (kind, _) in enumerate(t["items"]) if kind == "step"), default=-1)
     said = [(j, text) for j, (kind, text) in enumerate(t["items"]) if kind == "say"]
-    shown = [(j, text) for j, text in said if j >= last_step or not a_note(text)] or said[-1:]
-    times = t.get("times") or []
+    return t, [(j, text) for j, text in said if j >= last_step or not a_note(text)] or said[-1:]
+
+
+def _queue_chat_parts(root, at):
+    """Explicit Queue can reach an old reply that Chat has and the line never collected."""
+    t, shown = _chat_turn(root, at)
+    times = (t or {}).get("times") or []
     return [{"t": at, "k": f"s{at}-{j}", "at": (times[j] if j < len(times) else None) or at, "text": words,
              "queue_only": True} for j, text in shown if (words := spoken_text(text, root))]
+
+
+# A reply forwarded (R308, the person's idea, Dec 17): ↩ under one project's reply, another project chosen in To. It
+# goes whole, after the person's words, between a first line that says whose words they are and a last that says
+# where they end: what the board adds after a message (its mention lines, what waited for the next turn) would
+# otherwise read as the other agent's. The first line is read back to fold it in the receiving Chat.
+FORWARDED = re.compile(r"(?m)^↪ Forwarded by the person from (?P<name>.+?)'s agent \(its reply of (?P<when>[^)\n]*)\)\. "
+                       r"These are that agent's words, not the person's:\n(?P<reply>[\s\S]*?)\n↪ End of the forwarded reply\.$")
+FORWARD_SHOWN = 8000          # characters of the page's own text taken, where the reply's record can't be found
+
+
+def forward_from(values, reg):
+    """The reply a message from Chat forwards: {"from": its project's folder, "re": the first words a reply to it
+    carries, "block": the reply whole, labelled}, read from that project's own record of the turn (the page's text,
+    as it showed it, only where the record has it no more). None where the message forwards nothing."""
+    p = values.get("fwd", [""])[0]
+    try:
+        root = Path(projects(reg)[int(p)]) if p.isdigit() else None
+    except IndexError:
+        root = None
+    if not root or not root.exists():
+        return None
+    at = values.get("fwd_t", [""])[0]
+    t, shown = _chat_turn(root, at) if at else (None, [])
+    full = "\n\n".join(text.strip() for _, text in shown).strip()
+    if not full:
+        full, t = values.get("fwd_shown", [""])[0].strip()[:FORWARD_SHOWN], None
+    if not full:
+        return None
+    quote = values.get("fwd_re", [""])[0].strip() or " ".join(full.split()[:8]) + ("…" if len(full.split()) > 8 else "")
+    when = local_day((t.get("last") or t["at"]) if t else at, clock=True)
+    return {"from": str(root), "re": quote,
+            "block": f"↪ Forwarded by the person from {name_of(root)}'s agent (its reply of {when}). These are that "
+                     f"agent's words, not the person's:\n{full}\n↪ End of the forwarded reply."}
+
+
+def forwarded(fwd, root, words):
+    """What `root` gets of the person's message (`words`) where it forwards a reply: the project that wrote the reply,
+    a reply to it, as ↩ sends one (nothing, with no words of theirs); any other, their words with the reply after them.
+    Without a forward, the words as they are."""
+    if not fwd:
+        return words
+    if Path(root) == Path(fwd["from"]):
+        return f'(Replying to: "{fwd["re"]}")\n{words}' if words.strip() else ""
+    return (words + "\n\n" if words.strip() else "") + fwd["block"]
+
+
+def forward_fold(said):
+    """The person's words in Chat, a reply they forwarded taken out of them and folded under them, as ⌖'s is:
+    (their words, the fold)."""
+    m = FORWARDED.search(said)
+    if not m:
+        return said, ""
+    rest = (said[:m.start()].rstrip() + "\n\n" + said[m.end():].strip()).strip()
+    return rest, (f"<details class='pointed forwarded'><summary>↪ Forwarded from {e(m['name'])}</summary>"
+                  f"{e(m['reply'])}</details>")
 
 
 def activity_notice_html(key, root, row):
@@ -8388,10 +8461,13 @@ def chat_feed(key, root, shown=SHOWN, to=""):
             said, _, guide = said.partition("\n\n" + POINTED)
             fold = (f"<details class='pointed'><summary>⌖ What you pointed at</summary>{e(POINTED + guide)}</details>"
                     if guide else "")
+            said, passed = forward_fold(said)          # another project's reply they forwarded, folded the same way
+            fold = passed + fold
             out.append(f"<div class='msg you'>" + (f"<div class='re'>↩ {e(to.group(1))}</div>" if to else "")
                        + f"{live_addresses(e(said), key)}{fold}{shots}{said_at(t['at'])}</div>")
         elif t["from"] == "queued":                      # sent mid-turn, not yet taken up
-            out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>{live_addresses(e(t['text']), key)}</div>")
+            said, passed = forward_fold(t["text"])
+            out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>{live_addresses(e(said), key)}{passed}</div>")
         elif t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over ("):
             # what it wrote down before a context refresh: one line, opened to read; never read aloud
             said = "\n\n".join(x for kind, x in t["items"] if kind == "say")
@@ -8457,9 +8533,10 @@ def chat_feed(key, root, shown=SHOWN, to=""):
     # each with a way to send it at once and a way to take it out
     from . import parked
     for m in parked.waiting(root):
+        said, passed = forward_fold(m["text"])
         out.append(f"<div class='msg you waiting parked' data-k='k{e(m['id'])}' data-park='{e(m['id'])}'>"
                    + (f"<div class='re'>↩ {e(short(m['re'], 90))}</div>" if m.get("re") else "")
-                   + f"{live_addresses(e(m['text']), key)}<div class='waitwhy'>Waiting for its next turn "
+                   + f"{live_addresses(e(said), key)}{passed}<div class='waitwhy'>Waiting for its next turn "
                    f"(since {e(parked.when(m['at']))})</div><div class='parkacts'><button type='button' class='quiet pnow'>"
                    "Send now</button><button type='button' class='quiet pdrop'>Remove</button></div></div>")
     # and their answers to its decisions left the same way: the decision has left their list, so Send now alone
@@ -8476,8 +8553,11 @@ def chat_feed(key, root, shown=SHOWN, to=""):
     # what the person sent that its console hasn't taken yet: each with why, going in by itself, in order (R180)
     from . import outbox
     for w in outbox.waiting(root):
+        # their words alone are kept, for Take back: a reply they forward is read from what goes in, and folds under them
+        said, passed = forward_fold(w.get('words') or w['text'])
+        passed = passed or forward_fold(w['text'])[1]
         out.append(f"<div class='msg you waiting' data-k='w{e(w['id'])}' data-w='{e(w['id'])}'>"
-                   f"{live_addresses(e(w.get('words') or w['text']), key)}<div class='waitwhy'>Waiting to go in: {e(w['why'])}"
+                   f"{live_addresses(e(said), key)}{passed}<div class='waitwhy'>Waiting to go in: {e(w['why'])}"
                    f"</div><button type='button' class='quiet wback'>Take back</button></div>")
     # what it is doing now: at work, or a choice in its console, answered here
     name = console.session_name(root)
@@ -8832,7 +8912,7 @@ CHAT = """
   const P = window.colonyPlayer, ta = form.querySelector('textarea'), held = document.getElementById('chatheld');
   const addressChanged = () => {
     const here = toThisChat();
-    if (!here && replyTo) answering('');
+    if (replyTo) replied();                          // another project chosen: a forward of it (R308), not dropped
     if (top) {
       top.hidden = !here; top.disabled = topUnavailable || !here;
       if (!here && how.value === 'top') { how.value = 'now'; howShown(); }
@@ -9066,18 +9146,23 @@ CHAT = """
   sendBtn.addEventListener('touchend', (ev) => { ev.preventDefault(); form.requestSubmit ? form.requestSubmit() : sendBtn.click(); });
   ta.addEventListener('input', grow);
   // ↩ under a reply: what is sent next answers it. Its first words go with the message, so the agent knows which;
-  // above the box, the first word or two, until it is sent or ✕
+  // above the box, the first word or two, until it is sent or ✕. Another project chosen in To, it is a forward of
+  // that reply (R308): the line says so, and the board sends the reply whole, read from this project's record of its
+  // turn (`replyT`), the page's own words (`replyAll`) only where that is gone
   const replying = form.querySelector('.replying');
-  let replyTo = '';
+  let replyTo = '', replyT = '', replyAll = '', replyLabel = '';
   const firstWords = (s, n) => { const w = s.split(/\\s+/).filter(Boolean); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
-  const answering = (text, source) => { replyTo = text.trim() ? (source || firstWords(text, 8)) : ''; replying.hidden = !replyTo;
-    replying.querySelector('span').textContent = replyTo ? 'Replying to “' + firstWords(text, 2) + '”' : ''; };
+  const replied = () => { const to = address.target(); replying.hidden = !replyTo;
+    replying.querySelector('span').textContent = !replyTo ? '' : toThisChat() ? 'Replying to “' + replyLabel + '”'
+      : '↪ Forwarding ' + box.dataset.name + '’s reply “' + replyLabel + '” to ' + to.name; };
+  const answering = (text, source, t, all) => { replyTo = text.trim() ? (source || firstWords(text, 8)) : '';
+    replyT = t || ''; replyAll = all || text; replyLabel = firstWords(text, 2); replied(); };
   replying.querySelector('.unreply').addEventListener('click', () => { answering(''); ta.focus(); });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (sendBtn.disabled) return;
     const text = ta.value.trim(), fs = [...file.files], here = toThisChat();
-    if (!text && !fs.length) {
+    if (!text && !fs.length && !(replyTo && !here)) {      // a forward goes with no words of theirs
       if (!here || !box.querySelector('.chatlive.busy')) return;
       // a second tap stops it: one alone could be a finger the page moved onto ■ as it shifted (the person, twice)
       if (Date.now() - armed > 3000) { armed = Date.now(); busy(); setTimeout(busy, 3100); return; }
@@ -9088,9 +9173,12 @@ CHAT = """
     }
     // it goes out at once: the box clears and the message shows while the board hands it over, however long that takes
     const body = new FormData(form), mine = {show: (fs.length ? '📎 ' + fs.map((x) => x.name).join(', ') + (text ? '\\n' : '') : '') + text,
-      match: text || fs[0].name.replace(/\\.[^.]*$/, ''), text};
-    if (replyTo && text) body.set('text', '(Replying to: "' + replyTo + '")\\n' + text);
+      match: text || (fs[0] ? fs[0].name.replace(/\\.[^.]*$/, '') : ''), text};
+    if (replyTo && text && here) body.set('text', '(Replying to: "' + replyTo + '")\\n' + text);
     const to = address.target(), also = address.copies(to), howSent = how.value;
+    // to any project but this one, To or a copy: the board forwards the reply whole (R308)
+    if (replyTo && (!here || (text && also.length))) {
+      body.set('fwd', key); body.set('fwd_t', replyT); body.set('fwd_re', replyTo); body.set('fwd_shown', replyAll.slice(0, 8000)); }
     const who = to.name + (also.length ? ', Cc ' + also.map((p) => p.name).join(', ') : '');
     if (to.nest) { body.delete('p'); body.set('nest', to.nest); }
     else body.set('p', to.key);
@@ -9409,10 +9497,11 @@ CHAT = """
       const when = acts && acts.querySelector('.stamp') ? acts.querySelector('.stamp').textContent.trim() : '';
       const said = (s ? (s.innerText || s.textContent || '') : '').trim() || (when ? 'your message of ' + when : 'your last message');
       const source = s && s.dataset.reply;
-      const theirs = !!(P && P.reply && P.reply(key, said, source));
+      const all = [...box.querySelectorAll(`.say[data-t="${CSS.escape(rp.dataset.t)}"]`)].map((x) => x.innerText).join('\\n\\n');
+      const theirs = !!(P && P.reply && P.reply(key, said, source, rp.dataset.t, all));
       if (!theirs && !sendBtn.disabled) {
         address.draft.to = null; address.draft.cc = address.copies(); address.draw();
-        addressChanged(); answering(said, source); ta.focus();
+        addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus();
       }
       setTimeout(() => { const el = theirs ? document.querySelector('#gc .gcre') : replying, q = el.getBoundingClientRect();
         fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'reply-tap', box: theirs ? 'player' : 'page', found: !!s,
@@ -14282,21 +14371,23 @@ class Handler(BaseHTTPRequestHandler):
             return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
         return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
 
-    def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None, mentions=""):
+    def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None, mentions="", fwd=None):
         """The person's message from Chat into src's console, as Send hands it over: (status, words). 204 once it has
         left the box; 202 where it waits in line, behind what was sent before it, or for a console there that didn't
         take it now; else why not. `top`: marked for the strongest model (R213), it carries what the person left for the
-        agent's next turn (each marked taken only once it went in), and keeps its mark while it waits."""
+        agent's next turn (each marked taken only once it went in), and keeps its mark while it waits. `fwd`: the reply
+        it forwards (forward_from), which each copy carries as its project gets it."""
         from . import outbox, parked, usage
         if not text:
             return 204, b""
         text += mentions
         why = usage.turn_hold(src, person=True)
         if why:
-            outbox.put(src, text, why, copied, words, top=top, began=began, mentions=mentions)
+            outbox.put(src, text, why, copied, words, top=top, began=began, mentions=mentions, fwd=fwd)
             return 202, ("Waiting to go in: " + why).encode()
         if outbox.waiting(src):                       # sent before it and still waiting: it goes behind them (R180)
-            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top, began=began, mentions=mentions)
+            outbox.put(src, text, "it goes in after what you sent before it.", copied, words, top=top, began=began, mentions=mentions,
+                       fwd=fwd)
             return 202, b"Waiting to go in, after what you sent before it."
         going, ids = parked.carried(src, text) if top else (text, [])
         # a console still coming up is waited for: 204 only once the message has left its box
@@ -14309,7 +14400,7 @@ class Handler(BaseHTTPRequestHandler):
         if sent:
             if ids:
                 parked.taken(src, ids, "message")
-            sent_on(src, going, copied, words + mentions, began)
+            sent_on(src, going, copied, words + mentions, began, fwd=fwd)
             return 204, b""
         said = self._refusal(src)                     # each refusal in the board's log, with what the console showed
         # a console that is there and didn't take it now: it waits, shown in Chat, and goes in by itself, in order,
@@ -14323,7 +14414,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if there:
             row = outbox.put(src, text, outbox.why_waiting(src, console.session_name(src)), copied, words,
-                             top=top, began=began, mentions=mentions)
+                             top=top, began=began, mentions=mentions, fwd=fwd)
             return 202, ("Waiting to go in: " + row["why"]).encode()
         return said[0], said[1].encode()
 
@@ -15884,6 +15975,13 @@ class Handler(BaseHTTPRequestHandler):
             if whole and not members:
                 return self._send(400, b"no such nest")
             dst = src = members[0] if whole else projects(registry())[int(key)]
+            # ↩ under a reply, sent to a project other than the one that wrote it: a forward (R308). Their own words
+            # here; the reply's first words, which their box puts before them, go back on for that project alone
+            fwd = forward_from(values, reg)
+            if fwd and (own := REPLY.match(text)):
+                text = text[own.end():].strip()
+            if fwd and not text and not whole and Path(dst) == Path(fwd["from"]):
+                fwd = None                                # a reply with no words: nothing goes, as before
             mentions = mention_lines(text, reg, skip=() if whole else (str(dst),))
             if self._uploads:                              # kept where the one it's for can read them, their paths in the message
                 try:
@@ -15892,39 +15990,43 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(413, b"that file is too large (25 MB at most)")
                 text = "\n".join(kept) + (f"\n\n{text}" if text else "")
             # Cc: the same words to other projects as the person's note, each copy naming who else has it; none goes
-            # unless the message itself does
-            copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text else []), text
+            # unless the message itself does (a forward goes with no words of theirs)
+            copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text or fwd else []), text
+            if fwd and not text:                          # nothing of theirs for the reply's own project: none for it
+                members, copied = ([r for r in rs if Path(r) != Path(fwd["from"])] for rs in (members, copied))
             annotated = words + mentions
             # the choice beside Send (R213, R214): the strongest model for this one, or left for the agent's next turn
-            how = values.get("how", ["now"])[0] if text else "now"
+            how = values.get("how", ["now"])[0] if text or fwd else "now"
             low = how in ("next", "hold")                 # hold: a page open from before R214
             if whole:                                     # each copy a note: one left for the next turn is a low one
-                for root in members if text else []:
-                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole) + "\n" + annotated,
-                             author="person", low=low)
+                for root in members if text or fwd else []:
+                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole)
+                             + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
                 for root in copied:
                     add_note(root, None, copies_line([name_of(r) for r in copied if r != root],
-                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})") + "\n" + annotated,
-                             author="person", low=low)
+                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})")
+                             + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            text = forwarded(fwd, dst, words)
             if copied:
-                text = copies_line([name_of(r) for r in copied]) + "\n" + words
+                text = copies_line([name_of(r) for r in copied]) + "\n" + text
             if low:                                       # not sent: kept, exactly as it would have gone in; each copy
                 from . import parked                      # waits for its own agent's next turn, as a low note
-                parked.add(src, text + mentions, words=words if mentions else "")
+                parked.add(src, text + mentions, words=words if mentions or fwd else "")
                 for root in copied:
-                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src)) + "\n" + annotated,
-                             author="person", low=True)
+                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src))
+                             + "\n" + forwarded(fwd, root, annotated), author="person", low=True)
                 return self._send(202, b"Left for its next turn: it goes in with that turn, and wakes no one.")
             # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
             try:
                 began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
             except ValueError:
                 began = None
-            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions))
+            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions,
+                                                  fwd=fwd))
         if path == "/chat/parked":                       # Send now or Remove, on a message left for the next turn
             from . import parked
             try:
@@ -16791,7 +16893,8 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
 .gcfiles { margin:0 0 4px 14px; padding:2px 4px 2px 10px; width:max-content; max-width:calc(100% - 28px); font-size:12.5px; border-radius:8px;
   background:var(--card); border:1px solid var(--line); display:flex; align-items:center; gap:4px; white-space:nowrap }
 .gcfiles[hidden] { display:none } .gcfiles span { overflow:hidden; text-overflow:ellipsis }
-.gcre { color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--card)); border-color:color-mix(in srgb, var(--accent) 35%, var(--line)) }
+.gcre { color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--card)); border-color:color-mix(in srgb, var(--accent) 35%, var(--line));
+  white-space:normal }        /* a forward names whose reply goes to whom: on a phone, two lines rather than cut short */
 .gc .gcfiles button { width:26px; height:26px; min-height:26px; padding:0; flex:none; border:0; border-radius:50%; background:transparent;
   color:var(--muted); font-size:17px; line-height:1; cursor:pointer }
 .gcwhen { position:relative; display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; flex:none; margin:1px 0;

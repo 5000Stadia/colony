@@ -67,9 +67,10 @@ def _change(root, fn):
         return out
 
 
-def put(root, text, why, cc=(), words="", top=False, began=None, mentions=""):
+def put(root, text, why, cc=(), words="", top=False, began=None, mentions="", fwd=None):
     """A message to wait, behind any already waiting (`top`: marked for the strongest model; `began`: when the person
-    began writing it, board.answered_line). Keep mention hints for the copies and the original words for Take back."""
+    began writing it, board.answered_line; `fwd`: the reply it forwards, board.forward_from, for its copies). Keep
+    mention hints for the copies and the original words for Take back."""
     row = {"id": secrets.token_hex(6), "at": time.time(), "text": text, "why": why,
            "cc": [str(c) for c in cc], "words": words}
     if mentions:
@@ -78,6 +79,8 @@ def put(root, text, why, cc=(), words="", top=False, began=None, mentions=""):
         row["top"] = True
     if began:
         row["began"] = began
+    if fwd:
+        row["fwd"] = fwd
     _change(root, lambda rows: rows.append(row))
     return row
 
@@ -158,7 +161,7 @@ def deliver(root):
             if ids:
                 parked.taken(root, ids, "message")
             words = head.get("words", "") + head.get("mentions", "")
-            board.sent_on(root, text, [Path(c) for c in head.get("cc", [])], words, head.get("began"))
+            board.sent_on(root, text, [Path(c) for c in head.get("cc", [])], words, head.get("began"), fwd=head.get("fwd"))
             gone.append(head)
 
 
