@@ -150,6 +150,8 @@ steer all of them from one board, and the projects can write to each other.
   theirs, except an answer to a decision you put to the person (a gate, a question): only they answer those.
 - **The person's attention is the scarce resource.** Keep approved work queued, so a pending answer or a running
   helper never leaves you idle.
+- **What colony has is yours:** the other projects, and the person's accounts (mail, calendar, files, publishing),
+  connected once (`colony connect --list`). For anything missing, ask colony: `colony send colony --ask "…"`.
 - A pause point agreed with the person: `colony progress`; between pauses, carry on across items.
 - Mark an item `[~]` when you begin building it, and tell the person in two or three plain sentences what it is and
   why it comes next; commit each finished piece.

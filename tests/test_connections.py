@@ -614,6 +614,19 @@ class ConnectorsOffTest(BoardBase):
         self.assertNotIn("apps.", " ".join(connections.codex_args(self.root)))
         self.assertIn("apps.connector_2020.enabled=false", connections.codex_args(self.other))
 
+    def test_a_service_found_on_the_other_sign_in_keeps_each_projects_choice(self):
+        self.discover()
+        connections.choose_path("gmail", self.other, "claude")
+        apps = [{"name": "Gmail", "id": "connector_g", "isAccessible": True},
+                {"name": "Sites", "id": "connector_s", "isAccessible": True}]
+        from colony import providers
+        with patch.object(providers, "usable", return_value=True), patch.object(connections, "_apps_asked", return_value=apps):
+            connections.discover_chatgpt()
+        self.assertNotIn("apps.connector_g.enabled=false", connections.codex_args(self.other),
+                         "Gmail was switched on there through Claude: it stays on when the project runs on Codex")
+        self.assertIn("apps.connector_g.enabled=false", connections.codex_args(self.root), "and off where it was off")
+        self.assertIn("apps.connector_s.enabled=false", connections.codex_args(self.other), "a service with no twin: off")
+
     def test_the_migration_keeps_on_what_each_project_called_lately(self):
         self.discover()
         recent = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3 * 86400))

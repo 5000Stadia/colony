@@ -324,9 +324,25 @@ def discover_personal():
 
     def put(data):
         for name, what in found.items():
+            new = name not in data["personal"]
             data["personal"].setdefault(name, {"on": False, "projects": {}}).update(what)
+            if new:
+                _twin_choices(data, "personal", name)
         return found
     return change(put)
+
+
+def _twin_choices(data, group, name):
+    """A sign-in's connector just found takes the choices already made for the same service on the other sign-in
+    (Gmail through Claude, then Gmail among the ChatGPT apps), so a project that moves program keeps what was switched
+    on for it."""
+    entry, other = data[group][name], "chatgpt" if group == "personal" else "personal"
+    svc = personal_service(name, entry) if group == "personal" else slug(name)
+    for n, c in data[other].items():
+        if (personal_service(n, c) if other == "personal" else slug(n)) == svc:
+            entry["on"] = bool(c.get("on", False))
+            entry["projects"] = {k: {"on": v["on"]} for k, v in (c.get("projects") or {}).items() if "on" in v}
+            return
 
 
 def discover_chatgpt():
@@ -353,7 +369,10 @@ def discover_chatgpt():
 
     def put(data):
         for name, aid in found.items():
-            data["chatgpt"].setdefault(name, {"on": False, "projects": {}})["id"] = aid
+            if name not in data["chatgpt"]:
+                data["chatgpt"][name] = {"on": False, "projects": {}}
+                _twin_choices(data, "chatgpt", name)
+            data["chatgpt"][name]["id"] = aid
         return found
     return change(put)
 
