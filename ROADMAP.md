@@ -293,7 +293,11 @@ A project can ask for a service and the person can see what access it would get.
 through From colony, including a read scoped to one project and a write that only runs on its own approval.
 
 - [x] R103 One colony element through which projects reach outside services
-- [~] R309 Connections on request, from a long list of ready cards: every project's instructions say what colony has is theirs, the person's accounts and outside services among it (live Dec 17, card g6d6bb72a); each service a connector card in one standard wiring (who publishes it, verified; its address or pinned package; how one signs in; which tools are reads and which wait for the tap), so any card connects to every project the same way; the list built from the official MCP registry, kept to each service's own company, plus official lists ingested, reviewed ahead so a connection is ready when asked for; new entries picked up on the same daily pass that fetches the model lineup's scores, and prepared by themselves (the person's idea, the same day); the person picks from the list on the Connections page or asks in a box there for one outside it, and a project asks by a command; colony's own background agent (not its development agent) researches the ask, prepares the card in the same wiring, and puts the result in the Inbox's From colony part, colony's only, limited channel to the person; the person's sign-ins held where agents can't read them (R179); no outside company holding them unless the person chooses it; the catalogue studies rechecked Dec 17 (research rb699fa4f); a service found on the other program's sign-in keeps each project's switch (live Dec 17); the person's idea, Dec 17 (related: R103, R179, R200); setup checks and daily discovery verified Dec 17, separate service approved Dec 17 (gcc07b166), hosted sign-ins deferred under R179. Named local accounts per project shipped (g98e4341a)
+- [x] R309 Service requests from projects and Connections, setup results in From colony, and named local accounts by project (rest: R321, R322) (related: R103, R179)
+
+Result, Dec 17. The independent phone check passed with stand-ins for Linear and Google Calendar.
+Both respected project scope, required approval for each write and returned changed tools to review.
+Live hosted requests check setup only. R179 covers the conditions for enabling real access.
 
 ## M11 — Wiser colony: what one project learns, the next one starts with
 
@@ -370,6 +374,14 @@ n6d9352bd).
 - [x] R248 The roadmap tab, redesigned: three proposals; the person chose the milestone cards
 - [x] R249 The Roadmap tab as milestone cards
 - [x] R283 A win in the person's own terms, settled early: the vision's "how we'll know" comes from their ranking of contrasting pictures of a win, before the first milestone, not from the agent's reading — from R282; approved Dec 14 (related: R240, R282)
+
+## M14 — Find a service and see what setup requires
+
+Purpose: A person or project can find a service, see which details Colony has checked and request missing information.
+Shown by: Pick a known service on a phone and request one outside the list. Follow both results in From colony.
+
+- [ ] R321 Browse and request services from Connections, distinguishing reviewed setup guidance from registry leads (related: R309, R103)
+- [ ] R322 Prepare additional service cards in the background from updated listings and requests outside the catalogue (related: R321, R309, R179)
 
 ## M6 — Later
 

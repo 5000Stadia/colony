@@ -382,7 +382,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   **Check a service** on Connections or `colony connect --request Linear --about "Review one issue"` checks
   existing connections, setup information and a local copy of hosted listings from the official MCP registry.
   The daily update fetches public listings without sending project requests. Results appear in **From colony**.
-  A match grants no access. Hosted sign-in is still under development.
+  Open a result to see what setup requires. A match grants no access. Hosted sign-in is still under development.
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may
