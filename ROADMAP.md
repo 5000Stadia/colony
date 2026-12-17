@@ -441,3 +441,5 @@ n6d9352bd).
 - [ ] R314 Give each try a private link to the exact build that could ship, so development can continue without changing what the person reviews (related: R170, R226, R74)
 - [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view (related: R234, R239, R302)
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
+- [ ] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)
+- [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
