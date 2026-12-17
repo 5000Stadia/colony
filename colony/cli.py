@@ -1701,10 +1701,11 @@ def cmd_needs_you(a):
 
 
 def cmd_topic_closed(a):
-    """R144: the agent closed a topic; its line carries over and colony clears the context at its next pause."""
+    """Record topics for the next context refresh."""
     from . import board, context
     try:
-        print(context.close_topic(board.root_of(), a.parked or a.settled, parked=bool(a.parked)))
+        note = a.parked if a.parked is not None else a.settled
+        print(context.close_topic(board.root_of(), note, parked=a.parked is not None, open_text=a.open_text))
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1
@@ -1714,6 +1715,9 @@ def cmd_topic_closed(a):
 def cmd_history(a):
     """R171: the ledger of this project's conversation history, a section of it, a search, or an item's place in time."""
     from . import board, history
+    if a.page is not None and (not a.raw or not a.section or a.item or a.search or a.build):
+        print("--page requires a section ID and --raw", file=sys.stderr)
+        return 2
     if a.build:
         lock = history.building()
         if not lock:
@@ -1740,15 +1744,19 @@ def cmd_history(a):
                 print(f"{sid} · {when} · {title or '(not titled yet)'}\n    {snip}")
             print(f"{len(hits)} found" + ("; open one with colony history ID" if hits else ""))
         elif a.section:
-            print(history.show(root, a.section, raw=a.raw))
+            shown = history.show(root, a.section, raw=a.raw, page=1 if a.page is None else a.page)
+            print(shown, end="" if a.raw and shown.endswith("\n") else "\n")
         else:
-            lines = history.ledger_lines(root)
+            lines = history.ledger_lines(root, all_sections=a.all)
             print("\n".join(lines) if lines else "No history recorded for this project yet.")
             if lines:
-                print("\nOpen one: colony history ID (--raw for all its prose) · search: colony history --search WORDS"
+                print("\nOpen one: colony history ID (--raw to read its prose by page) · search: colony history --search WORDS"
                       " · an item's dates and history: colony history --item R#")
     except KeyError as err:
-        print(f"no section or item {err} in this project's history; colony history lists them", file=sys.stderr)
+        print(f"no section or item {err} in this project's history; colony history --all lists the sections", file=sys.stderr)
+        return 2
+    except ValueError as err:
+        print(err, file=sys.stderr)
         return 2
     return 0
 
@@ -2766,18 +2774,21 @@ def main(argv=None):
     p.add_argument("--about", default=""); p.add_argument("--service", help="the service it reaches, if not its name (gmail)")
     p.set_defaults(fn=cmd_connect)
     p = sub.add_parser("noted"); p.add_argument("id"); p.add_argument("text"); p.set_defaults(fn=cmd_noted)
-    p = sub.add_parser("topic-closed", help="a topic has ended: what it settled, or where it was parked; colony clears it from context at your next pause")
-    g = p.add_mutually_exclusive_group(required=True)
+    p = sub.add_parser("topic-closed", help="record closed or open topics for the next context refresh")
+    g = p.add_mutually_exclusive_group()
     g.add_argument("--settled", metavar="TEXT", help="what it settled: what the person and you meant, and whose idea each was")
     g.add_argument("--parked", metavar="TEXT", help="where it waits (an existing item's notes where one fits) and its open question")
+    p.add_argument("--open", dest="open_text", metavar="TEXT",
+                   help='where each open topic stands and its open question, or "nothing open"')
     p.set_defaults(fn=cmd_topic_closed)
     p = sub.add_parser("history", help="this project's conversation history, by section, each titled in one line (the ledger)")
     p.add_argument("section", nargs="?", help="open one section: its summary and the messages in it")
-    p.add_argument("--raw", action="store_true", help="with a section: all its prose")
+    p.add_argument("--raw", action="store_true", help="with a section: a page of its prose")
+    p.add_argument("--page", type=int, metavar="N", help="with --raw: page number (default: 1)")
     p.add_argument("--search", metavar="WORDS", help="search every section's prose")
     p.add_argument("--item", metavar="R#", help="an item's created, started and finished dates, the sections from its time, its commits")
     p.add_argument("--build", action="store_true", help="bring the ledger up to date now (the watcher does it by itself)")
-    p.add_argument("--all", action="store_true", help="with --build: every project")
+    p.add_argument("--all", action="store_true", help="list every section (default: recent sections); with --build: every project")
     p.add_argument("--limit", type=int, default=6, help="with --build: titles to write per project")
     p.set_defaults(fn=cmd_history)
     p = sub.add_parser("needs-you", help="this turn asks the person something: it waits on their list when it ends, "

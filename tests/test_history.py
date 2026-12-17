@@ -2,15 +2,17 @@
 compacted it, each section's prose stored in colony's home and titled in one line by a light model, kept before a
 program forgets it; `colony history` lists, opens and searches it; items carry when they were created."""
 import gzip
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from colony import board, codex_remote, context, history, providers, selection, usage
+from colony import board, cli, codex_remote, context, history, providers, selection, usage
 from colony.migrate import claude_key
 
 
@@ -84,6 +86,13 @@ class HistoryTest(unittest.TestCase):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
         return path
 
+    def run_history(self, *args, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(board, "root_of", return_value=self.root), redirect_stdout(out), redirect_stderr(err):
+            result = cli.main(["history", *args])
+        self.assertEqual(result, code, err.getvalue())
+        return out.getvalue() if code == 0 else err.getvalue()
+
     def test_each_conversation_is_cut_at_its_compactions_and_only_what_was_said_is_kept(self):
         claude, codex = self.write_claude(), self.write_codex()
         led = history.scan(self.root)
@@ -142,7 +151,7 @@ class HistoryTest(unittest.TestCase):
         shown = history.show(self.root, "0f1e2d3c.0")
         self.assertIn("Summary: reminders for R1 built and pushed.", shown)
         self.assertIn("Make them gentle.", shown)
-        self.assertNotIn("Building R1", shown)                               # the messages; --raw has all of it
+        self.assertNotIn("Building R1", shown)                               # the messages; --raw shows the prose
         self.assertIn("Building R1", history.show(self.root, "0f1e2d3c.0", raw=True))
         self.assertIn("camera roll", history.show(self.root, "0f1e2d3c.1", raw=True))     # the open span, read live
         hits = history.search(self.root, "camera roll")
@@ -158,6 +167,67 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("0f1e2d3c.0", out)
         with self.assertRaises(KeyError):
             history.item(self.root, "R9")
+
+    def test_ledger_shows_recent_sections_and_keeps_older_ones_reachable(self):
+        rows = []
+        for n in range(42):
+            stamp = f"2026-11-03T08:00:{n:02}Z"
+            rows.extend([claude_said("user", f"Passage {n}.", stamp),
+                         {"type": "system", "subtype": "compact_boundary", "timestamp": stamp}])
+        rows.append(claude_said("user", "Still writing.", "2026-11-03T08:01:00Z"))
+        path = self.write_claude(rows=rows)
+        old = self.write_claude(name="11111111-aaaa-bbbb-cccc-000000000002", rows=[
+            claude_said("user", "An older unclosed conversation.", "2026-11-01T08:00:00Z")])
+        os.utime(old, (1, 1))
+        ids = [history._name(path, n) for n in range(43)]
+
+        listed = self.run_history().splitlines()
+        self.assertEqual([line.split()[0] for line in listed[:41]], ids[2:])
+        self.assertIn("open", listed[40])
+        self.assertIn('3 older sections · colony history --search "words" or colony history --all', listed)
+        whole = self.run_history("--all").splitlines()
+        self.assertEqual([line.split()[0] for line in whole[:42]], ids[:-1])
+        self.assertCountEqual([line.split()[0] for line in whole[42:44]], [ids[-1], history._name(old, 0)])
+        self.assertNotIn("older sections", "\n".join(whole))
+        self.assertIn(ids[0], self.run_history("--search", "Passage 0."))
+
+    def test_raw_pages_follow_line_breaks_and_fit_with_the_navigation_line(self):
+        message = "\n".join(f"{n:03} " + "é" * 995 for n in range(85))
+        stamp = "2026-11-03T08:00:00Z"
+        path = self.write_claude(rows=[claude_said("user", message, stamp),
+                                      {"type": "system", "subtype": "compact_boundary", "timestamp": stamp}])
+        sid = history._name(path, 0)
+
+        bodies = []
+        for n in range(1, 4):
+            args = ["--page", str(n)] if n > 1 else []
+            output = self.run_history(sid, "--raw", *args)
+            self.assertLessEqual(len(output), 40000)
+            body, _, footer = output.removesuffix("\n").rpartition("\n")
+            bodies.append(body + "\n")
+            self.assertIn(f"Page {n} of 3.", footer)
+            if n < 3:
+                self.assertIn(f"colony history {sid} --raw --page {n + 1}", footer)
+            else:
+                self.assertNotIn("--page", footer)
+        stored = (history.folder(self.root) / f"{sid}.txt").read_text()
+        self.assertEqual("".join(bodies), stored)
+        self.assertTrue(all(len(body.splitlines()[-1]) == 999 for body in bodies))
+        for page in ("0", "4"):
+            self.assertIn("out of range", self.run_history(sid, "--raw", "--page", page, code=2))
+        self.assertIn("requires a section ID and --raw", self.run_history(sid, "--page", "2", code=2))
+
+    def test_raw_can_page_through_a_single_line_longer_than_the_limit(self):
+        self.write_claude()
+        history.scan(self.root)
+        line = "é" * 45000
+        sid = "0f1e2d3c.0"
+        (history.folder(self.root) / f"{sid}.txt").write_text(line + "\n")
+        first = self.run_history(sid, "--raw")
+        last = self.run_history(sid, "--raw", "--page", "2")
+        self.assertLessEqual(len(first), 40000)
+        self.assertIn(f"Page 1 of 2. Next page: colony history {sid} --raw --page 2", first)
+        self.assertEqual(first.splitlines()[0] + last.splitlines()[0], line)
 
     def test_before_the_program_forgets_a_conversation_colony_keeps_it(self):
         current = self.write_claude()
@@ -218,6 +288,7 @@ class HistoryTest(unittest.TestCase):
     def test_after_each_compaction_the_agent_is_told_where_its_history_is(self):
         text = context.historical(self.root, {"id": "j1", "carry": "x", "tail": []})
         self.assertIn("colony history", text)
+        self.assertIn("colony history --search WORDS", text)
         self.assertIn("colony history --item R#", text)
 
 
