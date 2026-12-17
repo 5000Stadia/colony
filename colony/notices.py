@@ -16,11 +16,17 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, accent=None):
+def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False, accent=None):
     if used is None or expected is None:
         return ""
     caption = f"{used:g}% used, {expected:.0f}% expected"
-    if ahead_hours is not None and left_hours is not None:
+    if on_schedule:
+        caption += f", on schedule to use its week, {left_hours:.0f} h left"
+    elif position is not None:
+        gap = (f"{abs(position):.0f} points ({abs(ahead_hours):.0f} h) {'ahead' if position > 0 else 'behind'}"
+               if round(position) else "on pace")
+        caption += f", {gap}, {left_hours:.0f} h left"
+    elif ahead_hours is not None and left_hours is not None:
         caption += f", {turbo.hours_text(ahead_hours, left_hours)}"
     fill = max(0, min(100, used))
     marks = ""
@@ -139,26 +145,22 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     if not hold:
         return ""
     project = board.name_of(root)
-    weeks, pressure, factor = hold["weeks"], hold["pool_pressure"], hold["factor"]
-    if pressure is None:
-        pool_line = "The pool has no room left before the resets"
-        pool_fact = pool_line + "."
-    elif len(weeks) == 1:
-        pool_line = f"The pool spends {pressure:.1f}× its remaining pace"
-        pool_fact = f"The pool spends about {pressure:.1f}× what lasts to its reset."
-    else:
-        pool_line = f"The pool spends {pressure:.1f}× its remaining pace"
-        pool_fact = f"Together the weeks spend about {pressure:.1f}× what lasts to their resets."
-    project_line = f"this project at {factor:.1f}×" if factor is not None else "this project waits for weekly room"
+    weeks, factor = hold["weeks"], hold["factor"]
+    blend, tolerance, hours = hold["blend"], hold["tolerance"], hold["tolerance_hours"]
+    pool_line = f"Together {blend:.1f} points ahead of pace, past the {tolerance:.1f}-point ({hours:.1f} h) tolerance"
+    project_line = f"this project {factor:.1f}×" if factor is not None else "this project waits for weekly room"
     if factor is None:
         project_fact = "A week this project spends on has no room left. It waits while that pace holds."
     else:
         extra = factor - 1
         wait = f"{extra * 60:.0f} seconds" if extra < 1 else f"{extra:.2g} minutes"
         project_fact = f"At this project’s spend mix ({factor:.1f}×), it waits about {wait} for each minute of work."
-    facts = [pool_fact, project_fact]
+    facts = [pool_line + ".",
+             "The tolerance narrows as the resets approach. It allows one hour of even pace for each day left, plus one hour.",
+             project_fact]
     rows = [gauge_row(providers.get(key).label, w["used"], w["expected"],
-                      ahead_hours=w.get("ahead_hours"), left_hours=w.get("left_hours"),
+                      ahead_hours=w["ahead_hours"], left_hours=w["left_hours"],
+                      position=w["position"], on_schedule=w["on_schedule"],
                       accent=providers.get(key).accent) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")

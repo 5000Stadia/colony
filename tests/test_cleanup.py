@@ -1480,20 +1480,21 @@ class ArchitectTest(unittest.TestCase):
         scored = {"claude": {"tall": [{"index": 64, "effort": "max"}]},
                   "codex": {"taller": [{"index": 66, "effort": "high"}]}}
         reset = self.t0 + 3 * DAY
-        pressure = {"claude": 1, "codex": 1}
+        used = {"claude": 60, "codex": 61}
         pushing = {"claude": {"on": True, "hold": False, "at": self.t0, "resets_at": reset}}
         with patch.object(providers, "usable", return_value=True), patch.object(providers, "supplies", return_value=True), \
                 patch("colony.selection.resolve", side_effect=lambda key, role, *a: dict(picks[key])), \
                 patch("colony.bench.scored", side_effect=lambda key: scored.get(key, {})), \
                 patch("colony.architect.time.time", return_value=self.t0), \
                 patch.object(pool, "holds", return_value=1000), \
-                patch.object(pool, "pressure", side_effect=lambda key, now: pressure[key]):
-            self.assertEqual(self.a.strongest()["program"], "codex", "with two normal weeks, the cheaper pick reads")
+                patch("colony.usage.reading", side_effect=lambda key: {"at": self.t0, "windows": {
+                    "weekly": {"used": used[key], "resets_at": reset}}}):
+            self.assertEqual(self.a.strongest()["program"], "codex", "within tolerance, the cheaper share reads")
             turbo.save(pushing)
             self.assertEqual(self.a.strongest()["program"], "claude", "a Turbo week wins over a cheaper normal week")
             turbo.save({})
-            pressure["codex"] = 2
-            self.assertEqual(self.a.strongest()["program"], "claude", "a week with room wins over one spending too fast")
+            used["codex"] = 65
+            self.assertEqual(self.a.strongest()["program"], "claude", "the week further behind by more than tolerance reads")
             turbo.save(pushing)
             scored["codex"]["taller"][0]["index"] = 67
             self.assertEqual(self.a.strongest()["program"], "codex", "a three-point lead wins even from the worst zone")

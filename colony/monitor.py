@@ -558,14 +558,14 @@ class Watcher:
                 if n.get("winding") and held.keys().isdisjoint(n["winding"]):
                     board.dismiss_notice(n["id"], by="colony")
         try:
-            throttle.tick()
-        except Exception as err:
-            turbo.trouble(err)
-        try:
             turbo.tick()
         except Exception as err:                # turbo is extra: its trouble stops nothing else; lasting, it stands down
             turbo.trouble(err)
             turbo.stand_down("turbo ran into trouble", stale=True)
+        try:
+            throttle.tick()                          # use this pass's record of the weeks Turbo is pushing
+        except Exception as err:
+            turbo.trouble(err)
         try:
             short.tick()                            # a week running short: its leads hand their work out (R256)
         except Exception as err:

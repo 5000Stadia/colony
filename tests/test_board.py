@@ -21980,8 +21980,9 @@ const {chromium} = require('/opt/colony-test-playwright');
         other = self.ferns()
         now = time.time()
         reset = now + 86400
-        week = dict(used=80, expected=63, pressure=1.7, reset=reset)
-        hold = dict(episode="first", at=now, since=now, reset=reset, lift_at=now + 6730, pool_pressure=1.7, factor=1.7,
+        week = dict(used=80, expected=63, position=17, ahead_hours=29, left_hours=24, on_schedule=False, reset=reset)
+        hold = dict(episode="first", at=now, since=now, reset=reset, lift_at=now + 6730, factor=1.7,
+                    blend=17, tolerance=1.2, tolerance_hours=2,
                     reason="Holding automatic turns", weeks={"claude": week, "codex": week})
         board.save_json(throttle.path(), {"projects": {str(self.root): hold}})
         board.save_json(turbo.path(), {"claude": dict(on=True, at=now, resets_at=reset,

@@ -19,63 +19,11 @@ def _log(root, record):
         pass
 
 
-def week_pace(key, now):
-    """The shared pressure and dollar rates from a week eligible for Throttle."""
-    reading = usage.reading(key) or {}
-    at = reading.get("at")
-    week = (reading.get("windows") or {}).get("weekly") or {}
-    used, reset = week.get("used"), week.get("resets_at")
-    if used is None or not reset or not at or now - at > turbo.STALE or now >= reset:
-        return None
-    began = pool.began(key, now, resets=reset)
-    if now - began[0] < turbo.DAY:
-        return None
-    if pace := pool.pressure(key, now, details=True):
-        expected = turbo.expected(reset, now, began=began)
-        return dict(pace, used=used, expected=expected, reset=reset,
-                    **turbo.pace_hours(used, expected, *began, reset, now))
-
-
-def unjudged_week(key, now):
-    """A week Throttle doesn't judge still has room the pool can use, and counts in the pool's sums, though it adds
-    no wait to a project's own figure. In its first day it counts at its pace since the reset as measured, the prior
-    tempering it; past its reset before the next reading, or one the person resets early, as on pace. Left out, the
-    pool was judged by the other week alone (a review, Dec 16)."""
-    reading = usage.reading(key) or {}
-    at = reading.get("at")
-    week = (reading.get("windows") or {}).get("weekly") or {}
-    used, reset = week.get("used"), week.get("resets_at")
-    if used is None or not reset or not at or now - at > turbo.STALE:
-        return None
-    if now < reset and not pool.early(key, now) and (pace := pool.pressure(key, now, details=True)):
-        return dict(pace, reset=reset)
-    capacity = pool.holds(key, now)
-    room, until = (100, reset + pool.WEEK) if now >= reset else (max(0, 100 - used), reset)
-    if not capacity or not room or until <= now:
-        return None
-    rate = room * capacity / 100 / ((until - now) / turbo.HOUR)
-    return dict(pressure=1.0, spend_rate=rate, room_rate=rate, reset=until)
-
-
-def pool_pace(weeks, now):
-    """The pool's pressure and whether it calls for pacing."""
-    spend = sum(w["spend_rate"] for w in weeks.values())
-    room = sum(w["room_rate"] for w in weeks.values())
-    if not room:
-        return None, spend > 0
-    # Allow a small overshoot as the old line did. Weight the time left by each week's sustainable rate:
-    # 1% near reset, rising to 5% with a full week left, when there is more time for the forecast to change.
-    remaining = sum(w["room_rate"] * (w["reset"] - now) for w in weeks.values()) / room
-    margin = .01 + .04 * min(1, remaining / pool.WEEK)
-    pressure = spend / room
-    return pressure, pressure > 1 + margin
-
-
-def project_factor(spend, home, weeks):
+def project_factor(spend, home, pressures):
     """A project's spend-weighted pressure. Work on an exempt week or one with room adds no wait."""
     total = sum(spend.values())
     shares = {key: cost / total for key, cost in spend.items()} if total else {home: 1}
-    return sum(share * max(1, weeks.get(key, {}).get("pressure", 1)) for key, share in shares.items())
+    return sum(share * max(1, pressures.get(key, 1)) for key, share in shares.items() if share > 0)
 
 
 def path():
@@ -113,7 +61,7 @@ def _fresh(pace, now):
 def project_status(root, state, settings, now):
     """Read a recorded cooldown. It expires at the deadline even between watcher checks."""
     hold = state.get("projects", {}).get(str(root))
-    if (_fresh(hold, now) and "factor" in hold and hold.get("episode") and now < hold["lift_at"]
+    if (_fresh(hold, now) and "blend" in hold and hold.get("episode") and now < hold["lift_at"]
             and enabled(settings, now) and project_enabled(root) and not board.paused(root) and not engaged(root, now)):
         return hold
 
@@ -171,8 +119,9 @@ def _log_change(root, old, new, now):
                     "waited": round(min(now, old["lift_at"]) - old["since"]), "by": "check"})
     if new.get("episode"):
         _log(root, {"type": "held", "episode": new["episode"], "at": now, "lift_at": new["lift_at"],
-                    "pool_pressure": new["pool_pressure"], "factor": new["factor"],
-                    "weeks": {k: {"used": w["used"], "pressure": w["pressure"]} for k, w in new["weeks"].items()}})
+                    "blend": new["blend"], "tolerance": new["tolerance"], "factor": new["factor"],
+                    "weeks": {k: {"used": w["used"], "position": w["position"], "pressure": w["pressure"]}
+                              for k, w in new["weeks"].items()}})
 
 
 def record_turn(root, started, ended):
@@ -192,7 +141,7 @@ def record_turn(root, started, ended):
         turns[scope] = (started, ended)
         projects = state.setdefault("projects", {})
         old = projects.get(scope)
-        if _fresh(old, ended) and "factor" in old:
+        if _fresh(old, ended) and "blend" in old:
             pace = {k: v for k, v in old.items() if k not in ("episode", "since", "lift_at", "reason")}
             projects[scope] = _cooldown(pace, turns[scope], old, ended)
         board.save_json(path(), state)
@@ -204,31 +153,34 @@ def tick(now=None):
     now = time.time() if now is None else now
     reg = board.registry()
     roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
-    weeks, unjudged, paces = {}, {}, {}
+    weeks, pressures, paces = {}, {}, {}
     if enabled(reg["settings"], now):
+        state = turbo.load()
         for key, provider in providers.PROVIDERS.items():
-            if not providers.installed(provider):
+            if not providers.usable(provider) or not (week := pool.week_position(key, now)) or not week["capacity"]:
                 continue
-            if pace := week_pace(key, now):
-                weeks[key] = pace
-            elif even := unjudged_week(key, now):
-                unjudged[key] = even
-    pressure, pacing = pool_pace({**unjudged, **weeks}, now)
-    pacing = pacing and bool(weeks)
-    if pacing:
+            if turbo.pushing(key, state, reg["settings"], now):
+                if week["position"] > 0:
+                    week.update(position=0, ahead_hours=0)
+            elif week["judged"] and week["position"] >= 0 and week["pressure"] is not None:
+                pressures[key] = week["pressure"]
+            weeks[key] = week
+    blend, tolerance, hours = pool.blend(weeks.values())
+    if blend is not None and blend > tolerance and pressures:
         limited = usage.paused()
         spend = tokens.project_dollars(roots, now - turbo.DAY, now)
-        reset = min(w["reset"] for w in weeks.values())
-        shown = {key: dict(w, pressure=w["pressure"] if math.isfinite(w["pressure"]) else None)
+        reset = min(w["reset"] for w in weeks.values() if w["judged"])
+        shown = {key: dict(w, pressure=pressures.get(key, 1) if math.isfinite(pressures.get(key, 1)) else None)
                  for key, w in weeks.items()}
         for root in roots:
             try:
                 if board.paused(root) or str(root) in limited or not project_enabled(root) or engaged(root, now):
                     continue
                 home = providers.key(providers.of(root))
-                factor = project_factor(spend.get(str(root), {}), home, weeks)
+                factor = project_factor(spend.get(str(root), {}), home, pressures)
                 if factor > 1 + PROJECT_MARGIN:
-                    paces[str(root)] = dict(at=now, reset=reset, weeks=shown, pool_pressure=pressure,
+                    paces[str(root)] = dict(at=now, reset=reset, weeks=shown, blend=blend,
+                                            tolerance=tolerance, tolerance_hours=hours,
                                             factor=factor if math.isfinite(factor) else None)
             except Exception as err:
                 turbo.trouble(err)
