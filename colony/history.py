@@ -144,6 +144,26 @@ def _forget_others(root, led, home):
         (home / "raw" / (Path(path).name + ".gz")).unlink(missing_ok=True)
 
 
+def _cursor(seen, st):
+    if seen.get("inode") == st.st_ino and st.st_size >= seen.get("size", 0):
+        return seen.get("open", 0), seen.get("n", 0)
+    return 0, 0
+
+
+def current_span(root, path, prov):
+    """The current span's ledger id, including any compactions the ledger has yet to read."""
+    try:
+        st = Path(path).stat()
+        seen = _load(root)["scans"].get(str(path)) or {}
+        start, n = _cursor(seen, st)
+        if seen.get("from") and seen.get("size") == st.st_size and seen.get("inode") == st.st_ino:
+            return _name(path, n)
+        closed, current = _walk(prov, path, start, n)
+    except OSError:
+        return None
+    return _name(path, n + len(closed)) if current["prose"] else None
+
+
 def scan(root):
     """Bring the ledger up to date: each closed section recorded and its prose stored; each file's open section
     noted. Reads only what a file gained since the last look."""
@@ -158,8 +178,7 @@ def scan(root):
         seen = led["scans"].get(str(path)) or {}
         if seen.get("size") == st.st_size and seen.get("inode") == st.st_ino:
             continue
-        again = seen.get("inode") == st.st_ino and st.st_size >= seen.get("size", 0)
-        start, n = (seen.get("open", 0), seen.get("n", 0)) if again else (0, 0)
+        start, n = _cursor(seen, st)
         closed, cur = _walk(prov, path, start, n)
         if cur.get("summary_before") and n:
             prior = led["sections"].get(_name(path, n - 1))

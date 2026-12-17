@@ -65,6 +65,16 @@ class ContextTest(unittest.TestCase):
         atomic_json(context.file(self.root), st)
         return st
 
+    def assert_topic_request(self, prompt, job):
+        self.assertIn(f'[colony] Context carry-over ({job["id"]})', prompt)
+        self.assertIn(f'<colony-carry id="{job["id"]}">...</colony-carry>', prompt)
+        self.assertLess(prompt.index('one line per topic that ended and has not been closed'),
+                        prompt.index('each still-open topic in your own words'))
+        self.assertIn('what it settled or where it was parked', prompt)
+        self.assertIn('where it stands and its open question', prompt)
+        self.assertIn('Give open topics most of the reply', prompt)
+        self.assertIn('2,500 UTF-8 bytes for open topics and 2,500 for closing lines', prompt)
+
     def test_exact_tail_excludes_tools_and_maintenance_and_preserves_whitespace(self):
         self.message('user', '<environment_context>setup</environment_context>')
         self.message('user', '  Original\n\nΩ  text. ')
@@ -309,7 +319,10 @@ class ContextTest(unittest.TestCase):
             atomic_json(context.file(self.root), {})
             with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into', return_value=True) as typed:
                 context.tick(self.root)
-            return any('Context carry-over' in c.args[1] for c in typed.call_args_list)
+            if not typed.called:
+                return False
+            self.assert_topic_request(typed.call_args.args[1], context.read(context.file(self.root))['job'])
+            return True
         self.assertTrue(quiet(52, 130_000))          # 52 minutes of a one-hour cache: refreshed while it holds
         self.assertEqual(context.read(context.file(self.root))['job']['reason'], 'quiet before its cache runs out')
         self.assertFalse(quiet(40, 130_000))         # too soon: the conversation may well go on
@@ -359,17 +372,25 @@ class ContextTest(unittest.TestCase):
         self.claude(400_000, stop='tool_use')
         told = context.close_topic(self.root, 'The send box is type and Enter; the person chose it.')
         self.assertIn('next pause', told)
+        self.assertIn('Before ending this reply, run colony topic-closed --open', told)
+        self.assertIn('--open "nothing open"', told)
         self.assert_refresh_waits(holds=False)       # mid-turn: nothing typed, and the closing is not dropped
         job = context.read(context.file(self.root))['job']
         self.assertEqual((job['phase'], job['closed']), ('ready', True))
-        context.close_topic(self.root, 'R150, whether helpers compact too', parked=True)
+        told = context.close_topic(self.root, 'R150, whether helpers compact too', parked=True,
+                                   open_text='Export works locally. Publish it?')
+        self.assertNotIn('Before ending this reply', told)
+        context.close_topic(self.root, open_text='Export is deployed. Keep its old URL?')
         self.claude(401_000)
         with patch.object(context, 'safe', return_value=True), patch.object(console, 'type_into', return_value=True) as typed:
             context.tick(self.root)
         self.assertEqual(typed.call_args.args[1], '/compact ' + context.FOCUS)
         carry = context.read(context.file(self.root))['job']['carry']
-        self.assertIn('- Settled: The send box is type and Enter', carry)
-        self.assertIn('- Parked: R150, whether helpers compact too', carry)
+        self.assertEqual(carry, f"{context.OPEN_HEADING}\nExport is deployed. Keep its old URL?\n\n"
+                                f"{context.CLOSED_HEADING}\n- Settled: The send box is type and Enter; the person chose it."
+                                "\n- Parked: R150, whether helpers compact too")
+        self.assertEqual(context.file(self.root, 'context-carried.md').read_text(),
+                         carry + '\n\nTheir discussion: colony history rollout.0\n')
 
     def running_turn(self, tokens):
         """A Codex turn still at work, its conversation at `tokens` of a 200k window."""
@@ -378,7 +399,7 @@ class ContextTest(unittest.TestCase):
         self.message('assistant', 'Editing the export.', phase='commentary')
         self.usage(tokens)
 
-    def test_a_closed_topic_past_the_refresh_size_holds_continuation_as_its_turn_ends(self):
+    def test_a_closed_topic_past_the_refresh_size_holds_continuation_and_asks_for_missing_open_topics(self):
         """R230: a topic closed at a turn's end, and Codex's goal began the next turn a second later; the closed
         topic's refresh held nothing, and kept the size's refresh, which would have, from being recorded."""
         self.running_turn(100_000)                       # under the refresh size (120k of 200k)
@@ -392,7 +413,28 @@ class ContextTest(unittest.TestCase):
         with patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True), \
                 patch.object(console, 'type_into', return_value=True) as typed:
             context.tick(self.root)
-        self.assertEqual(typed.call_args.args[1], '/compact', 'its line is the carry-over: it compacts at the pause')
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual(job['phase'], 'requested')
+            prompt = typed.call_args.args[1]
+            self.assertIn(f'[colony] Context carry-over ({job["id"]})', prompt)
+            self.assertIn('each still-open topic, where it stands and its open question', prompt)
+            self.assertNotIn('topic that ended', prompt)
+            self.assertIn(f'<colony-carry id="{job["id"]}">...</colony-carry>', prompt)
+            self.assertTrue(context.holds_delivery(self.root, prompt))
+            self.task('task_started', 'carry-turn')
+            answer = f'<colony-carry id="{job["id"]}">nothing open</colony-carry>'
+            self.assertTrue(context.carry_reply(self.root, 'codex', dict(self.payload, hook_event_name='Stop',
+                            turn_id='carry-turn', last_assistant_message=answer)))
+            self.usage(100_000)
+            self.assertTrue(context.refreshing(self.root), 'a dispatched refresh holds through its answer at any size')
+            context.tick(self.root)
+            typed.assert_called_once()
+            self.task('task_complete', 'carry-turn')
+            context.tick(self.root)
+            self.assertEqual(typed.call_args.args[1], '/compact')
+        carry = context.read(context.file(self.root))['job']['carry']
+        self.assertEqual(carry, f'{context.OPEN_HEADING}\nnothing open\n\n'
+                                f'{context.CLOSED_HEADING}\n- Settled: The export settled.')
 
     def test_a_closed_topic_above_the_refresh_size_stops_holding_if_its_turn_never_ends(self):
         self.running_turn(130_000)
@@ -425,7 +467,7 @@ class ContextTest(unittest.TestCase):
         with patch.object(context, 'safe', return_value=True), patch.object(continuation, 'hold', return_value=True), \
                 patch.object(console, 'type_into', return_value=True) as typed:
             context.tick(self.root)
-        self.assertIn('Context carry-over (' + job['id'], typed.call_args.args[1], 'the same refresh, sent at the pause')
+        self.assert_topic_request(typed.call_args.args[1], job)
 
     def test_a_turn_that_never_seems_to_end_stops_holding_continuation(self):
         """A transcript that missed its turn's end must not hold the project's continuation for ever."""
@@ -491,15 +533,78 @@ class ContextTest(unittest.TestCase):
             with patch.object(console, 'running', return_value=False):
                 self.assertEqual(context.unsafe(self.root), 'Its console is not running.')
 
-    def test_a_closing_line_over_the_shared_room_is_told_how_much_room_is_left(self):
-        self.claude(400_000)
-        context.close_topic(self.root, 'x' * 2_900, parked=True)
-        with self.assertRaises(ValueError) as refused:
-            context.close_topic(self.root, 'The R8 rehearsal settled, and the voice with it.')
-        room = context.CARRY_BUDGET - len((context.read(context.file(self.root))['job']['carry'] + '\n- Settled: ').encode())
-        self.assertIn(f'to {room:,} bytes or fewer (it is 48)', str(refused.exception))
-        self.assertIn('since the last pause hold', str(refused.exception))
-        self.assertIn('next pause', context.close_topic(self.root, 'R8 settled.'), 'a line that fits the room is taken')
+    def test_open_topics_and_closing_lines_have_independent_byte_limits(self):
+        self.message('user', 'The request. ' + 'x' * 6000)
+        self.message('assistant', 'y' * 6000 + ' The answer.')
+        self.usage()
+        closed = 'é' * 1234
+        context.close_topic(self.root, closed)
+        before = context.read(context.file(self.root))
+        with self.assertRaisesRegex(ValueError, r'closing line to 9 bytes or fewer \(it is 10\)'):
+            context.close_topic(self.root, 'é' * 5, open_text='Cannot save a partial update.')
+        self.assertEqual(context.read(context.file(self.root)), before)
+        opened = 'Ω' * 1250
+        with self.assertRaisesRegex(ValueError, r'open topics to 2,500 bytes or fewer \(they are 2,502\)'):
+            context.close_topic(self.root, '123456789', open_text=opened + 'Ω')
+        self.assertEqual(context.read(context.file(self.root)), before)
+        context.close_topic(self.root, '123456789')
+        context.close_topic(self.root, open_text=opened)
+        context.before_compact(self.root, 'codex', self.payload)
+        self.event('compacted', dict(message='A native summary.'))
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+        restored = context.on_prompt(self.root, 'codex', prompt)
+        self.assertIn(opened, restored)
+        self.assertIn(f'- Settled: {closed}\n- Settled: 123456789', restored)
+        self.assertIn('The request.', restored)
+        self.assertIn('The answer.', restored)
+        self.assertLessEqual(len(restored.encode()), context.OUTPUT_BUDGET)
+
+    def test_open_only_works_through_the_cli_and_is_fresh_until_the_next_compaction(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from colony import cli
+        out = StringIO()
+        self.usage(50_000)
+        with patch.object(board, 'root_of', return_value=self.root), redirect_stdout(out):
+            self.assertEqual(cli.main(['topic-closed', '--open', 'nothing open']), 0)
+            self.assertIn('Open topics recorded.', out.getvalue())
+            self.assertNotIn('job', context.read(context.file(self.root)))
+            self.usage(100_000)
+            self.assertEqual(cli.main(['topic-closed', '--parked', 'In the notes. Which view?']), 0)
+        self.assertNotIn('Before ending this reply', out.getvalue())
+        self.assertTrue(context.read(context.file(self.root))['job']['has_open'])
+        context.before_compact(self.root, 'codex', self.payload)
+        self.event('compacted', dict(message='Native summary.'))
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+        restored = context.on_prompt(self.root, 'codex', prompt)
+        context.delivered(self.root, prompt)
+        self.message('developer', restored)
+        context.on_prompt(self.root, 'codex', prompt)
+        self.usage(100_000)
+        told = context.close_topic(self.root, 'The view is a list.')
+        self.assertIn('Before ending this reply', told)
+        carry = context.read(context.file(self.root))['job']['carry']
+        self.assertEqual(carry, f'{context.CLOSED_HEADING}\n- Settled: The view is a list.')
+
+    def test_the_carry_points_to_its_discussion_even_when_the_history_ledger_is_behind(self):
+        from colony import history, providers
+        source = ('codex', providers.get('codex'), self.path)
+        with patch.object(history, '_sources', return_value=[source]):
+            self.message('user', 'This belongs in the first span.')
+            history.scan(self.root)
+            self.event('compacted', dict(message='First summary.'))
+            self.message('user', 'Could the new export keep its old URL?')
+            self.message('assistant', 'The content is ready. The URL still needs a decision.')
+            self.usage()
+            context.close_topic(self.root, 'The export content is ready.', open_text='Which URL should it use?')
+            context.before_compact(self.root, 'codex', self.payload)
+            self.event('compacted', dict(message='Second summary.'))
+            prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+            restored = context.on_prompt(self.root, 'codex', prompt)
+            self.assertEqual(restored.count('Their discussion: colony history '), 1)
+            self.assertIn('Their discussion: colony history rollout.1', restored)
+            self.assertTrue(any(line.startswith('rollout.1 ') for line in history.ledger_lines(self.root)))
+            self.assertIn('Could the new export keep its old URL?', history.show(self.root, 'rollout.1', raw=True))
 
     def test_a_topic_close_preserves_the_pending_provider_handoff(self):
         from colony import pool
@@ -544,8 +649,8 @@ class ContextTest(unittest.TestCase):
     def test_a_small_conversation_has_nothing_to_clear_and_an_empty_line_is_refused(self):
         self.claude(60_000)
         small = context.close_topic(self.root, 'Settled the voice.')
-        self.assertIn('Nothing cleared, and this line is not kept', small, 'it writes nothing there, and says so')
-        self.assertIn("your own files", small)
+        self.assertIn('The topic stays in context', small)
+        self.assertIn('large enough to refresh', small)
         self.assertFalse(context.read(context.file(self.root)).get('job'))
         with self.assertRaises(ValueError):
             context.close_topic(self.root, '  ')
@@ -1108,7 +1213,8 @@ class ContextTest(unittest.TestCase):
     def test_claude_summary_carry_is_not_reinjected_but_verbatim_tail_survives(self):
         self.s['provider'] = 'claude'
         atomic_json(context.file(self.root, 'context-session.json'), self.s)
-        self.state('prepared', tail=[dict(role='user', text='Keep the exact recent words.')], boundary=0)
+        self.state('prepared', tail=[dict(role='user', text='Keep the exact recent words.')], boundary=0,
+                   discussion='rollout.0')
         carry = '<colony-carry id="1234567890abcdef">Already sent the invoice; do not repeat.</colony-carry>'
         events = [dict(type='assistant', message=dict(content=carry)),
                   dict(type='system', subtype='compact_boundary'),
@@ -1120,6 +1226,7 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn('Already sent the invoice', restored)
         self.assertIn('Keep the exact recent words.', restored)
         self.assertIn('native summary already retains', restored)
+        self.assertIn('Their discussion: colony history rollout.0', restored)
         context._cache.clear()
         self.assertIn('Already sent the invoice', context.transcript(self.s)['summary'])
 
@@ -1244,6 +1351,7 @@ class ContextTest(unittest.TestCase):
         self.assertIn('All finished: the invoice is already sent.', text, 'its end')
         self.assertIn('[colony trimmed this exchange to fit the restoration budget', text)
         self.assertIn(carry, text)
+        self.assertIn('Their discussion: colony history rollout.0', text)
         self.assertLessEqual(len(text.encode()), context.OUTPUT_BUDGET)
         self.assertLess(len(text), 10_000, "within Claude Code's hook output limit")
         context.delivered(self.root, prompt)
@@ -1307,16 +1415,18 @@ class ContextTest(unittest.TestCase):
 
     def test_a_carry_over_too_large_is_deferred_in_the_history_with_its_size(self):
         self.state('requested')
+        over = context.CARRY_BUDGET + context.CARRY_SLACK + 1
         payload = dict(self.payload, hook_event_name='Stop',
-                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * 3601 + '</colony-carry>')
+                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * over + '</colony-carry>')
         self.assertTrue(context.carry_reply(self.root, 'codex', payload))
         row = board.read(self.root, 'context-history.jsonl')[-1]
-        self.assertEqual((row['status'], row['reason']), ('deferred', 'Carry-over was empty or too large (3,601 bytes).'))
+        self.assertEqual((row['status'], row['reason']), ('deferred', f'Carry-over was empty or too large ({over:,} bytes).'))
 
     def test_a_carry_over_a_little_over_its_budget_is_taken(self):
-        self.state('requested')            # a project's, Nov 29: 3,028 and 3,019 bytes refused, each a turn lost
+        self.state('requested')
         payload = dict(self.payload, hook_event_name='Stop',
-                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * 3028 + '</colony-carry>')
+                       last_assistant_message='<colony-carry id="1234567890abcdef">' + 'x' * (context.CARRY_BUDGET + 28)
+                                              + '</colony-carry>')
         self.assertTrue(context.carry_reply(self.root, 'codex', payload))
         self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'ready')
 

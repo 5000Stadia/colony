@@ -10,17 +10,21 @@ import re
 import secrets
 import time
 
-from . import board, console, providers, work
+from . import board, console, history, providers, work
 from .codex_transfer import atomic_json
 from .jsonfiles import read_json as read
 
 SOFT = .60
 TAIL_EXCHANGES = 4
 TAIL_BUDGET = 5_000  # UTF-8 bytes are a conservative token upper bound for text
-CARRY_BUDGET = 3_000   # what a carry-over is asked to fit
-CARRY_SLACK = 600      # taken past it: refused, one a few bytes over cost its turn and the refresh an hour (three of
-                       # some 600 by Nov 29, all under 100 bytes over); its overrun comes out of the tail's room
+OPEN_BUDGET = CLOSED_BUDGET = 2_500
+OPEN_HEADING = "Still open, in the agent's words:"
+CLOSED_HEADING = "Topics closed in this conversation, in the agent's words:"
+CARRY_BUDGET = OPEN_BUDGET + CLOSED_BUDGET
+MOVE_CARRY_BUDGET = 3_000
+CARRY_SLACK = 600      # a tagged carry-over can run a little long; any overrun comes out of the tail's room
 OUTPUT_BUDGET = 9_000
+RESTORATION_OVERHEAD = 1_000  # room for the restoration's framing and source details
 TIMEOUT = 15 * 60
 COOLDOWN = 3600
 # R230: a refresh due while a turn runs stays recorded through it, so continuation is held as the turn ends (Codex's
@@ -370,6 +374,49 @@ def carries(st):
     return kept
 
 
+def with_discussion(text, span):
+    return text + f'\n\nTheir discussion: colony history {span}' if span else text
+
+
+def save_carry(root, st, sid, text, topics=None, discussion=None):
+    written = board.now()
+    entry = dict(text=text, at=written)
+    if topics is not None:
+        entry['topics'] = topics
+    if discussion:
+        entry['discussion'] = discussion
+    kept = {key: c for key, c in carries(st).items() if key != sid}
+    st['carries'] = dict(list(kept.items())[-3:] + [(sid, entry)])
+    st.pop('carry', None)
+    file(root, 'context-carried.md').write_text(with_discussion(text, discussion) + '\n')
+    return written
+
+
+def topic_parts(st, job, s, snap):
+    current = dict(source=s['path'], boundary=snap['compact'])
+    saved = (carries(st).get(s['id']) or {}).get('topics')
+    if saved is not None:
+        if saved['source'] == s['path'] and saved['boundary'] == snap['compact']:
+            return dict(saved)
+    elif job.get('session') == s['id'] and job.get('closed') and job.get('phase') in ('ready', 'requested'):
+        # A closing queued by the previous version stored just the rendered closed section.
+        current['closed'] = job.get('carry', '').removeprefix(CLOSED_HEADING + '\n')
+    return current
+
+
+def topic_carry(topics):
+    parts = []
+    if topics.get('open'):
+        parts.append(OPEN_HEADING + '\n' + topics['open'])
+    if topics.get('closed'):
+        parts.append(CLOSED_HEADING + '\n' + topics['closed'])
+    return '\n\n'.join(parts)
+
+
+def restoration_budget(carry):
+    return max(0, min(TAIL_BUDGET, OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(carry.encode())))
+
+
 def restoration_slot(st, session_id):
     """A move and a native restoration can be outstanding in the same source conversation."""
     job = st.get('job') or {}
@@ -397,19 +444,34 @@ def carry_reply(root, key, payload):
         if not match:
             return False
         carry = match[1].strip()
-        if not carry or len(carry.encode()) > CARRY_BUDGET + CARRY_SLACK:
-            job.update(phase='deferred', reason=f'Carry-over was empty or too large ({len(carry.encode()):,} bytes).')
+        size = len(carry.encode())
+        open_only = job.get('closed')
+        budget = OPEN_BUDGET if open_only else (MOVE_CARRY_BUDGET if job.get('move_to') else CARRY_BUDGET) + CARRY_SLACK
+        if not carry or size > budget:
+            reason = (f'Open topics need 1 to {budget:,} bytes (received {size:,}).' if open_only else
+                      f'Carry-over was empty or too large ({size:,} bytes).')
+            job.update(phase='deferred', reason=reason)
             st['retry_after'] = time.time() + COOLDOWN
             log(root, job, 'deferred', job['reason'])
         else:
+            topics = (carries(st).get(job['session']) or {}).get('topics')
+            s = session(root)
+            discussion = None
+            if open_only:
+                topics = topic_parts(st, job, s, transcript(s))
+                topics['open'] = carry
+                carry = topic_carry(topics)
+                discussion = topics.get('discussion')
+                job['has_open'] = True
+            if not job.get('move_to'):
+                discussion = discussion or history.current_span(root, s['path'], program(root))
+                if open_only and discussion:
+                    topics['discussion'] = discussion
             carry_turn = payload.get('turn_id')
             if key == 'codex' and not carry_turn:
-                carry_turn = transcript(session(root)).get('turn')
-            job.update(phase='ready', carry=carry, written=board.now(), carry_turn=carry_turn)
-            kept = {sid: c for sid, c in carries(st).items() if sid != job['session']}
-            st['carries'] = dict(list(kept.items())[-3:] + [(job['session'], dict(text=carry, at=job['written']))])
-            st.pop('carry', None)
-            file(root, 'context-carried.md').write_text(carry + '\n')
+                carry_turn = transcript(s).get('turn')
+            written = save_carry(root, st, job['session'], carry, topics=topics, discussion=discussion)
+            job.update(phase='ready', carry=carry, written=written, carry_turn=carry_turn, discussion=discussion)
         atomic_json(file(root), st)
     return True
 
@@ -436,7 +498,7 @@ def before_compact(root, key, payload):
             st.pop('carry', None)
             own = st['carries'].get(s['id']) or {}
             job = dict(id=secrets.token_hex(8), session=s['id'], carry=own.get('text', ''), written=own.get('at'),
-                       automatic=True)
+                       discussion=own.get('discussion'), automatic=True)
         try:
             tail_snap = snap
             # PROVIDER: Codex opens an empty turn for manual compaction before PreCompact.
@@ -445,8 +507,8 @@ def before_compact(root, key, payload):
             if (key == 'codex' and snap.get('turn') and snap.get('current') is None
                     and not snap.get('turn_input', True)):
                 tail_snap = dict(snap, turn=None)
-            over = max(0, len((job.get('carry') or '').encode()) - CARRY_BUDGET)
-            recent = tail(tail_snap, TAIL_BUDGET - over, skip_pending=job.get('automatic', False), source=s['path'])
+            recent = tail(tail_snap, restoration_budget(job.get('carry') or ''),
+                          skip_pending=job.get('automatic', False), source=s['path'])
         except ValueError as err:
             # Never interrupt a native emergency compaction. Keep the source recoverable.
             recent = []
@@ -465,14 +527,15 @@ def historical(root, job, *, omit_carry=False):
         omit_carry = False
     else:
         opening = (f'[{marker}] Historical context restored after compaction, not a new request. ')
+    carry = ('The native summary already retains this carry-over (in its summary, or the messages it kept word for word); '
+             'its text is not repeated here.' if omit_carry else
+             f"Carry-over recorded {job.get('written') or 'before this refresh'}:\n{job.get('carry') or '(none)'}")
     text = (opening + 'Do not redo actions from these exchanges. Current user instructions take precedence. '
             + ('' if job.get('from_provider') else
                'The carry-over may predate the native summary; use that summary for newer progress. ')
             + 'Read the current Vision, roadmap, notes and gates for durable project state. Earlier conversation, by '
             'section with a one-line title each: colony history (an item\'s dates and history: colony history --item R#).\n'
-            + ('The native summary already retains this carry-over (in its summary, or the messages it kept word for word); '
-               'its text is not repeated here.\n\n' if omit_carry else
-               f"Carry-over recorded {job.get('written') or 'before this refresh'}:\n{job.get('carry') or '(none)'}\n\n"))
+            + with_discussion(carry, job.get('discussion')) + '\n\n')
     text += '\n\n'.join(m['text'] if m['role'] == 'trimmed' else m['role'] + ' (verbatim historical text):\n' + m['text']
                         for m in job.get('tail', []))
     if job.get('tail_deferred'):
@@ -518,56 +581,76 @@ def started(job, now):
         return now
 
 
-def close_topic(root, note, parked=False):
-    """R144: the agent closed a topic. Its closing line becomes the carry-over, and the context is refreshed at the
-    agent's next pause through the same refresh the size threshold uses. Returns what to tell the agent."""
-    note = (note or '').strip()
-    if not note:
+def close_topic(root, note=None, parked=False, *, open_text=None):
+    """Record the open topics, a closing line, or both. A closing above the floor queues a refresh."""
+    if (note is not None and not note.strip()) or (note is None and open_text is None):
         raise ValueError('Write what the topic settled, or which item it was parked in and its open question.')
+    if open_text is not None:
+        open_text = open_text.strip()
+        if not open_text:
+            raise ValueError('Write where each open topic stands and its open question, or use --open "nothing open".')
+        size = len(open_text.encode())
+        if size > OPEN_BUDGET:
+            raise ValueError(f'Shorten the open topics to {OPEN_BUDGET:,} bytes or fewer (they are {size:,}).')
     s = session(root)
     if not s or s['provider'] != providers.key(program(root)):
-        raise ValueError("This project's conversation isn't registered with colony yet; nothing to clear.")
-    tokens, window = occupancy(root, s, transcript(s))
+        raise ValueError("This project's conversation isn't registered with colony yet.")
+    snap = transcript(s)
+    tokens, window = occupancy(root, s, snap)
     floor, _ = sizes(window)
-    if tokens is None or tokens < floor:
-        # nothing is written here, and it says so (a project's report, Nov 23: "what you filed is kept" read as the
-        # closing line being kept, and two lines of what still waited were in no carry-over)
-        return (f"Nothing cleared, and this line is not kept: the conversation is small ({(tokens or 0) // 1000}k tokens, "
-                f"under {floor // 1000}k), so the topic stays in your context as it is and a later refresh summarizes it "
-                "with the rest. What still waits belongs in your own files (an item's notes), not in this line.")
-    prefix = 'Parked: ' if parked else 'Settled: '
-    line = prefix + note
+    small = ''
+    if note is not None and (tokens is None or tokens < floor):
+        small = (f'The topic stays in context ({(tokens or 0) // 1000}k tokens, under {floor // 1000}k). '
+                 'Colony saves closing lines when the conversation is large enough to refresh.')
+        note = None
+        if open_text is None:
+            return small
     with locked(root):
         st = read(file(root)) or dict(last=time.time())
         job = st.get('job') or {}
         if job.get('move_to') and job.get('phase') in LIVE + ('moving',):
             label = providers.get(job['move_to']).label
             raise ValueError(f'The handoff to {label} will carry this conversation at the next break. '
-                             'Close the topic after the handoff.')
+                             'Update its topics after the handoff.')
         mine = job.get('session') == s['id']
         if mine and job.get('phase') in ('compacting', 'prepared', 'emitted', 'unknown'):
             ago = int((time.time() - started(job, time.time())) // 60)
             raise ValueError(f'A refresh of this conversation is under way (started {ago} minutes ago); it finishes at '
-                             'your next pause, or gives up 15 minutes after it started. Close the topic again then.')
-        earlier = job.get('carry', '') if mine and job.get('closed') and job.get('phase') == 'ready' else ''
-        base = (earlier or 'Topics closed in this conversation, in the agent\'s words:') + '\n- '
-        carry = base + line
-        if len(carry.encode()) > CARRY_BUDGET:
-            # Say the room, so a later closing in a run of them isn't found by subtraction (a project's report: five
-            # refused calls, two closings cut to a pointer).
-            room = max(0, CARRY_BUDGET - len((base + prefix).encode()))
-            raise ValueError(f'Shorten the closing line to {room:,} bytes or fewer (it is {len(note.encode()):,})'
-                             + (f': the topics closed before it since the last pause hold {len(earlier.encode()):,} of '
-                                f'the {CARRY_BUDGET:,} they share.' if earlier else '.'))
-        job = st['job'] = dict(id=job['id'] if earlier else secrets.token_hex(8), session=s['id'], phase='ready',
-                               closed=True, before=tokens, reason='topic closed', carry=carry, written=board.now())
-        kept = {sid: c for sid, c in carries(st).items() if sid != s['id']}
-        st['carries'] = dict(list(kept.items())[-3:] + [(s['id'], dict(text=carry, at=job['written']))])
-        st.pop('carry', None)
-        file(root, 'context-carried.md').write_text(carry + '\n')
-        log(root, job, 'topic closed', 'parked' if parked else 'settled')
+                             'your next pause, or gives up 15 minutes after it started. Update its topics then.')
+        topics = topic_parts(st, job, s, snap)
+        if open_text is not None:
+            topics['open'] = open_text
+        if note is not None:
+            note = note.strip()
+            earlier = topics.get('closed', '')
+            base = (earlier + '\n' if earlier else '') + ('- Parked: ' if parked else '- Settled: ')
+            room = CLOSED_BUDGET - len(base.encode())
+            size = len(note.encode())
+            if size > room:
+                raise ValueError(f'Shorten the closing line to {max(0, room):,} bytes or fewer (it is {size:,}). '
+                                 f'The closing lines share {CLOSED_BUDGET:,} bytes.')
+            topics['closed'] = base + note
+        carry = topic_carry(topics)
+        discussion = topics.get('discussion') or history.current_span(root, s['path'], program(root))
+        if discussion:
+            topics['discussion'] = discussion
+        written = save_carry(root, st, s['id'], carry, topics=topics, discussion=discussion)
+        pending = mine and job.get('closed') and job.get('phase') in ('ready', 'requested')
+        if pending or note is not None:
+            if not pending:
+                job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], closed=True, before=tokens,
+                                       reason='topic closed')
+            job.update(phase='ready', carry=carry, written=written, has_open=bool(topics.get('open')), discussion=discussion)
+            if note is not None:
+                log(root, job, 'topic closed', 'parked' if parked else 'settled')
         atomic_json(file(root), st)
-    return f'Closed. Colony clears it from your context at your next pause ({tokens // 1000}k tokens now).'
+    if note is None:
+        return ('Open topics recorded. ' + small).rstrip()
+    said = f'Closed. Colony refreshes your context at your next pause ({tokens // 1000}k tokens now).'
+    if not topics.get('open'):
+        said += (' Before ending this reply, run colony topic-closed --open "where each open topic stands and its open '
+                 'question", or colony topic-closed --open "nothing open".')
+    return said
 
 
 def reminder(root, st):
@@ -589,7 +672,7 @@ def reminder(root, st):
     st['reminded'] = dict(seen, at=sorted(set(seen['at']) | set(marks)))
     atomic_json(file(root), st)
     return (f"[colony] This conversation is at {tokens // 1000}k tokens. Has a topic ended? If so, close it within "
-            f'this reply, as `{board.GUIDES / "topics.md"}` says; if not, carry on: size alone is no reason.')
+            f'this reply and record what stays open, as `{board.GUIDES / "topics.md"}` says.')
 
 
 def on_prompt(root, key, payload):
@@ -720,7 +803,7 @@ def refreshing(root):
         except (OSError, ValueError, KeyError):
             return True
         return not (snap['turn_ended'] > snap['compact'] > job['boundary'])
-    if job.get('closed') and job['phase'] == 'ready':
+    if job.get('closed') and job['phase'] == 'ready' and not job.get('asked'):
         try:
             tokens, window = occupancy(root, s, transcript(s))
         except (OSError, ValueError, KeyError):
@@ -874,10 +957,10 @@ def tick(root):
         through = phase == 'due' and reason and now - job.get('at', now) < TURN_WAIT
         closed = phase == 'ready' and job.get('closed')
         closed_expired = False
-        if unfinished and closed and window and tokens is not None and tokens >= window * SOFT:
-            # Dec 10: a closed topic took the place of a size refresh and kept holding continuation after a
-            # missing turn end. Start the same waiting limit when the watcher first sees it at that size.
-            closed_expired = now - job.setdefault('at', now) >= TURN_WAIT
+        if unfinished and closed and (job.get('asked') or (window and tokens is not None and tokens >= window * SOFT)):
+            # A closing holds continuation at the refresh size or after its request is sent. Limit the wait when a
+            # turn end never arrives, as for a refresh due while a turn runs.
+            closed_expired = now - job.setdefault('at', job.get('asked') or now) >= TURN_WAIT
         if unfinished and phase in ('due', 'ready') and not job.get('move_to') and not through and (
                 closed_expired or not (closed or (phase == 'ready' and carry_finishing(job, snap)))):
             if (phase == 'due' and reason) or closed_expired:
@@ -966,13 +1049,16 @@ def tick(root):
         if job.get('id') != ident or job.get('phase') not in ('due', 'ready'):
             return
         try:
-            recent = tail(transcript(s), budget, source=s['path'])
+            recent = tail(transcript(s), min(budget, restoration_budget(job.get('carry') or '')), source=s['path'])
         except ValueError as err:
             job.update(phase='deferred', reason=str(err))
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', str(err))
         else:
-            action = 'carry' if job['phase'] == 'due' else 'move' if job.get('move_to') else 'compact'
+            if job['phase'] == 'due' or (job.get('closed') and not job.get('has_open')):
+                action = 'carry'
+            else:
+                action = 'move' if job.get('move_to') else 'compact'
             job.update(tail=recent, asked=now, phase=dict(carry='requested', move='moving').get(action, 'compacting'))
         atomic_json(file(root), st)
     if action and not safe(root):
@@ -987,10 +1073,23 @@ def tick(root):
     if action == 'move':
         return _move(root, job, s)
     if action == 'carry':
-        prompt = (f'[colony] Context carry-over ({job["id"]}). Write a short carry-over of what the current Vision, '
-                  'roadmap, notes and gates do not hold: unfinished intent, constraints/preferences, what remains '
-                  'authorized, actions already completed or with uncertain outcomes, and rejected approaches with '
-                  'their reasons. Do not redo work. Under 350 words and 3000 UTF-8 bytes. Reply only inside '
+        if job.get('move_to'):
+            request = ('Write a short carry-over of what the current Vision, roadmap, notes and gates do not hold: '
+                       'unfinished intent, constraints/preferences, what remains authorized, actions already completed '
+                       'or with uncertain outcomes, and rejected approaches with their reasons. '
+                       f'Under 350 words and {MOVE_CARRY_BUDGET} UTF-8 bytes.')
+        elif job.get('closed'):
+            request = ('In your own words, give each still-open topic, where it stands and its open question. '
+                       f'Use up to {OPEN_BUDGET:,} UTF-8 bytes, or write "nothing open".')
+        else:
+            request = ('Write one line per topic that ended and has not been closed, saying what it settled or where '
+                       'it was parked. Then cover each still-open topic in your own words, giving where it stands and '
+                       'its open question. Keep unfinished intent, constraints, permissions and uncertain outcomes '
+                       'that the current Vision, roadmap, notes and gates do not hold. Give open topics most of the reply. '
+                       f'Use up to {OPEN_BUDGET:,} UTF-8 bytes for open topics and {CLOSED_BUDGET:,} for closing lines. '
+                       f'Put "{OPEN_HEADING}" first, with your open topics (or "nothing open"), '
+                       f'followed by "{CLOSED_HEADING}" and the closing lines.')
+        prompt = (f'[colony] Context carry-over ({job["id"]}). {request} Do not redo work. Reply only inside '
                   f'<colony-carry id="{job["id"]}">...</colony-carry>. Colony records it before refreshing context.')
         if not console.type_into(seat(root), prompt):
             defer(root, job, 'Carry-over request was not sent; refresh postponed.')
@@ -1020,7 +1119,7 @@ def tick(root):
 
 def move(root, to, *, automatic=None, automatic_kind='pace'):
     """Move the project's own agent to another program at a break (R189): its agent writes a
-    carry-over as at a refresh; then its console stops, the project's program becomes `to`, and that program starts a
+    carry-over; then its console stops, the project's program becomes `to`, and that program starts a
     fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
     from . import pool, usage
     to = providers.key(providers.get(to))
@@ -1158,7 +1257,7 @@ def _unasked(root, job, s, why):
             carry = unasked_carry(root, s, carries(st).get(s['id']) or {}, why)
             job.update(written=board.now(), unasked=why)
         try:
-            recent = unanswered_tail(snap, TAIL_BUDGET - max(0, len(carry.encode()) - CARRY_BUDGET), s['path'])
+            recent = unanswered_tail(snap, restoration_budget(carry), s['path'])
         except ValueError as err:
             recent, job['tail_deferred'] = [], str(err)
         job.update(carry=carry, tail=recent, source=s['path'], asked=time.time(), phase='moving')

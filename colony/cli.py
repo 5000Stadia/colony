@@ -1701,10 +1701,11 @@ def cmd_needs_you(a):
 
 
 def cmd_topic_closed(a):
-    """R144: the agent closed a topic; its line carries over and colony clears the context at its next pause."""
+    """Record topics for the next context refresh."""
     from . import board, context
     try:
-        print(context.close_topic(board.root_of(), a.parked or a.settled, parked=bool(a.parked)))
+        note = a.parked if a.parked is not None else a.settled
+        print(context.close_topic(board.root_of(), note, parked=a.parked is not None, open_text=a.open_text))
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1
@@ -2766,10 +2767,12 @@ def main(argv=None):
     p.add_argument("--about", default=""); p.add_argument("--service", help="the service it reaches, if not its name (gmail)")
     p.set_defaults(fn=cmd_connect)
     p = sub.add_parser("noted"); p.add_argument("id"); p.add_argument("text"); p.set_defaults(fn=cmd_noted)
-    p = sub.add_parser("topic-closed", help="a topic has ended: what it settled, or where it was parked; colony clears it from context at your next pause")
-    g = p.add_mutually_exclusive_group(required=True)
+    p = sub.add_parser("topic-closed", help="record closed or open topics for the next context refresh")
+    g = p.add_mutually_exclusive_group()
     g.add_argument("--settled", metavar="TEXT", help="what it settled: what the person and you meant, and whose idea each was")
     g.add_argument("--parked", metavar="TEXT", help="where it waits (an existing item's notes where one fits) and its open question")
+    p.add_argument("--open", dest="open_text", metavar="TEXT",
+                   help='where each open topic stands and its open question, or "nothing open"')
     p.set_defaults(fn=cmd_topic_closed)
     p = sub.add_parser("history", help="this project's conversation history, by section, each titled in one line (the ledger)")
     p.add_argument("section", nargs="?", help="open one section: its summary and the messages in it")
