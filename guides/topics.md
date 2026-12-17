@@ -10,5 +10,5 @@ Add `--open "where each open topic stands and its open question"` in the same ca
 reply. Use your own words, or `--open "nothing open"`. When a closing queues a refresh, colony carries both parts
 forward. If the open topics are missing at the pause, colony asks for them first.
 
-Write what you and the person meant, whose idea each was, and exact words where they matter. Tell them what closed
-so they can reopen it.
+Write what you and the person meant, whose idea each was, and exact words where they matter; never an open question
+as agreed. Tell them what closed so they can reopen it.
