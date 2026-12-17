@@ -582,7 +582,9 @@ def set_setting(key, value):
 
 # What turbo means for a project, as it ticks it (colony/turbo.py): stronger models, going deeper on its queued
 # work, research on a topic it names. Never part of how its console starts.
-TURBO = {"turbo_enabled": True, "turbo_models": True, "turbo_deeper": True, "turbo_research": False, "turbo_topic": ""}
+# stronger models only where the person ticks them: a week's room is used by more of the approved work, never by
+# dearer models or effort (Dec 17, the person's word, rule u767c5a27)
+TURBO = {"turbo_enabled": True, "turbo_models": False, "turbo_deeper": True, "turbo_research": False, "turbo_topic": ""}
 PROJECT_PACE = {**TURBO, "throttle_enabled": True}
 def week_shares(value):
     """A week limit as it is kept, from what was typed or saved: {program: percent}, "*" standing for every program

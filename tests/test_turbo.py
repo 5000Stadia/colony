@@ -162,6 +162,12 @@ class PaceTest(unittest.TestCase):
 class TurboBase(BoardBase):
     def setUp(self):
         super().setUp()
+        # these tests drive stronger models as a project that ticked them; untouched, they are off (rule u767c5a27,
+        # TurboTest.test_stronger_models_are_off_unless_the_person_ticks_them)
+        for d in (board.TURBO, board.PROJECT_PACE):
+            p = patch.dict(d, {"turbo_models": True})
+            p.start()
+            self.addCleanup(p.stop)
         env = patch.dict(os.environ, {"CODEX_HOME": str(Path(self.tmp.name) / "codex")})   # no one's real Codex readings
         env.start()
         self.addCleanup(env.stop)
@@ -213,6 +219,18 @@ class TurboBase(BoardBase):
 
 
 class TurboTest(TurboBase):
+    def test_stronger_models_are_off_unless_the_person_ticks_them(self):
+        # Dec 17, the person's word: a week's room is used by more of the approved work, never by dearer models
+        for d in (board.TURBO, board.PROJECT_PACE):
+            patch.dict(d, {"turbo_models": False}).start()
+        self.addCleanup(patch.stopall)
+        self.assertFalse(turbo.options(self.root)["turbo_models"])
+        self.assertNotIn("models", turbo.wanted(self.root), "queued work: going deeper, no stronger models")
+        self.assertIn(("claude", "on"), turbo.tick(self.now))
+        self.assertEqual(self.mine().get("boost") or {}, {}, "no seat raised")
+        board.project_settings(self.root, {"turbo_models": "on"})
+        self.assertTrue(turbo.wanted(self.root).get("models"), "theirs to tick")
+
     def test_only_projects_with_queued_work_or_research_are_turned_up(self):
         self.assertTrue(turbo.queued(self.root))
         self.assertEqual(turbo.wanted(self.root), {"models": True, "deeper": True})
@@ -684,7 +702,7 @@ class TurboTest(TurboBase):
             board.set_setting("turbo_by", "gemini=on")
         out = self.cli("settings", "--project", "plants", "turbo_topic", "seed saving").stdout
         self.assertRegex(out, r"turbo_topic +seed saving +set for this project")
-        self.assertRegex(out, r"turbo_models +on +default")
+        self.assertRegex(out, r"turbo_models +off +default", "the command reads the real default: off")
         self.assertRegex(self.cli("settings").stdout, r"turbo_by +claude=off,codex=on")
         with patch.object(console, "COMMAND", None):
             before = console.command("plants", self.root)
@@ -709,7 +727,7 @@ class TurboTest(TurboBase):
         (usage.folder() / "claude.json").write_text(json.dumps(self.readings["claude"]))    # for the command, run apart
         out = self.cli("turbo").stdout
         self.assertIn("Claude Code: 20% used, 57% expected, 62 h behind pace, 72 h left · turbo on", out)
-        self.assertIn("  plants: stronger models, going deeper; last note", out)
+        self.assertIn("  plants: going deeper; last note", out, "the command reads the real default: no stronger models")
         self.assertRegex(out, r"; research advice .+ \(turbo-advice-\d{4}-\d{2}-\d{2}\.md\)")
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

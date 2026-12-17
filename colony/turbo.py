@@ -7,8 +7,9 @@ In a week's last stretch, its final day, it is judged by what its recent rate is
 room it accepts leaving unused shrinking with the time left (running out then costs only the minutes left): turbo
 stays on to the reset, idle projects hear hourly and start their next approved items early, and no new work is woken
 while the week would run out well before the reset. At the reset what they started carries on as ordinary work.
-Each project ticks what turbo means for it (stronger models, going deeper on its queued work, research on a topic
-the person typed), and only projects with queued work, or research ticked, are turned up.
+Each project ticks what turbo means for it (going deeper on its queued work, research on a topic the person typed,
+and stronger models, off unless they tick it: room is used by more work, not dearer models), and only projects with
+queued work, or research ticked, are turned up.
 
 It only ever adds to a project's work. Its note is quiet, and turbo itself wakes a console only at a moment it has
 checked: idle, nothing typed, no one at it, nothing on the person's list that holds all its approved work (a wait
