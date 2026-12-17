@@ -15,7 +15,8 @@ Helpers run at four tiers (routine, step-up, chores, rote), handed to you at eac
 spends about 40% of its run getting up to speed before its first edit (measured in November 2026, on Claude Code
 and Codex alike): hand off work that is large against what it must read; small work stays with you. Colony
 chooses the program a routine or step-up helper runs on, by how much of each week is left: start a build by its tier
-name and choose no program yourself.
+name and choose no program yourself. Where the person names the program for a helper, start it on that one from
+either program with `colony hand --start TIER --program codex|claude --why "their ask"`, its brief on stdin.
 
 When you already plan two routine reviews with different briefs, give their descriptions (Codex task names) a shared
 unique prefix, such as `r42_export_paired_review_1` and `r42_export_paired_review_2`. Start the first before starting
