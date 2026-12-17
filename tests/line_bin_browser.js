@@ -47,10 +47,15 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.goto(base+'/fixture/reading-manual');await page.waitForFunction(()=>window.colonyPlayer&&document.querySelector('.cppill'));
     await page.waitForFunction(()=>document.querySelector('.cpcount').textContent==='12');
     await page.locator('.cppill').click();await count(12);
-    // every row a bin at its right edge, a 40px target on screen, the words their room beside it
+    // Every row keeps its preview between the time and the Play, Queue and Bin controls.
     assert.equal(await page.locator('.cpmain .cprows li .cpbin').count(),12);
-    for(let i=0;i<12;i++){const b=await box(rows.nth(i).locator('.cpbin')),w=await box(rows.nth(i).locator('.cpwords'));
-      assert(b.height>=40&&b.width>=40,'a 40px bin');assert(b.x+b.width<=390,'the bin on screen');assert(w.width>=180,'the words keep their room: '+w.width);}
+    for(let i=0;i<12;i++){
+      const row=rows.nth(i), b=await box(row.locator('.cpbin')), w=await box(row.locator('.cpwords'));
+      const time=await box(row.locator('.cpat')), actions=await box(row.locator('.cpreplyacts'));
+      assert(b.height>=40&&b.width>=40,'a 40px bin');assert(b.x+b.width<=390,'the bin on screen');
+      assert(time.x+time.width<=w.x&&w.x+w.width<=actions.x&&actions.x+actions.width<=b.x,'the row does not overlap');
+      assert(w.width>=125,'the preview keeps its room alongside Play and Queue: '+w.width);
+    }
     assert.equal(await rows.first().locator('.cpbin').getAttribute('aria-label'),'Take this reply out of the line');
     assert.equal(await page.locator('.cpdocrows .cpbin, .cpheardrows .cpbin').count(),0,'the line\'s rows alone');
     await shot('r212-line-bin');
