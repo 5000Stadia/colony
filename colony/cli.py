@@ -734,7 +734,7 @@ def cmd_hand(a):
         from . import providers
         mine = a.program and a.program == providers.key(providers.of(root))
         said, started = hand.begin(root, a.start, "" if mine else sys.stdin.read(), os.getcwd(), a.worktree,
-                                   a.description, program=a.program, asked=a.why or "")
+                                   a.description, program=a.program, asked=a.why or "", blind=a.blind)
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
     if a.tell:
@@ -2708,6 +2708,8 @@ def main(argv=None):
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
+    p.add_argument("--blind", action="store_true", help="with --start: a blind reader: no item's running notes in its "
+                   "brief, though its description may name the item for its record")
     p.add_argument("--why", default="", help="with --stop: why, for the job's record; with --program: the person's ask")
     p.set_defaults(fn=cmd_hand)
     p = sub.add_parser("job", help="how a helper job turned out, once you've weighed its work: accepted, corrected or redone")

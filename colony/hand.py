@@ -184,9 +184,13 @@ def hook(stdin=None, stdout=None, console=None):
     return 0
 
 
-def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked=""):
+def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked="",
+          blind=False):
     """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
     for a program whose start hands colony no readable brief. (what to tell the agent, whether it started).
+    blind: a reader that must see nothing of the project gets no item's running notes, though its description names
+    the item for its record (Dec 17, a project's report: a blind reader's task name carried the item's number, and its
+    brief was sent to notes headed with the item's title).
     program: the one the person named for this helper (asked: their ask, for its record), in place of the pool's pick
     (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one)."""
     from . import pool
@@ -225,7 +229,7 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
     from . import worknotes
-    notes = worknotes.for_start(root, tier, description, brief)
+    notes = None if blind else worknotes.for_start(root, tier, description, brief)
     brief = worknotes.brief_with(brief, notes) if notes else brief
     given = {"prompt": brief, "description": description or "", "isolation": "worktree" if worktree else None}
     return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
