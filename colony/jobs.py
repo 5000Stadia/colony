@@ -540,7 +540,8 @@ def _thread_of(job):
 
 def jobs(root, since=None, now=None):
     """A project's helper jobs begun since a time (default: the last week), oldest first, each with what it cost, its
-    time, the weeks as it began, the item it served and its outcome."""
+    time, the weeks as it began, the item it served and its outcome. It saves the project's jobs cache as it reads: a
+    study that must stay read-only patches _save_cache out."""
     now = time.time() if now is None else now
     since = now - DAYS * 86400 if since is None else since
     root, roots, cache = Path(root), _roots(), _load_cache(root)

@@ -350,7 +350,7 @@ def report_fix(root, target, kind):
         if not any(m["id"] == "m" + ident for m in mail.messages(mail.reader(mail.resolve(to)))):
             mail.send(to, text, dev=True, by=mail.address(root), ident="m" + ident)
     elif not any(n.get("id") == "n" + ident for n in board.notes(target)):
-        board.add_note(target, None, text, author="suggestion", quiet=True, kind="correction-fix", ident="n" + ident)
+        board.add_note(target, None, text, author="colony", quiet=True, kind="correction-fix", ident="n" + ident)
 
 
 def review_rules(root, target, members, reviews, fresh):

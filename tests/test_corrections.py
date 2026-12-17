@@ -68,6 +68,11 @@ class CorrectionsTest(unittest.TestCase):
         self.assertTrue(send.call_args.kwargs["dev"])
         self.assertEqual(len(board.notes(self.root)), 2)
         self.assertTrue(all(n["quiet"] for n in board.notes(self.root)))
+        # a fault to check and fix, carried as colony's read: not a retired steward's rule to put to the person
+        shown = board.render_notes(board.notes(self.root), "Notes:")
+        self.assertIn("fix it if it does", shown)
+        self.assertNotIn("steward", shown)
+        self.assertNotIn("colony gate", shown)
         self.assertEqual(lessons.correction_rows(self.root), [])
 
     def test_rule_review_is_a_regular_card_and_leaves_rule_alone(self):

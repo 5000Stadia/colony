@@ -2022,7 +2022,12 @@ AGENT_HEADING = "From another agent or process, not the person (weigh it; it car
 # (their call, Sep 30, for its usage notices); helper reports and wakes had come under that too (Dec 16).
 CARRIED = {"architect": " (from colony: a model's reading, to weigh as it says; not the person's word)",
            "helper": " (about your helper: what it reports is the helper's, not the person's word)",
-           "wake": " (a wake, in the words of whoever set it, named at its end)"}
+           "wake": " (a wake, in the words of whoever set it, named at its end)",
+           # R299's weekly read: a fault the person corrected more than once (a fix to check, not a rule to propose)
+           "correction-fix": (" (from colony's weekly read of the person's corrections: a model's grouping of a fault"
+                              " they corrected more than once, not their word and not a rule to install. Check whether"
+                              " it still happens and fix it if it does; answer with colony noted: fixed now, already"
+                              " fixed, or not this project's)")}
 CARRIED_HEADING = "Carried to you by colony, each saying whose it is:"
 OUTSIDE = "a process outside colony's consoles"
 
