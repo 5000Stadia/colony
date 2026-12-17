@@ -994,6 +994,28 @@ class ThrottleTest(TurboBase):
         pool.mark_early("claude", now=self.now)
         self.assertIsNone(throttle.over_line("claude", self.now))
 
+    def test_the_estimate_uses_the_first_week_with_room_as_heavy_hours_slide_out(self):
+        now = int(self.now // HOUR) * HOUR
+        for left, spent_ago, clears_in in ((30, 22, 3), (20, 2, 2), (26, 5, 2)):
+            with self.subTest(left=left, spent_ago=spent_ago):
+                self.resets = now + left * HOUR
+                self.read_at(now, used=80)
+                self.readings["codex"] = reading(80, 7 - 25 / 24, now)
+                ledger = {"models": {f"{now - spent_ago * HOUR}|claude|helper": [96], f"{now}|codex|helper": [96]}}
+                with patch.object(tokens, "load", return_value=ledger), patch.object(tokens, "price", side_effect=lambda p, m, v: v[0]), \
+                        patch.object(tokens, "dollars", side_effect=lambda k, s, n: sum(tokens.hourly_dollars(k, s, n).values())):
+                    throttle.tick(now)
+                hold = self.status(now)
+                self.assertEqual(set(hold["weeks"]), {"claude", "codex"})
+                self.assertEqual(hold["reset"], now + min(left, 25) * HOUR)
+                self.assertEqual(hold["lift_at"], now + clears_in * HOUR)
+
+    def test_an_exhausted_week_estimates_its_reset(self):
+        self.alt_available = False
+        self.read_at(self.now, used=100)
+        throttle.tick(self.now)
+        self.assertEqual(self.status()["lift_at"], self.resets)
+
     def test_every_eligible_week_must_be_over_and_the_band_reads_the_record(self):
         self.spend["codex"] = .1
         throttle.tick(self.now)
@@ -1007,14 +1029,21 @@ class ThrottleTest(TurboBase):
         self.assertEqual(hold["since"], self.now)
         self.assertEqual(set(hold["weeks"]), {"claude", "codex"})
         self.spend["codex"] = .1
-        page = board.render(reg, 0, "roadmap")
+        page = board.render(reg, 0, "overview")
         self.assertIn("id='notice-throttle' open", page)
         self.assertEqual(page.count("class='g-row'"), 2)
         self.assertIn("class='g-row'><span>Claude Code</span>", page)
         self.assertIn("class='g-row'><span>Codex</span>", page)
         self.assertIn("80% used · 57% expected by now · runs out 52 h early", page)
         self.assertIn("80% used · 58% expected by now · runs out 50 h early", page)
-        self.assertIn("plants</a> waiting between turns", board.today_html(reg))
+        turn = f"next automatic turn about {usage.when(hold['lift_at'])}"
+        self.assertIn(f"class='notice-more'>{turn}", page)
+        self.assertIn(f"class='status-throttle muted'>Throttle: {turn}", page)
+        self.assertIn(f"plants</a> ({turn})", board.today_html(reg))
+        header = board.render(reg, 0, "chat").split("<header class='slim'>", 1)[1].split("</header>", 1)[0]
+        self.assertIn("id='notice-throttle'", header)
+        self.assertIn(turn, header)
+        self.assertIn("The time is an estimate if use stays low. Colony checks every minute. Your own messages go through at once.", header)
         throttle.tick(self.now + 60)
         self.assertIsNone(self.status(self.now + 60))
         self.assertNotIn("Throttle on:", board.today_html(reg))
@@ -1023,6 +1052,28 @@ class ThrottleTest(TurboBase):
         self.spend["claude"] = .1
         throttle.tick(self.now + 180)
         self.assertIsNone(self.status(self.now + 180), "either week can release the hold")
+
+    def test_an_hour_after_the_person_writes_throttle_holds_automatic_turns_again(self):
+        throttle.tick(self.now)
+        self.assertTrue(self.status())
+        said_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - 30 * 60))
+        with patch.object(board, "now", return_value=said_at):
+            board.said(self.root, "How are the seedlings?")
+        board.said_reply(self.root, "Growing well.")
+        reg = board.registry()
+        self.assertIsNone(self.status(), "the recorded hold stands down immediately")
+        self.assertFalse(usage.turn_hold(self.root, now=self.now))
+        self.assertFalse(work.held(self.root))
+        self.assertNotIn("id='notice-throttle'", board.render(reg, 0, "chat"))
+        self.assertNotIn("Throttle on:", board.today_html(reg))
+        throttle.tick(self.now)
+        self.assertFalse(throttle.load()["projects"])
+        later = self.now + 31 * 60
+        throttle.tick(later)
+        self.assertTrue(self.status(later), "an agent's reply does not extend the hour")
+        self.assertIn("Throttle is holding", usage.turn_hold(self.root, now=later))
+        with patch.object(time, "time", return_value=later):
+            self.assertIn("id='notice-throttle'", board.render(reg, 0, "chat"))
 
     def test_the_gauge_omits_a_held_week_without_expected_pace(self):
         self.resets = self.now + 5.5 * DAY
@@ -1075,7 +1126,7 @@ class ThrottleTest(TurboBase):
         outbox.put(self.root, "Earlier message", "waiting")
         with patch.object(console, "live", return_value=True), patch.object(console, "paste_into", return_value=True):
             self.assertEqual([row["text"] for row in outbox.deliver(self.root)], ["Earlier message"])
-        self.assertTrue(self.status())
+        self.assertIsNone(self.status(), "the board's message record also releases the hold")
 
     def test_let_it_run_now_requires_a_new_check_at_least_six_hours_later(self):
         throttle.tick(self.now)
@@ -1141,7 +1192,7 @@ class ThrottleTest(TurboBase):
             s = board.registry()["settings"]
             self.assertEqual(notices.silences(s, "throttle", self.now), expected)
             self.assertEqual(notices.silences(s, "turbo", self.now), {})
-            band = notices.throttle_band(self.root, "roadmap", s, self.now)
+            band = notices.throttle_band(self.root, "roadmap", s, self.now, self.status())
             self.assertIn("id='notice-throttle'>", band)
             self.assertNotIn("id='notice-throttle' open", band)
 

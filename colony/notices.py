@@ -114,8 +114,13 @@ def turbo_feedback(root, settings, now, result, program):
             f"Turn it back on in <a href='{e(link)}'>{e(where)}</a>.</div></div>")
 
 
-def throttle_band(root, view, settings, now):
-    hold = throttle.project_status(root, throttle.load(), settings, now)
+def throttle_turn(hold):
+    if hold and (at := hold.get("lift_at")):
+        return f"next automatic turn about {usage.when(at)}"
+    return ""
+
+
+def throttle_band(root, view, settings, now, hold):
     if not hold:
         return ""
     project = board.name_of(root)
@@ -133,21 +138,22 @@ def throttle_band(root, view, settings, now):
         facts.append(f"{label} has used {w['used']:g}% of its week. {runout} Its line is {w['line']:.1f} h early.")
     weeks = len(hold["weeks"])
     facts += ["The line is one hour early for each day left until the reset, plus one hour.",
-              f"{project} finishes the turn it’s in, then waits. Your own messages still go through. "
-              "Colony checks every minute and lets it go as soon as any week it can work on has room."]
+              "The time is an estimate if use stays low. Colony checks every minute. Your own messages go through at once."]
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
     return band("throttle", root, view, settings, now, episode=hold["episode"],
                 what=("Both weeks would run out early" if weeks == 2 else
                       "All available weeks would run out early" if weeks > 2 else "Its week would run out early")
                      + " · waiting between turns",
-                until="until the pace allows", title=f"Throttle · {project} waits between turns", facts=facts,
+                until=throttle_turn(hold) or "until the pace allows", title=f"Throttle · {project} waits between turns", facts=facts,
                 gauge_rows="".join(rows),
                 choices=(("run-now", "Let it run now"), ("off-until", f"Off until the reset ({date})"),
                          ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
 
 
 def bands(root, view, settings, now):
-    return turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now)
+    """The bands and the status card's time, from the same recorded hold."""
+    hold = throttle.project_status(root, throttle.load(), settings, now)
+    return turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now, hold), throttle_turn(hold)
 
 
 def throttle_feedback(root, settings, now, result):

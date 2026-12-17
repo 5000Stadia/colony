@@ -3490,17 +3490,18 @@ def today_html(reg):
     # what colony itself asks, its own count (the person, Nov 26): it read 4 under Needs you while no project did
     asks += f"<a class='town' href='/inbox?tab=colony'>From colony <span class='badge own'>{own}</span></a>" if own else ""
     use = usage_brief()
-    from . import throttle, turbo
+    from . import notices, throttle, turbo
     state, at = turbo.load(), time.time()
     turned = [f"<a href='{e(project_url(p) + '&view=overview#notice-turbo')}'>{e(name_of(p))}</a>" for p in plist
               if turbo.project_status(p, state, reg["settings"], at)]
     holds = throttle.load()
-    waiting = [f"<a href='{e(project_url(p) + '&view=overview#notice-throttle')}'>{e(name_of(p))}</a>" for p in plist
-               if throttle.project_status(p, holds, reg["settings"], at)]
+    waiting = [f"<a href='{e(project_url(p) + '&view=overview#notice-throttle')}'>{e(name_of(p))}</a> "
+               f"({e(notices.throttle_turn(hold) or 'waiting between turns')})" for p in plist
+               if (hold := throttle.project_status(p, holds, reg["settings"], at))]
     return (f"<div class='card today'><div class='tasks'>{asks}</div>"
             + (f"<a class='tusage' href='{'#usage' if plist else '/usage'}'>{e(use)}</a>" if use else "")
             + ("<div class='today-turbo'><b>Turbo on:</b> " + ", ".join(turned) + " turned up</div>" if turned else "")
-            + ("<div class='today-throttle'><b>Throttle on:</b> " + ", ".join(waiting) + " waiting between turns</div>" if waiting else "")
+            + ("<div class='today-throttle'><b>Throttle on:</b> " + ", ".join(waiting) + "</div>" if waiting else "")
             + catch_up_html() + "</div>")
 
 
@@ -7037,6 +7038,12 @@ async function poll() {
         if (old && old.dataset.episode === d.dataset.episode && old.dataset.autoOpen === d.dataset.autoOpen) d.open = old.open;
       }
     }
+    const throttle = pollBody.querySelector('.status-throttle');
+    if (throttle && st.throttle_turn !== undefined) {
+      const text = st.throttle_turn ? 'Throttle: ' + st.throttle_turn : '';
+      if (throttle.textContent !== text) throttle.textContent = text;
+      throttle.hidden = !st.throttle_turn;
+    }
     if (tabs && st.view_marks) {
       let changed = false;
       for (const link of tabs.querySelectorAll('a[data-view]')) {
@@ -9871,7 +9878,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     root = plist[pid]
     from . import notices
     at, settings_values = time.time(), reg["settings"]
-    band = notices.bands(root, view, settings_values, at)
+    band, throttle_turn = notices.bands(root, view, settings_values, at)
     result = (notices.turbo_feedback(root, settings_values, at, turbo_result, turbo_program) if turbo_result
               else notices.throttle_feedback(root, settings_values, at, throttle_result) if throttle_result else "")
     bands = f"<div class='work-notices'><div id='work-bands'>{band}</div>{result}</div>"
@@ -9917,7 +9924,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     waiting = card_counts(root)[0] if view == "overview" else 0
     front = view == "overview"
     lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
-                               versions=progress_panel(root, pid)) if front else "")
+                               versions=progress_panel(root, pid), throttle_turn=throttle_turn) if front else "")
     new_entries = view_new_entries(root, view)
     out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
@@ -11894,7 +11901,7 @@ ASLEEP_SAYS = ("Asleep after a day with nothing to do. Its next message wakes it
                "sleeps, the Claude and ChatGPT apps can't reach it.")
 
 
-def status_card(pid, snap, work="", waiting=None, *, versions=""):
+def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn=""):
     """The project's status: working / needs you / idle / off, as its console shows it; what it is at, from its
     roadmap (never its console's spinner words); its background agents; and, given the count, when nothing waits on
     the person, that it doesn't (what does is listed just below)."""
@@ -11904,6 +11911,8 @@ def status_card(pid, snap, work="", waiting=None, *, versions=""):
     return (f"<div class='status' id='status-{pid}'><a class='status-console' href='{project_url(pid)}&view=console'><div class='statusline'>"
             f"<span class='sdot {dot(snap)}'></span><b>{e(snap.get('shown') or snap.get('behind') or snap['state'])}</b>"
             f"<span class='muted'>{(' · ' + e(work)) if work else ''}</span></div>"
+            f"<div class='status-throttle muted'{' hidden' if not throttle_turn else ''}>"
+            f"{('Throttle: ' + e(throttle_turn)) if throttle_turn else ''}</div>"
             f"<div class='asleep muted'{'' if snap.get('shown') else ' hidden'}>{e(ASLEEP_SAYS)}</div>"
             f"<div class='agents'>{agents}</div>"
             + ("" if waiting is None else f"<div class='waits muted'{' hidden' if waiting else ''}>Nothing waits on you.</div>")
@@ -15170,7 +15179,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if view := (q.get("notice_view") or [""])[0]:
                     from . import notices
-                    data["work_bands"] = notices.bands(root, view, reg["settings"], time.time())
+                    data["work_bands"], data["throttle_turn"] = notices.bands(root, view, reg["settings"], time.time())
                 body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

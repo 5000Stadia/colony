@@ -6,10 +6,12 @@ import math
 import secrets
 import time
 
-from . import board, pool, providers, turbo, usage
+from . import board, carryon, conversing, pool, providers, tokens, turbo, usage
 from .jsonfiles import read_dict
 
 RUN_FOR = 6 * turbo.HOUR
+ENGAGED = turbo.HOUR           # leave room for automatic follow-up turns after the person writes
+ESTIMATE_STEP = 10 * 60
 LOG = "throttle.jsonl"          # in each project's .board: each hold as it began and ended, for the live reading
 
 
@@ -20,6 +22,21 @@ def _log(root, record):
         pass
 
 
+def _forecast(key, now, used, reset, *, sample=None):
+    left = (reset - now) / turbo.HOUR
+    recent = left <= 24
+    if sample is None:
+        per_hour = turbo.rate(key, now) if recent else turbo.rate(key, now, turbo.DAY)
+    else:
+        per_hour = turbo.rate(key, now, turbo.RECENT if recent else turbo.DAY, sample=sample)
+    if used < 100 and not per_hour:
+        return None
+    remaining = 0 if used >= 100 else (100 - used) / per_hour
+    early, line = left - remaining, left / 24 + 1
+    if early > line and not math.isclose(early, line, abs_tol=1e-9):
+        return dict(runs_out=now + remaining * turbo.HOUR, early=early, line=line, recent=recent, per_hour=per_hour)
+
+
 def over_line(key, now):
     """The forecast and line in hours for an over-pace week, or None."""
     reading = usage.reading(key) or {}
@@ -27,21 +44,28 @@ def over_line(key, now):
     used, reset = week.get("used"), week.get("resets_at")
     if used is None or not reset or not reading.get("at") or now - reading["at"] > turbo.STALE:
         return None
-    left = (reset - now) / turbo.HOUR
-    if left <= 0 or pool.early(key, now):
+    if now >= reset or pool.early(key, now):
         return None
     began = pool.began(key, now, resets=reset)
     if now - began[0] < turbo.DAY:
         return None
-    recent = left <= 24
-    per_hour = turbo.rate(key, now) if recent else turbo.rate(key, now, turbo.DAY)
-    if used < 100 and not per_hour:
-        return None
-    remaining = 0 if used >= 100 else (100 - used) / per_hour
-    early, line = left - remaining, left / 24 + 1
-    if early > line and not math.isclose(early, line, abs_tol=1e-9):
-        return dict(used=used, expected=turbo.expected(reset, now, began=began), reset=reset,
-                    runs_out=now + remaining * turbo.HOUR, early=early, line=line, recent=recent, per_hour=per_hour)
+    if forecast := _forecast(key, now, used, reset):
+        return dict(forecast, used=used, expected=turbo.expected(reset, now, began=began), reset=reset)
+
+
+def lift_at(key, week, now):
+    """When the week would have room with its use held flat and its rate window moving forward."""
+    used, reset = week["used"], week["reset"]
+    if used >= 100:
+        return reset             # an exhausted week has no room until it resets
+    since = (int(now) // turbo.HOUR) * turbo.HOUR - turbo.DAY
+    sample = pool.holds(key, now), tokens.hourly_dollars(key, since, now)
+    at = now + ESTIMATE_STEP
+    while at < reset:
+        if not _forecast(key, at, used, reset, sample=sample):
+            return at
+        at += ESTIMATE_STEP
+    return reset
 
 
 def path():
@@ -65,11 +89,18 @@ def project_enabled(root):
     return board.project_settings(root)[0]["throttle_enabled"]
 
 
+def engaged(root, now):
+    if carryon.talking(root, now, ENGAGED):
+        return True              # direct console prompts, including ones the board did not type
+    last = conversing.said(root)  # board messages and replies it hands to the console
+    return last is not None and now - last < ENGAGED
+
+
 def project_status(root, state, settings, now):
     """Read the watcher's hold without forecasting a week's pace."""
     hold = state.get("projects", {}).get(str(root))
     if (hold and now - hold["at"] <= turbo.FRESH and now < hold["reset"]
-            and enabled(settings, now) and project_enabled(root)):
+            and enabled(settings, now) and project_enabled(root) and not engaged(root, now)):
         return hold
 
 
@@ -114,7 +145,7 @@ def tick(now=None):
                 continue
             try:
                 home = providers.key(providers.of(root))
-                if not weeks.get(home) or not project_enabled(root):
+                if not weeks.get(home) or not project_enabled(root) or engaged(root, now):
                     continue
                 alternatives = pool.helper_destinations(root, home, now)
                 programs = (home, *alternatives)
@@ -122,6 +153,7 @@ def tick(now=None):
                     held[str(root)] = {key: weeks[key] for key in programs}
             except Exception as err:
                 turbo.trouble(err)
+    estimates = {key: lift_at(key, weeks[key], now) for key in {key for forecasts in held.values() for key in forecasts}}
     with board.board_lock("throttle"):
         state = load()
         previous = state.get("projects", {})
@@ -136,6 +168,7 @@ def tick(now=None):
             names = " and ".join(providers.get(key).label for key in forecasts)
             reason = f"Throttle is holding new automatic turns. At this pace {names} would run out before the reset."
             projects[root] = dict(old, at=now, weeks=forecasts, reason=reason,
+                                  lift_at=min(estimates[key] for key in forecasts),
                                   reset=min(w["reset"] for w in forecasts.values()))
         if projects or grace or state:
             updated = dict(projects=projects, run_until=grace)

@@ -78,13 +78,19 @@ def dollars(prog, since, now=None, model=None):
     """What a program's sessions since a time would have cost at API prices (each model's from Artificial Analysis), all
     models or those whose id contains model: how much of its work a subscription's week holds. Priced as price()
     prices; a model with no price counts nothing."""
-    now, total = now or time.time(), 0.0
+    return sum(hourly_dollars(prog, since, now, model).values(), 0.0)
+
+
+def hourly_dollars(prog, since, now=None, model=None):
+    """The same ledger spend, grouped by hour so a rate window can slide over a fixed sample."""
+    now, totals = now or time.time(), {}
     for k, v in load().get("models", {}).items():
         hour, p, m = k.split("|", 2)
-        if p != prog or int(hour) + 3600 <= since or int(hour) > now or (model and model not in m):
+        hour = int(hour)
+        if p != prog or hour + 3600 <= since or hour > now or (model and model not in m):
             continue
-        total += price(prog, m, v)
-    return total
+        totals[hour] = totals.get(hour, 0.0) + price(prog, m, v)
+    return totals
 
 
 _PRICES = {}                    # each model's price, looked up once a minute

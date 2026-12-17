@@ -72,16 +72,24 @@ def margin(left):
     return min(2.5, max(0.1, 2.5 * left / DAY))
 
 
-def rate(key, now, span=RECENT):
+def rate(key, now, span=RECENT, *, sample=None):
     """A program's recent use, in points of its week per hour: colony's token ledger (whole hours,
-    and this one so far) against what its week holds. None without an estimate of that."""
+    and this one so far) against what its week holds. None without an estimate of that. A forecast
+    can give a fixed sample of (capacity, hourly dollars) to leave future use at zero."""
     from . import pool, tokens
     try:
-        held = pool.holds(key, now)
-        if not held:
-            return None
         since = (int(now) // HOUR) * HOUR - span
-        return 100 * tokens.dollars(key, since, now) / held / ((now - since) / HOUR)
+        if sample is None:
+            held = pool.holds(key, now)
+            if not held:
+                return None
+            spent = tokens.dollars(key, since, now)
+        else:
+            held, hours = sample
+            if not held:
+                return None
+            spent = sum(cost for hour, cost in hours.items() if since < hour + HOUR and hour <= now)
+        return 100 * spent / held / ((now - since) / HOUR)
     except Exception:
         return None
 
