@@ -4299,9 +4299,10 @@ def player_js(nests=None):
 
 
 def _player_js(nests):
-    from . import voice
+    from . import pins, voice
     return (PLAYER.replace("@ICONS@", json.dumps(ICONS)).replace("@SAMPLE@", json.dumps(voice.SAMPLE))
-            .replace("@NESTS@", nests).replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS)))
+            .replace("@NESTS@", nests).replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS))
+            .replace("@UPLOAD@", str(pins.UPLOAD_LIMIT)))
 
 
 @lru_cache(maxsize=1)
@@ -6720,6 +6721,9 @@ PLAYER = """
     const t = address.target(), text = gta.value.trim(), fs = [...gfile.files];
     if (!text && !fs.length) return;
     if (!t) { address.choose(); return; }                    // nowhere to send yet: the list, to choose
+    // over what the board takes at once: said here, words and files kept (Dec 16: two videos went unsent, unexplained)
+    const size = fs.reduce((n, f) => n + f.size, 0);
+    if (size > @UPLOAD@) { gsaid.textContent = 'Not sent: the files come to ' + Math.round(size / 1048576) + ' MB; the board takes up to ' + Math.round(@UPLOAD@ / 1048576) + ' MB at once'; return; }
     const re = reTo && String(reTo.key) === String(t.key) && text ? reTo : null;
     const sent = (re ? '(Replying to: "' + re.words + '")\\n' : '') + text;
     const also = address.copies(t), keys = also.map((c) => c.key).join(','), who = t.name + (also.length ? ', Cc ' + also.map((c) => c.name).join(', ') : '');
@@ -6740,7 +6744,7 @@ PLAYER = """
     if (fs.length) { try { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
     const left = r && r.status === 409 ? await r.text() : '';
     gsaid.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console')
-      : r && r.status === 503 ? (await r.text()).slice(0, 140) : 'Not sent: the board could not be reached';
+      : r && (r.status === 503 || r.status === 413) ? (await r.text()).slice(0, 140) : 'Not sent: the board could not be reached';
   });
   grow();
   after(() => { if (!gc.hidden) gmeasure('resting'); }, 2500);
@@ -8835,7 +8839,7 @@ def chat_page(key, root):
             "<div class='attached' hidden></div>"
             f"<textarea name='text' rows='1' placeholder='Message {e(name_of(root))}'></textarea>"
             # under the words, as the app has it: attach, reading aloud (its speed, its voice), send; it goes where the box goes
-            "<div class='composerbar'><button type='button' class='attach' aria-label='Attach photos or files'>+</button><input type='file' name='file' multiple hidden>"
+            f"<div class='composerbar'><button type='button' class='attach' aria-label='Attach photos or files'>+</button><input type='file' name='file' multiple hidden data-max='{pins.UPLOAD_LIMIT}'>"
             f"<div class='chatrecipients'>{RECIPIENT_BUTTONS}</div>{when_choice(root)}<button class='send' aria-label='Send'>↑</button></div>"
             "<div class='chatheld muted' id='chatheld' role='status' hidden></div></form>"
             # this chat's voice and speed, kept for the player (Auto is the line's, R123)
@@ -9111,6 +9115,9 @@ CHAT = """
       setTimeout(refresh, 800);
       return;
     }
+    // over what the board takes at once: said here, words and files kept (Dec 16: two videos went unsent, unexplained)
+    const size = fs.reduce((n, x) => n + x.size, 0), most = +file.dataset.max || 0;
+    if (most && size > most) { held.hidden = false; held.textContent = 'Not sent: the files come to ' + Math.round(size / 1048576) + ' MB; the board takes up to ' + Math.round(most / 1048576) + ' MB at once.'; return; }
     // it goes out at once: the box clears and the message shows while the board hands it over, however long that takes
     const body = new FormData(form), mine = {show: (fs.length ? '📎 ' + fs.map((x) => x.name).join(', ') + (text ? '\\n' : '') : '') + text,
       match: text || fs[0].name.replace(/\\.[^.]*$/, ''), text};
@@ -9151,7 +9158,7 @@ CHAT = """
     held.hidden = false;
     const left = r && r.status === 409 ? await r.text() : '';
     held.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console. Send or clear it there, then send this again.')
-      : r && r.status === 503 ? await r.text() : r ? 'Not sent: the board could not hand it over (' + r.status + ').' : 'Not sent: the board could not be reached.';
+      : r && (r.status === 503 || r.status === 413) ? await r.text() : r ? 'Not sent: the board could not hand it over (' + r.status + ').' : 'Not sent: the board could not be reached.';
   });
   // Read aloud: the board's player, over every page, reads; this chat hands it a reply on its ▷ and shows where the
   // reading is: the part being heard marked, and in Audio + text the page going with it, the sentence about to be heard
@@ -14501,21 +14508,39 @@ class Handler(BaseHTTPRequestHandler):
         console.bridge(self.connection, root, name)
 
     def _multipart(self):
-        """A multipart form, the whole body read (up to the upload limit): its fields, and its file if any."""
+        """A multipart form, the whole body read (up to the upload limit): its fields, and its file if any. Split at
+        its boundary directly: the email parser held about 13 times a body in memory (2 GB for a 150 MB video, Dec 16),
+        this about twice."""
         import email.parser, email.policy
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(
-            b"Content-Type: " + self.headers.get("Content-Type", "").encode() + b"\r\n\r\n" + raw)
+        head = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+            b"Content-Type: " + self.headers.get("Content-Type", "").encode() + b"\r\n\r\n")
+        boundary = head.get_param("boundary") or ""
         fields, upload = {}, None
         self._uploads = []                               # every file, where a form sends several
-        for part in msg.iter_parts() if msg.is_multipart() else []:
-            name = part.get_param("name", header="content-disposition")
-            if part.get_filename():
-                upload = (part.get_filename(), part.get_payload(decode=True) or b"")
-                if upload[1]:
+        delim = b"--" + str(boundary).encode("latin-1", "replace")
+        pos = raw.find(delim) if boundary else -1
+        while pos != -1:
+            start = pos + len(delim)
+            if raw[start:start + 2] == b"--":
+                break
+            end = raw.find(b"\r\n" + delim, start)
+            if end == -1:
+                break
+            split = raw.find(b"\r\n\r\n", start, end)
+            pos = end + 2
+            if split == -1:
+                continue
+            part = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+                raw[start:split].lstrip(b"\r\n") + b"\r\n\r\n")
+            name, filename = part.get_param("name", header="content-disposition"), part.get_filename()
+            data = raw[split + 4:end]
+            if filename:
+                upload = (filename, data)
+                if data:
                     self._uploads.append(upload)
             elif name:
-                fields[name] = (part.get_payload(decode=True) or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+                fields[name] = data.decode("utf-8", "replace").replace("\r\n", "\n")
         return fields, upload
 
     def _upload(self):
@@ -15211,8 +15236,14 @@ class Handler(BaseHTTPRequestHandler):
         if urllib.parse.urlparse(self.path).path.startswith("/lab/"):   # a lab page's reports: not the person's tap
             from . import lab
             return lab.post(self, urllib.parse.urlparse(self.path).path)
-        if int(self.headers.get("Content-Length") or 0) > pins.UPLOAD_LIMIT + 64 * 1024:
-            return self._send(413, b"that file is too large (25 MB at most)")
+        if (size := int(self.headers.get("Content-Length") or 0)) > pins.UPLOAD_LIMIT + 64 * 1024:
+            # read to the end, kept nowhere, so the sender gets the reason: answered mid-upload, the connection broke
+            # and the phone said only that the board could not be reached (Dec 16)
+            left = size if size <= 2 << 30 else 0           # past 2 GB, not worth the wait: the connection breaks
+            while left > 0 and (chunk := self.rfile.read(min(left, 1 << 20))):
+                left -= len(chunk)
+            return self._send(413, f"Not sent: the files come to {size / 2**20:,.0f} MB; the board takes up to "
+                                   f"{pins.UPLOAD_LIMIT / 2**20:,.0f} MB at once.".encode())
         if urllib.parse.urlparse(self.path).path == "/pin/upload":
             return self._upload()
         if urllib.parse.urlparse(self.path).path == "/point/send":    # the person's words from an app's ⌖ box (R174)
