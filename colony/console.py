@@ -19,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import termios
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -691,15 +692,40 @@ def reload(root, name=None):
     return ensure(root, name)
 
 
-def _descendants(pid):
-    """A process and everything it started, by their parent links in /proc (Linux; elsewhere, just itself)."""
+def _process_children():
     children = {}
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            fields = stat.read_text().rsplit(")", 1)[1].split()
-            children.setdefault(int(fields[1]), []).append(int(stat.parent.name))
-        except (OSError, ValueError, IndexError):
-            continue
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    with open(entry.path + "/stat", "rb") as handle:
+                        fields = handle.read().rsplit(b")", 1)[1].split(None, 2)
+                    children.setdefault(int(fields[1]), []).append(int(entry.name))
+                except (OSError, ValueError, IndexError):
+                    continue
+    except OSError:
+        pass
+    return children
+
+
+_process_lock = threading.Lock()
+_process_read = (float("-inf"), {})
+
+
+def _recent_process_children():
+    global _process_read
+    with _process_lock:
+        now = time.monotonic()
+        if now - _process_read[0] >= 0.5:
+            _process_read = now, _process_children()
+        return _process_read[1]
+
+
+def _descendants(pid, *, recent=False):
+    """A process and its descendants in /proc. Status readers may share a half-second scan."""
+    children = _recent_process_children() if recent else _process_children()
     out, todo = [], [pid]
     while todo:
         p = todo.pop()
@@ -1303,6 +1329,45 @@ def stop(root):
 BORDER = re.compile(r"^[\s│|╭╮╰╯─━┃┏┓┗┛]+|[\s│|╭╮╰╯─━┃┏┓┗┛]+$")
 
 
+def prime_page_screens(roots):
+    """Capture the visible panes for one page with two tmux calls, retaining the usual dead-pane handling."""
+    from . import board
+    reads = board.PAGE_READS.get()
+    if reads is None or len(roots) < 2:
+        return
+    names = {session_name(root) for root in roots if root.exists()}
+    listing = subprocess.run(["tmux", "list-panes", "-a", "-F",
+                              "#{session_name}\t#{window_active}\t#{pane_dead}\t#{pane_active}\t#{pane_id}"],
+                             capture_output=True, text=True)
+    if listing.returncode:
+        return
+    first, panes = {}, {}
+    for row in listing.stdout.splitlines():
+        fields = row.split("\t")
+        if len(fields) != 5:
+            continue
+        name, window, dead, active, pane = fields
+        if name in names and window == "1":
+            first.setdefault(name, dead)
+            if active == "1":
+                panes[name] = pane
+    for name in names - first.keys():
+        reads["page_screen", name] = None
+    live = [(name, pane) for name, pane in panes.items() if first[name] == "0"]
+    if not live:
+        return
+    marker = "colony-screen-" + secrets.token_hex(12)
+    argv = ["tmux"]
+    for name, pane in live:
+        argv.extend(("capture-pane", "-p", "-t", pane, ";", "display-message", "-p", "-t", pane, marker, ";"))
+    captured = subprocess.run(argv[:-1], capture_output=True, text=True)
+    if not captured.returncode:
+        parts = captured.stdout.split(marker + "\n")
+        if len(parts) == len(live) + 1 and not parts[-1]:
+            for (name, _), screen_text in zip(live, parts):
+                reads["page_screen", name] = screen_text
+
+
 def snapshot(root, lines=6, name=None):
     """Its state, read off the screen as it is now, and its last lines: from the scrollback too when more are
     asked for than the screen holds. Read once for the page being made (board.PAGE_READS)."""
@@ -1317,8 +1382,17 @@ def snapshot(root, lines=6, name=None):
 
 
 def _snapshot(root, lines=6, name=None):
+    from . import board
     name = name or session_name(root)
-    if not running(name):
+    reads = board.PAGE_READS.get()
+    key = ("page_screen", name)
+    if reads is not None and key in reads:
+        now = reads[key]
+    else:
+        now = screen(name) if running(name) else None
+        if reads is not None:
+            reads[key] = now
+    if now is None:
         from . import hibernate, providers
         asleep = hibernate.asleep(root)
         if asleep:                                  # off, as far as what reaches it is concerned; the board says asleep
@@ -1329,7 +1403,6 @@ def _snapshot(root, lines=6, name=None):
         end = died(name)
         return {"state": "off", "lines": [f"Its agent stopped with an error (exit {end['status']}). Its last words:"]
                 + end["lines"][-max(lines - 1, 3):] if end else []}
-    now = screen(name)
     shown = [l for l in (BORDER.sub("", l) for l in now.splitlines()) if l.strip()]
     from . import providers
     p = providers.of(root)

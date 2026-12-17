@@ -2178,14 +2178,14 @@ class ChatTest(BoardBase):
         letters = [{"id": "m1", "from": "plants", "ask": True, "text": "Which pot?", "delivered_at": "2026-10-20T15:27:31Z"},
                    {"id": "m2", "from": "plants", "ask": False, "text": "Later news", "delivered_at": "2026-10-20T15:41:00Z"},
                    {"id": "m3", "from": "plants", "ask": False, "text": "Not yet handed over", "delivered_at": None}]
-        with patch.object(mail, "inbox", return_value=letters):
+        with patch.object(mail, "read_inbox", return_value=letters):
             self.assertEqual(board.mail_by_turn(self.root, turns), {0: "plants asks:\nWhich pot?"},
                              "only what this notice brought: not a later letter, nor one still waiting")
         near = [{"from": "colony", "text": "[colony] You have mail.", "at": "2026-10-20T10:00:00Z", "items": []},
                 {"from": "you", "text": "ok", "at": "2026-10-20T10:00:06Z", "items": []},
                 {"from": "colony", "text": "[colony] You have mail.", "at": "2026-10-20T10:00:10Z", "items": []}]
         two = [dict(letters[0], delivered_at="2026-10-20T10:00:01Z"), dict(letters[1], delivered_at="2026-10-20T10:00:11Z")]
-        with patch.object(mail, "inbox", return_value=two):
+        with patch.object(mail, "read_inbox", return_value=two):
             self.assertEqual(board.mail_by_turn(self.root, near), {0: "plants asks:\nWhich pot?", 2: "plants writes:\nLater news"},
                              "notices close together: each letter once, under its own")
         self.assertIn("const body = new FormData(form)", board.CHAT, "sent at once: the box clears before the board answers")
@@ -13501,6 +13501,161 @@ const {chromium} = require('/opt/colony-test-playwright');
 
 class PageSpeedTest(HoursBase):
     server = DailyPageTest.server
+
+    def test_a_new_page_sees_the_portable_folder_marker(self):
+        folder = self.root / "Colony"
+        folder.mkdir()
+        marker = folder / "COLONY.json"
+        with patch.dict(os.environ, {"HOME": str(self.root), "COLONY_BOARD_HOME": str(folder / "home")}):
+            token = board.PAGE_READS.set({})
+            try:
+                self.assertIsNone(board.colony_folder())
+                marker.write_text("{}")
+                self.assertIsNone(board.colony_folder())
+            finally:
+                board.PAGE_READS.reset(token)
+            token = board.PAGE_READS.set({})
+            try:
+                self.assertEqual(board.colony_folder(), folder)
+            finally:
+                board.PAGE_READS.reset(token)
+
+    def test_handed_jobs_refresh_on_replace_in_place_edit_and_removal(self):
+        from colony import hand
+        folder = hand.folder(self.root)
+        path = folder / "h0001.json"
+        job = {"id": "h0001", "state": "running", "at": board.now(), "nested": ["original"]}
+        with patch.object(hand.time, "monotonic", return_value=10) as clock:
+            self.assertEqual(hand.running(self.root), [])
+            board.save_json(path, job)
+            with patch.object(hand.json, "loads", wraps=json.loads) as parse:
+                hand.running(self.root)[0]["nested"].append("reader")
+                self.assertEqual(hand.running(self.root), [job])
+                clock.return_value = 11
+                self.assertEqual(hand.running(self.root), [job])
+                parse.assert_called_once()
+            self.assertEqual(hand.running(self.root, now=board.epoch(job["at"]) + hand.LONGEST + 600), [])
+            path.write_text(json.dumps(dict(job, state="done")))
+            self.assertEqual(hand.running(self.root), [])
+            board.save_json(path, job)
+            self.assertEqual(hand.running(self.root), [job])
+            path.unlink()
+            self.assertEqual(hand.running(self.root), [])
+
+    def test_process_status_reuses_a_scan_until_it_expires(self):
+        with patch.object(console, "_process_read", (float("-inf"), {})), \
+                patch.object(console.time, "monotonic", side_effect=[10, 10.1, 10.5]), \
+                patch.object(console, "_process_children", side_effect=[{1: [2]}, {1: [3]}, {1: [4]}]) as scan:
+            self.assertEqual(console._descendants(1, recent=True), [1, 2])
+            self.assertEqual(console._descendants(9, recent=True), [9])
+            self.assertEqual(scan.call_count, 1)
+            self.assertEqual(console._descendants(1), [1, 3])
+            self.assertEqual(console._descendants(1, recent=True), [1, 4])
+
+    def test_batched_screens_are_fresh_on_the_next_page_and_leave_dead_panes_to_running(self):
+        other = self.root.parent / "other"
+        other.mkdir()
+        listing = "plants\t1\t0\t1\t%1\nother\t1\t1\t1\t%2\n"
+        def tmux(argv, **kwargs):
+            output = listing if argv[1] == "list-panes" else f"{line}\n{argv[-1]}\n"
+            return subprocess.CompletedProcess(argv, 0, output, "")
+        with patch.object(console, "snapshot", self.saved[0]), \
+                patch.object(console, "session_name", side_effect=lambda p: p.name), \
+                patch.object(console, "running", return_value=False) as running, \
+                patch.object(console, "died", return_value=None), patch.object(providers, "installed", return_value=True), \
+                patch.object(console.subprocess, "run", side_effect=tmux) as calls:
+            for line in ("working line", "idle line"):
+                token = board.PAGE_READS.set({})
+                try:
+                    console.prime_page_screens([self.root, other])
+                    self.assertEqual(console.snapshot(self.root, lines=1)["lines"], [line])
+                    self.assertEqual(console.snapshot(other)["state"], "off")
+                finally:
+                    board.PAGE_READS.reset(token)
+            self.assertEqual(calls.call_count, 4)
+            self.assertEqual([call.args for call in running.call_args_list], [("other",), ("other",)])
+
+    def test_a_new_page_reads_plan_settings_details_and_lead_changes(self):
+        from colony import lead
+        plan = self.root / "ROADMAP.md"
+        detail = self.root / "roadmap" / "R3.md"
+        settings = self.root / ".board" / "settings.json"
+        here = str(self.root.resolve())
+        board.save_json(settings, {"color": "mint"})
+        self.assertEqual(board.colour(self.root), "mint")
+        token = board.PAGE_READS.set({})
+        try:
+            first = board.items(board.roadmap(self.root))
+            first["R3"]["held"] = True
+            self.assertFalse(board.items(board.roadmap(self.root))["R3"]["held"])
+        finally:
+            board.PAGE_READS.reset(token)
+        board.save_json(settings, {"color": "teal"})
+        self.assertEqual(board.colour(self.root), "teal")
+        self.assertEqual(board.items(board.roadmap(self.root))["R3"]["owner"], here)
+        def group(owner):
+            board.save_json(lead.location(), {"g": {"canonical": here, "lead": here, "members": [here],
+                                                   "owners": {"R3": owner}}})
+        group(here)
+        self.assertEqual(lead.group(self.root)["owners"]["R3"], here)
+        group("/helper")
+        plan.write_text(ROADMAP.replace("reminders", "water reminders"))
+        detail.parent.mkdir(exist_ok=True)
+        detail.write_text("On hold: until spring")
+        token = board.PAGE_READS.set({})
+        try:
+            item = board.items(board.roadmap(self.root))["R3"]
+            self.assertEqual((item["text"], item["owner"], item["held"]), ("water reminders", "/helper", True))
+        finally:
+            board.PAGE_READS.reset(token)
+        detail.unlink()
+        self.assertFalse(board.items(board.roadmap(self.root))["R3"]["held"])
+        plan.write_text("## Vision\n**More shade.**\n")
+        self.assertIn("<strong>More shade.</strong>", board.vision_box(self.root, 0))
+        plan.write_text("## Vision\n**Less shade.**\n")
+        self.assertIn("<strong>Less shade.</strong>", board.vision_box(self.root, 0))
+
+    def test_gate_ask_and_mail_readers_refresh_on_append(self):
+        at = board.now()
+        board.append(self.root, "gates.jsonl", dict(type="gate", id="g1", question="Which?", at=at, points=["one"]))
+        board.append(self.root, "asks.jsonl", dict(type="ask", id="a1", text="Which?", at=at, gates=["g1"]))
+        board.append(self.root, mail.FILE, dict(type="message", id="m1", text="Hello", at=at, to=self.root.name,
+                                               ask=False, asked=False, re=None))
+        board.gates(self.root)[0]["points"].clear()
+        self.assertEqual(board.gates(self.root)[0]["points"], ["one"])
+        self.assertEqual([a["id"] for a in board.asks(self.root)], ["a1"])
+        self.assertIsNone(mail.read_inbox(self.root)[0]["delivered_at"])
+        board.append(self.root, "gates.jsonl", dict(type="answer", of="g1", text="One.", at=at))
+        board.append(self.root, "asks.jsonl", dict(type="answered", of="a1", at=at))
+        board.append(self.root, mail.FILE, dict(type="delivered", of="m1", at=at))
+        self.assertEqual(board.gates(self.root)[0]["answer"], "One.")
+        self.assertEqual(board.asks(self.root), [])
+        self.assertEqual(mail.read_inbox(self.root)[0]["delivered_at"], at)
+
+    def test_usage_ledger_refreshes_and_its_watcher_starts_one_worker(self):
+        tokens = _tokens
+        board.save_json(tokens.path(), {"looked": 1, "hours": {}})
+        self.assertEqual(tokens.looked(), 1)
+        board.save_json(tokens.path(), {"looked": 2, "hours": {}})
+        self.assertEqual(tokens.looked(), 2)
+        self.assertIn("As of", board.tokens_html())
+        tokens.update.assert_not_called()
+        entered, done = threading.Event(), threading.Event()
+        with patch.object(tokens, "_worker", None), \
+                patch.object(tokens, "update", side_effect=lambda: (entered.set(), done.wait(10))) as update:
+            try:
+                tokens.kick()
+                self.assertTrue(entered.wait(5))
+                worker = tokens._worker
+                tokens.kick()
+                self.assertIs(tokens._worker, worker)
+                update.assert_called_once()
+            finally:
+                done.set()
+                tokens._worker.join(5)
+            tokens.kick()
+            tokens._worker.join(5)
+            self.assertEqual(update.call_count, 2)
 
     def test_notes_change_on_append_and_replacement_and_return_independent_copies(self):
         note = board.add_note(self.root, {"item": "R2"}, "first", author="person")
