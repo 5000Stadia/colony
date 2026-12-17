@@ -585,7 +585,8 @@ class BoardTest(BoardBase):
         self.assertIn("big", cards[0][1], "M1 and M2 each build one: the first in the plan's order is large")
         self.assertEqual([m for m, c in cards if "big" in c], ["M1"])
         self.assertIn("<b>2/3 done</b>", page)
-        self.assertIn("<span><i class='done'></i>2 done</span><span><i class='doing'></i>1 building</span>", page)
+        self.assertIn("aria-controls='card-M1-items'><b><i class='done'></i>2</b> done</button>", page)
+        self.assertIn("aria-controls='card-M1-items'><b><i class='doing'></i>1</b> building</button>", page)
         for m in ("M0", "M1", "M2", "M3"):
             self.assertEqual(page.count(f"id='ms-{m}'"), 1, "each milestone once")
         self.assertNotIn("jmedal", page, "the medals are gone")
@@ -677,7 +678,7 @@ class BoardTest(BoardBase):
         self.assertIn("<div class='mhead'>Building now · 1</div>", m1)
         self.assertIn("<span class='ititle'>reminders</span>", m1.split("class='mall'")[0])
         self.assertNotIn("water log", m1.split("class='mall'")[0], "on hold, never among what is being built")
-        self.assertIn("<span><i class='held'></i>1 on hold</span>", m1)
+        self.assertIn("aria-controls='card-M1-items'><b><i class='held'></i>1</b> on hold</button>", m1)
         self.assertIn("<details class='item held'><summary><i class='jd held' title='on hold'></i>", m1)
         self.assertLess(m1.index("Doing · 1"), m1.index("On hold · 1"))
         self.assertLess(m1.index("On hold · 1"), m1.index("To come · 1"))
@@ -3226,6 +3227,85 @@ class PlanProgressTest(BoardBase):
 
     def test_a_plan_without_items_has_no_progress_bar(self):
         self.assertNotIn("mplan", board.journey_html(board._roadmap("## M1 — Water\n", None)))
+
+    def test_status_lists_count_each_item_once_and_follow_the_plan(self):
+        plan = self.root / 'ROADMAP.md'
+        board.track(self.root)
+        plan.write_text("## Later\n- [ ] R8 Shade\n## M1 — Water & soil · menu\n"
+                        "- [~] R1 Dig\n- [?] R2 Try it\n- [~] R3 Wait\n- [ ] R4 Plant\n"
+                        "- [x] R5 Done\n## M2 — Tools\n- [x] R6 Gather <tools>\n")
+        (self.root / 'roadmap').mkdir(exist_ok=True)
+        (self.root / 'roadmap' / 'R3.md').write_text('On hold: rain.\n')
+        page = board.render(board.registry(), 0, 'roadmap')
+        key, lists = page.split("<template id='plan-lists'>")
+        lists = lists.split('</template>')[0]
+        self.assertEqual(re.findall(r"aria-controls='plan-items'><b><i class='(\w+)'></i>(\d+)</b> ([\w ]+)</button>", key),
+                         [('done', '2', 'done'), ('verify', '1', 'to try'), ('doing', '1', 'building'),
+                          ('held', '1', 'on hold'), ('todo', '2', 'to come')])
+        self.assertIn("data-state='held' data-card='ms-M1'><summary>M1 · Water &amp; soil <b>· 1</b>", lists)
+        self.assertIn("id=R6'>Gather &lt;tools&gt;</a>", lists)
+        self.assertEqual(re.findall(r"href='/item\?n=plants&id=(R\d+)'", lists),
+                         ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R8'])
+        self.assertNotIn('<form', lists)
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
+    def test_status_buttons_open_by_milestone_and_on_one_card(self):
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text(
+            "## M1 — Garden\n- [~] R1 Dig\n- [?] R2 Try\n- [ ] R3 Sow\n- [~] R4 Water, on hold: rain\n"
+            "- [x] R5 Plan\n## M2 — Tools\n- [x] R6 Shovel\n## Later\n- [ ] R7 Fence\n"
+            + "".join(f"- [ ] R{i} Extra {i}\n" for i in range(8, 30)))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = """
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome', args:['--no-sandbox']});
+  try {
+    for (const width of [320, 390, 1280]) {
+      const page = await browser.newPage({viewport:{width,height:800},hasTouch:true,isMobile:width<500});
+      page.setDefaultTimeout(4500);
+      await page.goto(process.argv[1] + '/?n=plants&view=roadmap');
+      const plan = page.locator('#plan-items'), key = page.locator('.mlegend').first();
+      assert(await page.locator('.mlegend button').evaluateAll(bs => bs.every(b =>
+        b.offsetHeight >= 44 && b.offsetWidth >= 44 && b.scrollWidth <= b.clientWidth + 1)));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
+      const tap = state => key.locator('[data-state='+state+']').tap();
+      for (const [state, titles] of [['done',['Plan','Shovel']],['doing',['Dig']],['verify',['Try']],['held',['Water, on hold']]]) {
+        await tap(state);
+        assert.deepEqual(await plan.locator('a:visible').allTextContents(),titles);
+        assert.equal(await key.locator('[aria-expanded=true]').count(),1);
+      }
+      await tap('todo');
+      assert.equal(await plan.locator('details').count(),2);
+      assert.equal(await plan.locator('details[open]').count(),0);
+      await plan.locator('summary').last().tap();
+      assert.equal(await plan.locator('a:visible').count(),23);
+      const card = page.locator('#ms-M1');
+      const button = card.locator('[data-state=todo]');
+      await button.press('Enter');
+      assert.deepEqual(await card.locator('.mselection a').allTextContents(),['Sow']);
+      assert.equal(await card.locator('.mall[open]').count(),0);
+      await button.press('Space');
+      assert(await card.locator('.mselection').isHidden());
+      await plan.locator('a:visible').first().tap();
+      await page.waitForURL('**/item?**id=R7');
+      await page.goBack();
+      await page.waitForSelector('#plan-items details[open] a');
+      assert.equal(await plan.locator('a:visible').count(),23);
+      await tap('todo');
+      assert(await plan.isHidden());
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e => {console.error(e); process.exitCode=1});
+"""
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{httpd.server_address[1]}'],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_progress_ripples_turn_off_with_reduced_motion(self):
         self.assertRegex(board.CSS, r"@media \(prefers-reduced-motion: reduce\)\s*\{\s*"

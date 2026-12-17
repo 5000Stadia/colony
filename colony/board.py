@@ -10345,7 +10345,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
             for m in road["milestones"]:
                 m["count"] = counted.get(m["id"])
             out.append(journey_html(road, times, contents, live, pid, root, new_entries=new_entries, waiting=waiting))
-            out.append(f"<script>{TICK}</script>")
+            out.append(f"<script>{STATUS_TAPS}{TICK}</script>")
         else:
             out.append("<div class='card muted'>No roadmap yet: the agent keeps it in ROADMAP.md.</div>")
         if any(it["links"] for it in its.values()):
@@ -11229,7 +11229,7 @@ def journey_html(road, times=None, inside=None, live="", pid=0, root=None, *, ne
             if any(building(m) for m in open_ if not later(m)) else
             next((m for m in open_ if not later(m) and to_come(m)), None) or next(iter(open_), None))
     summaries = _summaries(root) if root else {}
-    out = [_plan_progress(ms, lead)]
+    out = [_plan_progress(ms, lead), _plan_statuses(ms, times, root)]
     if lead is not None:
         out.append(_mcard(lead, True, times, inside, live, pid, root, summaries, lead["id"] in new_entries, new_entries, waiting))
     rest = [m for m in open_ if m is not lead]
@@ -11347,18 +11347,93 @@ def milestone_activity(count):
             + "".join(rows) + "</div></div>")
 
 
+ROADMAP_STATES = (("done", "done"), ("verify", "to try"), ("doing", "building"),
+                  ("held", "on hold"), ("todo", "to come"))
+
+
+def _status_key(counts, milestone=None):
+    """The same tap targets for the whole plan and each card. The row stays put while a list opens below."""
+    scope = "plan" if milestone is None else "card-" + urllib.parse.quote(milestone, safe="")
+    buttons = "".join(
+        f"<button type='button' data-state='{state}' aria-expanded='false' aria-controls='{scope}-items'>"
+        f"<b><i class='{state}'></i>{counts[state]}</b> {label}</button>"
+        for state, label in ROADMAP_STATES if counts.get(state))
+    if not buttons:
+        return ""
+    return (f"<div class='mlegend'>{buttons}</div>"
+            f"<div class='mselection' id='{scope}-items' hidden></div>")
+
+
+def _plan_statuses(milestones, times, root):
+    """Keep each short title once. Both keys use this snapshot, leaving the full item panels lazy."""
+    counts, groups = {}, []
+    for m in sorted(milestones, key=_plan_is_later):
+        by_state = {}
+        for it in m["items"]:
+            by_state.setdefault(shown(it), []).append(it)
+        title = m["id"] + (" · " + m["title"] if m["title"] else "")
+        for state, entries in by_state.items():
+            counts[state] = counts.get(state, 0) + len(entries)
+            if state in ("done", "doing"):
+                entries.sort(key=lambda it: times.get(it["id"], {}).get("since", ""), reverse=True)
+            links = "".join(item_link(root, it["id"], lead_clause(it["text"], 90)) if root else
+                            e(lead_clause(it["text"], 90)) for it in entries)
+            groups.append(f"<details data-state='{state}' data-card='ms-{e(m['id'])}'>"
+                          f"<summary>{e(title)} <b>· {len(entries)}</b></summary>"
+                          f"<div class='mshort'>{links}</div></details>")
+    if not groups:
+        return ""
+    return (_status_key(counts) + "<template id='plan-lists'>" + "".join(groups) + "</template>")
+
+
+STATUS_TAPS = """
+{
+  const lists = document.getElementById('plan-lists'), saved = history.state?.roadmapLists;
+  const remember = () => {
+    const open = [...document.querySelectorAll('.mlegend [aria-expanded=true]')].map(b => {
+      const panel = document.getElementById(b.getAttribute('aria-controls'));
+      return [panel.id, b.dataset.state, [...panel.querySelectorAll('details[open]')].map(d => d.dataset.card)];
+    });
+    try { history.replaceState({...history.state, roadmapLists: open}, ''); } catch {}
+  };
+  for (const key of document.querySelectorAll('.mlegend')) {
+    const panel = key.nextElementSibling, card = key.closest('.mcard');
+    const toggle = (button, opened) => {
+      const close = button.getAttribute('aria-expanded') === 'true';
+      for (const b of key.children) b.setAttribute('aria-expanded', !close && b === button);
+      panel.hidden = close;
+      panel.replaceChildren();
+      if (close) return;
+      const matches = [...lists.content.children].filter(group =>
+        group.dataset.state === button.dataset.state && (!card || group.dataset.card === card.id));
+      for (const group of matches) {
+        const copy = (card ? group.querySelector('.mshort') : group).cloneNode(true);
+        if (!card) copy.open = opened ? opened.includes(group.dataset.card) :
+          matches.length === 1 || Number(button.querySelector('b').textContent) <= 12;
+        panel.append(copy);
+      }
+    };
+    key.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button) { toggle(button); remember(); }
+    });
+    panel.addEventListener('toggle', remember, true);
+    const prior = saved?.find(([id]) => id === panel.id);
+    const button = prior && [...key.children].find(b => b.dataset.state === prior[1]);
+    if (button) toggle(button, prior[2]);
+  }
+}
+"""
+
+
 def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_entries=(), waiting=()):
     """One milestone's card (journey_html): its list of items open where one of them is new."""
     its = m["items"]
     n = len(its)
-    parts = (("done", "done", [i for i in its if i["state"] == "done"]),
-             ("verify", "to try", [i for i in its if i["state"] == "verify" and not i.get("held")]),
-             ("doing", "building", [i for i in its if i["state"] == "doing" and not i.get("held")]),
-             ("held", "on hold", [i for i in its if i.get("held")]),
-             ("todo", "to come", [i for i in its if i["state"] == "todo" and not i.get("held")]))
-    d = len(parts[0][2])
+    counts = {state: sum(shown(it) == state for it in its) for state, _ in ROADMAP_STATES}
+    d = counts["done"]
     when = lambda i: times.get(i["id"], {}).get("since", "")
-    doing = sorted(parts[2][2], key=when, reverse=True)
+    doing = sorted((i for i in its if shown(i) == "doing"), key=when, reverse=True)
     kind = m.get("kind", "sequence")
     later = "later" in (m["id"] + " " + m["title"]).lower()
     purpose, shown_by, notes, into = "", "", [], None       # a field's wrapped lines join it until the next label
@@ -11380,10 +11455,9 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_
     agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'></span>"
              if doing else "")
     bar = ("<div class='mbar' aria-hidden='true'>" + "".join(
-        f"<i class='{k}{' progress-ripple' if k == 'done' and d < n else ''}' style='flex:{len(v)}'></i>"
-        for k, _, v in parts if v)
-           + "</div><div class='mlegend'>" + "".join(f"<span><i class='{k}'></i>{len(v)} {w}</span>" for k, w, v in parts if v)
-           + "</div>") if n else ""
+        f"<i class='{k}{' progress-ripple' if k == 'done' and d < n else ''}' style='flex:{count}'></i>"
+        for k, count in counts.items() if count)
+           + "</div>" + _status_key(counts, m["id"])) if n else ""
     took_ = elapsed([times.get(i["id"], {}) for i in its], False)
 
     def row(it):
@@ -17178,8 +17252,41 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
   .mplan-name { max-width:24ch }
   .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:19ch }
 }
-.mlegend { display:flex; flex-wrap:wrap; gap:3px 11px; color:var(--muted); font-size:12px; margin:5px 0 4px }
-.mlegend span { white-space:nowrap } .mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
+@media (max-width:700px) {
+  /* The phone's top bar already says Roadmap. Keep the heading and its jump target for readers. */
+  #roadmap:has(+ .mplan) { position:absolute; margin:0; height:1px; width:1px; overflow:hidden; clip-path:inset(50%) }
+  .roadmap-notes { margin-bottom:0 }
+  .mplan { margin-bottom:4px }
+  .mplan-chips { row-gap:2px }
+}
+.mlegend { display:flex; flex-wrap:wrap; gap:3px; margin:4px 0 6px; font-size:12px; color:var(--muted); container-type:inline-size }
+.mlegend button { flex:1 1 0; min-width:0; min-height:44px; padding:3px 0; background:var(--sunk); color:inherit;
+  line-height:16px; font-weight:500; font-variant-numeric:tabular-nums; border-radius:8px }
+.mlegend button:hover, .mlegend button[aria-expanded=true] { color:var(--ink); background:color-mix(in srgb,var(--accent) 12%,var(--card)) }
+.mlegend button[aria-expanded=true] { box-shadow:inset 0 0 0 1px var(--accent) }
+.mlegend b { color:var(--ink); display:block; font-size:14px; white-space:nowrap }
+.mlegend b::after { content:''; display:inline-block; vertical-align:3px; width:5px; height:5px;
+  border-right:1.5px solid var(--muted); border-bottom:1.5px solid var(--muted); transform:rotate(45deg); margin-left:6px }
+.mlegend [aria-expanded=true] b::after { transform:rotate(225deg); vertical-align:0 }
+.mlegend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px }
+@container (max-width:270px) { .mlegend button { flex-basis:29% } }
+@container (min-width:540px) {
+  .mlegend b { display:inline }
+  .mlegend button { display:flex; align-items:center; justify-content:center; gap:4px }
+  .mlegend b::after { display:none }
+  .mlegend button::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+    transform:rotate(45deg); margin:-3px 0 0 3px }
+  .mlegend [aria-expanded=true]::after { transform:rotate(225deg); margin-top:3px }
+}
+.mselection { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:0 12px; margin-bottom:10px;
+  font-size:14px; overflow-wrap:anywhere }
+.mselection summary { padding:12px 0; cursor:pointer; font-weight:600; line-height:20px }
+.mselection summary b { color:var(--muted); white-space:nowrap }
+.mselection details + details, .mshort a + a { border-top:1px solid var(--line) }
+.mselection details .mshort { padding-left:16px }
+.mshort a { display:flex; align-items:center; min-height:44px; padding:6px 0; box-sizing:border-box; line-height:1.35;
+  text-decoration:none; color:var(--ink) }
+.mshort a:hover { text-decoration:underline }
 .mactivity { margin:8px 0 4px; max-width:42rem; font-size:13px; color:var(--muted) }
 .mactivity-bars { display:grid; grid-template-columns:auto minmax(0, 1fr) auto; align-items:center; gap:3px 8px; margin-top:3px }
 .mactivity-bars i { display:block; height:8px; border-radius:20px; background:var(--board-accent) }

@@ -443,3 +443,4 @@ n6d9352bd).
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
 - [ ] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)
 - [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
+- [~] R319 Expand a roadmap status across milestones or on one milestone card (related: R249, R267)
