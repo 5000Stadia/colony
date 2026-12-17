@@ -60,7 +60,7 @@ def notice_state(settings, kind, scope, episode, now):
     return tell, tell == "each" and not answered
 
 
-def tile(kind, root, view, episode, tell, title, facts, choices):
+def tile(kind, root, view, episode, tell, title, facts, choices, usage_anchor):
     acts = "".join(f"<button name='choice' value='{e(code)}'{' class=main' if i == 0 else ''}>{e(label)}</button>"
                    for i, (code, label) in enumerate(choices))
     asks = "".join(f"<button name='choice' value='{code}' aria-pressed='{str(tell == code).lower()}'>{e(label)}</button>"
@@ -68,7 +68,8 @@ def tile(kind, root, view, episode, tell, title, facts, choices):
     fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in
                      (("kind", kind), ("project", root), ("view", view), ("episode", episode)))
     return (f"<div class='notice-tile'><h3>{e(title)}</h3><ul>" + "".join(f"<li>{e(fact)}</li>" for fact in facts)
-            + f"</ul><form method='post' action='/work-notice'>{fields}<div class='notice-label'>This time</div>"
+            + f"</ul><a href='/usage#{e(usage_anchor)}'>{e(KINDS[kind])} on Usage →</a>"
+              f"<form method='post' action='/work-notice'>{fields}<div class='notice-label'>This time</div>"
               f"<div class='notice-choices'>{acts}</div><div class='notice-label'>Tell me</div>"
               f"<div class='notice-choices'>{asks}</div></form></div>")
 
@@ -113,7 +114,8 @@ def turbo_band(root, view, settings, now):
     choices = (("fine", "Fine"), ("off-until", f"Off until the reset ({time.strftime('%a %b %-d', time.localtime(reset))})"),
                ("off-project", "Off for this project"), ("off-program", f"Off for {label} everywhere"))
     choices_tile = tile("turbo", root, view, episode, tell, f"Turbo: {project} is turned up",
-                        (used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."), choices)
+                        (used, f"Until its reset on {usage.when(reset)}, this project is turned up for {work}."), choices,
+                        f"turbo-{key}")
     return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
                 gauge_rows=gauge_row(label, pace.get("used"), pace.get("expected"),
                                      ahead_hours=pace.get("ahead_hours"), left_hours=pace.get("left_hours"),
@@ -190,7 +192,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     tell, opened = notice_state(settings, "throttle", str(root), episode, now)
     choices_tile = tile("throttle", root, view, episode, tell, f"Throttle · {project} waits between turns", facts,
                         (("run-now", "Skip this wait · no Throttle here for 6 h"), ("off-until", f"Off until the reset ({date})"),
-                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")))
+                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")), "throttle")
     if view == "inbox":
         return f"<div class='work-notice throttle'>{choices_tile}</div>"
     return band("throttle", episode=episode,

@@ -793,6 +793,7 @@ class NoticeTest(TurboBase):
                       f"Turbo starts at {pace['threshold']} points", page)
         self.assertIn("this project is turned up for going deeper.", page,
                       "it says what Turbo did: a note sent, and no stronger models to give")
+        self.assertIn("href='/usage#turbo-claude'>Turbo on Usage", page)
         self.assertIn(tag + " open", self.project(), "leaving it unanswered keeps the tile open")
         self.assertEqual(board.card_counts(self.root), before)
         self.assertIn("<b>Turbo on:</b> <a href='/?n=plants&amp;view=overview#notice-turbo'>plants</a> turned up",
@@ -1512,6 +1513,7 @@ class ThrottleTest(TurboBase):
             reg = board.registry()
             page = inbox.html(reg, part="colony")
             self.assertEqual(page.count("data-k='inbox-throttle'"), 1 if projects else 0)
+            self.assertEqual(page.count("href='/usage#throttle'>Throttle on Usage"), projects)
             self.assertIn(f"aria-label='From colony: {count}'", board.sidebar(reg, 0))
             self.assertIn(f"class='badge own'{'' if count else ' hidden'}>{count}", page)
             self.assertEqual(page.count("name='view' value='inbox'"), projects)

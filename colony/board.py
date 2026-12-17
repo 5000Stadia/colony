@@ -10527,7 +10527,7 @@ def tokens_html(brief=False, *, heading=None):
                         + (f"<div class='ulegend'>{legend}</div>" if legend else "") + "</div>")
         if not bars and not (looked and any(totals.values())):
             continue
-        out.append(f"<h3 class='uprog'>{e(prov.label)}</h3>" + "".join(bars))
+        out.append([f"<h3 class='uprog'>{e(prov.label)}</h3>" + "".join(bars)])
         if brief or not looked:
             continue
         of = lambda kind: sorted(((n, v) for (k, n), v in rows.items() if k == kind), key=lambda x: (-x[1]["7 d"], x[0]))
@@ -10542,7 +10542,8 @@ def tokens_html(brief=False, *, heading=None):
                     + "<tr class='all'><td>Overhead, of all</td>"
                     + "".join(f"<td>{over[w] / totals[w]:.1%}</td>" if totals[w] else "<td>–</td>" for w in ws) + "</tr>" if mine else "")
                  + "</table>")
-        out.append(table)
+        out[-1].append(table)
+    out = ["<div class='usage-program'>" + "".join(parts) + "</div>" for parts in out]
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
     if not out:
@@ -10568,17 +10569,20 @@ def tokens_html(brief=False, *, heading=None):
 
 def usage_page(reg):
     """The programs' limits and the machine's resources, in a page of their own."""
-    from . import pool
+    from . import pacing, pool
     try:
         where = pool.board_line()
     except Exception:
         where = ""
     placed = f"<p class='card usage-placement'>{e(where)}</p>" if where else ""
+    roots = projects(reg, adopt=False)
     return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
             "<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a></div></header>"
-            "<main><div class='usage-title'><h1>Usage</h1><a href='#computer'>This computer ↓</a></div>"
-            f"<div class='usage-columns'><section>{tokens_html(heading='Programs')}{placed}</section>"
-            f"<section id='computer'>{computer_html(projects(reg), test_slots=True)}</section></div></main>"
+            "<main><div class='usage-title'><h1>Usage</h1><div>"
+            "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a></div></div>"
+            f"<section id='programs'>{tokens_html(heading='Programs')}{placed}</section>"
+            f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
+            f"<section id='computer'>{computer_html(roots, test_slots=True)}</section></main>"
             f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1');</script>"
             "</body></html>")
 
@@ -14377,7 +14381,7 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
 
 
 def settings_page(reg):
-    from . import autostart, backup, machine, notices, selection, throttle, turbo, usage, voice
+    from . import autostart, backup, machine, notices, pacing, pool, selection, throttle, turbo, usage, voice
     if PERSONS_LOOK.get():
         selection.migrate()
     reg = registry()
@@ -14436,6 +14440,8 @@ def settings_page(reg):
         f"<label>Safe pause at <input name='safe_pause' value='{e(str(s['safe_pause'] or 'off'))}' size='4'> %</label>"
         f"<p class='muted'>Of a program's 5-hour or weekly limit: its projects land what's in flight, save their work and "
         f"tell you where things stand, instead of being cut off mid-task; colony wakes them at the reset.</p>"
+        f"<label>5-hour session cap <input name='safe_pause_session' value='{e(s['safe_pause_session'] or 'off')}' size='4'> %</label>"
+        "<p class='muted'>The session cap can make a 5-hour window pause sooner. Off follows Safe pause.</p>"
         f"<label>Past a limit <select name='credits'>"
         + "".join(f"<option value='{v}'{' selected' if (s.get('credits') or 'stop') == v else ''}>{t}</option>"
                   for v, t in (("stop", "stop: spend no credits"), ("use", "carry on, using credits")))
@@ -14477,6 +14483,13 @@ def settings_page(reg):
         throttle_fields += ("<form class='turbo-resume' method='post' action='/throttle/resume'>"
                             f"<span>Throttle is off until {e(usage.when(until))}.</span>"
                             "<button class='quiet'>Turn Throttle back on now</button></form>")
+    early_programs = {k: p for k, p in pv.PROVIDERS.items() if pv.usable(p)}
+    early_marks = {k: pool.early_mark(k, at, expire=False) for k in early_programs}
+    early_fields = ("<h3>Use a week early</h3><div class='pace-control'>"
+                    + pacing.early_switches(early_programs, early_marks, "/settings#set-usage") + "</div>"
+                    if early_programs else "")
+    scratch_fields = own(f"<label>Scratch clearing <input name='scratch_clear' value='{e(s['scratch_clear'] or 'off')}' size='4'> "
+                         "days</label><p class='muted'>Off counts eligible scratch without clearing it.</p>") + save
     notice_rows = notices.settings_rows(s, at)
     board_fields = own(
         f"<label><input type='checkbox' name='lan' value='on'{check('lan')}> Open from other devices on your network "
@@ -14588,7 +14601,8 @@ def settings_page(reg):
                 card("<h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
                      "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
                      "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
-                     "would run out early. Your own messages still go through.</p>" + throttle_fields)),
+                     "would run out early. Your own messages still go through.</p>" + throttle_fields,
+                     early_fields, "<h3>Scratch clearing</h3>" + scratch_fields)),
         section("notices", "Notices", f"{len(notice_rows)} silenced" if notice_rows else "All notices on",
                 card("<ul class='folders'>" + "".join(notice_rows) + "</ul>" if notice_rows else "<p>No notices are silenced.</p>")),
         section("programs", "Agent programs", e(", ".join(on) or "none on") + (
@@ -15974,6 +15988,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/options":
+            from . import pacing
+            if form.get("pacing_only") == "1":
+                try:
+                    pacing.save_options(form, partial=True)
+                except ValueError as err:
+                    return self._send(400, str(err).encode())
+                return self._redirect(local_path(form.get("back"), "/settings"))
             if 'auto_balance' in form:
                 try:
                     set_setting('auto_balance', form['auto_balance'])
@@ -15981,12 +16002,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, b'Auto balance must be from 0 to 6')
             from . import providers as pv
             set_setting("remote_by", ",".join(f"{k}={form.get('remote_' + k, 'off')}" for k, p in pv.PROVIDERS.items() if pv.usable(p)))
-            with board_lock("registry"):
-                turbo_by = dict(registry()["settings"]["turbo_by"],
-                                **{k: form.get("turbo_" + k) == "on" for k, p in pv.PROVIDERS.items() if pv.usable(p)})
-                set_setting("turbo_by", ",".join(f"{k}={'on' if v else 'off'}" for k, v in turbo_by.items()))
-                if "throttle_enabled" in form:
-                    set_setting("throttle_enabled", form["throttle_enabled"])
+            pacing.save_options(form)
             set_setting("lan", form.get("lan", "off"))
             set_setting("messaging", form.get("messaging", "off"))
             set_setting("trust", form.get("trust", "off"))
@@ -16010,18 +16026,6 @@ class Handler(BaseHTTPRequestHandler):
                 set_setting("provider", form["provider"])
             set_setting("model", form.get("model", ""))
             set_setting("effort", form.get("effort", ""))
-            if form.get("safe_pause", "").strip():
-                try:
-                    set_setting("safe_pause", form["safe_pause"])
-                except KeyError:
-                    pass                                  # not a percentage: the old one stays
-            if form.get("credits") in ("stop", "use"):
-                set_setting("credits", form["credits"])
-            if form.get("week_pause", "").strip():
-                try:
-                    set_setting("week_pause", form["week_pause"])
-                except KeyError:
-                    pass                                  # not read as a limit: the old one stays
             if form.get("new_root", "").strip():
                 set_setting("new-folder", form["new_root"].strip())
             self.send_response(303)
@@ -16448,13 +16452,13 @@ class Handler(BaseHTTPRequestHandler):
                     del until[key]
                     fresh["settings"]["turbo_until"] = until
                     save_registry(fresh)
-            return self._redirect(f"/settings#turbo-{key}")
+            return self._redirect(local_path(form.get("back"), f"/settings#turbo-{key}"))
         if path == "/throttle/resume":
             with board_lock("registry"):
                 fresh = registry()
                 fresh["settings"]["throttle_until"] = 0
                 save_registry(fresh)
-            return self._redirect("/settings#throttle")
+            return self._redirect(local_path(form.get("back"), "/settings#throttle"))
         if path == "/tell":                            # the person's words to the projects ticked, each as their own note
             told = tell_projects(form.get("text", ""), values.get("to", []), reg)
             self.send_response(303)
@@ -17461,19 +17465,48 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .usage-header a, .usage-title a { display:inline-flex; align-items:center; min-height:44px; font-size:14px }
 .usage-page main { padding-top:16px }
 .usage-title h1 { margin:0; font-size:28px }
-.usage-title a { display:none }
-.usage-columns { display:grid; grid-template-columns:minmax(0, 1.25fr) minmax(0, 1fr); gap:24px }
-.usage-columns h2 { margin-top:12px }
+.usage-title > div { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:0 14px }
+.usage-page section h2 { margin:12px 0 8px }
+.usage-page #programs > .card:first-of-type { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px }
+.usage-page #programs > .card > :not(.usage-program) { grid-column:1 / -1 }
 .usage-page .uk { min-width:0; overflow-wrap:anywhere }
 .usage-page .usage-placement { margin-top:0 }
-.usage-page table.tokens + .ucount { margin-top:12px }
+.usage-page #programs .ucount { margin-top:12px }
 .usage-notes { margin-top:6px; color:var(--muted); font-size:13px }
 .usage-notes summary { cursor:pointer }
 .usage-notes p { margin:6px 0 0 }
+.usage-page .pacing-card { padding:0; overflow:hidden }
+.pace-row { display:grid; grid-template-columns:minmax(120px, .85fr) minmax(0, 2.3fr) minmax(100px, 1.5fr);
+  gap:4px 16px; align-items:center; padding:10px 16px; scroll-margin-top:10px }
+.pace-row + .pace-row { border-top:1px solid var(--line) }
+.pace-row.pace-acting { background:var(--own-bg); box-shadow:inset 3px 0 0 var(--own) }
+.pace-row:target { outline:2px solid var(--accent); outline-offset:-2px }
+.pace-row h3, .pace-description p { margin:0 }
+.pace-row h3 { font-size:15px }
+.pace-description p + p { font-size:13px; margin-top:2px }
+.pace-control { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:2px 12px }
+.pace-control form { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; margin:0 }
+.pace-control input, .pace-control select, .pace-control button { min-height:44px; margin:0 }
+.pace-control input, .pace-control select { font:inherit; font-size:14px; color:var(--ink); background:var(--card);
+  border:1px solid var(--line); border-radius:6px; padding:5px 7px }
+.pace-control input[size='4'] { width:3.8em }
+.pace-control input[size='18'] { width:12.5em; max-width:100% }
+.pace-control label { font-size:13px }
+.pace-control .pace-switch { display:inline-flex; align-items:center; justify-content:flex-end;
+  gap:7px; padding:0 2px 0 8px; border:0; background:none; color:var(--ink); font-size:13px }
+.pace-switch span { display:flex; align-items:center; width:36px; height:21px; padding:2px; border-radius:20px;
+  border:1px solid var(--muted); background:var(--sunk) }
+.pace-switch span::before { content:''; width:15px; height:15px; border-radius:50%; background:var(--muted) }
+.pace-switch[aria-checked='true'] span { justify-content:flex-end; border-color:var(--accent); background:var(--accent) }
+.pace-switch[aria-checked='true'] span::before { background:var(--card) }
+details.setsec .pace-control { justify-content:flex-start }
 @media (max-width:760px) {
-  .usage-columns { grid-template-columns:minmax(0, 1fr); gap:14px }
-  .usage-title a { display:inline-flex }
-  .usage-page .card { padding-inline:12px }
+  .usage-page #programs > .card:first-of-type { grid-template-columns:minmax(0,1fr) }
+  .usage-page .card:not(.pacing-card) { padding-inline:12px }
+  .pace-row { grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; padding:6px 12px 10px }
+  .pace-description { grid-column:1 / -1; grid-row:2 }
+  .pace-row:not(.pace-values) .pace-control { grid-column:2; grid-row:1 }
+  .pace-values .pace-control { grid-column:1 / -1; justify-content:flex-start; margin-top:5px }
 }
 
 .chat .say.reading { background:color-mix(in srgb, var(--accent) 9%, transparent); box-shadow:0 0 0 8px color-mix(in srgb, var(--accent) 9%, transparent);

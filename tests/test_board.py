@@ -15141,10 +15141,10 @@ class FrontPageTest(BoardBase):
 class UsagePageTest(BoardBase):
     def setUp(self):
         super().setUp()
-        from colony import cores, pool, resources, tokens, usage
+        from colony import cores, pool, resources, throttle, tokens, turbo, usage
         board.track(self.root)
         board.project_settings(self.root, {"color": "amber"})
-        now = time.time()
+        now = self.clock = time.time()
         self.resets = now + 3600
         limits = {"claude": {"5-hour": {"used": 28, "resets_at": now + 1200},
                              "weekly": {"used": 64, "resets_at": self.resets}},
@@ -15161,8 +15161,13 @@ class UsagePageTest(BoardBase):
         mem = resources._whole(32e9, [(project, 7e9), (resources.COLONY, 2e9)], 18e9)
         disk = dict(resources._whole(1e12, [(project, 120e9), (resources.COLONY, 30e9)], 480e9), at=now)
         self.placement = "New builds start on Codex now, with more of its week to spare."
+        self.hold = dict(at=now, reset=self.resets, lift_at=now + 900, blend=None,
+                         episode="usage-test", weeks={"claude": {"early_hours": 4}})
+        self.turbo_state = {"codex": dict(on=True, at=now, resets_at=now + 26 * 3600)}
+        board.save_json(throttle.path(), {"projects": {str(self.root): self.hold}})
+        turbo.save(self.turbo_state)
         for fixture in (
-            patch.object(usage, "read", side_effect=lambda key: limits.get(key, {})),
+            patch.object(usage, "reading", side_effect=lambda key: dict(at=now, windows=limits[key], credits=False)),
             patch.object(providers, "usable", return_value=True),
             patch.object(resources, "reading", return_value=dict(cpu=cpu, mem=mem, disk=disk)),
             patch.object(cores, "total", return_value=16),
@@ -15194,6 +15199,10 @@ class UsagePageTest(BoardBase):
         self.assertIn("class='tokens'", page)
         self.assertIn("Consultants, judges and audits</td>", page)
         self.assertIn(self.placement, page)
+        self.assertLess(page.index("<h2>Programs</h2>"), page.index("<h2>Pacing dials</h2>"))
+        self.assertLess(page.index("<h2>Pacing dials</h2>"), page.index("<h2>This computer</h2>"))
+        self.assertIn("Holding 1 project between turns. Claude Code&#x27;s week could run out 4 hours early.", page)
+        self.assertIn("Turning up queued work because the week is behind pace.", page)
         self.assertIn("<h2>This computer</h2>", page)
         self.assertIn("8.0 of 16 cores busy", page)
         self.assertIn(f"{self.root.name} <b>4.0 cores</b>", page)
@@ -15213,12 +15222,100 @@ class UsagePageTest(BoardBase):
         self.assertIn("Counting tokens in the background", page)
         self.assertNotIn("class='tokens'", page)
 
-    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
-    def test_usage_opens_from_the_hairlines_and_directly_on_phone_and_desktop(self):
+    def test_throttle_and_turbo_lines_follow_holds_pace_and_switches(self):
+        from colony import pacing
+        s, now = board.registry()["settings"], self.clock
+        holds = {self.root: self.hold}
+        self.assertEqual(pacing.throttle_line(s, now, holds),
+                         ("Holding 1 project between turns. Claude Code's week could run out 4 hours early.", True))
+        self.assertEqual(pacing.throttle_line(s, now, {}), ("Idle. No projects are waiting between turns.", False))
+        self.assertEqual(pacing.throttle_line(dict(s, throttle_enabled=False), now, holds),
+                         ("Off. Automatic turns start as soon as they can.", False))
+        self.assertEqual(pacing.turbo_line("codex", s, now, self.turbo_state),
+                         ("Turning up queued work because the week is behind pace.", True))
+        self.assertEqual(pacing.turbo_line("codex", s, now, {"codex": dict(at=now, on=False, why="on pace")}),
+                         ("Idle (on pace).", False))
+        self.assertEqual(pacing.turbo_line("codex", dict(s, turbo_by={"codex": False}), now, self.turbo_state),
+                         ("Off for this program.", False))
+
+    def test_pause_and_week_limit_lines_distinguish_their_windows(self):
+        from colony import pacing
+        s, now = board.registry()["settings"], self.clock
+        pauses = {str(self.root): dict(windows={"5-hour": dict(used=98, resets_at=self.resets)})}
+        self.assertEqual(pacing.safe_pause_line(s, now, pauses), ("Pausing 1 project at a usage threshold.", True))
+        self.assertFalse(pacing.safe_pause_line(s, self.resets, pauses)[1])
+        self.assertEqual(pacing.safe_pause_line(s, now, {}), ("Idle. No projects are paused at a safe-pause threshold.", False))
+        board.set_setting("safe_pause", "off")
+        s = board.registry()["settings"]
+        self.assertEqual(pacing.safe_pause_line(s, now, pauses), ("Off for projects that follow the board setting.", False))
+        self.assertEqual(pacing.week_limit_line(s, now, ("claude",), pauses),
+                         ("Off for projects that follow the board setting.", False))
+        self.assertEqual(pacing.week_limit_line(dict(s, week_pause={"claude": 70}), now, ("claude",), pauses),
+                         ("Idle. No program has reached its week limit.", False))
+        self.assertEqual(pacing.week_limit_line(dict(s, week_pause={"claude": 60}), now, ("claude",), pauses),
+                         ("Blocking new work at the week limit on Claude Code.", True))
+
+    def test_credits_early_reset_and_scratch_lines_follow_current_state(self):
+        from colony import pacing, usage
+        now = self.clock
+        programs = {"codex": providers.get("codex")}
+        reading = dict(credits=True, windows={"weekly": dict(used=100, resets_at=self.resets)})
+        with patch.object(usage, "reading", return_value=reading):
+            self.assertEqual(pacing.credits_line("stop", now, programs, {}),
+                             ("Stopping Codex short of spending credits.", True))
+            self.assertEqual(pacing.credits_line("use", now, programs, {}),
+                             ("Allowing credits past the limit on Codex.", True))
+            self.assertEqual(pacing.credits_line("stop", self.resets, programs, {}),
+                             ("Idle. No program is being held back from spending credits.", False))
+            self.assertEqual(pacing.credits_line("stop", now, programs, {"codex": {"full": True}}),
+                             ("Allowing credits past the limit on Codex.", True))
+        self.assertEqual(pacing.early_line(programs, {"codex": {"at": now}}),
+                         ("Prioritizing Codex for your reset.", True))
+        self.assertEqual(pacing.early_line(programs, {}), ("No weeks are marked for an early reset.", False))
+        self.assertEqual(pacing.scratch_line(1, True, {}), ("The daily scratch check is running.", True))
+        self.assertEqual(pacing.scratch_line(1, False, {"at": now, "removal": 1, "freed": {"count": 2}}),
+                         ("The last check cleared 2 scratch entries.", False))
+        self.assertEqual(pacing.scratch_line(0, False, {"at": now, "due": {"count": 3}}),
+                         ("Counting eligible entries without clearing them. The last check found 3 eligible.", False))
+
+    def test_usage_forms_save_through_options_without_changing_other_settings(self):
+        from colony import pool
+        base = self.usage_server()
+        board.set_setting("turbo_by", "claude=off")
+        initial = board.registry()["settings"]
+        for anchor, fields, saved in (
+            ("throttle", {"throttle_enabled": "off"}, {"throttle_enabled": False}),
+            ("turbo-codex", {"turbo_codex": "off"}, {"turbo_by": {"claude": False, "codex": False}}),
+            ("safe-pause", {"safe_pause": "97", "safe_pause_session": "95.5"}, {"safe_pause": 97, "safe_pause_session": 95.5}),
+            ("week-limit", {"week_pause": "claude=50,codex=80"}, {"week_pause": {"claude": 50, "codex": 80}}),
+            ("credits", {"credits": "use"}, {"credits": "use"}),
+            ("early-reset", {"early_claude": "on"}, {}),
+            ("scratch-clearing", {"scratch_clear": "2"}, {"scratch_clear": 2}),
+        ):
+            with self.subTest(anchor=anchor):
+                target = f"/usage#{anchor}"
+                data = urllib.parse.urlencode(dict(fields, pacing_only="1", back=target)).encode()
+                with urllib.request.urlopen(base + "/options", data=data) as response:
+                    self.assertEqual(response.url, base + target)
+                    self.assertIn(f"id='{anchor}'", response.read().decode())
+                initial.update(saved)
+                self.assertEqual(board.registry()["settings"], initial)
+        self.assertTrue(pool.early("claude"))
+        data = urllib.parse.urlencode({"early_claude": "off", "pacing_only": "1", "back": "/usage#early-reset"}).encode()
+        with urllib.request.urlopen(base + "/options", data=data) as response:
+            self.assertIn("No weeks are marked for an early reset.", response.read().decode())
+        self.assertFalse(pool.early("claude"))
+
+    def usage_server(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_usage_opens_from_the_hairlines_and_directly_on_phone_and_desktop(self):
+        base = self.usage_server()
         script = r"""
 const assert = require('node:assert/strict');
 const {chromium} = require('/opt/colony-test-playwright');
@@ -15238,14 +15335,47 @@ const {chromium} = require('/opt/colony-test-playwright');
       assert.equal(await page.locator('table.tokens').count(), 2);
       assert.match(await page.locator('#computer').innerText(), /8\.0 of 16 cores busy[\s\S]+3 of 16 reserved[\s\S]+520 GB free/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-      const programs = await page.locator('.usage-columns > section').first().boundingBox();
+      const programs = await page.locator('#programs').boundingBox();
+      const pacing = await page.locator('#pacing').boundingBox();
       const computer = await page.locator('#computer').boundingBox();
-      if (phone) assert(computer.y >= programs.y + programs.height);
-      else assert(computer.x >= programs.x + programs.width && computer.y === programs.y);
+      assert(pacing.y >= programs.y + programs.height && computer.y >= pacing.y + pacing.height);
+      assert.match(await page.locator('#throttle.pace-acting').innerText(), /Holding 1 project between turns/);
+      assert.match(await page.locator('#turbo-codex.pace-acting').innerText(), /Turning up queued work/);
       await page.screenshot({path: artifacts + '/usage-' + width + '.png', fullPage: true});
       if (phone) {
+        await page.getByRole('link', {name: 'Pacing dials'}).click();
+        assert.equal(new URL(page.url()).hash, '#pacing');
         await page.getByRole('link', {name: 'This computer'}).click();
         assert.equal(new URL(page.url()).hash, '#computer');
+      } else {
+        for (const [anchor, name] of [['throttle', 'Throttle'], ['turbo-codex', 'Turbo for Codex']]) {
+          const toggle = page.getByRole('switch', {name, exact: true});
+          assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+          await Promise.all([page.waitForURL(base + '/usage#' + anchor), toggle.click()]);
+          assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+          assert.equal(await page.locator('#' + anchor + '.pace-acting').count(), 0);
+        }
+        const early = page.locator("#early-reset button[name='early_claude']");
+        await Promise.all([page.waitForURL(base + '/usage#early-reset'), early.click()]);
+        assert.equal(await early.getAttribute('aria-checked'), 'true');
+        assert.match(await page.locator('#early-reset.pace-acting').innerText(), /Prioritizing Claude Code/);
+        for (const [anchor, values] of [
+          ['safe-pause', {safe_pause: '96', safe_pause_session: '95'}],
+          ['week-limit', {week_pause: 'claude=60'}],
+          ['credits', {credits: 'use'}],
+          ['scratch-clearing', {scratch_clear: '2'}],
+        ]) {
+          const row = page.locator('#' + anchor);
+          for (const [field, value] of Object.entries(values)) {
+            if (field === 'credits') await row.locator('select').selectOption(value);
+            else await row.locator("input[name='" + field + "']").fill(value);
+          }
+          await Promise.all([page.waitForURL(base + '/usage#' + anchor), row.getByRole('button', {name: 'Save'}).click()]);
+          for (const [field, value] of Object.entries(values)) {
+            assert.equal(await row.locator("[name='" + field + "']").inputValue(), value);
+          }
+          if (anchor === 'week-limit') assert.match(await row.innerText(), /Blocking new work on|Blocking new work at/);
+        }
       }
       await Promise.all([page.waitForURL(base + '/'), page.getByRole('link', {name: 'Back to board'}).click()]);
       await page.close();
@@ -15257,7 +15387,7 @@ const {chromium} = require('/opt/colony-test-playwright');
 """
         artifacts = Path(os.environ.get("COLONY_TEST_ARTIFACTS") or self.tmp.name)
         artifacts.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{httpd.server_address[1]}", str(artifacts)],
+        result = subprocess.run(["node", "-e", script, base, str(artifacts)],
                                 capture_output=True, text=True, timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
