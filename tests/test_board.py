@@ -15811,11 +15811,14 @@ class UsagePageTest(BoardBase):
         with patch.object(pool, "began", return_value=(self.clock - 3600, 20)), patch.object(time, "time", return_value=self.clock):
             page = board.tokens_html()
             self.assertEqual(page.count("class='g-tick'"), 3)
+            self.assertEqual(page.count("class='u-used'"), 3)
+            self.assertIn("class='g-tick' style='left:60%'></i><i class='u-used' style='left:64%'", page)
             self.assertIn("class='g-gap over-used' style='left:60%;width:4%'", page)
             self.assertIn("Even pace · 60%", page)
             hair = board.hair_html()
             self.assertEqual(hair.count("class='hl-tick'"), 2, "only weekly markers on the board")
-            self.assertIn("class='hl-tick' style='left:60%'", hair)
+            self.assertEqual(hair.count("class='hl-used'"), 2)
+            self.assertIn("class='hl-tick' style='left:60%'></i><i class='hl-used' style='left:64%'", hair)
             self.assertIn("even pace 60%", hair)
             self.assertIn("class='g-gap' style='left:28%;width:65.3333%'", page)
             self.assertIn("Even pace · 93%", page)
@@ -15825,6 +15828,7 @@ class UsagePageTest(BoardBase):
             bar = board.usage_bar("codex", "weekly", 0, reset, "", self.clock)
             self.assertNotIn("Even pace", bar)
             self.assertNotIn("g-tick", bar)
+            self.assertIn("class='u-used' style='left:0%'", bar)
 
     def test_safe_pause_explains_what_triggers_it_and_when_work_resumes(self):
         for overall, cap, expected in (("98", "99", "98% of its 5-hour allowance or 98% of its week"),
@@ -15954,6 +15958,22 @@ const {chromium} = require('/opt/colony-test-playwright');
     for (const [width, height, phone] of [[390, 844, true], [1440, 960, false]]) {
       const page = await browser.newPage({viewport: {width, height}, isMobile: phone, hasTouch: phone});
       await page.goto(base);
+      const checkOverlap = async (selector, count) => {
+        const markers = await page.locator(selector).evaluateAll(ticks => ticks.map(tick => {
+          const used = tick.nextElementSibling;
+          const original = used.style.left, pace = tick.style.left;
+          // Meet away from the phone labels, which intentionally mask the middle of both lines.
+          used.style.left = tick.style.left = '50%';
+          tick.scrollIntoView({block: 'center'});
+          const rect = tick.getBoundingClientRect();
+          const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          used.style.left = original; tick.style.left = pace;
+          return getComputedStyle(tick).backgroundColor === 'rgb(255, 255, 255)' &&
+                 getComputedStyle(used).backgroundColor === 'rgb(0, 0, 0)' && top === used;
+        }));
+        assert.deepEqual(markers, Array(count).fill(true));
+        await page.evaluate(() => window.scrollTo(0, 0));
+      };
       const checkPace = async () => {
         const markers = await page.locator('nav .hl-tick').evaluateAll(nodes => nodes.map(el => {
           const tick = el.getBoundingClientRect(), track = el.closest('.hl-track').getBoundingClientRect();
@@ -15962,12 +15982,14 @@ const {chromium} = require('/opt/colony-test-playwright');
         assert.deepEqual(markers, [true, true]);
       };
       await checkPace();
+      await checkOverlap('nav .hl-tick', 2);
       await Promise.all([page.waitForURL(base + '/usage'), page.locator('nav a.hair').click()]);
       const response = await page.goto(base + '/usage');
       assert.equal(response.status(), 200);
       assert.equal(await page.locator('h1').textContent(), 'Usage');
       assert.equal(await page.locator('nav, .bandpop, .proj').count(), 0);
       assert.equal(await page.locator('table.tokens').count(), 2);
+      await checkOverlap('.u-track .g-tick', 3);
       assert.match(await page.locator('#computer').innerText(), /8\.0 of 16 cores busy[\s\S]+3 of 16 reserved[\s\S]+520 GB free/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       const programs = await page.locator('#programs').boundingBox();
@@ -16046,6 +16068,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       }
       assert(first.x === second.x && first.bottom < second.top);
       await checkPace();
+      await checkOverlap('nav .hl-tick', 2);
       await Promise.all([page.waitForURL(base + '/usage'), tracks.last().click()]);
       await page.close();
     }

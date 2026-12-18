@@ -10725,9 +10725,11 @@ def hair_html(reg=None):
             when = resets_words(r, now)
             words = f"{prov.label} {used:g}% of the week" + (f", resets {when}" if when else "")
             expected = usage_pace(k, "weekly", r, now)
+            pace = ""
             if expected is not None:
                 words += f", even pace {expected:.0f}%"
-                seg += f"<i class='hl-pace'><i class='hl-tick' style='left:{expected:g}%'></i></i>"
+                pace = f"<i class='hl-tick' style='left:{expected:g}%'></i>"
+            seg += f"<i class='hl-pace'>{pace}<i class='hl-used' style='left:{used:g}%'></i></i>"
             # Project fills contrast with the empty track. Outside usage comes last, in a track-like grey.
             filled = used - sum(p for who, p, _ in parts if who[0] == "outside")
             lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%' "
@@ -10747,11 +10749,12 @@ def usage_bar(key, name, used, reset, segments, now, *, brief=False):
     bar = (f"<div class='ubar' role='img' aria-label='{used:g}% of the {e(name)} limit used'>"
            f"{segments}</div>")
     expected = None if brief else usage_pace(key, name, reset, now)
+    actual = f"<i class='u-used' style='left:{max(0, min(100, used)):g}%'></i>"
     if expected is None:
-        return bar
+        return f"<div class='u-track'>{bar}{actual}</div>"
     accent = providers.get(key).accent or "var(--ink)"
     return (f"<div class='u-pace' style='--prov:{e(accent)};--tick:{expected:g}%'>"
-            f"<div class='u-track'>{bar}{notices.gauge_marks(used, expected)}</div>"
+            f"<div class='u-track'>{bar}{notices.gauge_marks(used, expected)}{actual}</div>"
             f"<div class='u-even'>Even pace · {expected:.0f}%</div></div>")
 
 
@@ -10820,8 +10823,8 @@ def tokens_html(brief=False, *, heading=None):
                  + "</table>")
         out[-1].append(table)
     if has_pace:
-        start += ("<p class='muted u-explain'>The marker shows how much you’d have used by now "
-                  "at a steady rate to reach 100% at reset.</p>")
+        start += ("<p class='muted u-explain'>Black marks actual usage. White shows the even pace "
+                  "to reach 100% at reset.</p>")
     out = ["<div class='usage-program'>" + "".join(parts) + "</div>" for parts in out]
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
@@ -18119,8 +18122,10 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .hair .hl span { display:block; height:100%; background:var(--c, var(--muted)) }
 .hair .hl span + span { box-shadow:inset 1px 0 0 var(--card) }   /* two projects of one colour still read as two */
 .hair .hl-track { position:relative }
-.hair .hl-tick { position:absolute; inset-block:0; width:3px; transform:translateX(-50%);
-  background:var(--ink); box-shadow:0 0 0 1px var(--card) }
+.hair :is(.hl-tick,.hl-used) { position:absolute; inset-block:0; transform:translateX(-50%) }
+.hair .hl-tick, .u-pace .u-track .g-tick { width:2px; background:#fff; box-shadow:0 0 0 1px #0006 }
+/* Actual usage paints last and covers the pace mark where they coincide. */
+.hair .hl-used, .u-track .u-used { width:3px; background:#000; box-shadow:0 0 0 1px #8889 }
 @media (prefers-color-scheme: dark) { .hair .hl span { background:var(--cd, var(--muted)) } }
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
@@ -18128,7 +18133,8 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .u-explain { font-size:14px; margin:0 0 12px }
 .u-track { position:relative }
 .u-track .g-gap { border-radius:4px }
-.u-pace .u-track .g-tick { border-radius:2px; box-shadow:0 0 0 1px var(--card); top:-2px; bottom:-4px }
+.u-pace .u-track .g-tick, .u-track .u-used { position:absolute; transform:translateX(-50%);
+  border-radius:2px; top:-2px; bottom:-4px }
 .u-even { position:relative; left:clamp(0%, calc(var(--tick) - 5em), 100% - 10em); width:10em;
   margin-top:5px; text-align:center; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums }
 .ulegend { display:flex; flex-wrap:wrap; gap:3px 12px; margin-top:6px; font-size:12.5px }
