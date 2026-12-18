@@ -1,5 +1,10 @@
 # Running tests
 
+Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
+verify its start time and run directory against what you recorded at launch before signalling it. If ownership
+is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can
+stop other projects' live processes.
+
 Run tests in one command that ends when they do (or in the background, where your program itself wakes you at its
 end: a colony wake is five minutes away at the soonest), their whole output in a file and a summary printed: pass or
 fail, and which failed. Don't check on them while they run, and open the log only on a failure, at the failing part.

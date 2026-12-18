@@ -1527,6 +1527,23 @@ class CodexLedTest(unittest.TestCase):
         out, _ = self.hook(self.payload())
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def test_handed_helpers_get_only_the_shell_check_on_start_and_resume(self):
+        for name in ("claude", "codex"):
+            p = providers.get(name)
+            args = ("model", "high", "/w", "/out", "all")
+            with patch.object(board, "registry", return_value={"settings": {"trust": True}}):
+                for cmd in (p.hand_command(*args), p.hand_resume_command(*args, "session")):
+                    flags = " ".join(cmd)
+                    self.assertIn(f"colony context --hook wait --console {name}", flags)
+                    self.assertNotIn("colony notes", flags)
+                    self.assertNotIn("colony hand", flags)
+                    self.assertNotIn("--dangerously-bypass-hook-trust", cmd)
+                    if name == "codex":
+                        self.assertIn("trusted_hash", flags)
+            if name == "codex":
+                with patch.object(board, "registry", return_value={"settings": {"trust": False}}):
+                    self.assertNotIn("trusted_hash", " ".join(p.hand_command(*args)))
+
     def test_a_run_handed_to_claude_carries_the_pair_and_the_projects_permissions_and_reports(self):
         claude = providers.get("claude")
         for perms, mode in (("all", "bypassPermissions"), ("ask", "acceptEdits"), ("edits", "acceptEdits"),

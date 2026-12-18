@@ -1768,6 +1768,27 @@ class WaitingTest(unittest.TestCase):
         said = self.run_hook("claude", json.dumps(self.payload("claude", "sleep 60 && tail out.log", run_in_background=True)))
         self.assertEqual(said, "")
 
+    def test_helper_cleanup_is_scoped_to_its_children(self):
+        from colony import waiting
+        for program, allowed in (("claude", ""), ("codex", "{}")):
+            def decision(cmd, **fields):
+                return self.run_hook(program, json.dumps(dict(self.payload(program, cmd, run_in_background=True), **fields)))
+            with patch.dict(os.environ, COLONY_HAND="h-example"):
+                for command in ("pkill -f 'python worker'", "cd trial && /usr/bin/pkill -9f worker",
+                                "true\nkillall server", "pkill --help; killall -TERM server",
+                                "bash -lc 'pkill -f worker || true'", "if true; then pkill worker; fi"):
+                    with self.subTest(program=program, command=command):
+                        out = json.loads(decision(command))["hookSpecificOutput"]
+                        self.assertEqual(out["permissionDecision"], "deny")
+                        self.assertEqual(out["permissionDecisionReason"], waiting.CLEANUP)
+                for command in ('kill "$child"', 'pgrep -af worker', 'echo "pkill -f worker"',
+                                "cat <<'END'\nkillall worker\nEND", "pkill --help", "pkill -0 worker"):
+                    self.assertEqual(decision(command), allowed)
+            with patch.dict(os.environ, COLONY_HAND=""):
+                self.assertEqual(decision("pkill -f worker"), allowed)
+                for helper in (dict(agent_id="a"), dict(subagent=True), dict(transcript_path="/x/subagents/y")):
+                    self.assertIn("deny", decision("pkill -f worker", **helper))
+
     def test_any_doubt_lets_the_command_through(self):
         for program, allowed in (("claude", ""), ("codex", "{}")):
             for raw in ("", "not json", "[1, 2]", "null", json.dumps({"tool_name": "Bash"}),

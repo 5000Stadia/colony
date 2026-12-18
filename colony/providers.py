@@ -21,11 +21,13 @@ from .jsonl import read_line
 
 # What every tier helper is told, on either program (R205): a notes file a compaction or a fresh round can lean on,
 # and waiting that re-reads the conversation once, not at every check.
+CHILD_CLEANUP = ("Stop only your own test processes using saved handles or verified PIDs. Never clean up by "
+                 "matching program names or command lines.")
 HELPER_BODY = ("Do the task you are given within its brief, and hand in what you find and do. Keep a short notes file "
                "for the task as you go, in a scratch folder outside what you commit, and name it in your report: what "
                "you found, what you decided and why, and the exact commands that check the work with their last "
                "results; a review writes each finding there as it finds it. Wait on a long run with one command that "
-               "blocks until it ends, not by checking it again and again.")
+               "blocks until it ends, not by checking it again and again. " + CHILD_CLEANUP)
 
 
 def helper_body(root, tier):
@@ -41,7 +43,8 @@ def helper_body(root, tier):
             "name them in your report. Otherwise keep a short notes file for the task, in a scratch folder outside "
             "what you commit, and name it in your report: what you found, what you decided and why, and the exact "
             "commands that check the work with their last results. A review writes each finding as it finds it. "
-            "Wait on a long run with one command that blocks until it ends, not by checking it again and again.")
+            "Wait on a long run with one command that blocks until it ends, not by checking it again and again. "
+            + CHILD_CLEANUP)
 
 SOURCE = Path(__file__).resolve().parent.parent     # colony's own source folder, wherever it is now
 
@@ -1302,7 +1305,8 @@ class ClaudeCode(Provider):
         return [self.program, "-p", *(["--resume", resume] if resume else []), "--model", model,
                 *(["--effort", effort] if effort else []),
                 "--permission-mode", self.HAND_PERMISSIONS.get(permissions or "ask", "acceptEdits"),
-                "--setting-sources", "user", "--output-format", "stream-json", "--verbose"]
+                "--setting-sources", "user", "--settings", json.dumps({"hooks": hand_hooks(self)}),
+                "--output-format", "stream-json", "--verbose"]
 
     def hand_command(self, model, effort, cwd, out, permissions):
         """PROVIDER: run in cwd by its runner (Claude Code takes no folder flag); see HAND_PERMISSIONS."""
@@ -2576,6 +2580,16 @@ class Codex(Provider):
     # (colony-codex's audit, Oct 27; checked on Codex 0.165: only its own built-in tools, none of the person's servers).
     CONSULT_OFF = ("hooks", "apps", "plugins", "image_generation", "goals", "multi_agent")
 
+    def _hand_hooks(self):
+        """PROVIDER: pin only the shell check in this invocation. No global trust switch or config writes."""
+        from . import board, codex_remote
+        config = {"features.hooks": True, "hooks.PreToolUse": hand_hooks(self)["PreToolUse"]}
+        if board.registry()["settings"].get("trust"):
+            # Codex hooks/list for this exact session-flags entry. Changed commands require fresh review.
+            config["hooks.state"] = {"/<session-flags>/config.toml:pre_tool_use:0:0": {
+                "trusted_hash": "sha256:ad778392366aad579d450c7dbcc17ce5fb19564f1efebb45574b01da1d885e62"}}
+        return codex_remote.flags(config)
+
     def hand_command(self, model, effort, cwd, out, permissions):
         """PROVIDER: `codex exec` at the tier's pair, in the agent's folder; exec never asks for an approval (it has no
         such option, checked on Codex 0.169). Full permissions where the project has them, else its workspace sandbox
@@ -2585,7 +2599,7 @@ class Codex(Provider):
         perms = {"all": self.permissions["all"], "plan": ["-s", "read-only"]}.get(
             permissions, ["-s", "workspace-write", "--add-dir", str(home())])
         return [self.program, "exec", "-m", model, *(["-c", f"model_reasoning_effort={effort}"] if effort else []),
-                *perms, "--skip-git-repo-check", "-o", str(out), "-C", str(cwd), "-"]
+                *perms, *self._hand_hooks(), "--skip-git-repo-check", "-o", str(out), "-C", str(cwd), "-"]
 
     def hand_resume_command(self, model, effort, cwd, out, permissions, session):
         """PROVIDER: `codex exec resume SESSION -`, as hand_command set it up (resume takes no -s, -C or --add-dir: the
@@ -2597,7 +2611,7 @@ class Codex(Provider):
                  ["-c", 'sandbox_mode="workspace-write"', "-c",
                   f"sandbox_workspace_write.writable_roots={json.dumps([str(home())])}"])
         return [self.program, "exec", "resume", "-m", model,
-                *(["-c", f"model_reasoning_effort={effort}"] if effort else []), *perms, "--skip-git-repo-check",
+                *(["-c", f"model_reasoning_effort={effort}"] if effort else []), *perms, *self._hand_hooks(), "--skip-git-repo-check",
                 "-o", str(out), session, "-"]
 
     def hand_session(self, log):
@@ -4132,6 +4146,12 @@ def of(root):
     """The provider a project's settings name, else the global one."""
     from . import board
     return get(board.project_settings(root)[0].get("provider") if root else board.registry()["settings"]["provider"])
+
+
+def hand_hooks(provider):
+    """Standalone helpers get the shell check alone. Console hooks would take their lead's mail."""
+    return {"PreToolUse": [entry for entry in hook_entries(provider)["PreToolUse"]
+                           if entry["hooks"][0]["command"].startswith("colony context --hook wait ")]}
 
 
 def hook_entries(provider):

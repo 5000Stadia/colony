@@ -1,4 +1,7 @@
-"""The check before each shell command, for every agent of both programs. It turns back two things.
+"""The check before each shell command, for every agent of both programs.
+
+A helper cleaning up a trial must not signal other projects' copies of the same program. Catch direct
+name-based stops here. This is a check on familiar shell commands, not a sandbox for arbitrary scripts.
 
 Waiting on a clock (R137). Each time an agent wakes to check, it re-sends its whole conversation. A fixed sleep of
 15 s or more (`sleep 60; tail log`) guesses a time and comes back to look, so it is turned back with that program's
@@ -44,6 +47,9 @@ PIPED_TEST = re.compile(
     r"[\s\S]*?(?:&&|\|\||;|\n|\bthen\b|\bdo\b)\s*(?:[^\n;&|]*\s)?git\s+(?:-C\s+\S+\s+)?commit\b")
 MAIL_CHECK = re.compile(_START + r"colony\s+mail\b")
 WAITING = "waiting-on-mail"            # in the project's .board: the mark, holding when it was set
+CLEANUP = ("Other projects can run the same program. Stop only children you started. Use the saved process "
+           "handle or verify the PID, start time and run directory before signalling that process. "
+           "If ownership is unclear, leave it running and tell the lead.")
 UNREAD = ("This commit is chained to a test run read through a pipe. A pipe reports its reader's result, not the "
           "tests', so it would commit over a failing run. Run the tests alone and commit on their own exit status, or "
           "start the command with `set -o pipefail;`.")
@@ -107,13 +113,51 @@ def command_of(payload, shells):
     return (command, args) if isinstance(command, str) else (None, None)
 
 
+def broad_stop(command):
+    """Recognize name-based cleanup in simple commands without mistaking quoted examples for commands."""
+    if "pkill" not in command and "killall" not in command:
+        return False
+    import shlex
+    # Keep newlines as command boundaries. Quoted text remains one argument.
+    lexer = shlex.shlex(HEREDOC.sub("", command).replace("\\\n", ""), posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    start, shell = True, False
+    for word in lexer:
+        if word and not word.strip(";&|()\n"):
+            start, shell = True, False
+        elif shell:
+            if word.startswith("-") and "c" in word:
+                if broad_stop(next(lexer, "")):
+                    return True
+                shell = False
+            elif not word.startswith("-"):
+                shell = False
+        elif start:
+            name = os.path.basename(word)
+            if name in ("pkill", "killall"):
+                if next(lexer, "") not in ("--version", "--help", "-V", "-0", "--signal=0"):
+                    return True
+            shell = name in ("sh", "bash", "dash", "zsh")
+            start = (name in ("command", "exec", "sudo", "env", "nohup", "then", "else", "do", "if", "!", "{")
+                     or bool(re.match(r"^[A-Za-z_]\w*=", word)))
+    return False
+
+
 def verdict(payload, shells, background_field=None):
-    """The command a hook payload would run, judged: "wait" or "unread" to turn it back, "" to let it through.
+    """The command a hook payload would run, judged: "wait", "cleanup" or "unread" to turn it back, "" to allow.
     shells: the tool names that run a shell command; background_field: the tool_input field that says it already
     runs in the background (where waiting is free; a commit over an unread test is not)."""
     command, args = command_of(payload, shells)
     if command is None:
         return ""
+    handed = os.environ.get("COLONY_HAND")
+    if handed or payload.get("agent_id") or payload.get("subagent") or "/subagents/" in (payload.get("transcript_path") or ""):
+        if broad_stop(command):
+            return "cleanup"
+        if handed:
+            return ""  # a standalone helper uses its own waiting and pause protocol
     if commits_unread(command):
         return "unread"
     return "wait" if not (background_field and args.get(background_field) is True) and waits(command) else ""
@@ -187,7 +231,7 @@ def hook(console, stdin=None, stdout=None):
                                                      "permissionDecisionReason": pause}})
         elif why:
             out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                     "permissionDecisionReason": UNREAD if why == "unread"
+                                                     "permissionDecisionReason": CLEANUP if why == "cleanup" else UNREAD if why == "unread"
                                                      else provider.WAIT_FREE}})
         elif provider.HOOK_NEEDS_JSON:
             out = "{}"

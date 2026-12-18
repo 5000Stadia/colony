@@ -63,7 +63,8 @@ WRAP_UP = (f"Colony stopped you: your run passed its {LONGEST // 3600}-hour limi
 PREAMBLE = ("You are a helper for this project's agent, which handed you the task below. This folder's {doc} holds the "
             "project's instructions: read it first, and keep to them, except what they ask of the project's own agent "
             "(talking to the person, notes, gates, roadmap, `colony` commands that ask or report): those stay the "
-            "agent's. Do the task within its brief; your final message is your report to the agent.\n\nThe task:\n\n")
+            "agent's. " + providers.CHILD_CLEANUP + " Do the task within its brief. Your final message is your "
+            "report to the agent.\n\nThe task:\n\n")
 
 
 REVIEW_FIRST = "_paired_review_1"
