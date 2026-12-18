@@ -15661,10 +15661,15 @@ class UsagePageTest(BoardBase):
             self.assertEqual(page.count("class='g-tick'"), 3)
             self.assertIn("class='g-gap over-used' style='left:60%;width:4%'", page)
             self.assertIn("Even pace · 60%", page)
+            hair = board.hair_html()
+            self.assertEqual(hair.count("class='hl-tick'"), 2, "only weekly markers on the board")
+            self.assertIn("class='hl-tick' style='left:60%'", hair)
+            self.assertIn("even pace 60%", hair)
             self.assertIn("class='g-gap' style='left:28%;width:65.3333%'", page)
             self.assertIn("Even pace · 93%", page)
             self.assertNotIn("class='g-tick'", board.tokens_html(brief=True))
         for reset in (None, self.clock - 1, self.clock):
+            self.assertIsNone(board.usage_pace("codex", "weekly", reset, self.clock))
             bar = board.usage_bar("codex", "weekly", 0, reset, "", self.clock)
             self.assertNotIn("Even pace", bar)
             self.assertNotIn("g-tick", bar)
@@ -15797,6 +15802,14 @@ const {chromium} = require('/opt/colony-test-playwright');
     for (const [width, height, phone] of [[390, 844, true], [1440, 960, false]]) {
       const page = await browser.newPage({viewport: {width, height}, isMobile: phone, hasTouch: phone});
       await page.goto(base);
+      const checkPace = async () => {
+        const markers = await page.locator('nav .hl-tick').evaluateAll(nodes => nodes.map(el => {
+          const tick = el.getBoundingClientRect(), track = el.parentElement.getBoundingClientRect();
+          return tick.height > 0 && Math.abs(tick.x + tick.width / 2 - track.x - track.width * parseFloat(el.style.left) / 100) < 1;
+        }));
+        assert.deepEqual(markers, [true, true]);
+      };
+      await checkPace();
       await Promise.all([page.waitForURL(base + '/usage'), page.locator('nav a.hair').click()]);
       const response = await page.goto(base + '/usage');
       assert.equal(response.status(), 200);
@@ -15855,6 +15868,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       const nav = await page.locator('nav').boundingBox();
       assert(first.width >= nav.width * .8 && first.width === second.width);
       assert(first.x === second.x && first.bottom < second.top);
+      await checkPace();
       await Promise.all([page.waitForURL(base + '/usage'), tracks.last().click()]);
       await page.close();
     }

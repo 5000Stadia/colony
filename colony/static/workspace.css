@@ -45,11 +45,14 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
 .workspace .bandrow .psub { font-size:12px }
 .workspace .navfoot .ws-usage { display:flex; align-items:center; gap:10px }
 .workspace .hair { position:static; padding:6px 10px; gap:5px }
-.workspace .hair .hl { display:grid; grid-template-columns:1fr auto; gap:2px; height:auto; background:none;
+.workspace .hair .hl { display:grid; grid-template-columns:1fr auto; gap:2px; height:auto; background:none; overflow:visible;
   font-size:12px; line-height:1.1; font-weight:650; color:var(--ink) }
 .workspace .hair .hl::before { content:attr(data-program) }
 .workspace .hair .hl::after { content:attr(data-used); font-variant-numeric:tabular-nums }
-.workspace .hair .hl .hl-track { grid-area:2 / 1 / auto / -1; height:5px; border-radius:4px; overflow:hidden; background:var(--line) }
+.workspace .hair .hl .hl-track { grid-area:2 / 1 / auto / -1; height:5px; border-radius:4px; background:var(--line) }
+.workspace .hl-track span:first-child { border-radius:4px 0 0 4px }
+.workspace .hl-track span:last-of-type { border-top-right-radius:4px; border-bottom-right-radius:4px }
+.workspace .hair .hl-tick { inset-block:-2px; border-radius:2px }
 .workspace nav .proj.on { border-radius:12px; color:var(--card); background:var(--tint) }
 .workspace .navrow .proj { margin:0; overflow:hidden }
 .workspace nav .bandlist { border-radius:12px; color:var(--board-accent); font-weight:700 }

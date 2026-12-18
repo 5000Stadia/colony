@@ -10629,6 +10629,15 @@ def resets_words(r, now=None):
     return time.strftime("%a %-I" + (":%M" if t.tm_min else "") + " %p", t)
 
 
+def usage_pace(key, name, reset, now):
+    """Where even use would put the marker on both the board and Usage, including a midweek reset."""
+    if not reset or reset <= now:
+        return None
+    from . import pool, tokens, turbo
+    began = pool.began(key, now, reset) if name == "weekly" else None
+    return turbo.expected(reset, now, tokens.SPANS[name], began)
+
+
 def hair_html(reg=None):
     """The usage hairlines (R177): one per program whose week colony reads, each project's share in its colour, the
     rest of the week empty; off in Settings, none."""
@@ -10652,6 +10661,10 @@ def hair_html(reg=None):
                    or f"<span style='width:{used:.2f}%'></span>")
             when = resets_words(r, now)
             words = f"{prov.label} {used:g}% of the week" + (f", resets {when}" if when else "")
+            expected = usage_pace(k, "weekly", r, now)
+            if expected is not None:
+                words += f", even pace {expected:.0f}%"
+                seg += f"<i class='hl-tick' style='left:{expected:g}%'></i>"
             lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%'>"
                          f"<span class='hl-track'>{seg}</span></span>")
             said.append(words)
@@ -10664,13 +10677,12 @@ def hair_html(reg=None):
 
 def usage_bar(key, name, used, reset, segments, now, *, brief=False):
     """Keep the project split visible beneath the same pace marks as the work notices."""
-    from . import notices, pool, providers, tokens, turbo
+    from . import notices, providers
     bar = (f"<div class='ubar' role='img' aria-label='{used:g}% of the {e(name)} limit used'>"
            f"{segments}</div>")
-    if brief or not reset or reset <= now:
+    expected = None if brief else usage_pace(key, name, reset, now)
+    if expected is None:
         return bar
-    began = pool.began(key, now, reset) if name == "weekly" else None
-    expected = turbo.expected(reset, now, tokens.SPANS[name], began)
     accent = providers.get(key).accent or "var(--ink)"
     return (f"<div class='u-pace' style='--prov:{e(accent)};--tick:{expected:g}%'>"
             f"<div class='u-track'>{bar}{notices.gauge_marks(used, expected)}</div>"
@@ -17966,6 +17978,9 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .hair .hl { display:flex; height:2px; background:var(--sunk); overflow:hidden }
 .hair .hl span { display:block; height:100%; background:var(--c, var(--muted)) }
 .hair .hl span + span { box-shadow:inset 1px 0 0 var(--card) }   /* two projects of one colour still read as two */
+.hair .hl-track { position:relative }
+.hair .hl-tick { position:absolute; inset-block:0; width:3px; transform:translateX(-50%);
+  background:var(--ink); box-shadow:0 0 0 1px var(--card) }
 @media (prefers-color-scheme: dark) { .hair .hl span { background:var(--cd, var(--muted)) } }
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
