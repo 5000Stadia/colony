@@ -83,9 +83,13 @@ def still_held(words):
 # comma before anything else is not ("On hold, finished work and drafts leave the list").
 _MARK = r"(parked|on hold|off hold|no longer (?:on hold|parked)|unparked|hold (?:is )?lifted)"
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-_DATED = r",\s*(?:\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\s+\d{1,2}\b|\d{4}-\d\d-\d\d)"
+_DATE = r"(?:\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\s+\d{1,2}\b|\d{4}-\d\d-\d\d)"
+_DATED = r",\s*" + _DATE
+# A dated heading can put the status after a middle dot. A dot alone also separates product labels.
+_DATED_HEADING = _DATE + r"[ \t]*·[ \t]*"
 _DETAIL_STATUS = re.compile(
-    r"(?:^[ \t#>*_-]*|[.;:—–]\s*)" + _MARK + r"(?=[*_]*(?:\s*[:.;—–(]|" + _DATED + r"|[ \t]*$|\s+(?:until|till|since|by|again|for|"
+    r"(?:^[ \t#>*_-]*(?:" + _DATED_HEADING + r")?|[.;:—–]\s*)" + _MARK +
+    r"(?=[*_]*(?:\s*[:.;—–(]|" + _DATED + r"|[ \t]*$|\s+(?:until|till|since|by|again|for|"
     r"behind|pending|while|after|awaiting|waiting)\b))"
     r"|\b(?:this|the) (?:roadmap item|item|checkpoint|version) (?:is |was )?" + _MARK + r"\b", re.I | re.M)
 

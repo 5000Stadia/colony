@@ -4491,6 +4491,29 @@ class CarryOnTest(BoardBase):
         details.write_text("# R6 the calendar\n\n## On hold (until 5 Dec)\n\n## Off hold for the water text (5 Dec)\n")
         self.assertFalse(held(), "released, as before")
 
+    def test_dated_status_restores_work_to_carry_on_and_turbo(self):
+        from colony import carryon, turbo
+        board.track(self.root)
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## Vision\nPlants.\n\n## M1 — Build\n- [~] R6 Plant the north bed\n")
+        details = self.root / "roadmap/R6.md"
+        details.parent.mkdir(exist_ok=True)
+        waiting = "On hold for seeds.\n"
+        for heading in ("**6 May · Off hold.** Seeds arrived.", "## May 6 · Off hold", "2026-05-06 · Off hold: ready"):
+            details.write_text(waiting + heading + "\n")
+            self.assertTrue(turbo.queued(self.root), heading)
+            self.assertIn("R6", carryon.startable(self.root), heading)
+        details.write_text(waiting + "**6 May · Off hold.**\n**7 May · On hold: frost.**\n")
+        self.assertFalse(turbo.queued(self.root))
+        self.assertNotIn("R6", carryon.startable(self.root))
+        details.write_text("Status list · On hold: orders waiting.\n")
+        self.assertTrue(turbo.queued(self.root))
+        details.write_text(waiting + "Other order · Off hold.\n")
+        self.assertFalse(turbo.queued(self.root))
+        details.write_text(waiting + "**6 May · Off hold.**\n")
+        plan.write_text(plan.read_text().rstrip() + ". On hold: frost.\n")
+        self.assertFalse(turbo.queued(self.root))
+
     def test_a_restart_of_the_board_does_not_wake_it_again_and_an_item_the_person_parked_is_not_work_to_start(self):
         from colony import carryon
         board.track(self.root)
