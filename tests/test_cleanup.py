@@ -481,11 +481,21 @@ class SweepTest(Base):
         for p in (self.temp / "evidence", self.temp / "dirty"):
             self.assertIn(str(p), said[0]["text"])
         self.assertIn("R2's notes", said[0]["text"])
+        self.assertIn("24 hours", said[0]["text"])
         self.assertIn(".board/work/", said[0]["text"])
         self.assertNotIn(str(self.session), said[0]["text"], "the live session is the agent's own: nothing to say")
         self.m.sweep(self.now + DAY)
         self.assertEqual(len([m for m in mail.inbox(self.root) if m["from"] == "colony"]), 1, "said once")
         self.assertEqual(self.m.state()["told"][str(self.root)], sorted([str(self.temp / "dirty"), str(self.temp / "evidence")]))
+
+    def test_notice_uses_the_cleanup_age_without_suggesting_permission_is_pending(self):
+        from colony import mail
+        with patch.object(mail, "send") as send:
+            for days, age in [(1, "24 hours"), (7, "7 days")]:
+                self.m._tell(self.root, [("draft", "uncommitted work")], days)
+                text = send.call_args.args[1]
+                self.assertIn(age, text)
+                self.assertNotIn("once the person allows", text)
 
 
 class SharedSweepTest(Base):

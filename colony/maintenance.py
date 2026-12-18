@@ -429,9 +429,11 @@ def _tell(root, fresh, days):
     if not fresh:
         return []
     lines = "\n".join(f"- {p}: {why}" for p, why in fresh)
-    text = (f"The daily maintenance check found these in temp, where it clears what nothing has touched for {days} "
-            f"days (once the person allows it):\n{lines}\nIt spares them while that holds, and says so once. What must "
-            "last belongs in the project, e.g. .board/work/ (colony keeps .board/ out of git); nothing to answer.")
+    age = "24 hours" if days == 1 else f"{days} days"
+    text = (f"Colony kept these temporary files and folders after {age} without changes. "
+            f"Each stays protected while the reason listed applies.\n{lines}\n"
+            "Keep lasting work in the project, for example in .board/work/ which stays out of Git. "
+            "No reply needed.")
     try:
         mail.send(mail.address(root), text, quiet=True, by="colony")
     except Exception:
