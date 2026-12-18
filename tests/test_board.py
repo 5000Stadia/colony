@@ -22555,6 +22555,107 @@ class ThumbTest(HoursBase):
         board.track(self.root.parent / "moss")
         return other
 
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "requires isolated Chrome/Playwright")
+    def test_workspace_is_optional_and_manual_projects_survive_follow_and_layout_changes(self):
+        self.ferns()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome', args:['--no-sandbox']});
+  const base = process.argv[1];
+  try {
+    for (const width of [320,390,1100]) {
+      const page = await browser.newPage({viewport:{width,height:844}, isMobile:width<700,
+        hasTouch:true, colorScheme:width===390?'dark':'light'});
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      page.setDefaultTimeout(5000);
+      const tap = selector => page.locator(selector).tap();
+      const pair = () => page.locator('.ws-slot').evaluateAll(links => links.map(a => new URL(a.href).searchParams.get('n')));
+      const fits = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
+      const layout = async name => { await tap('.bandlist'); await tap('[data-layout='+name+']'); };
+      await page.goto(base+'/?n=plants&view=chat');
+      assert.equal(await page.locator('html.workspace').count(),0);
+      const text = page.locator('#composer textarea');
+      await text.fill('first draft'); await text.blur();
+      await page.evaluate(() => { window.firstPlayer = colonyPlayer; });
+      await layout('workspace');
+      await fits();
+      assert.equal(await text.inputValue(),'first draft');
+      await tap('#composer .gccc');
+      await tap('#composer .gclist button:has-text("ferns")');
+      await tap('#composer .gccc');
+      await page.locator('#composer input[type=file]').setInputFiles({name:'example.txt',mimeType:'text/plain',buffer:Buffer.from('trial')});
+      await tap('.bandlist');
+      await page.locator('.ws-search').fill('fern');
+      assert.equal(await page.locator('.bandrow:visible').count(),1);
+      await tap('.bandrow:visible');
+      await page.waitForURL(/n=ferns/);
+      assert.deepEqual(await pair(),['plants','ferns']);
+      await page.evaluate(async () => {
+        colonyPlayer.following = () => true;
+        colonyPlayer.writing = () => false;
+        await colonyNav.go('/?n=moss&view=chat',{automatic:true});
+      });
+      assert.deepEqual(await pair(),['plants','ferns']);
+      assert.equal(await text.inputValue(),'');
+      assert.equal(await page.evaluate(() => localStorage.getItem('page:moss')),null);
+      const target = width<700 ? '.ws-slot' : '.navrow .proj';
+      await tap(target+'[href*="n=plants"] .project-label');
+      await page.waitForURL(/n=plants.*view=chat/);
+      assert.equal(await text.inputValue(),'first draft');
+      assert.match(await page.locator('.attached').textContent(),/example.txt/);
+      assert.match(await page.locator('#composer .gccc').textContent(),/ferns/);
+      if (width<700) {
+        await tap('.ws-more');
+        const icons = await page.locator('#thumbfan .thumbdot svg').evaluateAll(ns => ns.map(n => n.innerHTML));
+        assert.ok(icons.length>=7); assert.equal(new Set(icons).size,icons.length);
+        await tap('[data-go=settings]');
+        await page.locator('.titlerow .psettings[open] .panel').waitFor();
+        assert.equal(await page.locator('.titlerow .psettings[open] > summary').textContent(),'Settings');
+        await tap('.titlerow .psettings[open] > summary');
+        await tap('.ws-more');
+        await tap('[data-go=apps]');
+      } else {
+        await tap('.bandlist'); await tap('.bandlinks button');
+      }
+      await page.locator('.appicon svg').first().waitFor();
+      assert.equal(await page.locator('.appicon svg:visible').count(),3);
+      await fits();
+      await tap('.thumbgrab');
+      await tap('.ws-usage'); await page.waitForURL(base+'/usage');
+      await fits();
+      await tap('.usage-header a'); await page.waitForURL(base+'/');
+      assert.equal(await page.evaluate(() => colonyPlayer === firstPlayer),true);
+      await layout('classic');
+      assert.equal(await page.locator('.ws-dock').isVisible(),false);
+      await tap('.bandlist');
+      await tap('.bandrow[href*="n=plants"]');
+      await page.waitForURL(/n=plants/);
+      if (!await text.count()) {
+        if (width<700) await tap('.thumbchat');
+        else await tap('.tabs a[data-view=chat]');
+      }
+      assert.equal(await text.inputValue(),'first draft');
+      assert.match(await page.locator('.attached').textContent(),/example.txt/);
+      assert.match(await page.locator('#composer .gccc').textContent(),/ferns/);
+      await page.reload();
+      assert.equal(await page.locator('html.workspace').count(),0);
+      await layout('workspace'); await page.reload();
+      assert.equal(await page.locator('html.workspace').count(),1);
+      await fits();
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e => {console.error(e);process.exitCode=1});
+"""
+        with self.served(None):
+            result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{self.server()}"],
+                                    capture_output=True, text=True, timeout=65)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_the_apps_sheet_lists_every_served_address_of_every_project_through_the_opener_and_nothing_else(self):
         from colony import serving
         self.ferns()

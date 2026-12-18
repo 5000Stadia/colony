@@ -3900,6 +3900,12 @@ def computer_html(plist, *, test_slots=False):
     pct = lambda n: f"{n * 100:.0f}%" if n >= 0.01 or not n else "<1%"
     rest_key = ("outside", "Outside colony")
 
+    quick = []
+
+    def jump(key, title, total):
+        quick.append(f"<a href='#resource-{key}'><b>{title}</b><span>{e(total)}</span></a>")
+        return f"resource-{key}"
+
     def bar(title, head, part, fmt, note=""):
         whole = part["whole"] or 1
         pieces = [(key(w), v) for w, v in part["parts"]] + [(rest_key, part["rest"])]
@@ -3919,7 +3925,9 @@ def computer_html(plist, *, test_slots=False):
                   + f"<span class='uk'><i style='{dot(paint(rest_key))}'></i>{rest_label} <b>{e(fmt(part['rest']))}</b></span>"
                   + (f"<span class='uk'><i class='disk-reserved'></i>System reserved <b>{e(fmt(reserved))}</b></span>" if reserved else "")
                   + f"<span class='uk'><i class='free'></i>Free <b>{e(fmt(part['free']))}</b></span>")
-        return (f"<div class='uwin'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
+        total = head.split(" · ")[-1] if title != "CPU" else head.split(" · ")[0]
+        target = jump(title.lower(), title, total)
+        return (f"<div class='uwin' id='{target}'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
                 f"<div class='ubar' role='img' aria-label='{e(title)}: {e(head)}'>{seg}</div>"
                 f"<div class='ulegend'>{legend}</div>{note}</div>")
     out = []
@@ -3935,7 +3943,7 @@ def computer_html(plist, *, test_slots=False):
     else:
         out.append("<p class='muted'>CPU and memory readings are unavailable.</p>")
     if test_slots:
-        out.append(test_slots_html())
+        out.append(test_slots_html(jump))
     disk = got["disk"] if got else resources.disk(plist)
     if disk:
         shares = ("Counting each project's share in the background." if not disk["at"] else
@@ -3944,12 +3952,13 @@ def computer_html(plist, *, test_slots=False):
         note = f"<p class='muted ucount'>Live totals. {shares}{scratch_note(gb)}</p>"
         used = disk["whole"] - disk["free"] - disk.get("reserved", 0)
         out.append(bar("Disk", f"{gb(used)} of {gb(disk['whole'])} used · {gb(disk['free'])} free", disk, gb, note))
-    return ("<h2>This computer</h2><div class='card'>" + "".join(out)
+    summary = "<div class='resource-links'>" + "".join(quick) + "</div>" if quick else ""
+    return ("<h2>This computer</h2>" + summary + "<div class='card'>" + "".join(out)
             + "<p class='muted ucount'>A project's part is its console and all it started; on disk, its folder, its "
               "temp folder and its conversations. Colony itself is the board and what it runs. Live while this page is open.</p></div>")
 
 
-def test_slots_html():
+def test_slots_html(jump=None):
     """The test pool's reservations, grouped by the label shown by colony run --status."""
     from . import cores
     try:
@@ -3962,7 +3971,10 @@ def test_slots_html():
         label = who.get("label") or (f"PID {who['pid']}" if who.get("pid") else "Unknown run")
         runs[label] = runs.get(label, 0) + 1
     labels = "".join(f"<span class='uk'>{e(label)} <b>{n} {'slot' if n == 1 else 'slots'}</b></span>" for label, n in runs.items())
-    return (f"<div class='uwin'><div class='uhead'><b>Test slots</b><span class='muted'>{len(held)} of {total} reserved</span></div>"
+    head = f"{len(held)} of {total} reserved"
+    if jump:
+        jump("slots", "Test slots", head)
+    return (f"<div class='uwin' id='resource-slots'><div class='uhead'><b>Test slots</b><span class='muted'>{head}</span></div>"
             + (f"<div class='ulegend'>{labels}</div>" if labels else "") + "</div>")
 
 
@@ -4468,7 +4480,7 @@ def band_list(plist, pid, listed):
     return (f"<div class='bandshade' hidden></div><div class='bandpop' role='dialog' aria-label='All projects' hidden>"
             # (R264) on a phone the board's Overview is reached from here: the top bar's left names the page instead
             "<div class='bandlinks'><a class='bandhome' href='/'>Overview</a><a href='/usage'>Usage</a></div>"
-            f"<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
+            f"{LAYOUT_PICKER}<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
             f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}</div>")
 
 
@@ -4497,7 +4509,7 @@ def player_js(nests=None):
 
 def _player_js(nests):
     from . import pins, voice
-    return (PLAYER.replace("@ICONS@", json.dumps(ICONS)).replace("@SAMPLE@", json.dumps(voice.SAMPLE))
+    return (WORKSPACE_JS + PLAYER.replace("@ICONS@", json.dumps(ICONS)).replace("@SAMPLE@", json.dumps(voice.SAMPLE))
             .replace("@NESTS@", nests).replace("@RECIPIENTS@", json.dumps(RECIPIENT_BUTTONS))
             .replace("@UPLOAD@", str(pins.UPLOAD_LIMIT)))
 
@@ -4638,11 +4650,37 @@ def voice_on(reg=None):
     return (reg or registry())["settings"].get("read_aloud", True) is not False
 
 
+LAYOUT_PICKER = (
+    "<div class='layout-picker' role='group' aria-label='Board layout'>"
+    "<button type='button' data-layout='classic'>Classic</button>"
+    "<button type='button' data-layout='workspace'>Workspace</button></div>")
+
+LAYOUT = """
+(() => {
+  const root = document.documentElement;
+  const choose = (layout) => {
+    root.classList.toggle('workspace', layout === 'workspace');
+    document.querySelectorAll('.layout-picker button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.layout === layout)));
+    document.dispatchEvent(new Event('colony-layout'));
+    window.colonyPlayer?.placeSoon?.();
+  };
+  document.querySelectorAll('.layout-picker button').forEach(b => b.addEventListener('click', () => {
+    try { localStorage.setItem('board-layout', b.dataset.layout); } catch (e) {}
+    choose(b.dataset.layout);
+  }));
+  choose(root.classList.contains('workspace') ? 'workspace' : 'classic');
+})();
+"""
+
+
 def board_head(title="Colony"):
     return (f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
             f"<title>{e(title)}</title><meta name='application-name' content='Colony'>"
             f"<meta name='apple-mobile-web-app-title' content='Colony'><meta name='colony-player' content='{player_version()}'>"
-            f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>")
+            f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
+            "<script>try { if (localStorage.getItem('board-layout') === 'workspace') "
+            "document.documentElement.classList.add('workspace'); } catch (e) {}</script>")
 
 
 def shell(reg, pid, body, wide=False, *, chat=False):
@@ -4654,7 +4692,7 @@ def shell(reg, pid, body, wide=False, *, chat=False):
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
             f"<main{' class=wide' if wide else ''}{' data-chat-opening' if chat else ''}>"
             f"{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}"
-            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}</script>{CHAT_REVEAL if chat else ''}</body></html>")
+            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}window.boardWorkspace?.mount();{LAYOUT}</script>{CHAT_REVEAL if chat else ''}</body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -4682,6 +4720,7 @@ LASTPAGE = """
       if (last && !inside) { const to = new URL(last, location.href); to.searchParams.delete('p'); to.searchParams.set('n', q.get('n'));
         if (to.pathname + to.search !== here) return window.colonyNav ? colonyNav.replace(to.pathname + to.search) : location.replace(to.pathname + to.search); }
     }
+    if (window.colonyAutomatic && document.documentElement.classList.contains('workspace')) return;
     if (proj) localStorage.setItem('page:' + proj, here);
     localStorage.setItem('lastpage', here);
   } catch (e) {}
@@ -4737,6 +4776,7 @@ THUMB = """
       const name = link.querySelector('.tablabel').textContent;
       const b = document.createElement('button'); b.type = 'button'; b.className = 'thumbgo';
       b.innerHTML = "<span class='thumbdot'>" + svg(paths[link.dataset.view]) + "</span><span class='thumbsay'></span>";
+      b.dataset.view = link.dataset.view;
       const label = b.querySelector('.thumbsay');
       const current = link.matches('.on');
       if (current) b.setAttribute('aria-current', 'page');
@@ -4793,7 +4833,7 @@ THUMB = """
   const apps = () => { unname(); fanned(false); sheet.hidden = shade.hidden = false; t.classList.add('away'); named.hidden = true;
     list.innerHTML = "<p class='muted'>Looking…</p>";
     fetch('/apps', {cache: 'no-store'}).then((r) => r.ok ? r.text() : Promise.reject(r.status))
-      .then((h) => { list.innerHTML = h; named.hidden = !list.querySelector('a.app'); })
+      .then((h) => { list.innerHTML = h; window.boardWorkspace?.decorateApps(list); named.hidden = !list.querySelector('a.app'); })
       .catch(() => { list.innerHTML = "<p class='muted'>The board isn't answering: try again.</p>"; }); };
   const naming = async () => {
     const form = sheet.querySelector('.appnames');
@@ -4962,6 +5002,8 @@ PLAYER = """
     if (touched && ev.detail) return;                    // a compatibility click must not open a second picker
     const file = button.form && button.form.querySelector('input[type=file]'); if (file) file.click(); });
   const busy = () => !!(window.colonyPlayer && window.colonyPlayer.busy());
+  // Keep an unsent Workspace draft in this tab even on the way back through Classic.
+  const keepPage = () => busy() || window.boardWorkspace?.hasDraft();
   // A page the person's own tap loads whole (a link or a form with nothing being read, which change the page in place
   // only while something is): the page after the load knows it was theirs, for ten seconds, so Follow lets go there
   // as it does on a page changed in place. A page reopened by the phone, or reloaded, carries no mark.
@@ -5036,6 +5078,7 @@ PLAYER = """
     [...document.body.childNodes].forEach((n) => { if (!kept.includes(n)) n.remove(); });
     const fresh = [...doc.body.childNodes].map((n) => document.adoptNode(n));
     if (kept.length) kept[0].before(...fresh); else document.body.append(...fresh);
+    window.colonyAutomatic = !!how.automatic;
     window.dispatchEvent(new CustomEvent('colony-view', {detail: {follow: !!how.automatic}}));   // by the reading, or by the person's hand
     window.colonyFrom = from;
     readingFollow.programmatic(() => scrollTo(0, how.y || 0));
@@ -5069,7 +5112,7 @@ PLAYER = """
   }, true);
   // While something is being read, a link or a form on the board changes the page in place, so the voice goes on
   O.add.call(window, 'click', (ev) => {
-    if (ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || !busy()) return;
+    if (ev.defaultPrevented || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || !keepPage()) return;
     const a = ev.target.closest && ev.target.closest('a[href]');
     if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;
     const u = new URL(a.href, location.href);
@@ -5095,8 +5138,8 @@ PLAYER = """
     else go(action.href, {method, body: multi ? d : new URLSearchParams(d), form: f});
   });
   O.add.call(window, 'submit', (ev) => { if (ev.isTrusted && !ev.defaultPrevented) handLoad(); });
-  window.colonyNav = {keep: O, prefetch, go: (u, how = {}) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() || how.automatic ? go(new URL(u, location.href).href, how) : (handLoad(), location.href = u),
-    replace: (u) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() ? go(new URL(u, location.href).href, {replace: true}) : location.replace(u),
+  window.colonyNav = {keep: O, prefetch, go: (u, how = {}) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : keepPage() || how.automatic || document.documentElement.classList.contains('workspace') ? go(new URL(u, location.href).href, how) : (handLoad(), location.href = u),
+    replace: (u) => document.documentElement.classList.contains('media-open') ? Promise.resolve() : keepPage() ? go(new URL(u, location.href).href, {replace: true}) : location.replace(u),
     reload: () => document.documentElement.classList.contains('media-open') ? Promise.resolve() : busy() ? go(location.href, {replace: true}) : location.reload()};
 })();
 (() => {
@@ -7067,6 +7110,7 @@ CHIPS = """
   const open = (yes) => { pop.hidden = shade.hidden = !yes; btn.setAttribute('aria-expanded', String(yes));
     if (yes) { pop.style.setProperty('--bandtop', Math.round(btn.getBoundingClientRect().bottom) + 'px'); sort(); } };
   btn.addEventListener('click', () => open(pop.hidden));
+  document.addEventListener('colony-layout', () => { if (!pop.hidden) { open(false); btn.focus({preventScroll:true}); } });
   shade.addEventListener('click', () => open(false));
   addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !pop.hidden) open(false); });
   pop.querySelector('.bandsort').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
@@ -7402,6 +7446,7 @@ async function poll() {
     });
     reorder(st.nav);
     if (window.bandRecent) bandRecent(st.recent);
+    document.querySelector('nav')?.dispatchEvent(new Event('colony-activity'));
     if (headerChanged || footChanged) pollBody.querySelector('main')?.dispatchEvent(new Event('colony-work-bands'));
   } catch (e) {}
   finally { pollReading = false; pollAbort = null; }
@@ -9535,9 +9580,24 @@ CHAT = """
   const answering = (text, source, t, all) => { replyTo = text.trim() ? (source || firstWords(text, 8)) : '';
     replyT = t || ''; replyAll = all || text; replyLabel = firstWords(text, 2); replied(); };
   replying.querySelector('.unreply').addEventListener('click', () => { answering(''); ta.focus(); });
+  // Workspace switches keep the draft and its delivery context together in this tab.
+  window.boardWorkspace?.chat(() => ({
+    text: ta.value, start: ta.selectionStart, end: ta.selectionEnd, files: [...file.files],
+    to: address.draft.to, cc: address.draft.cc, replyTo: sendBtn.disabled ? '' : replyTo, replyT, replyAll, replyLabel, when: how.value
+  }), (d) => {
+    ta.value = d.text;
+    ta.setSelectionRange(d.start, d.end);
+    if (d.files.length) {
+      const dt = new DataTransfer(); d.files.forEach(f => dt.items.add(f)); file.files = dt.files; chosen();
+    }
+    address.draft.to = d.to; address.draft.cc = d.cc; address.draw();
+    ({replyTo, replyT, replyAll, replyLabel} = d);
+    how.value = d.when; howShown(); addressChanged(); grow();
+  });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (sendBtn.disabled) return;
+    if (address.target().key === '') { address.choose(); return; }
     const text = ta.value.trim(), fs = [...file.files], here = toThisChat();
     if (!text && !fs.length && !(replyTo && !here)) {      // a forward goes with no words of theirs
       if (!here || !box.querySelector('.chatlive.busy')) return;
@@ -10569,7 +10629,8 @@ def hair_html(reg=None):
                    or f"<span style='width:{used:.2f}%'></span>")
             when = resets_words(r, now)
             words = f"{prov.label} {used:g}% of the week" + (f", resets {when}" if when else "")
-            lines.append(f"<span class='hl' title='{e(words)}'>{seg}</span>")
+            lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%'>"
+                         f"<span class='hl-track'>{seg}</span></span>")
             said.append(words)
     except Exception:
         lines = []
@@ -10694,13 +10755,17 @@ def usage_page(reg):
     placed = f"<p class='card usage-placement'>{e(where)}</p>" if where else ""
     roots = projects(reg, adopt=False)
     return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
-            "<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a></div></header>"
+            f"<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a>{LAYOUT_PICKER}</div></header>"
             "<main><div class='usage-title'><h1>Usage</h1><div>"
             "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a></div></div>"
             f"<section id='programs'>{tokens_html(heading='Programs')}{placed}</section>"
             f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
             f"<section id='computer'>{computer_html(roots, test_slots=True)}</section></main>"
-            f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1');</script>"
+            f"<script>{LAYOUT}"
+            "document.querySelector('.usage-header a').addEventListener('click', ev => {"
+            "if (window.colonyNav && document.documentElement.classList.contains('workspace') && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {"
+            "ev.preventDefault(); colonyNav.go(ev.currentTarget.href); }});"
+            f"{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1');</script>"
             "</body></html>")
 
 
@@ -15557,7 +15622,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             view = (q.get("view") or ["overview"])[0]           # switching to a project starts on its Overview
             return self._send(200, render(reg, pid, view, (q.get("all") or [""])[0], (q.get("lib") or [""])[0],
-                                          settings_open=q.get("settings") in (["turbo"], ["throttle"]),
+                                          settings_open=q.get("settings") in (["turbo"], ["throttle"], ["project"]),
                                           turbo_result=(q.get("turbo_result") or [""])[0],
                                           turbo_program=(q.get("program") or [""])[0],
                                           throttle_result=(q.get("throttle_result") or [""])[0]).encode())
@@ -17186,6 +17251,7 @@ def serve(port, lan=False, watch=True):
         httpd.server_close()
 
 
+WORKSPACE_JS = (Path(__file__).parent / "static" / "workspace.js").read_text()
 CSS = """
 /* a length, so the page's scripts read the room under the box as pixels whatever sum gives it */
 @property --board-foot { syntax:'<length>'; inherits:true; initial-value:0px }
@@ -18711,7 +18777,7 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
   html.thumbseat.cpsmall .chat details.needs { right:10px; bottom:calc(var(--stko, 64px) + 4px);
     max-height:calc(100dvh - var(--stko, 64px) - 120px) }
 }
-"""
+""" + (Path(__file__).parent / "static" / "workspace.css").read_text()
 
 
 def _marks():

@@ -77,6 +77,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 
 ## What you get
 
+- **Two board layouts.** Classic is the default. Open **All projects** at the top left and choose
+  **Workspace** to try it. The same menu switches back. Each browser remembers its choice and follows
+  the device's light or dark setting. On a phone, the two projects you last chose stay a tap apart.
+  Each opens on its last view, and following the player leaves your shortcuts in place. Search the full
+  list by project or nest. Tap the chart for **Usage**, or **More → Apps** in a project for app icons
+  and names. Both layouts share one Inbox and player. Unsent Workspace chat drafts and attachments
+  stay in memory while switching projects in the same tab. Reloading or closing the tab clears them.
 - **Every project's live console**, in the browser and on a phone (swipe to scroll, a key row for
   Esc/Tab/arrows, full screen). Sessions run in tmux, so closing the page stops nothing, and
   `tmux attach -t board-…` reaches the same session from a terminal.

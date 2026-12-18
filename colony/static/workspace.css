@@ -1,0 +1,176 @@
+/* A per-browser choice. Both layouts use the same projects, activity feed and player. */
+.layout-picker { display:flex; padding:3px; margin:8px 0 12px; background:var(--sunk); border-radius:12px; gap:3px }
+.layout-picker button { margin:0; flex:1; min-height:44px; padding:4px 10px; font:inherit; font-size:14px;
+  font-weight:650; color:var(--muted); background:transparent; border:0; border-radius:9px; cursor:pointer }
+.layout-picker [aria-pressed=true] { background:var(--board-accent); color:var(--card) }
+.usage-header .layout-picker { margin:4px 0 }
+@media (max-width:540px) {
+  .usage-header > div { flex-wrap:wrap; gap:0 }
+  .usage-header .layout-picker { width:100%; margin:0 0 6px }
+}
+.hair .hl .hl-track { background:transparent; flex:1; display:flex }
+.ws-pair, .ws-name, .ws-dock, .resource-links,
+html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws-empty),
+.workspace .ws-miss, .workspace .ws-filtered .bandhead { display:none !important }
+.workspace .resource-links { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(min(134px,48%),1fr)); gap:6px; margin:6px 0 }
+.resource-links a { display:grid; gap:2px; padding:8px 12px; background:var(--card); color:var(--ink); font-size:13px;
+  text-decoration:none; border-radius:12px; border:1px solid var(--line); font-variant-numeric:tabular-nums }
+.resource-links b { display:flex; justify-content:space-between; color:var(--board-accent); font-size:14px }
+.resource-links b::after { content:'↓' }
+.workspace #computer .uwin { scroll-margin-top:10px }
+.workspace #computer .uwin:target { outline:2px solid var(--board-accent); outline-offset:4px; border-radius:6px }
+.workspace .bandpop { border-radius:18px; padding:12px; width:min(500px, calc(100vw - 16px)); line-height:1.3 }
+.workspace .bandshade { background:rgba(5,15,19,.53) }
+.ws-heading { display:flex; justify-content:space-between; align-items:center; font-size:18px; font-weight:720; margin-bottom:8px }
+.ws-heading button, .ws-extra:is(button) { min-height:44px; font-size:13px; padding:6px 12px; border:0; border-radius:10px; font-weight:700;
+  background:var(--sunk); color:var(--board-accent); cursor:pointer }
+.ws-search { width:100%; min-height:44px; padding:8px 12px; border:1px solid var(--line); border-radius:12px;
+  color:var(--ink); background:var(--bg); font-size:16px; margin-bottom:8px }
+.workspace .bandlinks { gap:4px }
+.workspace .bandlinks > * { flex:1; font-size:13px; padding:2px; min-width:0; color:var(--board-accent) }
+.workspace .bandsort { border-radius:10px }
+.workspace .bandsort button { min-height:44px }
+.workspace .bandrows { display:grid; gap:6px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.workspace .bandhead { grid-column:1/-1 }
+.workspace :is(.bandrow, .proj) { --tint:var(--pc,var(--board-accent)) }
+@media (prefers-color-scheme:dark) { .workspace :is(.bandrow, .proj) { --tint:var(--pcd,var(--board-accent)) } }
+.workspace .bandrows .bandrow, .workspace nav .proj:not(.home):not(.on) {
+  background:color-mix(in srgb,var(--tint) 12%,var(--card)); color:var(--ink); border-radius:12px; margin:0 }
+.workspace .bandrows .bandrow.on { outline-color:var(--tint) }
+.workspace .bandrow .prowline { flex-wrap:wrap; gap:4px; font-size:14px; line-height:1.35 }
+.workspace .bandrow .prowline > b { max-width:calc(100% - 22px); color:var(--tint) }
+.workspace .bandrow .pwork { flex-basis:100%; order:2 }
+.workspace .bandrow .ws-view { order:3; color:var(--muted); font-size:12px }
+.workspace .bandrow .hdots { order:4; margin-left:auto; max-width:100% }
+.workspace .bandrow .psub { font-size:12px }
+.workspace .navfoot .ws-usage { display:flex; align-items:center; gap:10px }
+.workspace .hair { position:static; padding:6px 10px; gap:8px }
+.workspace .hair .hl { background:none; height:auto; align-items:center; gap:6px; font-size:12px; font-weight:650; color:var(--ink) }
+.workspace .hair .hl::before { content:attr(data-program) }
+.workspace .hair .hl::after { content:attr(data-used); font-variant-numeric:tabular-nums }
+.workspace .hair .hl .hl-track { height:6px; border-radius:4px; overflow:hidden; background:var(--line) }
+.workspace nav .proj.on { border-radius:12px; color:var(--card); background:var(--tint) }
+.workspace .navrow .proj { margin:0; overflow:hidden }
+.workspace nav .bandlist { border-radius:12px; color:var(--board-accent); font-weight:700 }
+@media (min-width:701px) {
+  .workspace nav { display:flex; flex-direction:column; gap:6px; width:236px; padding:10px }
+  .workspace nav :is(.proj,.navfoot,.sline,.hair,.bandlist) { flex-shrink:0 }
+  .workspace nav .navfoot a { justify-content:flex-start }
+  .workspace nav .bandlist { order:-3; min-height:44px; margin:0 }
+  .workspace nav .hair { order:-2 }
+  .workspace nav .navfoot { order:-1; margin:0; padding:4px 0; gap:0 }
+  .workspace nav .navfoot a { min-height:36px }
+  .workspace nav .proj.home { padding:8px 10px; margin:0 }
+  .workspace nav .proj .sline { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .workspace nav .proj.on .sline { color:inherit }
+  .workspace .tabs { flex-wrap:wrap }
+  .workspace body:has(nav) :is(.cplayer,.gc,.cpsheet) { left:236px }
+  .workspace body:has(nav) .chat details.needs { left:246px }
+}
+@media (max-width:700px) {
+  .workspace body > nav { display:flex; flex-direction:column; background:var(--card); padding:0 10px 6px; gap:6px }
+  .workspace nav :is(.home,.pinjump), .workspace .navfoot a[href="/settings"], .workspace .navfoot .ws-usage span { display:none !important }
+  .workspace nav .band { display:contents }
+  .workspace nav .bandlist { order:-2; width:fit-content; padding:0 4px; min-height:44px; gap:6px; font-size:18px; background:transparent }
+  .workspace nav .bandlist .ws-name { display:inline !important }
+  .workspace nav .bandlist[aria-expanded=true] { color:var(--board-accent) }
+  .workspace nav .navfoot { --ring:var(--card) !important; right:8px; gap:6px }
+  .workspace nav .proj.home.on ~ .band .navfoot a { color:var(--bk,var(--ink)) }
+  .workspace nav .hair { order:-1; flex-direction:row; flex-wrap:wrap; gap:3px 14px; padding:0 2px 3px; margin-top:-3px }
+  .workspace nav .hair .hl { flex:1 1 130px; min-width:0 }
+  .workspace nav .navrow { flex:none; gap:5px; align-items:stretch }
+  .workspace nav .navrow:not(:has(.proj.pinchip:not(.ws-paired), .proj:not(.ws-paired) .working)) { display:contents }
+  .workspace nav .navrow .proj:is(.ws-paired,:not(.pinchip):not(:has(.working))) { display:none }
+  .workspace nav .navrow .proj { min-width:84px; max-width:168px; flex:1 0 auto; min-height:44px; border-radius:11px;
+    align-items:center; justify-content:center; padding:4px 8px; font-size:13px; line-height:1.25 }
+  .workspace nav .proj .pname { min-width:0; max-width:100%; gap:5px }
+  .workspace nav .proj > .hdots { margin:3px 0 1px; max-width:100% }
+  .workspace nav .ws-pair:not(:empty) { display:flex !important; gap:6px; align-items:stretch }
+  .workspace .ws-pair a.proj { flex:1; min-width:0; padding:6px 9px; align-items:flex-start; flex-direction:column; justify-content:center;
+    font-size:14px; line-height:1.3; overflow:hidden; min-height:48px; position:relative }
+  .workspace .ws-pair .ws-view { font-size:12px; opacity:.94 }
+  .workspace .ws-pair .proj .hdots { position:absolute; bottom:7px; right:8px; max-width:calc(100% - 82px); overflow:hidden }
+  .workspace .ws-grid { display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:52px;
+    gap:2px; background:var(--sunk); border-radius:12px; color:var(--board-accent); font-size:11px; font-weight:650; border:0; padding:4px 6px }
+  .workspace .bandpop { top:auto; bottom:0; width:100%; left:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom));
+    max-height:90dvh; border-radius:22px 22px 0 0 }
+  .workspace .bandpop .layout-picker { margin:6px 0 10px }
+  .workspace .bandpop .bandrow { padding:9px }
+  .workspace body:has(nav) #computer .uwin { scroll-margin-top:calc(var(--navh,0px) + 10px) }
+  html.workspace:has(.ws-dock) { --board-foot:calc(58px + env(safe-area-inset-bottom)) }
+  .workspace body:not(.typing,.gctyping,.focus):not(:has(.qeditor)) .ws-dock { display:flex !important; position:fixed;
+    z-index:46; bottom:0; left:0; right:0; background:var(--card); border-top:1px solid var(--line);
+    border-radius:16px 16px 0 0; padding:4px 4px calc(4px + env(safe-area-inset-bottom)); gap:2px }
+  .workspace .ws-dock > * { position:relative; flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center;
+    min-width:0; height:50px; gap:3px; padding:0; font:inherit; font-size:12px; font-weight:650; line-height:1.2;
+    text-decoration:none; background:none; border:0; color:var(--muted); border-radius:11px }
+  .workspace .ws-dock > [aria-current], html.workspace.autoon .ws-player, html.workspace.cpgo .ws-player {
+    background:color-mix(in srgb,var(--accent) 14%,var(--card)); color:var(--accent) }
+  .workspace .ws-dock .tabmark { position:absolute; top:4px; right:15% }
+  .workspace .ws-unheard:not(:empty), .workspace body:has(.thumbbtn.marked) .ws-more::after {
+    position:absolute; top:2px; right:10%; border-radius:12px; font-size:11px; color:var(--card); padding:2px 4px; background:var(--accent) }
+  .workspace body:has(.thumbbtn.marked) .ws-more::after { content:''; padding:4px; background:var(--flag) }
+  .workspace #thumb:not(.open), .workspace .thumbchat, .workspace body:has(.ws-dock) .cppill:not(.held) { display:none }
+
+  .workspace #thumb.open .thumbbtn { display:none }
+  .workspace #thumb.open .thumbfan { max-height:calc(100dvh - var(--board-foot) - 14px) }
+  .workspace body:has(#thumb.project):not(.typing) .toend { right:12px; bottom:calc(var(--stk, 64px) + var(--ndh,0px) + 12px) }
+  html.workspace.thumbseat body:has(#thumb):not(.gctyping) .gchead { max-width:100% }
+  .workspace body:has(.ws-dock) main { padding-bottom:calc(26px + var(--board-foot)) }
+  .workspace .chat details.needs { right:10px }
+  html.workspace:is(.media-open,.answering) .ws-dock { visibility:hidden }
+  @media (max-width:365px) {
+    .workspace nav .navfoot { right:3px; gap:1px }
+    .workspace nav .bandlist { font-size:16px }
+    .workspace .ws-dock > *, .workspace .bandlinks > * { font-size:11px }
+    .workspace .hair .hl { font-size:11px; gap:4px }
+    .workspace .ws-pair .proj .hdots { max-width:calc(100% - 72px) }
+  }
+}
+
+/* The same destinations, labels and activity marks as the Classic fan. */
+.workspace .thumbsheet { padding:6px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:24px 24px 0 0 }
+.workspace .thumbhead { font-size:20px; color:var(--ink); margin:2px 0 20px }
+.workspace .thumbhead .thumbname { min-height:44px; padding:8px 14px; background:var(--sunk); border-radius:12px; font-weight:650 }
+.workspace .apps { grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:22px 10px }
+.workspace .app { padding:0; gap:9px; -webkit-tap-highlight-color:transparent }
+.appicon svg, .workspace .app-letter { display:none }
+.workspace .appicon { width:62px; height:62px; border-radius:17px; color:white; --base:var(--tc);
+  background:radial-gradient(ellipse at 22% 0%,#ffffff38,transparent 70%),
+    linear-gradient(var(--angle),var(--base),color-mix(in srgb,var(--base) 68%,#15203c));
+  box-shadow:inset 0 1px 2px #ffffff70,inset 0 -2px 4px #0002,0 4px 9px #0002 }
+.workspace .appicon svg { display:block; width:65%; height:65%; filter:drop-shadow(0 1px 1px #0002) }
+.workspace .appname, .workspace .appport { text-align:center; overflow-wrap:anywhere; white-space:normal; line-height:1.24; font-weight:550 }
+.workspace .appport { max-width:100% }
+.workspace .app:active .appicon { transform:scale(.95) }
+.workspace .appnamerow .appicon { width:40px; height:40px; border-radius:12px }
+@media (prefers-color-scheme:dark) { .workspace .appicon { --base:color-mix(in srgb,var(--tc) 62%,var(--tcd)) } }
+@media (min-width:701px) {
+  .workspace .bandlinks button { display:block }
+  html.workspace .thumbsheet:not([hidden]), html.workspace .thumbshade:not([hidden]) { display:block !important }
+  html.workspace .thumbsheet { width:560px; margin:auto; bottom:12%; border-radius:24px }
+}
+@media (max-width:700px) {
+  .workspace #thumb.open { position:fixed; inset:auto 0 0 !important; width:100%; z-index:49 }
+  .workspace #thumb.open .thumbfan { position:static; width:100%; display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+    padding:14px 14px calc(24px + env(safe-area-inset-bottom)); border-radius:24px 24px 0 0; gap:10px;
+    background:var(--card); border:1px solid var(--line); box-shadow:0 -10px 42px #0002; max-height:85dvh }
+  .workspace .thumbfan .ws-heading { grid-column:1/-1; width:100%; padding:0 4px; margin:0; font-size:20px }
+  .workspace .thumbfan .thumbgo { flex-direction:column; align-items:center; gap:7px; padding:13px 3px 10px; justify-content:flex-start;
+    --tone:var(--board-accent); background:var(--bg); border:1px solid var(--line); border-radius:16px; min-height:100px }
+  .workspace .thumbfan .thumbgo[aria-current] { background:color-mix(in srgb,var(--tone) 10%,var(--card)); border-color:var(--tone) }
+  .workspace .thumbgo[data-view=roadmap] { --tone:#4275bc }
+  .workspace .thumbgo[data-view=library] { --tone:#ac6040 }
+  .workspace .thumbgo[data-view=showcase] { --tone:#b34f80 }
+  .workspace .thumbgo[data-view=chat] { --tone:#238269 }
+  .workspace .thumbgo[data-view=console] { --tone:#536180 }
+  .workspace .thumbgo[data-go=apps] { --tone:#775abe }
+  .workspace .thumbgo[data-go=settings] { --tone:#477e96 }
+  .workspace .thumbgo[data-go=aim] { --tone:#c25255 }
+  .workspace .thumbfan .thumbgo .thumbdot { color:white; background:linear-gradient(145deg,color-mix(in srgb,var(--tone) 84%,white),var(--tone));
+    border:none; box-shadow:inset 0 1px 1px #fff5,0 3px 7px #0001; border-radius:14px }
+  .workspace .thumbfan .thumbgo .thumbsay { background:none; box-shadow:none; color:var(--ink); font-size:13px; padding:0;
+    text-align:center; white-space:normal; max-width:100%; justify-content:center; gap:3px; line-height:1.24; font-weight:650; flex-wrap:wrap }
+  .workspace .thumbfan .thumbgo:active { background:var(--sunk) }
+  .workspace .ws-pair .proj .hdots { height:20px; bottom:3px; padding:4px 6px 0 0 }
+}

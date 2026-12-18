@@ -97,6 +97,9 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 ## M2 — The board: every project on one page
 
+The optional Workspace layout in R178 keeps two projects a tap apart on phones. Both layouts use
+the same Inbox, player and Usage readings. Classic remains the default during the trial.
+
 The R325 phone review found Connections on the first screen at both 320 and 390 pixels.
 An independent reviewer reached Usage, saved a voice setting and followed a project link back to
 the default intelligence slider. The person approved the revised layout on Dec 17.
@@ -120,6 +123,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R123 The player as the unheard line
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
+- [?] R178 Switch between Classic and Workspace on one board and return to each project where it was left (related: R175, R310, R325)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
@@ -428,7 +432,7 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [x] R251 Tab icons read at a glance: the person picked per meaning (note n0e19d39c): a turning cog (working), a ticking clock (only helpers or commands), a purple ! (needs you), a solid green dot (ready), a red power sign (off), a moon (asleep), a figure per helper and an amber hourglass for a quiet one (related: R136); approved Dec 9 (note n85af30b7)
 - [x] R250 More voices in Chat: each other language's pair, six free voices, and a named blend of every voice, picked by ear from three (97 in all)
 - [x] R177 A hairline usage meter per provider, always in view, as an option
-- [ ] R178 The top bar and the status pages, redesigned — the person's direction, Nov 19, low priority by their word; waits for them (related: R175)
+- Revisit the remaining notices and status pages after the optional navigation trial in R178, when requested.
 - [~] R179 Protect new hosted sign-ins and approvals from agents, including at installation, upgrade and restore. On hold: restricted workspaces deferred by g98e4341a until an unmet need warrants isolation (related: R103, R166, R309)
 - [ ] R118 Programs reached other than through tmux
 - [ ] R79 When a real project runs with two agents
