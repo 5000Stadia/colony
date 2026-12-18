@@ -120,7 +120,7 @@ the default intelligence slider. The final check is how the groups feel on a rea
 - [x] R123 The player as the unheard line
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
-- [?] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
+- [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
 - [x] R204 History reaches back across every project
