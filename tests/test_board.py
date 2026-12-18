@@ -15777,6 +15777,8 @@ class UsagePageTest(BoardBase):
         self.assertNotIn("All projects", page)
         self.assertNotIn("class='proj", page)
         self.assertIn("<h2>Programs</h2>", page)
+        self.assertIn("href='#intelligence'", page)
+        self.assertIn("data-preview='/usage/intelligence'", page)
         self.assertIn("Claude Code</h3>", page)
         self.assertIn("Codex</h3>", page)
         clock = time.strftime("%-I:%M %p" if time.localtime(self.resets)[:3] == time.localtime()[:3] else "%a %-I:%M %p",
@@ -15975,6 +15977,17 @@ const {chromium} = require('/opt/colony-test-playwright');
       assert.match(await page.locator('#throttle.pace-acting').innerText(), /Holding 1 project between turns/);
       assert.match(await page.locator('#turbo-codex.pace-acting').innerText(), /Turning up queued work/);
       await page.screenshot({path: artifacts + '/usage-' + width + '.png', fullPage: true});
+      await page.locator("a[href='#intelligence']").click();
+      const preview = page.locator('#intelligence');
+      await preview.locator('.balance-chart:visible, p.muted').first().waitFor();
+      if (await preview.locator('.balance-chart').count()) {
+        await preview.locator('[data-role]').selectOption('rote');
+        assert.match(await preview.locator('h3').innerText(), /Rote/);
+        await preview.locator('input[type=range]').fill('6');
+        assert.equal(await preview.locator('output').innerText(), 'Economy +3');
+        assert.equal(await preview.locator('form').count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      }
       if (phone) {
         await page.getByRole('link', {name: 'Pacing dials'}).click();
         assert.equal(new URL(page.url()).hash, '#pacing');

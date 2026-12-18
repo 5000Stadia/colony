@@ -9,6 +9,51 @@ from . import bench, intelligence, providers
 ROLES = {'main': 'Lead agent', 'routine': 'Routine helper', 'chores': 'Chores helper', 'rote': 'Rote helper',
          'step-up': 'Step-up helper', 'consultant': 'Consultant'}
 
+GUIDE = {
+    'main': 'The primary agent steers the project. Balanced aims halfway from the cost curve’s bend to the everyday ceiling. The lead keeps a competitive choice inside the range to avoid needless changes.',
+    'routine': 'Builds and reviews. Balanced aims one quarter of the way from the bend to the everyday ceiling.',
+    'chores': 'Small changes and checks. Balanced aims at the bend, where extra intelligence starts getting more expensive.',
+    'rote': 'Mechanical tasks. Auto looks for the most Intelligence Index points per dollar at every slider position.',
+    'step-up': 'One difficult diagnosis. Auto aims at the highest eligible score, including models with a separate weekly limit.',
+    'consultant': 'Independent advice on consequential decisions. Auto uses the same high target as a step-up helper.',
+}
+
+
+def choice(family, role, pick, dot, waiting):
+    """One provider's recommendation, backed by the same point as the Settings preview."""
+    model, metrics, target = 'No comparable choice', 'Keep the accepted model', ''
+    if pick:
+        evidence = pick['evidence']
+        model = escape(bench.name(pick['model'])) + (' · ' + escape(pick['effort']) if pick.get('effort') else '')
+        metrics = f"Index {evidence['score']:g} · ${evidence['cost']:.4g}/task"
+        if evidence['target'] is not None:
+            bend = f" · Bend {evidence['floor']:g}" if evidence['floor'] is not None else ""
+            target = f"Target {evidence['target']:g}{bend} · Ceiling {evidence['ceiling']:g}"
+    return (f"<tr data-family='{escape(family)}' data-role='{escape(role)}' data-pick='{dot}' data-target='{target}'"
+            f"{' data-approval' if waiting else ''}><th scope='row'>{escape(providers.get(family).label)}</th>"
+            f"<td>{model}<small>{metrics}{' · Approval required' if waiting else ''}</small></td></tr>")
+
+
+def preview(points, families, roles, default, selected, panels):
+    graph = chart(points, families, roles, default)
+    if not points:
+        return graph
+    label = escape(intelligence.POSITIONS[selected])
+    notes = ''.join(f"<p data-guide='{role}' hidden>{escape(GUIDE[role])}</p>" for role in roles)
+    return (f"<div class='model-explore'><label>Preview balance <output>{label}</output>"
+            f"<input type='range' min='0' max='6' step='1' value='{selected}' aria-valuetext='{label}'>"
+            "<span>Intelligence</span><span>Economy</span></label>" + graph + "</div>"
+            "<div class='model-guide'><h3></h3>" + notes + "<b data-target-line></b>"
+            "<div aria-live='polite'>" + ''.join(panels) + "</div>"
+            "<details><summary>How the scores work</summary>"
+            "<p>Higher points score better. Farther right costs more per benchmark task. The cost axis uses a logarithmic scale so small and large costs fit together.</p>"
+            f"<p>Auto looks for the cheapest competitive choice within {intelligence.SPREAD} points of the target. "
+            "If none fits, it uses the closest competitive score. The bend and ceiling come from the shared model pool. "
+            "Each slider step shifts the lead, routine and chores targets by one sixth of that span.</p>"
+            "<p>Auto compares models within each provider against that target. Availability, usage limits, project settings and approvals can change what actually runs.</p></details>"
+            f"<p class='muted'>Saved balance · {label}. This preview shows recommendations. Running consoles can still have an earlier model. "
+            "Benchmark costs are for comparison only.</p><a href='/settings#default-intelligence'>Open intelligence settings →</a></div>")
+
 
 def chart(points, families, roles, default):
     if not points:
@@ -161,8 +206,28 @@ WORKLOAD_SCRIPT = """<script>
 
 
 SCRIPT = """<script>
-(() => {
+(async () => {
   const box = document.currentScript.closest('.auto-balance');
+  const preview = box.dataset.preview;
+  if (preview) {
+    if ('IntersectionObserver' in window) {
+      await new Promise(resolve => {
+        const observer = new IntersectionObserver(entries => {
+          if (entries.some(e => e.isIntersecting)) { observer.disconnect(); resolve(); }
+        }, {rootMargin: '360px'});
+        observer.observe(box);
+        document.addEventListener('colony-leave', () => observer.disconnect(), {once:true});
+      });
+    }
+    try {
+      const response = await fetch(preview);
+      if (!response.ok) throw new Error();
+      box.innerHTML = await response.text();
+    } catch {
+      box.textContent = 'Model choices are unavailable. Reload Usage to try again.';
+      return;
+    }
+  }
   const chart = box.querySelector('.balance-chart');
   if (!chart) return;
   const slider = box.querySelector('input[type=range]'), program = chart.querySelector('[data-program]');
@@ -174,9 +239,23 @@ SCRIPT = """<script>
     const family = program.value || program.dataset.program;
     const scope = slider.disabled ? 'default' : 'own';
     const all = [...box.querySelectorAll('[data-balance] tr[data-family]')];
-    for (const row of all) row.hidden = !!row.dataset.scope && row.dataset.scope !== scope;
+    for (const row of all) row.hidden = preview ? row.dataset.role !== role.value :
+      !!row.dataset.scope && row.dataset.scope !== scope;
     const rows = all.filter(row => !row.hidden && row.dataset.family === family && row.dataset.role === role.value);
     const row = rows.find(r => r.closest('[data-balance]').dataset.balance === slider.value);
+    if (preview) {
+      for (const panel of box.querySelectorAll('[data-balance]')) {
+        panel.hidden = panel.dataset.balance !== slider.value;
+        if (!panel.hidden) {
+          const label = panel.querySelector('strong').textContent;
+          box.querySelector('output').textContent = label;
+          slider.setAttribute('aria-valuetext', label);
+        }
+      }
+      box.querySelector('h3').textContent = role.selectedOptions[0].textContent;
+      for (const note of box.querySelectorAll('[data-guide]')) note.hidden = note.dataset.guide !== role.value;
+      box.querySelector('[data-target-line]').textContent = row?.dataset.target || '';
+    }
     const alternatives = new Set(rows.map(r => r.dataset.pick));
     const pick = dots.find(dot => dot.dataset.dot === row?.dataset.pick);
     for (const dot of dots) {

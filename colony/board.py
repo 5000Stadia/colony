@@ -10848,7 +10848,7 @@ def tokens_html(brief=False, *, heading=None):
 
 def usage_page(reg):
     """The programs' limits and the machine's resources, in a page of their own."""
-    from . import pacing, pool
+    from . import balance_chart, pacing, pool
     try:
         where = pool.board_line()
     except Exception:
@@ -10858,10 +10858,13 @@ def usage_page(reg):
     return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
             f"<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a>{LAYOUT_PICKER}</div></header>"
             "<main><div class='usage-title'><h1>Usage</h1><div>"
-            "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a></div></div>"
+            "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a><a href='#intelligence'>Intelligence ↓</a></div></div>"
             f"<section id='programs'>{tokens_html(heading='Programs')}{placed}</section>"
             f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
-            f"<section id='computer'>{computer_html(roots, test_slots=True)}</section></main>"
+            f"<section id='computer'>{computer_html(roots, test_slots=True)}</section>"
+            "<section id='intelligence'><h2>How Auto chooses models</h2>"
+            "<div class='auto-balance card' data-preview='/usage/intelligence'>"
+            "<p role='status'>Loading model choices…</p>" + balance_chart.SCRIPT + "</div></section></main>"
             f"<script>{LAYOUT}"
             "document.querySelector('.usage-header a').addEventListener('click', ev => {"
             "if (window.colonyNav && document.documentElement.classList.contains('workspace') && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {"
@@ -12317,7 +12320,7 @@ def turbo_fields(root):
             + box("throttle_enabled", "Throttle for this project") + "</div>")
 
 
-def auto_balance_fields(root=None):
+def auto_balance_fields(root=None, *, preview=False):
     from . import balance_chart, bench, intelligence, providers, selection
     settings = registry()['settings']
     own = project_settings(root)[1] if root else {}
@@ -12352,11 +12355,16 @@ def auto_balance_fields(root=None):
                     waiting = bool(pick and settings['model_adoption'] == 'ask' and pick['model'] not in state['approved'])
                     text = (describe(pick) + (' · approval required' if waiting else '') + '. ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted pick.'
                     dot = dot_ids.get((family, pick['model'], pick['effort']), '') if pick else ''
+                    if preview:
+                        rows.append(balance_chart.choice(family, role, pick, dot, waiting))
+                        continue
                     hidden = scope and scope != ('default' if inherited else 'own')
                     rows.append(f"<tr data-family='{e(family)}' data-role='{e(role)}' data-pick='{dot}' data-scope='{scope}'"
                                 f"{' hidden' if hidden else ''}{' data-approval' if waiting else ''}><th>{e(family)} · {e(role)}</th>"
                                 f"<td>{e(text)}<div class='muted'>Accepted: {e(describe(held))}</div></td></tr>")
         panels.append(f"<div data-balance='{level}'{' hidden' if level != selected else ''}><p><strong>{e(label)}</strong></p><table class='bench'>{''.join(rows)}</table></div>")
+    if preview:
+        return balance_chart.preview(points, families, roles, settings['provider'], selected, panels)
     toggle = ("<label><input type='checkbox'" + (' checked' if inherited else '') +
               " onchange=\"const r=this.closest('.auto-balance').querySelector('input[type=range]');r.disabled=this.checked;"
               f"if(this.checked){{r.value='{settings.get('auto_balance', 3)}';r.dispatchEvent(new Event('input'))}}\"> Use Colony default</label>"
@@ -16054,6 +16062,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if url.path == "/projects":                   # All projects is the front page now; a link kept goes there
             return self._redirect("/")
+        if url.path == "/usage/intelligence":
+            return self._send(200, auto_balance_fields(preview=True).encode())
         if url.path == "/usage":
             return self._send(200, usage_page(reg).encode())
         if url.path == "/project/settings":           # a project's Settings panel, made as it opens
@@ -18137,6 +18147,31 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .usage-page main { padding-top:16px }
 .usage-title h1 { margin:0; font-size:28px }
 .usage-title > div { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:0 14px }
+.usage-page #intelligence .auto-balance { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:12px 24px; overflow-wrap:anywhere; margin-bottom:24px }
+#intelligence .auto-balance:has(> [role=status]) { min-height:min(85vh,700px) }
+#intelligence .model-explore label { display:grid; grid-template-columns:1fr auto; align-items:center; font-weight:650 }
+#intelligence .model-explore :is(output,span:last-child) { text-align:right }
+#intelligence .model-explore label span { color:var(--muted); font-size:13px; font-weight:500 }
+#intelligence .model-explore input { grid-column:1/-1; width:100%; margin:0; height:40px; accent-color:var(--accent) }
+#intelligence .balance-chart { margin-bottom:0; max-width:none; background:var(--sunk); border:0 }
+#intelligence .balance-filters select { min-width:0; flex:auto; min-height:44px; padding:4px;
+  background:var(--card); color:var(--ink); border-radius:8px; border:1px solid var(--line) }
+#intelligence .model-guide h3 { margin:0 }
+#intelligence .model-guide p { margin:6px 0 10px; font-size:14px }
+#intelligence [data-balance] > p { display:none }
+#intelligence [data-target-line] { color:var(--accent); font-size:14px }
+#intelligence table { display:table; margin:8px 0; font-size:14px }
+#intelligence :is(th,td) { padding:8px 4px; white-space:normal }
+#intelligence small { display:block; color:var(--muted); font-size:13px }
+#intelligence summary, #intelligence a { display:block; cursor:pointer; padding:12px 0; font-weight:600 }
+#intelligence summary { display:list-item }
+@media (max-width:760px) {
+  .usage-page #intelligence .auto-balance { grid-template-columns:minmax(0,1fr) }
+  .usage-title { display:block }
+  .usage-title > div { justify-content:space-between; gap:0 6px }
+  .usage-title a { font-size:13px }
+}
 .usage-page section h2 { margin:12px 0 8px }
 .usage-page #programs > .card:first-of-type { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px }
 .usage-page #programs > .card > :not(.usage-program) { grid-column:1 / -1 }

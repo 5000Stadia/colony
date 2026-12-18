@@ -347,6 +347,25 @@ class December14TargetsTest(BoardBase):
                     self.assertEqual(evidence['ceiling'], 65 if role in selection.TOP else 64)
         self.assertIn('Target 57.25, floor 55.00, ceiling 64.00', selection.auto('codex', 'routine')['why'])
 
+    def test_usage_previews_every_tier_without_changing_the_saved_choice(self):
+        state = selection.reconcile()
+        settings = board.registry()['settings']
+        page = board.auto_balance_fields(preview=True)
+        self.assertIn("Preview balance", page)
+        self.assertNotIn("name='auto_balance'", page)
+        self.assertNotIn("balance-workload", page)
+        self.assertNotIn("<form", page)
+        rows = r"<tr data-family='([^']+)' data-role='([^']+)' data-pick='([^']*)'"
+        self.assertEqual(re.findall(rows, page), re.findall(rows, board.auto_balance_fields()))
+        self.assertEqual(len(re.findall(rows, page)), 7 * 2 * len(selection.ROLES))
+        for role in selection.ROLES:
+            self.assertIn(f"data-guide='{role}'", page)
+        self.assertIn('Target 59.5 · Bend 55 · Ceiling 64', page)
+        self.assertEqual(selection.read(), state)
+        self.assertEqual(board.registry()['settings'], settings)
+        with patch.object(selection.bench, 'standings', return_value=[]):
+            self.assertIn('graph needs a measured', board.auto_balance_fields(preview=True))
+
     def test_one_step_on_either_side_of_balanced_moves_the_targets_by_a_sixth_of_the_span(self):
         state = selection.empty()
         by_role = selection.pools(state)

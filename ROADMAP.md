@@ -161,6 +161,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R219 Skip to the next agent reply in one tap (related: R123, R151)
 - [x] R220 Show which consoles have picked up the saved default intelligence (related: R69)
 - [x] R221 Preview the intelligence and cost selected by the balance slider (related: R69, R220)
+- [~] R330 Explore how Auto chooses a model for each tier on Usage (related: R221, R310)
 - [x] R222 Estimate slider costs from the last 100 agent turns (related: R221, R191)
 - [x] R224 Compare estimated costs using each provider's last 100 turns (related: R222)
 - [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
