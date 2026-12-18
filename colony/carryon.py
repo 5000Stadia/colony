@@ -79,6 +79,17 @@ def startable(root):
     return roadmap_work(root)[0]
 
 
+def missing_checkpoint(root, ready):
+    """A lead between accepted versions has work marked in progress but no checkpoint for it."""
+    if not ready:
+        return ""
+    items = board.items(board.roadmap(root))
+    doing = [i for i in ready if items.get(i, {}).get("state") == "doing"]
+    if not doing:
+        return ""
+    return f"The roadmap shows {', '.join(doing[:6])} in progress without an active checkpoint."
+
+
 def run_out(root, now):
     """The plan's items outside Later, sorted, where it has just run out: this project leads it, every one is done,
     the last within RUN_OUT, and nothing waits with the person (an item at their try, a gate, a question, a version
@@ -231,7 +242,7 @@ def tick(now=None):
             if active and (now - first < IDLE or not current.idle_except_host):
                 continue
             busy = not active and bool(current.busy)
-            check_order, plan_end, rests = False, None, []
+            check_order, plan_end, rests, accepted = False, None, [], None
             if busy:
                 # Generic wakes while helpers ran mostly went nowhere (80 nudges, 69 ending within three steps).
                 # Only unclaimed work changes the signature here. A helper's commits do not re-arm the wake.
@@ -282,7 +293,8 @@ def tick(now=None):
                     "person once which, if any, to plan. Leave them unscheduled until they choose. Otherwise "
                     "continue the agreed path with the next approved milestone.")
         else:
-            text = (f"[colony] Idle, with roadmap items that can start: {', '.join(items[:6])}"
+            gap = missing_checkpoint(root, items) if accepted and not check_order else ""
+            text = (f"[colony] {gap + ' ' if gap else ''}Idle, with roadmap items that can start: {', '.join(items[:6])}"
                     f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
                     f"The project lead starts the next approved checkpoint with colony progress --start ID, defining it if needed. "
                     # Dec 16 (dev report): "only work already approved to run alongside it" named nothing a lead could check

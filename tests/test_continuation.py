@@ -727,6 +727,8 @@ class ContinuationTest(unittest.TestCase):
             carryon.tick(now=2900)
             self.assertEqual(send.call_count, 2)
             self.assertIn('items that can start: R3', send.call_args.args[1])
+            self.assertIn('R3 in progress without an active checkpoint', send.call_args.args[1])
+            self.assertIn('colony progress --start', send.call_args.args[1])
 
     def test_a_lead_that_missed_its_handoff_just_after_an_acceptance_is_woken_sooner(self):
         from colony import carryon

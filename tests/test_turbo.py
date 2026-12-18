@@ -566,7 +566,12 @@ class TurboTest(TurboBase):
                 with patch.object(continuation, "status", lambda root: {"manual_stop": True}):
                     nothing("the person stopped its continuation")
                 group["checkpoints"] = [{"id": "M1", "state": "accepted", "items": ["R1"]}]
-                nothing("a version finished and no next released: the person stopped it there")
+                nothing("a finished version alone does not authorize starting the next")
+                self.assertIn("R2 in progress without an active checkpoint", turbo.held(self.root))
+                with patch.object(continuation, "status", return_value={"native_stop": True}):
+                    self.assertEqual(turbo.held(self.root), "its continuation is stopped")
+                group["checkpoints"].append({"id": "M2", "state": "planned", "items": ["R2"]})
+                self.assertEqual(turbo.held(self.root), "no bounded version selected")
                 group["checkpoints"] = []
                 self.assertIn((self.root, "noted"), turbo.tick(self.now),
                               "a project not working in versions: no version is its everyday state")

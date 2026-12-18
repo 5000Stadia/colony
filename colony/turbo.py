@@ -285,11 +285,21 @@ def held(root, snap=None):
         # Dec 10: a gate on R1 held the whole checkpoint even though its approved R2 could start.
         if why == "blocking decision" and beside_checkpoint_gate(root, waits, group):
             why = None
-        if why and (why != "no bounded version selected" or group["checkpoints"]):
+        if why and why != "no bounded version selected":
             return why
         stopped = continuation.status(root)
         if stopped.get("manual_stop") or stopped.get("native_stop"):
             return "its continuation is stopped"
+        if why and group["checkpoints"]:
+            # Surface a missed handoff without treating a roadmap mark as a release.
+            from . import carryon
+            if (not waits and not stopped.get("foreign") and not stopped.get("pending")
+                    and all(c["state"] == "accepted" for c in group["checkpoints"])
+                    and group["lead"] == str(Path(root).resolve())
+                    and not any(board.due(g) for p in group["members"] for g in board.gates(Path(p)))):
+                if gap := carryon.missing_checkpoint(root, carryon.startable(root)):
+                    return gap + " The lead can select approved work with colony progress --start ID"
+            return why
     return None
 
 
