@@ -15828,6 +15828,14 @@ const {chromium} = require('/opt/colony-test-playwright');
         }
       }
       await Promise.all([page.waitForURL(base + '/'), page.getByRole('link', {name: 'Back to board'}).click()]);
+      await page.locator('.bandlist').click();
+      await page.locator('[data-layout=workspace]').click();
+      const tracks = page.locator('nav .hl-track');
+      const [first, second] = await tracks.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
+      const nav = await page.locator('nav').boundingBox();
+      assert(first.width >= nav.width * .8 && first.width === second.width);
+      assert(first.x === second.x && first.bottom < second.top);
+      await Promise.all([page.waitForURL(base + '/usage'), tracks.last().click()]);
       await page.close();
     }
   } finally {

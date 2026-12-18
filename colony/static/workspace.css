@@ -44,11 +44,12 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
 .workspace .bandrow .hdots { order:4; margin-left:auto; max-width:100% }
 .workspace .bandrow .psub { font-size:12px }
 .workspace .navfoot .ws-usage { display:flex; align-items:center; gap:10px }
-.workspace .hair { position:static; padding:6px 10px; gap:8px }
-.workspace .hair .hl { background:none; height:auto; align-items:center; gap:6px; font-size:12px; font-weight:650; color:var(--ink) }
+.workspace .hair { position:static; padding:6px 10px; gap:5px }
+.workspace .hair .hl { display:grid; grid-template-columns:1fr auto; gap:2px; height:auto; background:none;
+  font-size:12px; line-height:1.1; font-weight:650; color:var(--ink) }
 .workspace .hair .hl::before { content:attr(data-program) }
 .workspace .hair .hl::after { content:attr(data-used); font-variant-numeric:tabular-nums }
-.workspace .hair .hl .hl-track { height:6px; border-radius:4px; overflow:hidden; background:var(--line) }
+.workspace .hair .hl .hl-track { grid-area:2 / 1 / auto / -1; height:5px; border-radius:4px; overflow:hidden; background:var(--line) }
 .workspace nav .proj.on { border-radius:12px; color:var(--card); background:var(--tint) }
 .workspace .navrow .proj { margin:0; overflow:hidden }
 .workspace nav .bandlist { border-radius:12px; color:var(--board-accent); font-weight:700 }
@@ -76,8 +77,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .bandlist[aria-expanded=true] { color:var(--board-accent) }
   .workspace nav .navfoot { --ring:var(--card) !important; right:8px; gap:6px }
   .workspace nav .proj.home.on ~ .band .navfoot a { color:var(--bk,var(--ink)) }
-  .workspace nav .hair { order:-1; flex-direction:row; flex-wrap:wrap; gap:3px 14px; padding:0 2px 3px; margin-top:-3px }
-  .workspace nav .hair .hl { flex:1 1 130px; min-width:0 }
+  .workspace nav .hair { order:-1; padding:0 2px 3px; margin-top:-3px }
   .workspace nav .navrow { flex:none; gap:5px; align-items:stretch }
   .workspace nav .navrow:not(:has(.proj.pinchip:not(.ws-paired), .proj:not(.ws-paired) .working)) { display:contents }
   .workspace nav .navrow .proj:is(.ws-paired,:not(.pinchip):not(:has(.working))) { display:none }
@@ -123,7 +123,6 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     .workspace nav .navfoot { right:3px; gap:1px }
     .workspace nav .bandlist { font-size:16px }
     .workspace .ws-dock > *, .workspace .bandlinks > * { font-size:11px }
-    .workspace .hair .hl { font-size:11px; gap:4px }
     .workspace .ws-pair .proj .hdots { max-width:calc(100% - 72px) }
   }
 }
