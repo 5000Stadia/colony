@@ -110,8 +110,9 @@ window.boardWorkspace = (() => {
     /health|pulse/,/flow|workflow/,/space|orbit/,/shop|store/,/stats|analyt|dashboard/,/cash|finance|money/,/stock|inventor/];
   function decorateApps(list) {
     const used = new Set();
-    for (const a of list.querySelectorAll('.app')) {
-      const id = new URL(a.href).searchParams.get('n') + ':' + a.dataset.port;
+    // Adding a review should never change the familiar icons of running apps.
+    for (const a of [...list.querySelectorAll('.app[data-port]'), ...list.querySelectorAll('.fixedapp')]) {
+      const id = a.dataset.port ? new URL(a.href).searchParams.get('n') + ':' + a.dataset.port : a.href;
       const hash = [...id].reduce((n,c) => (31*n+c.codePointAt(0))>>>0,0);
       let i = kinds.findIndex(re => re.test(a.dataset.own.toLowerCase()));
       if (i < 0) i = hash % symbols.length;

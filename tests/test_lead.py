@@ -1699,6 +1699,107 @@ class LeadTest(unittest.TestCase):
         lead.update(self.root, accepted)
         self.assertNotIn('Versions', board.render(board.registry(), 0, 'roadmap'), 'every version accepted: nothing to show')
 
+    def make_build(self):
+        from colony import builds
+        self.pair()
+        version = progress.define(self.root, 'M1', 'Garden log', 'Water logged', items=['R2'])
+        progress.start(self.root, version['id'])
+        (self.root / 'ROADMAP.md').write_text(PLAN.replace('- [ ] R2', '- [?] R2'))
+        site = self.root / 'site'
+        site.mkdir()
+        (site / 'index.html').write_text('<h1>Garden</h1><script src="app.js"></script>')
+        (site / 'app.js').write_text('document.title="Water";')
+        (site / 'private.js').write_text('excluded')
+        (site / 'link.js').symlink_to('private.js')
+        commit = self.commit(self.root, 'First build')
+        lead.tested(self.root, commit, 'checked')
+        ref = builds.freeze(self.root, 'site', ['index.html', 'app.js'], commit)
+        return site, commit, ref
+
+    def test_fixed_build_review_preserves_page_assets_and_verdict_when_work_continues(self):
+        from colony import builds
+        site, commit, ref = self.make_build()
+        review = progress.ready(self.root, ref, commit, 'checked', ask='Is the garden log clear?')
+        self.assertEqual(review['candidate']['artifact_hash'], ref[6:])
+        link = builds.href(ref)
+        self.assertTrue(board.trying(progress.waiting(self.root)))
+        from colony import inbox
+        ready = inbox.html(board.registry(), part='try')
+        self.assertIn(link, ready)
+        self.assertIn('Review builds stay fixed', ready)
+        self.assertNotIn(link, inbox.html(board.registry(), part='needs'))
+        for page in (board.waiting_html(0, self.root), board.apps_sheet(board.registry())):
+            self.assertIn(link, page)
+            self.assertIn(commit[:9], page)
+        next_version = progress.define(self.root, 'M2', 'Share', 'Shared', items=['R4'])
+        progress.start(self.root, next_version['id'])
+        (site / 'index.html').write_text('New garden')
+        (site / 'app.js').write_text('document.title="Changed";')
+        later = self.commit(self.root, 'Next build')
+        lead.tested(self.root, later, 'checked')
+        newer = builds.freeze(self.root, 'site', ['app.js', 'index.html'], later)
+        self.assertNotEqual(ref, newer)
+        self.assertIn(link, board.apps_sheet(board.registry()))
+        self.assertNotIn(builds.href(newer), board.apps_sheet(board.registry()))
+        server = ThreadingHTTPServer(('127.0.0.1', 0), board.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def get(at):
+            return urllib.request.urlopen(f'http://127.0.0.1:{server.server_address[1]}' + at)
+        for build, title, script in [(ref, b'Garden', b'Water'), (newer, b'New garden', b'Changed'), (ref, b'Garden', b'Water')]:
+            url = builds.href(build)
+            with get(url) as response:
+                self.assertIn(b'sandbox="allow-scripts"', response.read())
+            with get(url + 'files/index.html') as response:
+                self.assertIn(title, response.read())
+                self.assertIn('sandbox allow-scripts;', response.headers['Content-Security-Policy'])
+            with get(url + 'files/app.js') as response:
+                self.assertIn(script, response.read())
+        for bad in ('private.js', '../app.js', 'link.js', '%2e%2e/index.html'):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                get(link + 'files/' + bad)
+            self.assertEqual(err.exception.code, 404)
+        with patch.object(builds.tailscale, 'own_device', return_value=False):
+            for suffix in ('', 'files/index.html', 'files/app.js'):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    get(link + suffix)
+                self.assertEqual(err.exception.code, 403)
+        progress.decide(self.root, review['candidate']['id'], 'approve')
+        self.assertNotIn(link, board.apps_sheet(board.registry()))
+        with get(link) as response:
+            self.assertIn(commit[:9].encode(), response.read())
+        builds.path(ref[6:]).unlink()
+        for suffix in ('', 'files/index.html', 'files/app.js'):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                get(link + suffix)
+            self.assertEqual(err.exception.code, 404)
+
+    def test_fixed_build_rejects_unlisted_inputs_wrong_commit_stale_card_and_damaged_copy(self):
+        from colony import builds
+        site, commit, ref = self.make_build()
+        for bad in ('../site/app.js', 'link.js', '.secret.js', 'absent.css', 'index.html', '/index.html'):
+            with self.assertRaises(ValueError):
+                builds.freeze(self.root, 'site', ['index.html', bad], commit)
+        old = builds.freeze(self.root, 'site', ['index.html'], commit)
+        first = progress.ready(self.root, old, commit, 'checked', ask='Is this usable?')
+        second = progress.ready(self.root, ref, commit, 'checked', ask='Is this usable?')
+        for action in ('approve', 'changes'):
+            with self.assertRaisesRegex(ValueError, 'no longer current'):
+                progress.decide(self.root, first['candidate']['id'], action)
+        (site / 'app.js').write_text('changed')
+        later = self.commit(self.root, 'Another build')
+        different = builds.freeze(self.root, 'site', ['index.html', 'app.js'], later)
+        with self.assertRaisesRegex(ValueError, 'exact commit'):
+            progress.ready(self.root, different, commit, 'checked', ask='Is this usable?')
+        file = builds.path(ref[6:])
+        file.write_bytes(file.read_bytes() + b'x')
+        self.assertIsNotNone(progress.stale(self.root, second))
+        with self.assertRaisesRegex(ValueError, 'changed or moved'):
+            progress.decide(self.root, second['candidate']['id'], 'approve')
+        file.unlink()
+        self.assertNotIn(builds.href(ref), board.apps_sheet(board.registry()))
+
     def test_candidate_can_be_read_and_decided_from_the_browser(self):
         self.pair()
         c = progress.define(self.root, 'M1', 'Useful garden', 'Works', items=['R2'])

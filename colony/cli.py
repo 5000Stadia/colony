@@ -2172,6 +2172,16 @@ def cmd_progress(a):
     root = board.root_of()
     source = root if os.environ.get('COLONY_CONSOLE') == console.session_name(root) else None
     try:
+        if a.freeze:
+            from . import builds
+            if a.ready or a.deployed or a.start or a.define or a.approve or a.changes:
+                raise ValueError('Freeze the build first, check the link, then present it with --ready.')
+            ref = builds.freeze(root, a.freeze, a.include, a.commit or '')
+            print(ref)
+            print('Open on this board: ' + builds.href(ref))
+            return 0
+        if a.include:
+            raise ValueError('--include goes with --freeze.')
         if a.deployed and not a.ready:
             raise ValueError('--deployed goes with --ready (colony progress --ready URL --commit C --deployed); '
                              'the deployment itself is recorded with colony lead --deployed')
@@ -2951,6 +2961,8 @@ def main(argv=None):
                    "the version under way, paused, they restate what done means for it in place (its items stay as they "
                    "are); with --items naming its items and more approved ones of its milestone, paused or not, they add "
                    "those to it, what done means staying unless --outcome and --done restate it")
+    p.add_argument('--freeze', metavar='DIR', help='copy named static app files from --commit and print a build ID for --ready')
+    p.add_argument('--include', action='append', default=[], metavar='FILE', help='repeat for index.html and each asset under DIR')
     p.add_argument('--start'); p.add_argument('--ready', metavar='ARTIFACT_OR_URL'); p.add_argument('--commit'); p.add_argument('--checks')
     p.add_argument('--ask', help="with --ready, where the version waits on the person: what their Approve answers, one "
                    "sentence ending in '?' (R199)")

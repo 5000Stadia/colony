@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import urllib.request
 
-from . import board, lead
+from . import board, builds, lead
 
 LATER = re.compile(r'\blater\b', re.I)
 REVIEW_ID_PREFIX = 'v2-'
@@ -266,6 +266,8 @@ def artifact_path(artifact, root=None):
 
 
 def artifact_identity(artifact, root=None):
+    if ref := builds.REF.fullmatch(artifact):
+        return ref[1] if builds.manifest(ref[1]) else None
     path = artifact_path(artifact, root)
     if path.is_file():
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -350,6 +352,11 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
                          "Record it, for " + '; for '.join(ways) + '.')
     if lead.git(source, 'rev-parse', '--is-inside-work-tree', check=False) == 'true' and not commit:
         raise ValueError('Name the exact tested commit for this version.')
+    fixed = builds.REF.fullmatch(artifact)
+    if fixed:
+        meta = builds.manifest(fixed[1])
+        if not meta or meta['project'] != g['id'] or meta['commit'] != commit:
+            raise ValueError('Use an intact review build from this project and this exact commit.')
     url = artifact.startswith(('http://', 'https://'))
     if url and not deployed:
         raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
@@ -369,11 +376,11 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         with urllib.request.urlopen(artifact, timeout=3) as response:
             if response.status >= 400:
                 raise ValueError('The deployed deliverable is unavailable.')
-    elif artifact_identity(artifact) is None:
-        raise ValueError('The completed readable artifact must exist before review.')
-    else:
+    elif not fixed:
+        if artifact_identity(artifact) is None:
+            raise ValueError('The completed readable artifact must exist before review.')
         artifact = str(Path(artifact).expanduser().resolve())
-    evidence = dict(artifact=artifact, artifact_hash=artifact_identity(artifact), commit=commit, checks=checks,
+    evidence = dict(artifact=artifact, artifact_hash=fixed[1] if fixed else artifact_identity(artifact), commit=commit, checks=checks,
                     deployed=deployed, plan_revision=lead.revision(root))
     # (R198) what the agent's own checks settle needs no sign-off (guides/roadmap.md): a version with no item at [?] is
     # accepted on its checks, and the roadmap carries on (R197). One the person sent back, or already shown them, stays

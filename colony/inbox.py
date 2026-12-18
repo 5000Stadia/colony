@@ -612,7 +612,11 @@ def html(reg, at=1, part="needs", only=""):
     named = board.name_of(selected) if selected is not None else only
     aside = [a for a in set_aside(reg, waiting=waiting) if not only or key(a[1]) == only]
     if part == "try" and entries:
-        out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
+        if any(x["group"][0]["kind"] == "checkpoint" for x in entries):
+            out.append("<p class='muted intry'>Review builds stay fixed while projects work on other changes. "
+                       "Approving a build here doesn’t publish it.</p>")
+        else:
+            out.append("<p class='muted intry'>Finished work waiting for your OK. Nothing waits on these: the projects go on past them.</p>")
     if entries:
         at = min(place(at), len(entries))             # past the end (the last ones answered): the last
         out.append(steps(entries, at, part, only))

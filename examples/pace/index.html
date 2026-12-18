@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weekly pace calculator</title>
+<link rel="stylesheet" href="pace.css">
+<main>
+  <header><span>Sample week</span><button type="button" id="reset">Start over</button></header>
+  <h1>Will it last?</h1>
+  <p>Move the sliders to see what’s left at reset. This example uses fictional data.</p>
+  <section aria-live="polite">
+    <div class="dial"><strong id="amount">87%</strong>used</div>
+    <div><b id="result">At reset</b><p id="detail"></p></div>
+  </section>
+  <label>Week used <output for="used"></output><input id="used" type="range" min="0" max="100" value="87"></label>
+  <label>Hours to reset <output for="hours"></output><input id="hours" type="range" min="1" max="24" value="13"></label>
+  <label>Hourly use <output for="rate"></output><input id="rate" type="range" min="0" max="4" step="0.1" value="0.5"></label>
+  <p>One point is 1% of the weekly allowance. The estimate assumes a steady rate until reset.</p>
+</main>
+<script src="pace.js"></script>
+</html>

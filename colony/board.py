@@ -4833,7 +4833,7 @@ THUMB = """
   const apps = () => { unname(); fanned(false); sheet.hidden = shade.hidden = false; t.classList.add('away'); named.hidden = true;
     list.innerHTML = "<p class='muted'>Looking…</p>";
     fetch('/apps', {cache: 'no-store'}).then((r) => r.ok ? r.text() : Promise.reject(r.status))
-      .then((h) => { list.innerHTML = h; window.boardWorkspace?.decorateApps(list); named.hidden = !list.querySelector('a.app'); })
+      .then((h) => { list.innerHTML = h; window.boardWorkspace?.decorateApps(list); named.hidden = !list.querySelector('a.app[data-port]'); })
       .catch(() => { list.innerHTML = "<p class='muted'>The board isn't answering: try again.</p>"; }); };
   const naming = async () => {
     const form = sheet.querySelector('.appnames');
@@ -4843,7 +4843,7 @@ THUMB = """
         body: new URLSearchParams({p: i.dataset.p, port: i.dataset.port, name: i.value.trim()})}).catch(() => null)));
       return apps();
     }
-    const tiles = [...list.querySelectorAll('a.app')];
+    const tiles = [...list.querySelectorAll('a.app[data-port]')];
     if (!tiles.length) return;
     const f = document.createElement('div'); f.className = 'appnames';
     f.innerHTML = "<p class='muted'>For your eyes only. Left empty, it has its project's name.</p>";
@@ -7610,11 +7610,20 @@ def apps_sheet(reg):
     """The thumb button's Apps sheet (R175): every project's live addresses, those colony serves for it (which its
     Library heads), each opening as a card's link does, through the opener (looked at as it is tapped, R162); in a tab
     of its own, so the board stays where it was."""
-    from . import opener, serving
-    tiles = []
+    from . import builds, opener, progress, serving
+    tiles, trials = [], {}
     for key, root in enumerate(projects(reg)):
         live, called, whose, opens = serving.served(root), serving.names(root), name_of(root), serving.paths(root)
         light, dark = PALETTE.get(colour(root) or "green")
+        for review in progress.reviews(root):
+            candidate = review['candidate']
+            ref = candidate['artifact']
+            if builds.REF.fullmatch(ref) and ref not in trials and not progress.stale(root, review):
+                rev = candidate['commit'][:9]
+                trials[ref] = (f"<a class='app fixedapp' href='{builds.href(ref)}'{opener.NEW_TAB} "
+                               f"style='--tc:{light};--tcd:{dark}' data-own='{e(whose)}'>"
+                               f"<span class='appicon' aria-hidden='true'>{e(whose[:1].upper())}</span>"
+                               f"<span class='appname'>{e(whose)}</span><code class='appport'>{rev}</code></a>")
         for url, local in live:
             page = url.rstrip("/") + opens[local] if local in opens else url    # the page its project gave, else its root
             port = urllib.parse.urlsplit(url).port
@@ -7628,6 +7637,9 @@ def apps_sheet(reg):
                          f"<span class='appicon' aria-hidden='true'>{e(shown[:1].upper())}</span>"
                          f"<span class='appname'>{e(shown)}</span>"
                          + (f"<span class='appport'>{e(under)}</span>" if under else "") + "</a>")
+    if trials:
+        return ("<div class='trytitle'>Ready to try</div><div class='apps'>" + ''.join(trials.values()) + "</div>"
+                + ("<div class='livetitle'>Live apps</div><div class='apps'>" + ''.join(tiles) + "</div>" if tiles else ""))
     return (f"<div class='apps'>{''.join(tiles)}</div>" if tiles else
             "<p class='muted'>No project serves an app yet. One a project's agent serves with <code>colony serve</code> shows here.</p>")
 
@@ -13129,9 +13141,10 @@ def cards(p, snap=None):
 
 
 def trying(group):
-    """A card of finished work waiting for the person's OK alone (R188): it holds nothing, since an item at [?] counts as
-    finished for the items after it (carryon.startable). Every other card needs them."""
-    return all(w["kind"] == "verify" for w in group)
+    """Finished items and fixed app reviews belong in Ready to try, including a build set aside for later work."""
+    from . import builds
+    return all(w["kind"] == "verify" or (w["kind"] == "checkpoint" and
+               builds.REF.fullmatch(w["checkpoint"]["candidate"]["artifact"])) for w in group)
 
 
 def card_counts(p, snap=None):
@@ -13528,9 +13541,13 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
                 "Send back</button></span></form></div>")
     to_verify = "".join(ready_row(it) for it in verify)
     if w['kind'] == 'checkpoint':
-        from . import lead, progress
+        from . import builds, lead, progress
         c, candidate = w['checkpoint'], w['checkpoint']['candidate']
         href = candidate['artifact'] if candidate['artifact'].startswith(('http://', 'https://')) else f"/progress/artifact?{project_query(p)}&candidate={candidate['id']}"
+        link_label = 'Open the completed work'
+        if builds.REF.fullmatch(candidate['artifact']):
+            href = builds.href(candidate['artifact'])
+            link_label = 'Open review build · ' + candidate['commit'][:9]
         # with another version already under way (started while this one waited), the way on is that one's
         next_versions = [] if (progress.under_way(p) or {}).get('id') not in (None, c['id']) else [
             v for v in lead.info(p)['checkpoints'] if v['state'] == 'planned']
@@ -13542,7 +13559,7 @@ def moment_html(pid, p, group, back, label=True, number=None, bare=False, fold=T
         # bar, and on the card it read as checks left to them (the person's reply to such a card, Nov 25)
         rows.append(f"<div {attrs}>{who('completed version')}" + say(f"<b>{e(c['outcome'])}</b>"
                     + (f"<p><span class='muted'>{project_label(p)} checked:</span> {e(candidate['checks'])}</p>" if candidate.get('checks') else ""))
-                    + f"<p><a href='{e(href)}'>Open the completed work</a></p>"
+                    + f"<p><a href='{e(href)}'>{e(link_label)}</a></p>"
                     + (say(f"<p><span class='muted'>For you to look at:</span> {e(c['check'])}</p>") if c.get('check') else "")
                     # (R199) what their Approve answers, last, above it: the reason it needs them
                     + (say(f"<div class='asked'><p><b>{name_items(_inline(candidate['ask']), p)}</b></p></div>")
@@ -15597,12 +15614,14 @@ class Handler(BaseHTTPRequestHandler):
             query = [("n", plist[int(key)].name)] + [(k, v) for k, values in q.items() if k != "p" for v in values]
             return self._redirect("/?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote))
         if url.path == '/progress/artifact' and plist:
-            from . import lead, progress
+            from . import builds, lead, progress
             wanted = (q.get('candidate') or [''])[0]
             candidate = next((v['candidate'] for v in lead.info(plist[pid])['checkpoints']
                               if v['state'] in ('review', 'accepted') and (v.get('candidate') or {}).get('id') == wanted), None)
             if not candidate:
                 return self._send(409, b'This completed candidate is no longer current.')
+            if builds.REF.fullmatch(candidate['artifact']):
+                return self._redirect(builds.href(candidate['artifact']))
             artifact = progress.artifact_path(candidate['artifact'], plist[pid])
             try:
                 body = artifact.read_bytes() if candidate['artifact_hash'] else None
@@ -15694,6 +15713,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, b"")
         if url.path == "/read-aloud/count":
             return self._send(200, str(PAGE_TOOK[0]).encode())
+        if url.path.startswith("/builds/"):
+            from . import builds
+            return builds.serve(self, url.path, plist)
         if url.path == "/apps":                       # the thumb button's Apps sheet (R175)
             return self._send(200, apps_sheet(reg).encode())
         if url.path == "/read-aloud.js":              # the ▷ on a project's page, read in its voice (R173, read_aloud.py)
@@ -18749,6 +18771,10 @@ p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a {
 .appnames { display:flex; flex-direction:column; gap:10px } .appnames .muted { margin:0 0 4px; font-size:13px }
 .appnamerow { display:flex; align-items:center; gap:12px } .appnamerow .appicon { width:40px; height:40px; border-radius:12px; flex:none; font-size:18px }
 .appnamerow input { flex:1; min-width:0; font-size:16px } .appnamerow .appport { margin:0; flex:none; max-width:30% }
+.trytitle, .livetitle { font-size:15px; font-weight:650; margin:0 0 14px }
+.trytitle, .fixedapp .appport { color:var(--try) }
+.livetitle { border-top:1px solid var(--line); padding-top:16px; margin-top:20px }
+.fixedapp .appport { font:11px ui-monospace,monospace; margin-top:0 }
 .apps { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:18px 8px }
 .app { display:flex; flex-direction:column; align-items:center; gap:6px; min-width:0; color:var(--ink); text-decoration:none }
 .appicon { width:56px; height:56px; border-radius:16px; background:var(--tc); color:#fff; display:flex; align-items:center; justify-content:center;

@@ -100,6 +100,10 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 The optional Workspace layout in R178 keeps two projects a tap apart on phones. Both layouts use
 the same Inbox, player and Usage readings. Classic remains the default during the trial.
 
+The R314 phone trial opened a fixed build from Apps and the Inbox. A fresh reviewer switched
+builds at 390 pixels and returned to the original at 320 pixels while development continued.
+The first trial covers static files with classic scripts. Apps with their own servers remain outside it.
+
 The R325 phone review found Connections on the first screen at both 320 and 390 pixels.
 An independent reviewer reached Usage, saved a voice setting and followed a project link back to
 the default intelligence slider. The person approved the revised layout on Dec 17.
@@ -124,6 +128,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
 - [x] R178 Switch between Classic and Workspace on one board and return to each project where it was left (related: R175, R310, R325)
+- [?] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
@@ -468,7 +473,6 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [x] R310 Usage dashboard with program and machine use, pacing controls and live explanations. Approved Dec 17 (ne60e7dfd)
 - [~] R311 Scratch that expires unless kept: what agents leave anywhere in temp is cleared after 24 hours untouched, the person's default; an agent reserves an entry longer by its own choice (colony scratch --keep, renewable, at most two weeks a time); demo boards, Showcase entries and anything in a project's folder are never scratch and never swept; found when temp reached 1.2 TB, Dec 17; the person's idea, the same day (related: R210)
 - [ ] R313 Show the agent earlier answers as it prepares a decision card, so a settled question stays settled even when the work moves to a related item (related: R186, R300, R302)
-- [ ] R314 Give each try a private link to the exact build that could ship, so development can continue without changing what the person reviews (related: R170, R226, R74)
 - [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view (related: R234, R239, R302)
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
 - [ ] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)

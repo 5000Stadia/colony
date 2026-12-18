@@ -529,6 +529,27 @@ Each project has one agent responsible for its roadmap by default. If you add an
 
 During the Vision conversation, your agent proposes a few useful completed versions and where to pause for you. Codex continues with a bounded native goal; the board shows **Pause work**, the current version and its candidate when ready. Approving a version can stop there or explicitly release a planned next one. Clearing a review card leaves it unapproved. [Mechanics and commands](docs/project-lead-spec.md).
 
+### A fixed build in Apps
+
+For a small static web app, the agent can attach a copy to a version awaiting your review. **Apps → Ready to try**
+and the Inbox card open the same copy. Compare the short Git revision at the top with the one you tapped.
+The tile leaves Apps when review ends. Approving the version does not publish the app.
+
+To try it on a project with a committed static site, list exactly the files to include, relative to the site folder.
+For the pace calculator in this repository, run the following command.
+
+```sh
+colony progress --freeze examples/pace --commit "$(git rev-parse HEAD)" \
+  --include index.html --include pace.css --include pace.js
+```
+
+Open the printed path on your board and test the copy. For a version with an item marked `[?]`, pass the printed
+`build:…` to `colony progress --ready` with the same `--commit`, your `--checks` and the review question in `--ask`.
+Use `--deployed` only if you also deployed that commit. The trial handles up to 128 committed files totaling
+8 MiB, with relative paths, classic scripts, CSS and images. Use local or Tailscale access. The sandboxed app
+has no board storage, API or backend connection. Copies stay in the board home under `review-builds/` until
+removed. Keep them for as long as the corresponding links are needed.
+
 ## The guide
 
 [GUIDE.md](GUIDE.md) is what the tests showed about running a long project with one strong agent:
