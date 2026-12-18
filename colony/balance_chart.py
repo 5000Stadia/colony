@@ -153,7 +153,9 @@ WORKLOAD_SCRIPT = """<script>
   box.addEventListener('input', show);
   box.addEventListener('change', show);
   provider.addEventListener('change', load);
-  load();
+  const section = box.closest('#set-intelligence');
+  if (section && !section.open) section.addEventListener('toggle', load, {once:true});
+  else load();
 })();
 </script>"""
 

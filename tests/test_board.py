@@ -5514,6 +5514,107 @@ class GlanceTest(BoardBase):
         finally:
             os.environ["PATH"], os.environ["COLONY_CONSOLE_CMD"], console.COMMAND = saved
 
+    def test_settings_menu_keeps_live_summaries_and_links(self):
+        board.set_setting("auto_balance", "5")
+        board.set_setting("read_aloud", "off")
+        with patch.object(board, "signed_out", return_value={"claude": "today"}), \
+                patch.object(board, "connections_summary", return_value="3 services · 1 waiting for keys"):
+            page = board.settings_page(board.registry())
+        self.assertEqual(page.count("<section class='setgroup'"), 5)
+        self.assertEqual(page.count("<details class='setsec'"), 14)
+        self.assertIn("id='set-connections' class='setlink' href='/connections'", page)
+        self.assertIn("3 services · 1 waiting for keys", page)
+        self.assertIn("Claude Code signed out", page)
+        self.assertIn("Reading aloud</span><span class='ssum'>Off", page)
+        self.assertIn("Default intelligence</span><span class='ssum'>Economy +2", page)
+        for field in ("read_aloud", "auto_balance", "permissions", "scratch_clear", "safe_pause"):
+            self.assertEqual(len(re.findall(f"form='opts'[^>]* name='{field}'", page)), 1)
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
+    def test_grouped_settings_in_browser(self):
+        board.track(self.root)
+        board.set_setting("auto_balance", "5")
+        board.set_setting("safe_pause", "93")
+        board.set_setting("permissions", "ask")
+        roots = board.registry()["roots"]
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async()=>{
+  const [base,shots] = process.argv.slice(1);
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome',args:['--no-sandbox']});
+  try {
+    for(const width of [390,320,1280]) {
+      const p = await browser.newPage({viewport:{width,height:844},isMobile:width<500,hasTouch:true,
+                                      colorScheme:width===320?'dark':'light'});
+      p.setDefaultTimeout(7000);
+      const errors = [];
+      p.on('pageerror',e=>errors.push(e.message));
+      const settings=base+'/settings';
+      await p.goto(settings);
+      const link=p.locator('#set-connections'), box=await link.boundingBox();
+      assert(box.y>0 && box.y+box.height<844 && box.height>=44);
+      assert.equal(await p.locator('.setsec[open]').count(),0);
+      assert.equal(await p.locator('.setgroup > h2').count(),5);
+      if(shots) await p.screenshot({path:shots+'/menu'+width+'.png'});
+      await link.tap();
+      await p.waitForURL(base+'/connections');
+      await p.locator('#service-check').waitFor();
+      await p.goto(settings+'#set-connections');
+      await p.locator('#set-usage > summary').tap();
+      assert.equal(await p.locator('#set-usage a[href="/usage"]').first().isVisible(),true);
+      await p.locator('#set-voice > summary').tap();
+      const read=p.locator('#set-voice [name=read_aloud]');
+      await read.waitFor();
+      await p.reload();
+      await read.waitFor();
+      assert(await p.locator('#set-usage').evaluate(d=>d.open));
+      if(width===390) {
+        await read.uncheck();
+        await p.locator('#set-voice button[form=opts]').tap();
+        await p.waitForURL(settings);
+        await read.waitFor();
+        assert.equal(await read.isChecked(),false);
+        assert.equal(await p.locator('#set-pause [name=safe_pause]').inputValue(),'93');
+        assert.equal(await p.locator('#set-sessions [name=permissions]').inputValue(),'ask');
+      }
+      await p.goto(settings+'#default-intelligence');
+      const slider=p.locator('#default-intelligence [name=auto_balance]');
+      await slider.waitFor();
+      assert.equal(await slider.inputValue(),'5');
+      await p.waitForFunction(()=>{
+        const rect=document.querySelector('#default-intelligence [name=auto_balance]').getBoundingClientRect();
+        return rect.y>0 && rect.bottom<=innerHeight;
+      });
+      await p.goto(settings+'#throttle');
+      await p.locator('#throttle').waitFor();
+      assert(await p.locator('#set-usage').evaluate(d=>d.open));
+      for(const d of await p.locator('.setsec').all()) {
+        if(!await d.evaluate(el=>el.open)) await d.locator(':scope > summary').tap();
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width,await d.getAttribute('id'));
+      }
+      assert.deepEqual(errors,[]);
+      await p.close();
+    }
+  } finally {await browser.close()}
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+        with patch("colony.autostart.available", return_value=False):
+            result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{httpd.server_port}",
+                                     os.environ.get("COLONY_TEST_SHOTS", "")],
+                                    text=True, capture_output=True, timeout=85)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(board.registry()["roots"], roots)
+        settings = board.registry()["settings"]
+        self.assertFalse(settings["read_aloud"])
+        self.assertEqual(settings["auto_balance"], 5)
+        self.assertEqual(settings["permissions"], "ask")
+        self.assertEqual(settings["safe_pause"], 93)
+
     def test_the_person_ticks_which_agent_programs_colony_uses(self):
         board.track(self.root)
         board.project_settings(self.root, {"provider": "codex"})       # a project already on Codex

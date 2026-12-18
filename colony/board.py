@@ -14313,10 +14313,17 @@ SETTINGS_FOLDS = """<script>
 (() => {
   const all = [...document.querySelectorAll('details.setsec')];
   let open = []; try { open = JSON.parse(localStorage.getItem('setsec') || '[]'); } catch (e) {}
-  for (const d of all) if (open.includes(d.id)) d.open = true;
-  // a link to a place inside (a section, a fold in it) opens its way there
-  for (let d = location.hash && document.getElementById(location.hash.slice(1)); d; d = d.parentElement)
-    if (d.tagName === 'DETAILS') d.open = true;
+  for (const d of all) if (Array.isArray(open) && open.includes(d.id)) d.open = true;
+  function reveal() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (!target) return;
+    for (let el = target; el; el = el.parentElement)
+      if (el.tagName === 'DETAILS') el.open = true;
+    target.scrollIntoView();
+  }
+  reveal();
+  window.addEventListener('hashchange', reveal);
+  document.addEventListener('colony-leave', () => window.removeEventListener('hashchange', reveal), {once:true});
   for (const d of all) d.addEventListener('toggle', () => {
     try { localStorage.setItem('setsec', JSON.stringify(all.filter(x => x.open).map(x => x.id))); } catch (e) {}
   });
@@ -14600,10 +14607,10 @@ def intelligence_status(reg):
 
 INTELLIGENCE_STATUS_SCRIPT = """<script>
 (() => {
-  const box = document.getElementById('intelligence-status');
+  const box = document.getElementById('intelligence-status'), section = box.closest('.setsec');
   let busy = false;
   async function refresh() {
-    if (busy || document.hidden || !box.isConnected) return;
+    if (busy || document.hidden || !box.isConnected || !section.open) return;
     busy = true;
     try {
       const r = await fetch('/settings/intelligence-status', {cache:'no-store'});
@@ -14617,6 +14624,7 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
     } catch (_) { box.querySelector('summary').textContent = 'Console status unavailable · retrying'; }
     finally { busy = false; }
   }
+  section.addEventListener('toggle', refresh);
   const timer = setInterval(refresh, 15000);
   document.addEventListener('visibilitychange', refresh);
   document.addEventListener('colony-leave', () => {
@@ -14627,7 +14635,7 @@ INTELLIGENCE_STATUS_SCRIPT = """<script>
 
 
 def settings_page(reg):
-    from . import autostart, backup, machine, notices, pacing, pool, selection, throttle, turbo, usage, voice
+    from . import autostart, backup, intelligence, machine, notices, pacing, pool, selection, throttle, turbo, usage, voice
     if PERSONS_LOOK.get():
         selection.migrate()
     reg = registry()
@@ -14738,6 +14746,13 @@ def settings_page(reg):
     scratch_fields = own(f"<label>Scratch clearing <input name='scratch_clear' value='{e(s['scratch_clear'] or 'off')}' size='4'> "
                          "days</label><p class='muted'>Off counts eligible scratch without clearing it.</p>") + save
     notice_rows = notices.settings_rows(s, at)
+    reading_fields = own(
+        f"<label><input type='checkbox' name='read_aloud' value='on'{check('read_aloud')}> Read aloud "
+        f"<span class='muted'>(the play buttons and the player, on the board and on the pages projects show you; off, "
+        f"nothing is read aloud)</span></label>"
+        + (f"<label><input type='checkbox' name='voice_ahead' value='on'{check('voice_ahead')}> Make clips ahead "
+           f"<span class='muted'>(the newest 30 replies waiting in Chat are voiced before you play them, so they start at "
+           f"once; only while the machine is less than 70% busy, at the lowest priority)</span></label>" if voice_ready() else "")) + save
     board_fields = own(
         f"<label><input type='checkbox' name='lan' value='on'{check('lan')}> Open from other devices on your network "
         f"<span class='muted'>(after colony restart)</span></label>"
@@ -14746,12 +14761,6 @@ def settings_page(reg):
         + (f"<label><input type='checkbox' name='dev_mode' value='on'{check('dev_mode')}> Dev mode "
            f"<span class='muted'>(every project tells colony where colony's shape got in its way, with the details; "
            f"the reports wait for colony's next turn)</span></label>" if colony_project() else "")
-        + f"<label><input type='checkbox' name='read_aloud' value='on'{check('read_aloud')}> Read aloud "
-        f"<span class='muted'>(the play buttons and the player, on the board and on the pages projects show you; off, "
-        f"nothing is read aloud)</span></label>"
-        + (f"<label><input type='checkbox' name='voice_ahead' value='on'{check('voice_ahead')}> Make clips ahead "
-           f"<span class='muted'>(the newest 30 replies waiting in Chat are voiced before you play them, so they start at "
-           f"once; only while the machine is less than 70% busy, at the lowest priority)</span></label>" if voice_ready() else "")
         + f"<label><input type='checkbox' name='hairline' value='on'{check('hairline')}> Usage hairlines "
         f"<span class='muted'>(one thin line per program under the top bar, its week used, each project in its colour; "
         f"the numbers are on <a href='/usage'>Usage</a>)</span></label>"
@@ -14763,7 +14772,7 @@ def settings_page(reg):
         + (f"<label><input type='checkbox' name='autostart' value='on'{' checked' if autostart.on() else ''}> Start with the machine "
            f"<span class='muted'>(after a restart, the board and each console that was running come back, in the same "
            f"conversation; those mid-work are told to carry on)</span></label>" if autostart.available() else "")) + save
-    balance = ("<section id='default-intelligence' class='card'><h2>Default intelligence</h2>"
+    balance = ("<section id='default-intelligence' class='card'>"
                "<p>Applies to projects that use the Colony default.</p>" + own(auto_balance_fields()) + save
                + "<details id='intelligence-status'>" + intelligence_status(reg) + "</details>"
                + INTELLIGENCE_STATUS_SCRIPT + "</section>")
@@ -14826,8 +14835,6 @@ def settings_page(reg):
                   f"<label>Token <input type='password' name='token' autocomplete='off' placeholder='{'Paste a new token to replace it' if tok else 'Paste the token'}'></label>"
                   f"<div class='dangers'><button name='do' value='save'>Save and check</button>"
                   + ("<button name='do' value='remove' class='quiet'>Remove</button>" if tok else "") + "</div></form></details>")
-    from . import selection
-    pending = model_changes(pending_only=True)
     on = [p.label for k, p in pv.PROVIDERS.items() if pv.usable(p) and pv.enabled(p)]
     out = list(signed_out())
     hidden = "".join(f"<li><code class='path'>{e(h)}</code><div class='folderacts'><form method='post' action='/roots'>"
@@ -14840,57 +14847,79 @@ def settings_page(reg):
         """A part of Settings, folded to its name and where it stands; it opens where it was left open."""
         return (f"<details class='setsec' id='set-{key}'><summary><span class='sttl'>{title}</span>"
                 f"<span class='ssum'>{summary}</span></summary>{inner}</details>")
-    sections = [
-        section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · past a limit: "
-                                          + ("carry on on credits" if s.get('credits') == 'use' else "no credits")),
-                card(hours_fields)),
-        section("usage", "Usage", "Turbo · Throttle",
-                card("<p><a href='/usage'>Open Usage →</a></p><h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
-                     "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
-                     "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
-                     "would run out early. Your own messages still go through.</p>" + throttle_fields,
-                     early_fields, "<h3>Scratch clearing</h3>" + scratch_fields)),
-        section("notices", "Notices", f"{len(notice_rows)} silenced" if notice_rows else "All notices on",
-                card("<ul class='folders'>" + "".join(notice_rows) + "</ul>" if notice_rows else "<p>No notices are silenced.</p>")),
-        section("programs", "Agent programs", e(", ".join(on) or "none on") + (
-            " · <b class='warn'>ChatGPT pairing waits</b>" if "id='codex-pairing' open" in pairing else "") + (
-            f" · <b class='warn'>{e(', '.join(pv.get(k).label for k in out))} signed out</b>" if out else ""),
-            card(programs + pairing + "<p><a href='/repair'>Colony repair access</a> · one optional connection for repairing the board from ChatGPT</p>", signin)),
-        section("sessions", "New sessions", e(f"{pv.get(s['provider']).label} · {dict(PERMISSION_LABELS).get(s['permissions'], s['permissions'])}"),
-                card(session_fields)),
-        section("models", "Models", "New models switch in automatically" if s.get('model_adoption', 'automatic') == 'automatic'
-                else "Ask me about new models", global_role_fields() + model_changes()
-                + "<p><a href='/models'>The models and their benchmarks →</a></p>"),
-        section("consulting", "Consulting", ("On: two fresh views at costly decisions" if s["consult"] else "Off")
-                + (" · the architect reads plans by what is at stake, and items in trouble" if s.get("architect") else ""), card(consulting)),
 
-        section("voice", "Reading aloud", e(f"Default voice: {dict(voice.VOICES).get(default_voice(), default_voice())}") if voice.ready()
-                else "Not set up", card(f"<form method='post' action='/voice/default' class='options'><label>Default voice, for every "
-                                        f"project without a voice of its own <select name='voice'>{voice.options(default_voice())}</select></label>"
-                                        "<button>Save</button></form><p class='muted'>A project's own voice is chosen in its Chat's "
-                                        "player (⚙), or when it is made; choosing Default there has it follow this one again.</p>"
-                                        if voice.ready() else voice_setup_card())),
-        section("connections", "Connections", e(connections_summary()),
-                card("<p>Outside services your projects reach, and how: <a href='/connections'>Connections →</a></p>")),
-        section("board", "This board", e(f"{len(urls(port))} address{'es' * (len(urls(port)) != 1)} · "
-                                         f"{'open on your network' if reach() else 'this machine only'}"),
-                card(f"<ul class='folders'>{where}</ul><p class='muted'>{e(app_reach())}</p>", phone_card(), board_fields)),
-        section("machine", "This machine", e(machine.line() or ("starts with the machine" if autostart.on() else
-                                                                "doesn't start with the machine")), card(machine_card())),
-        section("backup", "Backup", e(backup.line()), card(backup_card())),
-        section("projects", "Project folders", e(f"{len(reg['roots'])} folder{'s' * (len(reg['roots']) != 1)} · "
-                                                 f"{len(reg['projects'])} added one by one"
-                                                 + (f" · {len(reg['hidden'])} hidden" if reg['hidden'] else "")),
-                card(f"<p class='muted'>Every subfolder of these is a project on the board.</p><ul class='folders'>"
-                     f"{''.join(rows) or '<li class=muted>none</li>'}</ul><p><a href='/add?for=root'>+ Add a folder of projects</a></p>",
-                     f"<h3>Added one by one</h3><ul class='folders'>{single or '<li class=muted>none</li>'}</ul>"
-                     + ("<p class='muted'><a href='/#archived'>Archived and hidden projects: Projects → Archived</a></p>" if hidden else "")
-                     + "<p><a href='/add'>+ Add a project folder</a></p><p class='muted'>Removing leaves every file where "
-                       "it is; the project just leaves the board.</p>")),
-        section("bench", "Benchmark data", "Artificial Analysis: " + ("connected" if st["connected"] else "not connected"), card(keybox)),
+    def group(title, color, icon, *sections):
+        return (f"<section class='setgroup' style='--group-color:{color}'><h2>"
+                "<svg aria-hidden='true' viewBox='0 0 24 24' fill='none' stroke='currentColor' "
+                f"stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='{icon}'/></svg>"
+                f"{e(title)}</h2>{''.join(sections)}</section>")
+
+    voice_summary = "On" if s["read_aloud"] else "Off"
+    voice_summary += " · " + (e(dict(voice.VOICES).get(default_voice(), default_voice())) if voice.ready()
+                             else "Voice not set up")
+    groups = [
+        group("Projects & connections", "#107462", "M3 5h7l2 3h9v12H3z M3 11h18",
+            f"<a id='set-connections' class='setlink' href='/connections'><span class='sttl'>Connections</span>"
+            f"<span class='ssum'>{e(connections_summary())} · Manage accounts</span></a>",
+            section("projects", "Project folders", e(f"{len(reg['roots'])} folder{'s' * (len(reg['roots']) != 1)} · "
+                                                     f"{len(reg['projects'])} added one by one"
+                                                     + (f" · {len(reg['hidden'])} hidden" if reg['hidden'] else "")),
+                    card(f"<p class='muted'>Every subfolder of these is a project on the board.</p><ul class='folders'>"
+                         f"{''.join(rows) or '<li class=muted>none</li>'}</ul><p><a href='/add?for=root'>+ Add a folder of projects</a></p>",
+                         f"<h3>Added one by one</h3><ul class='folders'>{single or '<li class=muted>none</li>'}</ul>"
+                         + ("<p class='muted'><a href='/#archived'>Archived and hidden projects: Projects → Archived</a></p>" if hidden else "")
+                         + "<p><a href='/add'>+ Add a project folder</a></p><p class='muted'>Removing leaves every file where "
+                           "it is; the project just leaves the board.</p>")),
+            section("sessions", "New sessions", e(f"{pv.get(s['provider']).label} · {dict(PERMISSION_LABELS).get(s['permissions'], s['permissions'])}"),
+                    card(session_fields)),
+        ),
+        group("Usage & limits", "#54683a", "M3 18a9 9 0 1 1 18 0 M12 16l4-6 M5 20h14",
+            section("usage", "Usage", "Turbo · Throttle · Weekly resets",
+                    card("<p><a href='/usage'>Open Usage →</a></p><h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
+                         "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
+                         "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
+                         "would run out early. Your own messages still go through.</p>" + throttle_fields,
+                         early_fields, "<h3>Scratch clearing</h3>" + scratch_fields)),
+            section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · "
+                                              + ("Use credits past the limit" if s.get('credits') == 'use' else "Stop before credits")),
+                    card(hours_fields)),
+        ),
+        group("Sound & alerts", "#925163", "M5 10a7 7 0 0 1 14 0v5l2 3H3l2-3z M10 21h4",
+            section("voice", "Reading aloud", voice_summary,
+                    card(reading_fields, f"<form method='post' action='/voice/default' class='options'><label>Default voice, for every "
+                                            f"project without a voice of its own <select name='voice'>{voice.options(default_voice())}</select></label>"
+                                            "<button>Save</button></form><p class='muted'>A project's own voice is chosen in its Chat's "
+                                            "player (⚙), or when it is made; choosing Default there has it follow this one again.</p>"
+                                            if voice.ready() else voice_setup_card())),
+            section("notices", "Notices", f"{len(notice_rows)} silenced" if notice_rows else "All notices on",
+                    card("<ul class='folders'>" + "".join(notice_rows) + "</ul>" if notice_rows else "<p>No notices are silenced.</p>")),
+        ),
+        group("Agents & models", "#3a66a4", "M4 5h16v14H4z M8 10h1 M15 10h1 M10 15h4 M12 2v3",
+            section("intelligence", "Default intelligence", e(intelligence.POSITIONS[s["auto_balance"]]), balance),
+            section("programs", "Agent programs", e(", ".join(on) or "none on") + (
+                " · <b class='warn'>ChatGPT pairing waits</b>" if "id='codex-pairing' open" in pairing else "") + (
+                f" · <b class='warn'>{e(', '.join(pv.get(k).label for k in out))} signed out</b>" if out else ""),
+                card(programs + pairing + "<p><a href='/repair'>Colony repair access</a> · one optional connection for repairing the board from ChatGPT</p>", signin)),
+            section("models", "Models", "New models switch in automatically" if s.get('model_adoption', 'automatic') == 'automatic'
+                    else "Ask me about new models", global_role_fields() + model_changes()
+                    + "<p><a href='/models'>The models and their benchmarks →</a></p>"),
+            section("consulting", "Consulting", f"Consultants {'on' if s['consult'] else 'off'} · "
+                    f"Architect {'on' if s.get('architect') else 'off'}", card(consulting)),
+            section("bench", "Benchmark data", "Artificial Analysis: " + ("connected" if st["connected"] else "not connected"), card(keybox)),
+        ),
+        group("Board & device", "#536472", "M2 4h20v13H2z M12 17v4 M7 21h10",
+            section("board", "This board", e(f"{len(urls(port))} address{'es' * (len(urls(port)) != 1)} · "
+                                             f"{'open on your network' if reach() else 'this machine only'}"),
+                    card(f"<ul class='folders'>{where}</ul><p class='muted'>{e(app_reach())}</p>", phone_card(), board_fields)),
+            section("machine", "This machine", e(machine.line() or ("starts with the machine" if autostart.on() else
+                                                                    "doesn't start with the machine")), card(machine_card())),
+            section("backup", "Backup", e(backup.line()), card(backup_card())),
+        ),
     ]
+    pending = ("<p><a href='#model-changes'>Review pending model choices →</a></p>"
+               if selection.read()['pending'] else "")
     body = ("<header><h1>Settings</h1></header><form id='opts' method='post' action='/options'></form>"
-            + balance + pending + "".join(sections) + SETTINGS_FOLDS)
+            + pending + "<div class='setlist'>" + "".join(groups) + "</div>" + SETTINGS_FOLDS)
     return shell(reg, -2, body)
 
 
@@ -16298,8 +16327,10 @@ class Handler(BaseHTTPRequestHandler):
                 set_setting("provider", form["provider"])
             set_setting("model", form.get("model", ""))
             set_setting("effort", form.get("effort", ""))
-            if form.get("new_root", "").strip():
-                set_setting("new-folder", form["new_root"].strip())
+            # Setting a new destination also adds it to the folders scanned for projects.
+            new_root = form.get("new_root", "").strip()
+            if new_root and new_root != reg["new_root"]:
+                set_setting("new-folder", new_root)
             self.send_response(303)
             self.send_header("Location", "/settings")
             self.send_header("Content-Length", "0")
@@ -18070,7 +18101,6 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
 :is(form.options, div.optset) { display:flex; flex-direction:column; gap:10px }
 :is(form.options, div.optset) label { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap }
 .provider-fields { display:contents } div.optset p.muted { margin:-6px 0 0 }
-#default-intelligence { scroll-margin-top:calc(var(--navh, 0px) + 12px) }
 .balance-workload { max-width:34rem; box-sizing:border-box; padding:12px; margin:12px 0;
   border:1px solid var(--line); border-radius:10px }
 .balance-workload label { margin-bottom:8px }
@@ -18132,15 +18162,41 @@ details.conn label.tick:has(input[name=account]:checked) { border-color:var(--ac
 details.conn input[name=account] { width:18px; height:18px; accent-color:var(--accent) }
 details.conn h4[id] { scroll-margin-top:112px }
 details.conn label.tick { display:inline-flex; align-items:center; gap:6px; margin:4px 14px 4px 0 }
-details.setsec { margin:0 0 10px; border:1px solid var(--line); border-radius:12px; background:var(--card); max-width:760px }
-details.setsec > summary { display:flex; flex-direction:column; gap:3px; padding:14px 40px 14px 16px; cursor:pointer;
-  list-style:none; position:relative } details.setsec > summary::-webkit-details-marker { display:none }
-details.setsec > summary::after { content:'›'; position:absolute; right:16px; top:50%; transform:translateY(-50%);
-  font-size:22px; color:var(--muted); transition:transform .15s } details.setsec[open] > summary::after { transform:translateY(-50%) rotate(90deg) }
+.setlist { max-width:760px; margin:12px 0 40px; display:grid; gap:18px; grid-template-columns:minmax(0,1fr) }
+.setgroup { background:var(--card); border:1px solid var(--line); border-radius:15px; overflow-wrap:anywhere;
+  --group-ink:var(--group-color); --group-tint:color-mix(in srgb, var(--group-color) 11%, var(--card)) }
+@media (prefers-color-scheme:dark) {
+  .setgroup { --group-ink:color-mix(in srgb, var(--group-color), white 52%);
+    --group-tint:color-mix(in srgb, var(--group-color) 26%, var(--card)) }
+}
+.setgroup > h2 { margin:0; display:flex; align-items:center; gap:9px; padding:12px 15px; border-radius:14px 14px 0 0;
+  color:var(--group-ink); background:var(--group-tint); font-size:15px; font-weight:700; letter-spacing:0; text-transform:none }
+.setgroup > h2 svg { width:20px; height:20px }
+.setgroup > :last-child, .setgroup > details:last-child:not([open]) > summary { border-radius:0 0 14px 14px }
+.setlist [id] { scroll-margin-top:12px }
+@media (max-width:700px) { .setlist [id] { scroll-margin-top:calc(var(--navh, 0px) + 12px) } }
+.setsec, .setlink { border-top:1px solid var(--line) }
+.setsec > summary, .setlink { display:flex; flex-direction:column; justify-content:center; padding:11px 36px 11px 16px;
+  cursor:pointer; list-style:none; position:relative; min-height:60px; color:var(--ink); text-decoration:none }
+.setsec > summary::-webkit-details-marker { display:none }
+.setsec > summary::after, .setlink::after { content:'›'; position:absolute; right:16px; top:50%; transform:translateY(-50%);
+  font-size:22px; color:var(--muted); transition:transform .15s }
+.setlink::after { content:'→'; font-size:20px; right:13px; color:var(--group-ink) }
+.setsec[open] > summary::after { transform:translateY(-50%) rotate(90deg) }
+.setsec[open] { padding-bottom:2px; background:var(--sunk) }
+.setsec[open] > summary { box-shadow:inset 4px 0 0 var(--group-ink); background:var(--group-tint) }
+@media (hover:hover) { .setsec > summary:hover, .setlink:hover { background:var(--group-tint) } }
 .sttl { font-weight:600; font-size:16px } .ssum { color:var(--muted); font-size:13px; overflow-wrap:anywhere } .ssum .warn { color:var(--flag) }
-details.setsec > .card, details.setsec > .card + h2 + .card { border:0; border-top:1px solid var(--line); border-radius:0; margin:0;
-  background:transparent } details.setsec > h2 { margin:0; padding:14px 16px 0; border-top:1px solid var(--line) }
-details.setsec > section.card h2 { margin-top:0 }
+.setsec > .card { margin:10px; padding:14px }
+.setsec > h2, .setsec > p { margin:14px 16px }
+.setsec > .card h2 { margin-top:0 }
+.setsec .card h3 { margin:4px 0 8px; color:var(--group-ink); font-size:16px }
+.setsec .card label:has(> input[type=checkbox]) { min-height:44px }
+.setsec .card input[type=checkbox] { width:20px; height:20px; accent-color:var(--accent) }
+.setsec .card a[href='/usage'] { display:inline-flex; align-items:center; min-height:44px; font-weight:600 }
+.setsec .card p { margin:0 0 8px }
+.setsec :is(input,select,textarea) { max-width:100%; min-width:0 }
+@media (max-width:600px) { .setlist { margin-left:-8px; margin-right:-8px } }
 form.options textarea.short { min-height:44px }
 .vision-measures { display:grid; gap:8px 18px; align-items:start; margin:18px 0 }
 .vision-measures > .vision, .vision-measures > .measures { margin:0; min-width:0 }

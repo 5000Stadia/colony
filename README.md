@@ -173,8 +173,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   choice and what decides it, with the brief above it; your answer carries that question back, so the record says
   what was approved.
   The top bar is the **Inbox**, with its count always in view (it glows while a project needs you; beside it, what is
-  ready to try and, outlined, what colony itself asks, such as a connection to approve), and Settings,
-  where Connections and Models are reached. To open **Usage**, tap the list at the left of the project tabs and
+  ready to try and, outlined, what colony itself asks, such as a connection to approve), and **Settings**.
+  Settings opens with a direct link to **Connections**. Five groups show current values under each row.
+  Find **Reading aloud** under **Sound & alerts** and **Default intelligence** under **Agents & models**.
+  The board remembers which rows you left open on that device.
+  To open **Usage**, tap the list at the left of the project tabs and
   choose **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
