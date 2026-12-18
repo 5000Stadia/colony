@@ -97,6 +97,10 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 ## M2 — The board: every project on one page
 
+The R325 phone review found Connections on the first screen at both 320 and 390 pixels.
+An independent reviewer reached Usage, saved a voice setting and followed a project link back to
+the default intelligence slider. The final check is how the groups feel on a real phone.
+
 - [x] R6 The board
 - [x] R7 The colony protocol
 - [x] R8 Mail between projects
@@ -116,7 +120,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 - [x] R123 The player as the unheard line
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
-- [ ] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
+- [?] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
 - [x] R204 History reaches back across every project
