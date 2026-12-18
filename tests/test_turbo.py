@@ -248,7 +248,7 @@ class TurboTest(TurboBase):
         group = dict(id="g1", canonical=me, members=[me], lead=me, generation=0, owners={}, assignments={},
                      checkpoints=[{"id": "M1-R1", "state": "active", "items": ["R1"]}], active_checkpoint="M1-R1",
                      goals={}, paused=False)
-        with patch.object(lead, "group", lambda root: dict(group)):
+        with patch.object(lead, "read_group", lambda root: dict(group)):
             self.assertFalse(turbo.queued(self.root), "a version under way: only its items are agreed, and R1 is done")
             group["checkpoints"][0]["items"] = ["R2"]
             self.assertTrue(turbo.queued(self.root))
@@ -557,7 +557,7 @@ class TurboTest(TurboBase):
         me = str(self.root.resolve())
         group = dict(id="g1", canonical=me, members=[me], lead=me, generation=0, owners={}, assignments={},
                      checkpoints=[], goals={}, paused=False)
-        with patch.object(lead, "group", lambda root: dict(group)), patch.object(continuation, "status", lambda root: {}):
+        with patch.object(lead, "read_group", lambda root: dict(group)), patch.object(continuation, "status", lambda root: {}):
             for hold in ("person paused", "version waiting for human review", "lead handoff", "context refresh",
                          "helper assignment delivered", "waiting for an assigned helper or predecessor"):
                 with patch.object(progress, "hold", lambda root, member: hold):
@@ -608,7 +608,7 @@ class TurboTest(TurboBase):
         independent = "## M1 — Build · menu\n- [ ] R1 First piece\n- [ ] R2 Independent piece\n"
         plan.write_text(independent)
         board.add_gate(self.root, "Which version of the first piece?", item="R1")
-        with patch.object(lead, "group", return_value=group):
+        with patch.object(lead, "read_group", return_value=group):
             self.assertEqual(progress.hold(self.root, self.root), "blocking decision")
             self.assertEqual(turbo.free(self.root, board.waiting_items(self.root)), ["R2"])
             broad = board.add_gate(self.root, "Should this checkpoint start?")
