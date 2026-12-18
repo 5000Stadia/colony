@@ -5269,10 +5269,10 @@ PLAYER = """
     return (first ? upTo(x, [first].concat(x.b.filter((b) => b !== first)), others) : x.b).map(([k]) => k); };
   // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
-  const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
+  const visible = () => inOrder(L.line.filter(playStatus).map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
-  // A tap can always read that notice. Following rows respect the switch, and Auto also checks arrival time.
+  // Hide muted notices throughout the player. Auto also checks arrival time when they come back.
   let savingStatus = false, statusRevision = 0;
   const playStatus = (x) => !x.t?.startsWith('notice-') || (!savingStatus && !!L.statusSince);
   const autoStatus = (x) => !x.t.startsWith('notice-') || (playStatus(x) && firstAt(x) >= Date.parse(L.statusSince));
@@ -6163,7 +6163,7 @@ PLAYER = """
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads new replies as they land, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
-    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Include Roadmap, Library and Showcase notices in continuous playback</span></span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Show and read Roadmap, Library and Showcase notices in the player</span></span>"
     + "<input type='checkbox' class='cpstatus' role='switch' aria-label='Automatically read status updates'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<span class='cpstatuserror' role='alert' hidden>Couldn’t save. Try again.</span>"
     + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
@@ -6281,9 +6281,8 @@ PLAYER = """
       $('.cpempty').textContent = shown.length ? '' : xs.length ? 'Nothing waiting from the projects in Auto.' : 'Nothing waiting.' + begun();
       // beside Summarize, Play has half its room: the chip above says whose they are (the person, Dec 10: the two halves)
       const half = shown.length >= SUMMED || !!summing, label = document.createElement('span');
-      const n = shown.filter(playStatus).length;
-      $('.cpplay').disabled = !n;
-      label.textContent = !n ? 'Tap a notice' : p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + n : (p ? 'Play ' : 'Play all ') + n;
+      const n = shown.length;
+      label.textContent = p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + n : (p ? 'Play ' : 'Play all ') + n;
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
     }
     $('.cpauto').checked = aloud();
@@ -6381,7 +6380,7 @@ PLAYER = """
     else $('.cpstatuserror').hidden = false;
     target.checked = !!L.statusSince;
     savingStatus = target.disabled = false;
-    tag = ''; look();
+    changed(); tag = ''; look();
   });
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
   on($('.cpheardopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpheard').hidden = false; heardList(); });
@@ -6483,7 +6482,7 @@ PLAYER = """
     if (mine !== heardAsk || (oldest && !got)) return;
     const page = ((got && got.heard) || []).slice().reverse(), below = list.scrollHeight - list.scrollTop;
     heardRows = oldest ? page.concat(heardRows) : page; heardInfo = Object.assign(oldest ? heardInfo : {}, (got && got.projects) || {});
-    const items = heardRows, lis = items.map((x, i) => {
+    const items = heardRows.filter(playStatus), lis = items.map((x, i) => {
       const li = readActions(row(x, heardInfo[x.p] || {}), x);
       on(li, 'click', (ev) => { const q = ev.target.closest('.readqueue');
         if (q) return queueReply(x.p, x.t, q);

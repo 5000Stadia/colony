@@ -120,17 +120,18 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('Queued after')).onend());
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
     await openMenu();
-    await page.locator('.cpmain li[data-id="0|notice-showcase-waiting"] .cpwords').tap();
-    await page.waitForFunction(()=>colonyPlayer.state().reading?.k==='notice-showcase-waiting');
-    await page.evaluate(()=>fixtureSaid.findLast(u=>u.text.includes('Queued notice-showcase-waiting')).onend());
-    await page.waitForFunction(()=>!colonyPlayer.state().reading);
-    await openMenu();
+    assert.equal(await page.locator('.cpmain li[data-id="0|notice-showcase-waiting"]').count(),0);
+    assert.equal((await queued()).waiting,0,'muted notices leave the queue and badge');
+    assert.equal(await page.locator('.cpcount').textContent(),'');
+    assert.equal(await page.locator('.cpplay').isVisible(),false);
     await page.locator('.cpsw:has(.cpauto)').click();assert.equal(await page.locator('.cpautohold').isVisible(),false,'Auto Off hides the menu pause control');await closeMenu();
     // A single reply spans two notices. Starting from its row or Play all must read both parts in order.
     const finish=async k=>{
       await page.waitForFunction(key=>colonyPlayer.state().reading?.k===key,k);
       await page.evaluate(key=>fixtureSaid.findLast(u=>u.text.includes('Queued '+key+'.')).onend(),k);
     };
+    // A project page keeps the player control available even with Auto off and the queue empty.
+    await page.evaluate(()=>document.body.insertAdjacentHTML("afterbegin","<div class='tabs' data-view='chat'></div>"));
     for(const mode of ['all','row','enabled']){
       if(mode==='enabled'){
         await openMenu();await toggle.tap();await page.waitForFunction(()=>document.querySelector('.cpstatus').checked&&!document.querySelector('.cpstatus').disabled);
@@ -141,7 +142,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
       line[1].b.push(['last-'+mode,at(5)]);
       await page.clock.fastForward(10100);await openMenu();
       await page.locator('.cpmain li[data-id="0|first-'+mode+'"]').waitFor();
-      assert.equal(await page.locator('.cpmain .cprows li').count(),4);
+      assert.equal(await page.locator('.cpmain .cprows li').count(),mode==='enabled'?4:1);
       if(mode==='row')await page.locator('.cpmain li[data-id="0|first-row"] .cpwords').tap();
       else await page.locator('.cpplay').tap();
       if(mode==='enabled')await finish('notice-roadmap-'+mode);
@@ -152,8 +153,8 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
       await finish('last-'+mode);
       await page.waitForFunction(()=>!colonyPlayer.state().reading);
       if(mode!=='enabled'){
-        assert.equal((await queued()).waiting,3,'quiet notices remain available');
-        await openMenu();assert.equal(await page.locator('.cpplay').isDisabled(),true);await closeMenu();
+        assert.equal((await queued()).waiting,0,'quiet notices stay out of the player');
+        await openMenu();assert.equal(await page.locator('.cpacts').isVisible(),false);await closeMenu();
       }
     }
     // Another device turns the switch off while the first part is being read.
@@ -165,6 +166,8 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await finish('queue-start');await finish('queue-end');
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
     heard=[...line].reverse();line=[];await openMenu();await page.locator('.cpheardopen').tap();
+    await page.locator('.cpheardrows li').first().waitFor();
+    assert.equal(await page.locator('.cpheardrows li').count(),2);
     await page.locator('.cpheardrows li').first().tap();
     await finish('queue-start');await finish('queue-end');
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
