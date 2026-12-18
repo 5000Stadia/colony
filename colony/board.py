@@ -6631,13 +6631,18 @@ PLAYER = """
     if (!sheet.hidden && !$('.cpheard').hidden) $('.cpheardrows').querySelectorAll('.readqueue').forEach((b) => paintQueue(b, queued(b.dataset.p, b.dataset.t)));
     pageWatch(); }
   // Whose voice: the project of the page open, else the one being heard, else every project's (the colony's); its name
-  // is a picker, so several projects' voices can be set while there. The projects are read off the page's own menu.
-  const listed = () => { const out = new Map();
+  // is a picker, so several projects' voices can be set while there. The player and composer outlive the
+  // sidebar on pages like Usage. Keep its last project list until a page with its own menu takes over.
+  let lastProjects = [];
+  const listed = () => {
+    if (!document.querySelector('nav')) return lastProjects;
+    const out = new Map();
     document.querySelectorAll('nav a.proj[data-p]').forEach((a) => { const k = a.dataset.p, n = a.querySelector('.pname');
       if (out.has(k) || !n) return;
       const name = (n.querySelector('.project-label') || n).textContent.trim();
       out.set(k, {key: k, name, address: a.dataset.address || name, href: a.getAttribute('href') + '&view=chat'}); });
     return [...out.values()]; };
+  on(document, 'colony-leave', () => { lastProjects = listed(); });
   const here = () => location.pathname === '/' ? document.querySelector('nav a.proj.on[data-p]')?.dataset.p : null;
   const onPage = () => { const k = here(); return listed().find((x) => x.key === k) || null; };
   const NESTS = @NESTS@;

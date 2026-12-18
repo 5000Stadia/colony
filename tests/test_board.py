@@ -16978,7 +16978,7 @@ const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
   const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
-  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true});
   const base = process.argv[1], k = JSON.parse(process.argv[2]);
   const assert = (ok, why) => { if (!ok) throw new Error(why); };
   await page.addInitScript(() => { try { localStorage.setItem('aloud', '1'); } catch (e) {} });
@@ -17044,6 +17044,27 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent === 'Sent to Greenhouse nest, Cc Ledger');
   const third = new URLSearchParams(sent[2]);
   assert(third.get('nest') === 'Greenhouse' && third.get('p') === null && third.get('cc') === k.Ledger && third.get('text') === 'Frost tonight.', 'what went: ' + sent[2]);
+  // Usage keeps the message box but has no project sidebar.
+  await page.locator('.bandlist').tap();
+  await page.locator('[data-layout=workspace]').tap();
+  await page.locator('#gc textarea').fill('Check ');
+  await page.locator('.ws-usage').tap();
+  await page.waitForURL(base + '/usage');
+  await page.locator('#gc .gcto').tap();
+  const options = await list.locator('li').allTextContents();
+  assert(['Plants', 'Garden', 'Ledger', 'Whole nest: Greenhouse (Plants, Garden)'].every(s => options.includes(s)),
+    'Usage recipients: ' + options);
+  await list.getByText('Garden', {exact: true}).tap();
+  await cc.tap();
+  await list.getByText('Ledger', {exact: true}).tap();
+  await page.locator('#gc textarea').focus();
+  await page.keyboard.insertText('@Pla');
+  await list.getByRole('option', {name: /Plants/}).tap();
+  await page.locator('#gc .gcsend').tap();
+  await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent === 'Sent to Garden, Cc Ledger');
+  const fourth = new URLSearchParams(sent[3]);
+  assert(sent.length === 4 && fourth.get('p') === k.Garden && fourth.get('cc') === k.Ledger
+    && fourth.get('text') === 'Check @Plants', 'sent from Usage: ' + sent[3]);
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 '''
