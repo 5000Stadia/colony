@@ -123,7 +123,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R123 The player as the unheard line
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
-- [?] R178 Switch between Classic and Workspace on one board and return to each project where it was left (related: R175, R310, R325)
+- [x] R178 Switch between Classic and Workspace on one board and return to each project where it was left (related: R175, R310, R325)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
