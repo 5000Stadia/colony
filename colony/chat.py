@@ -577,6 +577,7 @@ def codex_background(path):
     the end's process_id. A command that ended without its start being seen is shown when it ran LONG or more: Codex
     gives no sign of which of its commands were left to run, and one that long was work worth seeing."""
     calls, cells, started, ended = {}, {}, {}, {}
+    reported = set()
 
     for e in _tail(path, _codex_keep) if path and Path(path).exists() else []:
         at, pl = e.get("timestamp", ""), e.get("payload") or {}
@@ -592,6 +593,9 @@ def codex_background(path):
             # is one it started, named by that call's own cmd; where the two don't pair up one for one, sessions it
             # didn't poll are still started, unnamed (colony-codex's review: a guess would name one by another's command)
             tools, res, polled = call["tools"], pl["results"], set(call["polled"])
+            # A wrapper can return a native session without spelling out exec_command. Keep its
+            # eventual result even for a short run, without guessing which command started it.
+            reported.update(str(r["session_id"]) for r in res if r.get("session_id") is not None)
             live = lambda r: r.get("session_id") is not None and r.get("exit_code") is None and str(r["session_id"]) not in started
             if tools and len(tools) == len(res):
                 pairs = [(a, r) for (t, a), r in zip(tools, res) if t == "exec_command" and live(r)]
@@ -614,7 +618,7 @@ def codex_background(path):
     out = []
     for sid in dict.fromkeys([*started, *ended]):
         s, n = started.get(sid), ended.get(sid)
-        if s is None and (n["took"] < LONG):
+        if s is None and sid not in reported and n["took"] < LONG:
             continue                                       # ended at once, its start unseen: not left running
         row = dict(s or {"id": "codex-" + sid, "kind": "Shell", "what": "", "at": n["began"], "bg": True})
         if n:

@@ -9,9 +9,10 @@ What runs for it, in parts, each read once and only when asked:
   background, a turn its program runs apart from the screen (PROVIDER: busy(), at_rest(), commands())
 - handed: helpers colony handed to another program for it (hand.py); run apart, they outlive its console, not the
   machine
+- pooled: runs in the shared core pool, including those that outlive the shell that started them
 - items: the lead's items another seat still has in flight for it (handover.in_flight)
 And the questions they answer, each a few words, or "":
-- busy: anything at work for it now (turn, behind, handed): the board shows it at work, and the
+- busy: anything at work for it now (turn, behind, handed, pooled): the board shows it at work, and the
   machine's restart, a close or a sleep waits for it
 - with_console: what a restart of its console would cut off (turn, behind): reloads and moves wait for it
 Apart from what runs, held(root): why colony starts nothing of its own there now (the person's pause, a usage limit's).
@@ -22,7 +23,7 @@ from functools import cached_property
 from pathlib import Path
 from threading import Lock
 
-from . import board, console
+from . import board, console, cores
 
 
 def held(root):
@@ -88,6 +89,11 @@ def _background_status(root, snap):
     return word
 
 
+def pooled(root):
+    n = cores.running(root)
+    return f"{_count(n, 'background command')} running" if n else ""
+
+
 def shown(snap, root=None):
     """What runs behind a console as its screen and colony's records show it, in a few words ("2 helpers, 1 shell,
     1 helper on Codex running"), or "". For the board's label and dots, also sample work hidden by the program's
@@ -96,7 +102,7 @@ def shown(snap, root=None):
     parts = [said[:-len(" running")] if said else "", handed_words(snap.get("handed") or [])]
     if any(parts):
         return ", ".join(p for p in parts if p) + " running"
-    return _background_status(root, snap) if root is not None else ""
+    return (pooled(root) or _background_status(root, snap)) if root is not None else ""
 
 
 class Work:
@@ -184,8 +190,12 @@ class Work:
         """For a checkpoint wake only. The caller must verify the host's turns and goals separately."""
         from . import lingering
         return (self.live and self.snap.get("state") == "idle" and not self.handed and not self.items
-                and not on_screen(self.snap) and not console.switching(self.root, self.name)
+                and not self.pooled and not on_screen(self.snap) and not console.switching(self.root, self.name)
                 and not lingering.commands(self.root, self.name))
+
+    @cached_property
+    def pooled(self):
+        return pooled(self.root)
 
     @property
     def only_background(self):
@@ -194,7 +204,7 @@ class Work:
             return False
         behind = self.behind
         if not behind:
-            return bool(self.handed_jobs)
+            return bool(self.handed_jobs or self.pooled)
         # The background reports count helpers or commands as running or still at work. A hidden turn or an
         # unreadable state also counts as busy, with a different report.
         return self.live and behind.endswith((" running", " still at work"))
@@ -205,7 +215,7 @@ class Work:
     @property
     def busy(self):
         """Anything at work for it now, in a few words, or "": its turn, what runs behind it, its handed helpers."""
-        return self._first("turn", "handed", "behind")
+        return self._first("turn", "handed", "behind", "pooled")
 
     @property
     def with_console(self):

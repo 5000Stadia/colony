@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -103,10 +104,14 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
     finally:
         fcntl.flock(turn, fcntl.LOCK_UN)
         turn.close()
+    owner = os.environ.get("COLONY_PROJECT")
+    info = dict(pid=os.getpid(), label=label, at=time.time())
+    if owner:
+        info.update(project=os.path.realpath(owner), start=_started(os.getpid()))
     for f in held.values():
         f.seek(0)
         f.truncate()
-        f.write(json.dumps({"pid": os.getpid(), "label": label, "at": time.time()}) + "\n")
+        f.write(json.dumps(info) + "\n")
         f.flush()
     _log(where, dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
                      label=label, project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd())))
@@ -142,6 +147,52 @@ def held(where=None, cores=None):
         except (OSError, ValueError):
             out.append((i, {}))
     return out
+
+
+def _started(pid):
+    """Process birth tick, unchanged through exec and reparenting."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        return int(fields[19]) if fields[0] != b"Z" else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _owners(where):
+    """Read existing records without competing for free cores. Several cores can belong to one run.
+    A core file survives its lock, so never count a name or a recycled pid alone."""
+    owners = {}
+    for path in where.glob("core[0-9]*"):
+        try:
+            with path.open("r") as f:
+                row = json.load(f)
+                pid, start, project = row["pid"], row["start"], row["project"]
+                if not start or not isinstance(pid, int) or pid in owners or start != _started(pid):
+                    continue
+                try:
+                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    owners[pid] = project
+        except (OSError, KeyError, ValueError, TypeError):
+            continue
+    return owners
+
+
+_owner_lock = threading.Lock()
+_owner_sample = (None, 0, {})
+
+
+def running(root):
+    """Pool commands still running for this exact project even if their launching shell has exited."""
+    global _owner_sample
+    where = folder()
+    with _owner_lock:
+        last, at, owners = _owner_sample
+        now = time.monotonic()
+        if where != last or not 0 <= now - at < 0.5:
+            owners = _owners(where)
+            _owner_sample = where, now, owners
+    return list(owners.values()).count(os.path.realpath(root)) if owners else 0
 
 
 def free():

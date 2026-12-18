@@ -1,5 +1,6 @@
 """The machine's shared pool of cores for test runs (R239, colony/cores.py)."""
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -26,6 +27,25 @@ class Pool(unittest.TestCase):
         if got:
             self.addCleanup(lambda: [f.close() for f in got])
         return got
+
+    def test_ownership_requires_a_live_matching_process_and_an_active_lock(self):
+        with patch.dict(os.environ, COLONY_PROJECT=str(self.where)):
+            files = self.take(2)
+        self.assertEqual(cores._owners(self.where), {os.getpid(): str(self.where.resolve())})
+        for f in files:
+            f.seek(0)
+            record = json.load(f)
+            record["start"] -= 1
+            f.seek(0)
+            f.truncate()
+            json.dump(record, f)
+            f.flush()
+        self.assertEqual(cores._owners(self.where), {}, "a recycled pid cannot own the run")
+        for f in files:
+            f.close()
+        with patch.dict(os.environ, COLONY_PROJECT=str(self.where)):
+            self.take(1)[0].close()
+        self.assertEqual(cores._owners(self.where), {}, "the last holder is still alive but the lock is free")
 
     def test_a_long_run_takes_its_cores_and_leaves_the_reserve(self):
         got = self.take(3)
@@ -149,6 +169,41 @@ class Command(unittest.TestCase):
     def run_(self, *args, env=None, **kw):
         return subprocess.run([sys.executable, "-m", "colony", "run", *args], env=env or self.env, cwd=self.tmp.name,
                               capture_output=True, text=True, timeout=60, **kw)
+
+    def test_a_run_outliving_its_launcher_stays_with_its_project_until_exit(self):
+        from colony import work
+        root = Path(self.tmp.name) / "one" / "project"
+        other = Path(self.tmp.name) / "two" / "project"
+        root.mkdir(parents=True)
+        other.mkdir(parents=True)
+        # A shell outside the run can die. The command remains in the same process group and
+        # records its own exit independently of that shell's 143.
+        run = [sys.executable, "-m", "colony", "run", "--cpus", "2", "--", "sh", "-c",
+               "echo ready; read line; exit 7"]
+        record = ['sh', '-c', '"$@"; rc=$?; echo "$rc" > result.tmp; mv result.tmp result; exit "$rc"', 'record']
+        with subprocess.Popen(["sh", "-c", '"$@"; exit $?', "shell", *record, *run],
+                              env=dict(self.env, COLONY_PROJECT=str(root)), cwd=self.tmp.name,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as launcher:
+            self.assertEqual(launcher.stdout.readline().strip(), "ready")
+            launcher.terminate()
+            self.assertEqual(launcher.wait(timeout=5), -signal.SIGTERM)
+            try:
+                with patch.dict(os.environ, COLONY_CORES_DIR=self.tmp.name):
+                    snap = {"state": "idle", "lines": []}
+                    current = work.of(root, snap=snap)
+                    current.__dict__.update(live=True, behind="", handed_jobs=[], items=set())
+                    self.assertEqual(current.busy, "1 background command running")
+                    self.assertEqual(work.shown(snap, root), current.busy)
+                    self.assertTrue(current.only_background)
+                    self.assertFalse(current.idle_except_host)
+                    self.assertFalse(current.with_console)
+                    self.assertFalse(cores.running(other))
+            finally:
+                launcher.stdin.close()
+            self.assertEqual(launcher.stdout.read(), "")  # the recorder closed its end after writing the result
+            self.assert_cores_are_released()
+            self.assertEqual((Path(self.tmp.name) / "result").read_text().strip(), "7")
+            self.assertFalse(cores._owners(Path(self.tmp.name)))
 
     def test_the_exit_status_and_core_count_are_the_commands(self):
         got = self.run_("--cpus", "2", "--", "sh", "-c", "echo $COLONY_CPUS; exit 3")

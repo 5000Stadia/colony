@@ -4845,6 +4845,19 @@ class CodexHelpersTest(BoardBase):
                          "2 background terminals running")
 
 
+    def test_codex_inline_and_remote_commands_are_counted_once(self):
+        from colony import lingering
+        with subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL) as child:
+            try:
+                for host, expected in (("codex --no-daemon --no-alt-screen", [child.pid]),
+                                       ("codex app-server --listen unix://host", [child.pid]),
+                                       ("codex --remote unix://host", [])):
+                    with patch.object(lingering, "_cmdline", side_effect=lambda pid: host if pid == os.getpid() else "sleep"), \
+                            patch.object(console, "_recent_process_children", return_value={os.getpid(): [child.pid]}):
+                        self.assertEqual([c["pid"] for c in lingering.codex_commands(os.getpid())], expected)
+            finally:
+                child.terminate()
+
     def test_codex_commands_left_running_show_in_chat_with_how_they_ended(self):
         # as colony-codex captured them on 0.165: a code cell starts it, its output gives a session id and no exit code,
         # polls carry the same id, and its end is the structured CommandExecution with that id as process_id
@@ -4886,6 +4899,9 @@ class CodexHelpersTest(BoardBase):
                                                                          "arguments": json.dumps({"cell_id": "1"})}},
                  back("U04", "w2", {"session_id": 58956, "output": "start\n"}),          # a wait on the cell gives its session
                  done("U05", 93130, "completed", 0, "python3 long_run.py", 60),          # its start never printed: long, so shown
+                 cell("U05a", "wrapper", "text(await launchChecks())"),
+                 back("U05b", "wrapper", {"session_id": 64001}),
+                 done("U05c", 64001, "failed", 143, "make check", 10),
                  done("U06", 555, "completed", 0, "ls", 0),                              # ended at once, start unseen: not shown
                  done("U07", 777, "completed", 0, "npm test", 45),                       # ends before the cell's output says it began
                  cell("U08", "a1", 'text(await Promise.all([tools.exec_command({cmd:"sleep 60"}), tools.exec_command({cmd:"sleep 90"})]));'),
@@ -4900,7 +4916,7 @@ class CodexHelpersTest(BoardBase):
         path.write_text("".join(json.dumps(l) + "\n" for l in lines))
         got = providers.get("codex").background(str(path))
         found = {t["what"]: (t["state"], t["exit"]) for t in got}
-        self.assertEqual(found, {"make suite": ("running", None), "python3 long_run.py": ("completed", 0), "npm test": ("completed", 0),
+        self.assertEqual(found, {"make check": ("failed", 143), "make suite": ("running", None), "python3 long_run.py": ("completed", 0), "npm test": ("completed", 0),
                                  "sleep 60": ("running", None), "sleep 90": ("running", None)},
                          "a wait's session, an end whose start was unseen, an end read first, each of several by its own name; "
                          "no start for a poll, none for a quick end unseen, none from a command's own output")

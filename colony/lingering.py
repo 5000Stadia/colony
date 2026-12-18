@@ -129,7 +129,10 @@ def codex_commands(pane):
         own_tty = os.readlink(f"/proc/{pane}/fd/0")
     except OSError:
         own_tty = None
-    for server in (p for p in console._descendants(pane, recent=True) if re.match(r"(\S*/)?codex app-server\b", _cmdline(p))):
+    # The inline console owns its shells directly. The remote client instead starts a long-lived
+    # app-server, which must never be counted as one of its own commands.
+    host = re.compile(r"(?:\S*/)?codex (?:app-server|(?:--no-daemon )?--no-alt-screen)(?: |$)")
+    for server in (p for p in console._descendants(pane, recent=True) if host.match(_cmdline(p))):
         for pid in console._descendants(server, recent=True)[1:]:
             try:
                 f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()

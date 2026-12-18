@@ -8897,7 +8897,7 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
     snap = console.snapshot(root, lines=4)
     # and what it waits on in the background, its turn over or not (a test run, a helper): a tap opens the tasks
     from . import work
-    helping, behind = chat.helpers(snap), work.shown(snap)
+    helping, behind = chat.helpers(snap), work.shown(snap) or work.pooled(root)
     # PROVIDER: background(path), each program's reading of its own transcript
     provider = providers.PROVIDERS.get(s.get("provider")) if s else None
     tasks = provider.background(s["path"]) if provider else []
