@@ -125,7 +125,7 @@ window.boardWorkspace = (() => {
       face.style.setProperty('--angle', (110 + hash % 80) + 'deg');
     }
   }
-  function mount() {
+  function mount(reorder) {
     const nav = document.querySelector('nav'), menu = document.querySelector('.bandpop');
     if (!nav || !menu) return;
     const tabs = document.querySelector('.tabs[data-view]'), current = document.body.dataset.project;
@@ -141,11 +141,10 @@ window.boardWorkspace = (() => {
     let built = false;
     function build() {
       built = true;
-      const quick = el('div', 'ws-pair'), grid = el('button', 'ws-grid');
+      const grid = el('button', 'ws-grid');
       const count = el('span', 'ws-count');
       grid.innerHTML = icon('grid'); grid.append(count);
       grid.addEventListener('click', () => list.click());
-      nav.append(quick);
       list.append(el('span', 'ws-name', 'Colony ⌄'));
       const chart = el('a', 'ws-usage');
       chart.href = '/usage'; chart.innerHTML = icon('usage') + '<span>Usage</span>'; chart.title = 'Usage';
@@ -162,21 +161,45 @@ window.boardWorkspace = (() => {
       }
       if (tabs) {
         for (const name of pair) {
-          const source = projects.get(name), chip = source.cloneNode(true);
-          chip.classList.add('ws-slot'); chip.removeAttribute('data-p');
-          chip.querySelector('.rename-project')?.remove();
-          chip.querySelector('.sline')?.remove();
-          chip.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
-          const dot = chip.querySelector('.sdot'), badge = chip.querySelector('.badge');
-          dot.classList.add('msdot'); badge.classList.add('pbadge');
-          dot.dataset.p = badge.dataset.p = source.dataset.p;
+          const chip = projects.get(name);
+          chip.classList.add('ws-slot');
           chip.append(el('span', 'ws-view', views[lastView(name)] || 'Overview'));
-          quick.append(chip);
-          source.classList.add('ws-paired');
         }
-        quick.append(grid);
+        nav.append(grid);
         remember(tabs, JSON.stringify([current, tabs.dataset.view]));
       }
+      // One copy per project. Keep the two manual shortcuts first among quiet projects.
+      const mobile = matchMedia('(max-width:700px)');
+      const initial = [...projects.values()].map(a => ['p', a.dataset.p]);
+      let boundary, first;
+      row.arrangeProjects = chips => {
+        if (!enabled() || !mobile.matches) {
+          boundary?.classList.remove('ws-boundary');
+          boundary = first = null;
+          return;
+        }
+        const active = chips.filter(a => a.querySelector('.sdot.working'));
+        const quiet = chips.filter(a => !active.includes(a));
+        active.sort((a,b) => b.dataset.stirred.localeCompare(a.dataset.stirred));
+        quiet.sort((a,b) => Number(b.classList.contains('ws-slot')) - Number(a.classList.contains('ws-slot')));
+        chips.splice(0, chips.length, ...active, ...quiet);
+        const next = active.length ? quiet[0] : null;
+        if (boundary !== next) {
+          boundary?.classList.remove('ws-boundary');
+          boundary = next;
+          boundary?.classList.add('ws-boundary');
+        }
+        const latest = active[0] && active[0].dataset.p + ':' + active[0].dataset.stirred;
+        if (latest && latest !== first) row.scrollLeft = 0;
+        first = latest;
+      };
+      const arrange = () => {
+        delete row.dataset.touched;
+        reorder(row.navOrder || initial);
+      };
+      mobile.addEventListener('change', arrange);
+      document.addEventListener('colony-leave', () => mobile.removeEventListener('change', arrange), {once:true});
+      row.arrangeLayout = arrange;
       function activity() {
         const active = row.querySelectorAll('.proj .sdot.working').length;
         count.textContent = active ? active + ' active' : 'All';
@@ -296,6 +319,7 @@ window.boardWorkspace = (() => {
     document.addEventListener('colony-layout', () => {
       if (enabled() && !built) build();
       if (built) {
+        row.arrangeLayout();
         const filter = menu.querySelector('.ws-search');
         filter.value = ''; filter.dispatchEvent(new Event('input'));
       }

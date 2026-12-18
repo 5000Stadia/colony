@@ -9,7 +9,7 @@
   .usage-header .layout-picker { width:100%; margin:0 0 6px }
 }
 .hair .hl .hl-track { background:transparent; flex:1; display:flex }
-.ws-pair, .ws-name, .ws-dock, .resource-links,
+.ws-grid, .navrow .ws-view, .ws-name, .ws-dock, .resource-links,
 html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws-empty),
 .workspace .ws-miss, .workspace .ws-filtered .bandhead { display:none !important }
 .workspace .resource-links { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(min(134px,48%),1fr)); gap:6px; margin:6px 0 }
@@ -72,29 +72,30 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace body:has(nav) .chat details.needs { left:246px }
 }
 @media (max-width:700px) {
-  .workspace body > nav { display:flex; flex-direction:column; background:var(--card); padding:0 10px 6px; gap:6px }
+  .workspace body > nav { display:grid; grid-template-columns:minmax(0,1fr) auto; background:var(--card); padding:0 10px 6px; gap:6px }
   .workspace nav :is(.home,.pinjump), .workspace .navfoot a[href="/settings"], .workspace .navfoot .ws-usage span { display:none !important }
   .workspace nav .band { display:contents }
-  .workspace nav .bandlist { order:-2; width:fit-content; padding:0 4px; min-height:44px; gap:6px; font-size:18px; background:transparent }
+  .workspace nav .bandlist { grid-area:1 / 1 / 2 / -1; width:fit-content; padding:0 4px; min-height:44px; gap:6px; font-size:18px; background:transparent }
   .workspace nav .bandlist .ws-name { display:inline !important }
   .workspace nav .bandlist[aria-expanded=true] { color:var(--board-accent) }
   .workspace nav .navfoot { --ring:var(--card) !important; right:8px; gap:6px }
   .workspace nav .proj.home.on ~ .band .navfoot a { color:var(--bk,var(--ink)) }
-  .workspace nav .hair { order:-1; padding:0 2px 3px; margin-top:-3px }
-  .workspace nav .navrow { flex:none; gap:5px; align-items:stretch }
-  .workspace nav .navrow:not(:has(.proj.pinchip:not(.ws-paired), .proj:not(.ws-paired) .working)) { display:contents }
-  .workspace nav .navrow .proj:is(.ws-paired,:not(.pinchip):not(:has(.working))) { display:none }
-  .workspace nav .navrow .proj { min-width:84px; max-width:168px; flex:1 0 auto; min-height:44px; border-radius:11px;
+  .workspace nav .hair { grid-area:2 / 1 / 3 / -1; padding:0 2px 3px; margin-top:-3px }
+  .workspace nav .navrow { grid-area:3 / 1 / 4 / -1; gap:5px; align-items:stretch; overflow-anchor:none }
+  .workspace nav:has(.ws-grid) .navrow { grid-column-end:2 }
+  .workspace nav .navrow:not(:has(.proj)) { display:contents }
+  .workspace nav .navrow .proj { min-width:96px; max-width:168px; flex:1 0 auto; min-height:48px; border-radius:11px;
     align-items:center; justify-content:center; padding:4px 8px; font-size:13px; line-height:1.25 }
+  .workspace nav .navrow .proj:not(.on):not(:has(.working)) { background:var(--card); box-shadow:inset 0 0 0 1px var(--line) }
+  .workspace nav .navrow .proj.ws-boundary { position:relative; margin-left:11px; overflow:visible }
+  .workspace nav .navrow .proj.ws-boundary::before { content:''; position:absolute; left:-8px; width:1px; height:28px;
+    background:color-mix(in srgb,var(--muted) 60%,transparent) }
   .workspace nav .proj .pname { min-width:0; max-width:100%; gap:5px }
   .workspace nav .proj > .hdots { margin:3px 0 1px; max-width:100% }
-  .workspace nav .ws-pair:not(:empty) { display:flex !important; gap:6px; align-items:stretch }
-  .workspace .ws-pair a.proj { flex:1; min-width:0; padding:6px 9px; align-items:flex-start; flex-direction:column; justify-content:center;
-    font-size:14px; line-height:1.3; overflow:hidden; min-height:48px; position:relative }
-  .workspace .ws-pair .ws-view { font-size:12px; opacity:.94 }
-  .workspace .ws-pair .proj .hdots { position:absolute; bottom:7px; right:8px; max-width:calc(100% - 82px); overflow:hidden }
-  .workspace .ws-grid { display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:52px;
-    gap:2px; background:var(--sunk); border-radius:12px; color:var(--board-accent); font-size:11px; font-weight:650; border:0; padding:4px 6px }
+  .workspace nav .ws-slot .hdots:empty ~ .ws-view { display:block !important; font-size:12px; opacity:.94 }
+  .workspace .ws-grid { grid-area:3 / 2; display:flex !important; flex-direction:column; align-items:center; justify-content:center;
+    min-width:50px; gap:2px; background:var(--sunk); border-radius:12px; color:var(--board-accent); font-size:11px;
+    font-weight:650; border:0; padding:4px 6px }
   .workspace .bandpop { top:auto; bottom:0; width:100%; left:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom));
     max-height:90dvh; border-radius:22px 22px 0 0 }
   .workspace .bandpop .layout-picker { margin:6px 0 10px }
@@ -126,7 +127,6 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     .workspace nav .navfoot { right:3px; gap:1px }
     .workspace nav .bandlist { font-size:16px }
     .workspace .ws-dock > *, .workspace .bandlinks > * { font-size:11px }
-    .workspace .ws-pair .proj .hdots { max-width:calc(100% - 72px) }
   }
 }
 
@@ -174,5 +174,4 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace .thumbfan .thumbgo .thumbsay { background:none; box-shadow:none; color:var(--ink); font-size:13px; padding:0;
     text-align:center; white-space:normal; max-width:100%; justify-content:center; gap:3px; line-height:1.24; font-weight:650; flex-wrap:wrap }
   .workspace .thumbfan .thumbgo:active { background:var(--sunk) }
-  .workspace .ws-pair .proj .hdots { height:20px; bottom:3px; padding:4px 6px 0 0 }
 }

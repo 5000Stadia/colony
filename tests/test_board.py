@@ -2119,6 +2119,7 @@ class ChatTest(BoardBase):
         band = side[side.index("class='navrow'"):side.index("class='bandpop'")]
         names = re.findall(r"<span class='project-label'[^>]*>([\w-]+)</span>", band)
         self.assertEqual(names, ["glaze", "kiln", "plants"], "the last to stir at the left, a nest never moved as one")
+        self.assertIn("data-stirred='2026-10-30T11:00:00Z'", band)
         self.assertNotIn("nestchip", side)
         self.assertNotIn("nestgroup", band)
         self.assertEqual(board.nav_order(plist), [["p", plist.index(p)] for p in (glaze, kiln, self.root)])
@@ -22751,7 +22752,7 @@ const assert = require('node:assert/strict');
       page.on('pageerror', e => errors.push(e.message));
       page.setDefaultTimeout(5000);
       const tap = selector => page.locator(selector).tap();
-      const pair = () => page.locator('.ws-slot').evaluateAll(links => links.map(a => new URL(a.href).searchParams.get('n')));
+      const pair = () => page.locator('.ws-slot').evaluateAll(links => links.map(a => new URL(a.href).searchParams.get('n')).sort());
       const fits = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
       const layout = async name => { await tap('.bandlist'); await tap('[data-layout='+name+']'); };
       await page.goto(base+'/?n=plants&view=chat');
@@ -22761,6 +22762,24 @@ const assert = require('node:assert/strict');
       await page.evaluate(() => { window.firstPlayer = colonyPlayer; });
       await layout('workspace');
       await fits();
+      if (width<700) {
+        const strip = await page.locator('.navrow').evaluate(row => {
+          const chips = [...row.querySelectorAll('.proj')];
+          const top = document.querySelector('.ws-grid').getBoundingClientRect().top;
+          const aligned = chips.filter(a => a.offsetWidth && a.getBoundingClientRect().top===top).length;
+          const show = (count) => {
+            chips.forEach((a,i) => {
+              a.querySelector('.sdot').className = 'sdot ' + (i<count?'working':'idle');
+              a.dataset.stirred = String(i);
+            });
+            const order = chips.slice();
+            row.arrangeProjects(order);
+            return [chips.indexOf(order[0]),order.findIndex(a => a.classList.contains('ws-boundary'))];
+          };
+          return [aligned,show(2),show(3),show(0)];
+        });
+        assert.deepEqual(strip,[3,[1,2],[2,-1],[0,-1]]);
+      }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
       await tap('#composer .gclist button:has-text("ferns")');
@@ -22771,13 +22790,13 @@ const assert = require('node:assert/strict');
       assert.equal(await page.locator('.bandrow:visible').count(),1);
       await tap('.bandrow:visible');
       await page.waitForURL(/n=ferns/);
-      assert.deepEqual(await pair(),['plants','ferns']);
+      assert.deepEqual(await pair(),['ferns','plants']);
       await page.evaluate(async () => {
         colonyPlayer.following = () => true;
         colonyPlayer.writing = () => false;
         await colonyNav.go('/?n=moss&view=chat',{automatic:true});
       });
-      assert.deepEqual(await pair(),['plants','ferns']);
+      assert.deepEqual(await pair(),['ferns','plants']);
       assert.equal(await text.inputValue(),'');
       assert.equal(await page.evaluate(() => localStorage.getItem('page:moss')),null);
       const target = width<700 ? '.ws-slot' : '.navrow .proj';

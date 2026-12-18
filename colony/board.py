@@ -4365,21 +4365,22 @@ def on_now_html(lines):
                                              for label, words in lines) + "</div>") if lines else ""
 
 
-def by_activity(plist):
+def by_activity(plist, rec=None):
     """Every project on its own by activity, [(index, project)]: those at work now first, then the one that last stirred
     (went from idle to working, or took up a roadmap item). A nest never moves as one here."""
-    rec, busy, behind = stirred(), at_work_now(), at_work_now(behind=True)
+    rec = stirred() if rec is None else rec
+    busy, behind = at_work_now(), at_work_now(behind=True)
     rank = lambda r: 2 if r in busy and r not in behind else 1 if r in busy else 0   # mid-turn, background only, neither
     return sorted(enumerate(plist), reverse=True,
                   key=lambda ip: (rank(str(ip[1].resolve())), rec.get(str(ip[1].resolve()), ""), -ip[0]))
 
 
-def nav_groups(plist):
+def nav_groups(plist, rec=None):
     """The band's order, [(group, [(index, project)])]: what the person pinned first (group PINNED), then every project
     on its own by activity, the last to stir at the left. The band shows no nests (R135, the person: "In this
     visualization though the nest isn't shown and there isn't a slide out for groups"); its list sorts by them."""
     pins = set(pinned_projects())
-    ranked = by_activity(plist)
+    ranked = by_activity(plist, rec)
     return [(g, m) for g, m in ((PINNED, [(i, p) for i, p in ranked if str(p.resolve()) in pins]),
                                 ("", [(i, p) for i, p in ranked if str(p.resolve()) not in pins])) if m]
 
@@ -4401,7 +4402,8 @@ def sidebar(reg, pid):
     holds = notices.active_holds(plist, settings, at)
     addresses = mail.names(plist)
     side, total, to_try, listed = [], 0, 0, {}
-    for here, members in nav_groups(plist):
+    activity = stirred()
+    for here, members in nav_groups(plist, activity):
         chips = []
         for i, p in members:
             # its screen read once: its dot, and what waits on the person
@@ -4415,7 +4417,7 @@ def sidebar(reg, pid):
             tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
             marks = f"<span class='pace-marks' data-p='{i}'>{pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))}</span>"
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
-                         f"data-address='{e(addresses[p])}'><span class='pname'>{marks}"
+                         f"data-stirred='{e(activity.get(str(p.resolve()), ''))}' data-address='{e(addresses[p])}'><span class='pname'>{marks}"
                          f"<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
@@ -4726,7 +4728,7 @@ def shell(reg, pid, body, wide=False, *, chat=False):
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
             f"<main{' class=wide' if wide else ''}{' data-chat-opening' if chat else ''}>"
             f"{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}"
-            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}window.boardWorkspace?.mount();{LAYOUT}</script>{CHAT_REVEAL if chat else ''}</body></html>")
+            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}window.boardWorkspace?.mount(reorder);{LAYOUT}</script>{CHAT_REVEAL if chat else ''}</body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -7483,7 +7485,11 @@ async function poll() {
         hs.slice(0, 6).forEach((h) => { const d = document.createElement('i'); d.className = 'hd ' + h.tier + (h.quiet ? ' quiet' : '');
           d.title = h.title; box.append(d); });
         if (hs.length > 6) { const m = document.createElement('b'); m.className = 'hdmore'; m.textContent = '+' + (hs.length - 6); box.append(m); } });
-      if (dot) dot.className = 'sdot ' + dc;
+      if (dot) {
+        dot.className = 'sdot ' + dc;
+        const chip = dot.closest('.proj');
+        if (chip && s.stirred !== undefined) chip.dataset.stirred = s.stirred;
+      }
       if (s.pace_marks !== undefined) document.querySelectorAll(`.pace-marks[data-p="${i}"]`).forEach((el) => {
         if (el.paceHTML !== s.pace_marks) el.innerHTML = el.paceHTML = s.pace_marks;
       });
@@ -7527,10 +7533,12 @@ function reorder(nav) {
     row.dataset.watched = 1;
     ['pointerdown', 'scroll', 'touchstart'].forEach((t) => row.addEventListener(t, () => { row.dataset.touched = Date.now(); }, {passive: true}));
   }
+  row.navOrder = nav;
   if (Date.now() - (+row.dataset.touched || 0) < 5000) return;
   const chip = (i) => { const d = document.getElementById('dot-' + i); return d && d.closest('a.proj'); };
   const els = nav.map(([, i]) => chip(i));
   if (els.some((x) => !x || x.parentNode !== row)) return;
+  row.arrangeProjects?.(els);
   const now = [...row.children].filter((x) => els.includes(x));
   if (now.every((x, j) => x === els[j])) return;
   const end = row.querySelector(':scope > div.sline, :scope > .navfoot');
@@ -15179,11 +15187,13 @@ def status_payload(reg, plist):
                 rows.append(dict(name=name_of(p), project=str(p), state='off', lines=[], waiting=0, work=''))
         settings, at, state = reg["settings"], time.time(), turbo.load()
         holds = notices.active_holds(plist, settings, at)
+        activity = stirred()
         for p, row in zip(plist, rows):
+            row["stirred"] = activity.get(str(p.resolve()), "")
             row["pace_marks"] = pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))
         own = own_rows(notices.throttle_unread(holds, settings, at))
         body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist), own=own,
-                               recent=[i for i, _ in by_activity(plist)],
+                               recent=[i for i, _ in by_activity(plist, activity)],
                                reconnect=[providers.get(k).label for k, s in signin.states().items()
                                           if s['state'] == 'reconnect'])).encode()
         _STATUS.clear()
