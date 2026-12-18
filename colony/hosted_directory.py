@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 
 from . import board
+from .hosted_guides import BY_LISTING, GUIDES
 
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"
 OFFICIAL = "io.modelcontextprotocol.registry/official"
@@ -30,12 +31,18 @@ def load(dest=None):
 
 
 def candidate(server):
+    """Keep just the observed host, version and an exact guide match, never remote instructions."""
     namespace, _, service = server["name"].lower().partition("/")
     if (namespace.startswith(("io.github.", "com.gitlab.")) or "." not in namespace
             or not re.fullmatch(r"[a-z][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+", namespace)
             or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", service)):
         return None
     domain = ".".join(reversed(namespace.split(".")))
+    title = BY_LISTING.get(server["name"])
+    version = server.get("version", "")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9a-zA-Z._+-]{1,64}", version):
+        version = ""
+    evidence = None
     for remote in server.get("remotes") or []:
         if remote.get("type") != "streamable-http":
             continue
@@ -45,8 +52,13 @@ def candidate(server):
             continue
         if (url.scheme == "https" and re.fullmatch(r"[a-z0-9.-]+", url.netloc.lower())
                 and (url.hostname == domain or url.hostname.endswith("." + domain))):
-            return domain
-    return None
+            if evidence is None:
+                evidence = dict(host=url.hostname, version=version)
+            if title and remote["url"] == GUIDES[title].endpoint:
+                evidence.update(host=url.hostname, endpoint=remote["url"])
+                break
+    if evidence:
+        return domain, evidence
 
 
 def page(params):
@@ -65,9 +77,11 @@ def refresh(fetch=page, dest=None):
     before = load(dest)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     params = {"version": "latest", "limit": 100}
-    if before.get("since"):
+    if before.get("since") and "evidence" in before:
         params["updated_since"] = before["since"]
-    entries = before["entries"]
+    # Rebuild an older domain-only index once. Keep it available until the last page.
+    entries = before["entries"] if "updated_since" in params else {}
+    evidence = before.get("evidence", {}) if "updated_since" in params else {}
     seen = set()
     while True:
         batch = fetch(dict(params))
@@ -75,11 +89,12 @@ def refresh(fetch=page, dest=None):
             server = record["server"]
             name = server["name"].lower()
             status = record["_meta"][OFFICIAL]["status"]
-            domain = candidate(server) if status == "active" else None
-            if domain:
-                entries[name] = domain
+            match = candidate(server) if status == "active" else None
+            if match:
+                entries[name], evidence[name] = match
             else:
                 entries.pop(name, None)
+                evidence.pop(name, None)
         cursor = batch["metadata"].get("nextCursor")
         if not cursor:
             break
@@ -89,7 +104,7 @@ def refresh(fetch=page, dest=None):
         params["cursor"] = cursor
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
-    tmp.write_text(json.dumps(dict(since=started, entries=entries), sort_keys=True))
+    tmp.write_text(json.dumps(dict(since=started, entries=entries, evidence=evidence), sort_keys=True))
     tmp.replace(dest)
     return len(entries)
 

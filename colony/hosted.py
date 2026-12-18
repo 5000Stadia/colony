@@ -12,51 +12,40 @@ from pathlib import Path
 import secrets
 import threading
 
-from . import board, connections, hosted_directory
+from . import board, connections, hosted_directory, hosted_research
+from .hosted_guides import BY_LISTING, GUIDES
 
 
 @dataclass(frozen=True)
 class Card:
     title: str
-    publisher: str
-    endpoint: str
-    guide: str
-    setup: str
     scope: str
     field: str
     read: str
     write: str
     write_fields: tuple
-    access: str
+
+    @property
+    def endpoint(self):
+        return GUIDES[self.title].endpoint
 
 
+# Only the stand-in has callable tools. A guide or a registry match cannot add one.
 CARDS = {
-    "linear": Card("Linear", "Linear", "https://mcp.linear.app/mcp", "https://linear.app/docs/mcp",
-                   "Sign in with Linear", "Issue ID", "id", "get_issue", "save_issue", ("title", "description"),
-                   "Read one issue. Each edit needs your approval."),
-    "google-calendar": Card("Google Calendar", "Google", "https://calendarmcp.googleapis.com/mcp/v1",
-                            "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server",
-                            "Set up a Google Cloud client and sign in with Google", "Calendar ID", "calendarId",
-                            "list_events", "create_event", ("summary", "startTime", "endTime"),
-                            "List events on one calendar. Creating an event needs your approval."),
+    "linear": Card("Linear", "Issue ID", "id", "get_issue", "save_issue", ("title", "description")),
+    "google-calendar": Card("Google Calendar", "Calendar ID", "calendarId", "list_events",
+                            "create_event", ("summary", "startTime", "endTime")),
 }
 
-# Documented by the vendors, distinct from the unreviewed registry index.
-# These have setup information only. No tools are granted by a listing.
-SETUP = {
-    "Gmail": ("gmailmcp.googleapis.com", "Google Cloud client"),
-    "Google Drive": ("drivemcp.googleapis.com", "Google Cloud client"),
-    "GitHub": ("api.githubcopilot.com", "GitHub App or OAuth App"),
-    "Notion": ("mcp.notion.com", "Notion sign-in"),
-    "Slack": ("mcp.slack.com", "registered Slack app and workspace approval"),
-    "Atlassian": ("mcp.atlassian.com", "eligible Atlassian Cloud account"),
-    "Stripe": ("mcp.stripe.com", "Stripe sign-in"),
-    "WordPress.com": ("public-api.wordpress.com", "WordPress.com account with site tools enabled"),
-    "Webflow": ("mcp.webflow.com", "Webflow sign-in"),
-    "Netlify": ("mcp.netlify.com", "Netlify sign-in"),
-    "Vercel": ("mcp.vercel.com", "Vercel sign-in"),
-    "Cloudflare": ("mcp.cloudflare.com", "Cloudflare sign-in"),
-}
+TITLES = {connections.slug(t): t for t in GUIDES}
+TITLES.update(jira="Atlassian", confluence="Atlassian")
+
+
+def _match(name, index):
+    title = BY_LISTING.get(name)
+    evidence = index.get("evidence", {}).get(name, {})
+    if title and evidence.get("endpoint") == GUIDES[title].endpoint:
+        return title
 
 
 PAGE_SIZE = 6
@@ -66,7 +55,8 @@ PAGE_SIZE = 6
 def _catalogue(path, stamp):
     """Search a snapshot until the watcher atomically replaces it. Never cache searches."""
     index = hosted_directory.load(path)
-    rows = [(name.partition("/")[2], domain, name, False) for name, domain in index["entries"].items()]
+    rows = [(name.partition("/")[2], domain, name, _match(name, index))
+            for name, domain in index["entries"].items()]
     return sorted(rows), bool(index.get("since"))
 
 
@@ -78,12 +68,11 @@ def catalogue(query, start=0):
         rows, available = _catalogue(path, board.file_stamp(path))
     except OSError:
         rows, available = [], False
-    reviewed = [(c.title, c.setup) for c in CARDS.values()]
-    reviewed.extend((title, f"Requires {setup}") for title, (_, setup) in SETUP.items())
+    reviewed = [(title, g.setup) for title, g in GUIDES.items()]
     term = query.strip().lower()
     slug = connections.slug(term)
     matches = [(title, detail, title, True) for title, detail in sorted(reviewed)
-               if term in title.lower() or (slug and slug in connections.slug(title))]
+               if term in title.lower() or (slug and slug in connections.slug(title)) or TITLES.get(slug) == title]
     if term:
         other = []
         for row in rows:
@@ -107,6 +96,8 @@ def catalogue(query, start=0):
     out.append(f"<small>{start + 1}–{end} of {total:,} · Choose a service</small>")
     for title, detail, value, checked in matches[start:end]:
         badge = "Setup reviewed" if checked else "Unverified listing"
+        if checked and "/" in value:
+            badge = f"Matches {checked} guide"
         out.append(f"<button type='button' class='service-choice' data-service='{e(value)}'>"
                    f"<b>{e(title)}</b><small class='{'checked' if checked else 'muted'}'>{badge}</small>"
                    f"<span>{e(detail)}</span></button>")
@@ -117,24 +108,39 @@ def catalogue(query, start=0):
     return "".join(out) + "</div>"
 
 
-def lookup(service, index):
+def _listing(name, index):
+    domain = index["entries"].get(name)
+    if not domain:
+        return "This listing is unavailable in the local index. No access granted.", None
+    evidence = index.get("evidence", {}).get(name, {})
+    host = evidence.get("host", domain)
+    version = evidence.get("version")
+    where = host + (f" · version {version}" if version else "")
+    if title := _match(name, index):
+        return f"Registry listing at {where} matches the address in the {title} guide.", title
+    return f"Unverified listing at {where}. Ownership and sign-in still need review. No access granted.", None
+
+
+def _check(service, index):
     wanted = service.lower()
     if "/" in wanted:
-        domain = index["entries"].get(wanted)
-        if domain:
-            return f"Unverified listing at {domain}. Ownership and sign-in still need review. No access granted."
-        return "This listing is unavailable in the local index. No access granted."
-    for title, (domain, setup) in SETUP.items():
-        if connections.slug(service) == connections.slug(title):
-            return f"{title} offers a hosted service at {domain}. Setup requires {setup}. Access is off."
-    matches = {domain for name, domain in index["entries"].items()
-               if wanted in (name, domain, domain.split(".")[0], name.partition("/")[2])}
+        return _listing(wanted, index)
+    if title := TITLES.get(connections.slug(service)):
+        return f"{title} · Setup reviewed", title
+    matches = [name for name, domain in index["entries"].items()
+               if wanted in (domain, domain.split(".")[0], name.partition("/")[2])]
+    if len(matches) == 1:
+        return _listing(matches[0], index)
     if matches:
-        return ("Registry matches by publisher domain: " + ", ".join(sorted(matches)[:5])
-                + ". Ownership and sign-in still need review. No access granted.")
+        return ("Several listings match. Choose the exact listing in Connections. "
+                + ", ".join(sorted(matches)[:5]) + ". No access granted."), None
     return ("No reviewed hosted connection found. " +
-            ("No matching publisher in the local index." if index.get("since") else "The registry index is not available yet.")
-            + " No account was connected.")
+            ("No matching publisher in the local index." if index.get("since")
+             else "The registry index is not available yet.") + " No account was connected."), None
+
+
+def lookup(service, index):
+    return _check(service, index)[0]
 
 
 # No account provider is started in the board process.
@@ -169,29 +175,41 @@ def requests():
 
 
 def prepare():
-    """The watcher resolves requests locally. Never send a project's text to a directory."""
-    pending = {k: r for k, r in requests().items() if r["state"] == "queued"}
-    if not pending:
+    """Resolve locally on arrival and after a directory replacement. Never touch an approval."""
+    rows = requests()
+    if not rows:
         return
-    services = connections.services()
-    index = hosted_directory.load()
-    def save(data):
+    path = hosted_directory.path()
+    try:
+        stamp = list(board.file_stamp(path))
+    except OSError:
+        stamp = []
+    pending = {k: r for k, r in rows.items() if r["state"] == "queued" or
+               (r["state"] == "result" and not r.get("scope") and r.get("snapshot") != stamp)}
+    if pending:
+        services = connections.services()
+        index = hosted_directory.load(path)
+        changes = {}
         for key, row in pending.items():
-            if data.get("requests", {}).get(key) != row:
+            service = row["service"]
+            slug = connections.slug(service)
+            existing = services.get(slug) if "/" not in service else None
+            if not existing and "/" not in service and slug in CARDS and row["state"] == "queued":
+                changes[key] = dict(card=slug, state="review" if keeper else "setup")
                 continue
-            slug = connections.slug(row["service"])
-            existing = services.get(slug)
-            if "/" in row["service"]:
-                row.update(state="result", result=lookup(row["service"], index))
-            elif existing:
-                row.update(state="result", result=f"{existing['title']} is already listed. Check this project's "
-                           "Connections for its access and sign-in settings.")
-            elif slug in CARDS:
-                row.update(card=slug, state="review" if keeper else "setup")
-            else:
-                row.update(state="result", result=lookup(row["service"], index))
-            data["requests"][key] = row
-    connections.change(save)
+            result, guide = _check(service, index)
+            if existing:
+                result = (f"{existing['title']} is already listed. Check this project's "
+                          "Connections for its access and sign-in settings.")
+            changes[key] = dict(state="result", result=result, guide=guide, snapshot=stamp,
+                                known=bool(existing or guide))
+
+        def save(data):
+            for key, fields in changes.items():
+                if data.get("requests", {}).get(key) == pending[key]:
+                    data["requests"][key].update(fields)
+        connections.change(save)
+    hosted_research.start(rows)
 
 
 def inbox():
@@ -208,12 +226,18 @@ def _update(key, before, **fields):
     connections.change(save)
 
 
-def decide(key, action, ticket="", scope=""):
+def decide(key, action, ticket="", scope="", public_name=""):
     row = requests()[key]
     if action == "dismiss":
         if keeper:
             keeper.revoke(key)
         connections.change(lambda d: d["requests"].pop(key, None))
+        return
+    if action == "research" and row["state"] == "result" and not (
+            row.get("scope") or row.get("known") or row.get("searching") or row.get("findings")):
+        if not hosted_research.PUBLIC_NAME.fullmatch(public_name.strip()):
+            raise ValueError("Enter just a public service name, up to 80 characters.")
+        _update(key, row, searching=public_name.strip())
         return
     if not keeper or Path(row["project"]) not in board.projects():
         raise ValueError("This connection is unavailable.")
@@ -271,7 +295,7 @@ class Keeper:
         names = [t["name"] for t in tools]
         if not {card.read, card.write} <= set(names) or len(set(names)) != len(names):
             raise Changed("The expected tools are unavailable.")
-        encoded = json.dumps([vars(card), sorted(tools, key=lambda t: t["name"])], sort_keys=True)
+        encoded = json.dumps([vars(card), vars(GUIDES[card.title]), sorted(tools, key=lambda t: t["name"])], sort_keys=True)
         return hashlib.sha256(encoded.encode()).hexdigest()
 
     def grant(self, key, project, name, scope, revision):
@@ -356,6 +380,20 @@ def panel(projects):
     return "".join(out) + "</div>"
 
 
+def _details(publisher, source, setup, reads, approvals, *, reviewed=False):
+    e = board.e
+    evidence = (f"<a href='{e(source)}' rel='noreferrer'>{e(publisher)}’s setup guide</a>" if reviewed
+                else f"{e(publisher)} · {e(source)}")
+    return (f"<p>{evidence}</p><p><b>Setup</b> · {e(setup)}<br>"
+            f"<b>Possible reads</b> · {e(reads)}<br>"
+            f"<b>Would need approval</b> · {e(approvals)}</p>")
+
+
+def _guide(title):
+    g = GUIDES[title]
+    return _details(g.publisher, g.source, g.setup, g.reads, g.approvals, reviewed=True)
+
+
 def render(key, row, back):
     e = board.e
     def button(action, title, fields="", **hidden):
@@ -363,7 +401,7 @@ def render(key, row, back):
 
     state = row["state"]
     card = CARDS.get(row.get("card"))
-    out = [f"<div id='request-{e(key)}' class='card inown' style='overflow-wrap:anywhere'>"
+    out = [f"<div id='request-{e(key)}' class='card inown service-result'>"
            f"<b>{e(board.name_of(Path(row['project'])))} · {e(row['service'])}</b>"]
     if row["reason"]:
         out.append(f"<p>{e(row['reason'])}</p>")
@@ -371,14 +409,30 @@ def render(key, row, back):
         out.append("<p>Checking setup…</p>")
     elif state == "result":
         out.append(f"<p>{e(row['result'])}</p>")
+        if row.get("guide") in GUIDES:
+            out.append(_guide(row["guide"]) + "<p>Hosted access is off.</p>")
+        if row.get("searching"):
+            out.append(f"<p>Checking public documentation for {e(row['searching'])}…</p>")
+        elif row.get("findings"):
+            out.append(f"<p><b>Unverified web findings · {e(row['searched'])}</b></p>")
+            out.append(_details(**row["findings"]) + "<p>No access granted.</p>")
+        elif not row.get("scope") and not row.get("known"):
+            if row.get("searched"):
+                out.append(f"<p>Couldn’t confirm public documentation for {e(row['searched'])}.</p>")
+            out.append("<p>Setup, reads and approvals are unverified. This result updates when the directory changes.</p>"
+                       "<details><summary>Look up public documentation</summary>"
+                       "<p>Only the public name you enter below goes to web research. "
+                       "Your project and original request stay here. Leave out private details.</p>"
+                       + button("research", "Research public name",
+                                "<label>Public service name <input required name='public_name' maxlength='80' "
+                                "autocomplete='off'></label>") + "</details>")
     elif card:
-        out.append(f"<p>{e(card.setup)}. <a href='{e(card.guide)}'>{e(card.publisher)}’s setup guide</a></p>"
-                   f"<p>Proposed access · {e(card.access)}</p>"
+        out.append(_guide(card.title) +
                    f"<details><summary>Server and tools</summary><p>{e(card.endpoint)}</p>"
                    f"<p>Read · <code>{e(card.read)}</code><br>Ask first · <code>{e(card.write)}</code></p></details>")
         if state == "setup" or not keeper:
-            out.append("<p>Access is off. Hosted sign-ins need a service your agents cannot administer. "
-                       "Check the machine with <code>colony doctor --hosted</code>.</p>")
+            out.append("<p>Access is off. Hosted sign-in isn’t available yet.</p>"
+                       "<details><summary>Installation check</summary><code>colony doctor --hosted</code></details>")
         elif state == "active":
             out.append(f"<p>Connected · {e(row['scope'])}</p>")
         else:

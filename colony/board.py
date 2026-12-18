@@ -16177,7 +16177,8 @@ class Handler(BaseHTTPRequestHandler):
                 if do == "request":
                     hosted.request(form["project"], form["service"], form.get("reason", ""))
                 elif do == "hosted":
-                    hosted.decide(form["request"], form["action"], form.get("ticket", ""), form.get("scope", ""))
+                    hosted.decide(form["request"], form["action"], form.get("ticket", ""), form.get("scope", ""),
+                                  form.get("public_name", ""))
                 elif do == "path":
                     if form.get("how") in ("colony", "claude", "chatgpt", "off") or (root and form.get("how") == "inherit"):
                         connections.choose_path(form.get("svc", ""), root, form["how"])
@@ -18118,6 +18119,10 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
 .service-choice small { margin-left:auto } .service-choice .checked { color:var(--accent); font-weight:600 }
 .service-choice span { width:100%; font-size:.93em }
 .service-pages:empty { display:none }
+.service-result { overflow-wrap:anywhere }
+.service-result :is(input, button) { min-height:44px }
+.service-result summary { cursor:pointer; padding:12px 0 }
+.service-result details + form { margin-top:12px }
 /* Settings: each part folded to its name and where it stands */
 details.conn { border-top:1px solid var(--line); padding:10px 14px; overflow-wrap:anywhere }
 details.conn summary { cursor:pointer; padding:12px 0 }

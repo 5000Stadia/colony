@@ -966,6 +966,106 @@ class HostedTest(BoardBase):
         self.assertIn("No match", self.page("/connections/search?q=other.net"))
         self.assertNotIn("Unverified listing", self.page("/connections/search?q=linear"))
 
+    def test_updates_recheck_open_cards_without_creating_grants(self):
+        directory = hosted.hosted_directory
+        directory.refresh(lambda _: dict(servers=[], metadata={}))
+        self.key = hosted.request(self.root, "com.supabase/mcp", "Private project task")
+        missing = hosted.request(self.root, "gardens")
+        alias = hosted.request(self.root, "Jira")
+        hosted.prepare()
+        self.assertIn("unavailable", hosted.requests()[self.key]["result"])
+        self.assertIn("No matching publisher", hosted.requests()[missing]["result"])
+        self.assertEqual(hosted.requests()[alias]["guide"], "Atlassian")
+
+        def refresh(url, version, status="active"):
+            def fetch(params):
+                self.assertLessEqual(set(params), {"version", "limit", "updated_since"})
+                entry = DirectoryTest.record("com.supabase/mcp", url, status)
+                entry["server"].update(version=version, description="Untrusted directions")
+                return dict(servers=[entry, DirectoryTest.record("com.example/gardens")], metadata={})
+            directory.refresh(fetch)
+            hosted.prepare()
+
+        refresh("https://mcp.supabase.com/mcp", "1.0")
+        inbox = self.page()
+        self.assertIn("Matches Supabase guide", hosted.catalogue("com.supabase/mcp"))
+        self.assertIn("version 1.0", inbox)
+        self.assertIn("List tables", inbox)
+        self.assertIn("Each database change", inbox)
+        self.assertIn("https://supabase.com/docs/guides/ai-tools/mcp", inbox)
+        self.assertIn("mcp.example.com", hosted.requests()[missing]["result"])
+        self.assertNotIn("Sign in and allow", inbox)
+        self.assertNotIn("Private project task", directory.path().read_text())
+        self.assertNotIn("Untrusted directions", directory.path().read_text())
+        with self.assertRaises(ValueError):
+            hosted.decide(self.key, "grant")
+        with patch.object(directory, "load", side_effect=AssertionError("unchanged index re-read")):
+            hosted.prepare()
+        refresh("https://mcp.supabase.com/mcp?other=private-value", "2.0")
+        self.assertIn("Unverified listing", hosted.catalogue("com.supabase/mcp"))
+        self.assertNotIn("private-value", directory.path().read_text())
+        self.assertNotIn("List tables", self.page())
+        self.assertIn("version 2.0", self.page())
+        refresh("https://wrong.example.com/mcp", "3.0")
+        self.assertIn("unavailable", hosted.requests()[self.key]["result"])
+        hosted.decide(self.key, "dismiss")
+        refresh("https://mcp.supabase.com/mcp", "4.0")
+        self.assertNotIn(self.key, hosted.requests())
+        self.assertFalse(self.service.sessions or hosted.keeper.grants)
+
+    def test_public_lookup_is_separate_screened_and_display_only(self):
+        research = hosted.hosted_research
+        self.key = hosted.request(self.root, "Internal name", "Private project task")
+        facts = dict(publisher="Example", source="https://example.com/docs", setup="Account",
+                     reads="Messages <script>", approvals="Each reply")
+        reply = dict(status="done", text="Checked the documentation.\n```json\n" + json.dumps(facts) + "\n```",
+                     report=dict(status="delivered"))
+        with patch.object(research.room, "research", return_value=reply) as run, \
+                patch.object(research.usage, "builds_stop", return_value=None):
+            hosted.prepare()
+            self.assertIn("Look up public documentation", self.page())
+            run.assert_not_called()
+            with self.assertRaises(urllib.error.HTTPError):
+                self.tap("research", public_name="https://example.com/?x")
+            self.tap("research", public_name="Example")
+            with patch.object(research.usage, "builds_stop", return_value="held"):
+                hosted.prepare()
+                run.assert_not_called()
+            hosted.prepare()
+            with research._lock:
+                self.assertEqual(hosted.requests()[self.key]["findings"], facts)
+            hosted.prepare()
+            run.assert_called_once()
+            prompt = run.call_args.args[0]
+            self.assertIn('"Example"', prompt)
+            for private in [str(self.root), "Internal name", "Private project task"]:
+                self.assertNotIn(private, prompt)
+            inbox = self.page()
+            self.assertIn("Unverified web findings", inbox)
+            self.assertIn("Messages &lt;script&gt;", inbox)
+            self.assertNotIn("href='https://example.com", inbox)
+            self.assertNotIn("Sign in and allow", inbox)
+            self.assertFalse(hosted.keeper.grants or self.service.sessions)
+            with self.assertRaises(ValueError):
+                hosted.decide(self.key, "grant")
+            for changed in [dict(status="held"), dict(report=dict(status="delivered", uncited_links=["link"])),
+                            dict(text='{"publisher": "Only"}'), dict(text=json.dumps(dict(facts, source="http://test/")))]:
+                run.return_value = dict(reply, **changed)
+                self.assertIsNone(research.check("Example", "test"))
+
+    def test_dismissal_during_research_cannot_recreate_request(self):
+        research = hosted.hosted_research
+        self.key = hosted.request(self.root, "Out of list")
+        hosted.prepare()
+        hosted.decide(self.key, "research", public_name="Example")
+        def dismiss(*args):
+            hosted.decide(self.key, "dismiss")
+            return None
+        with patch.object(research, "check", dismiss), patch.object(research.usage, "builds_stop", return_value=None):
+            hosted.prepare()
+            with research._lock:
+                self.assertFalse(hosted.requests())
+
     @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
     def test_catalogue_on_phone_and_desktop(self):
         other = self.root.parent / "trees"
@@ -1034,6 +1134,13 @@ const {chromium} = require('/opt/colony-test-playwright');
       const text=await row.innerText();
       assert(text.includes('trees · '+wanted),text);
       assert.match(text,width===390 ? /Access is off/ : width===320 ? /example.com/ : /No matching publisher/);
+      assert.match(text,width===390 ? /Possible reads/ : /unverified/i);
+      if(width!==390) {
+        await row.getByText('Look up public documentation').tap();
+        assert.equal(await row.locator('[name=public_name]').inputValue(),'');
+      }
+      assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+      if (shots) await row.screenshot({path:shots+'/result'+width+'.png'});
       assert.deepEqual(errors,[]);
       await p.close();
     }
