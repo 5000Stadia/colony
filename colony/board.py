@@ -5241,9 +5241,10 @@ PLAYER = """
   const visible = () => inOrder(L.line.map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
-  // Manual playback still has every notice. Auto takes only notices arriving after the switch came on.
+  // A tap can always read that notice. Following rows respect the switch, and Auto also checks arrival time.
   let savingStatus = false, statusRevision = 0;
-  const autoStatus = (x) => !x.t.startsWith('notice-') || (!savingStatus && firstAt(x) >= Date.parse(L.statusSince));
+  const playStatus = (x) => !x.t?.startsWith('notice-') || (!savingStatus && !!L.statusSince);
+  const autoStatus = (x) => !x.t.startsWith('notice-') || (playStatus(x) && firstAt(x) >= Date.parse(L.statusSince));
   let queuedIds = new Set();
   const queued = (p, t) => queuedIds.has(id({p, t}));
   // What is being read is one reply, known by its project and turn, never by its place in a list that shifts (a reading
@@ -5394,7 +5395,8 @@ PLAYER = """
   };
   // the reply to read next: the first in the line the session asked for (Play, a row, Auto as it landed), by its keys;
   // the one being read comes again only for parts that landed in it since it began
-  const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) || autoStatus(x))) || (aloud() && !!x.q);
+  const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) ? S.direct === id(x) || playStatus(x) : autoStatus(x)))
+    || (aloud() && !!x.q);
   const nextUp = () => { if (!S) return null;
     return visible().find((x) => wanted(x) && (!autoPaused() || S.play.has(id(x)))
       && !(N && id(x) === N.id && x.b.every(([k]) => N.blocks.some((b) => b.k === k)))) || null; };
@@ -5410,9 +5412,10 @@ PLAYER = """
   async function texts(p, i, ks) {
     const have = words.get(i), find = (k) => have.find((b) => b.k === k);
     if (have && ks.every(find)) return ks.map(find);
-    const key = JSON.stringify([i, ks]);
+    const direct = S?.direct === i && ks.some((k) => k.startsWith('notice-'));
+    const key = JSON.stringify([i, ks, direct]);
     if (wording.has(key)) return wording.get(key);
-    const request = fetched('/chat/text?p=' + encodeURIComponent(p) + '&k=' + encodeURIComponent(ks.join(',')), 'json').then((got) => {
+    const request = fetched('/chat/text?p=' + encodeURIComponent(p) + '&k=' + encodeURIComponent(ks.join(',')) + (direct ? '&direct=1' : ''), 'json').then((got) => {
       const bs = (got && got.blocks) || [];
       if (bs.length) { words.set(i, (words.get(i) || []).filter((b) => !bs.some((c) => c.k === b.k)).concat(bs));
         while (words.size > 8) words.delete(words.keys().next().value); }
@@ -5706,10 +5709,14 @@ PLAYER = """
     follow(null); playing = false; paused = false; why = null; now = null; N = null;   // the silent element goes on
     if (waiting) { save(); return changed(); }
     // after a reply ⏮ went back to, the reading it went back from, from its start
+    const muted = (n) => !n.direct && !playStatus(n);
+    if (!wasDocument) while (ahead.length && muted(ahead[ahead.length - 1])) ahead.pop();
     if (ahead.length && !wasDocument) { N = ahead.pop(); N.j = 0; N.piece = 0; delete N.resumeTime; save(); return begin(0, 0); }
     // a History run goes on to its next reply; after its last, the reading it stepped in front of
+    if (rerun && !wasDocument) while (rerun.rest.length && !playStatus(rerun.rest[0].x)) rerun.rest.shift();
     if (rerun && rerun.rest.length && !wasDocument) { const r = rerun.rest.shift(); save(); again(r.x, r.info, rerun, true); return; }
     rerun = null;
+    if (back && muted(back.N)) back = null;
     if (back) { const b = back; back = null; N = b.N; via = b.via || '';
       N.resumeTime = b.offset || 0;
       if (b.sounding && !heldDocument && (!b.auto || (aloud() && !autoPaused()))) { N.resuming = true; return begin(N.j, N.piece); }
@@ -5730,11 +5737,11 @@ PLAYER = """
     const blocks = await texts(x.p, i, ks);
     if (mine !== opening) return;
     opened = ''; loading = false;
-    if (S && S.auto.has(i) && !S.play.has(i) && !autoStatus(x)) return replyDone();   // the switch may have changed while the words loaded
+    if (S && !wanted(x)) return replyDone();   // the switch may have changed while the words loaded
     if (autoPaused() && !(S && S.play.has(i))) { humSync(); return changed(); }
     if (!blocks.length) { if (S) S.want.delete(i); return replyDone(); }      // its words couldn't be had: on to the next
     N = {id: i, p: x.p, t: x.t, name: info.name || '', href: info.href || '', kvoice: info.voice || 'am_echo', kokoro: !!L.ready,
-      blocks, j: 0, piece: 0, seat: S && (x.q || S.auto.has(i)) && !S.play.has(i) ? 'auto' : 'line'};
+      blocks, j: 0, piece: 0, direct: S?.direct === i, seat: S && (x.q || S.auto.has(i)) && !S.play.has(i) ? 'auto' : 'line'};
     if (S) S.begun.add(i);
     if (letGo && letGo.why === 'paused') { playing = false; paused = true; why = 'person'; humSync(); save(); return changed(); }
     begin(0, 0);
@@ -6125,7 +6132,7 @@ PLAYER = """
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads new replies as they land, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
-    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Roadmap, Library and Showcase notices in Auto</span></span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Include Roadmap, Library and Showcase notices in continuous playback</span></span>"
     + "<input type='checkbox' class='cpstatus' role='switch' aria-label='Automatically read status updates'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<span class='cpstatuserror' role='alert' hidden>Couldn’t save. Try again.</span>"
     + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
@@ -6224,7 +6231,7 @@ PLAYER = """
     }
     const xs = visible(), p = chipOf(xs), mine = xs.filter(inAuto), shown = p ? xs.filter((x) => x.p === p) : mine, counts = {};
     xs.forEach((x) => { counts[x.p] = (counts[x.p] || 0) + 1; });
-    const key = [p, N && N.id, xs.map((x) => id(x) + ':' + x.b.length + ':' + (x.q || '')).join(','), L.since, (L.out || []).join()].join('|');
+    const key = [p, N && N.id, L.statusSince, savingStatus, xs.map((x) => id(x) + ':' + x.b.length + ':' + (x.q || '')).join(','), L.since, (L.out || []).join()].join('|');
     if (key !== drawnSheet) { drawnSheet = key;
       const chip = (k, label) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.p = k; b.textContent = label;
         if (k === p) b.className = 'on'; return b; };
@@ -6243,7 +6250,9 @@ PLAYER = """
       $('.cpempty').textContent = shown.length ? '' : xs.length ? 'Nothing waiting from the projects in Auto.' : 'Nothing waiting.' + begun();
       // beside Summarize, Play has half its room: the chip above says whose they are (the person, Dec 10: the two halves)
       const half = shown.length >= SUMMED || !!summing, label = document.createElement('span');
-      label.textContent = p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + shown.length : (p ? 'Play ' : 'Play all ') + shown.length;
+      const n = shown.filter(playStatus).length;
+      $('.cpplay').disabled = !n;
+      label.textContent = !n ? 'Tap a notice' : p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + n : (p ? 'Play ' : 'Play all ') + n;
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
     }
     $('.cpauto').checked = aloud();
@@ -6325,7 +6334,7 @@ PLAYER = """
     if (ev.target.closest('.cpbin')) return binTap(li.dataset.id);
     if (ev.target.closest('.cpchoose button')) return takeOut(li.dataset.id, ev.target.closest('.cprun') !== null);
     if (choosing) { choosing = ''; return paintChoices(); }
-    const xs = shownLine(), i = xs.findIndex((x) => id(x) === li.dataset.id); if (i >= 0) playFrom(xs, i); });
+    const xs = shownLine(), i = xs.findIndex((x) => id(x) === li.dataset.id); if (i >= 0) playFrom(xs, i, true); });
   on(sheet, 'click', (ev) => { if (choosing && !ev.target.closest('.cpmain .cprows')) { choosing = ''; paintChoices(); } });
   on($('.cpplay'), 'click', () => playFrom(shownLine(), 0));
   on($('.cpclear'), 'click', () => clearRows(shownLine()));
@@ -6372,14 +6381,17 @@ PLAYER = """
     const was = following(); P.setMode(b.dataset.m); if (was !== following()) put('follow', was);   // sound or none: follow stays as it was
     draw(); sets(false); });
   // Play: the line as the chips show it, from its first reply or the row tapped, and on down it
-  function playFrom(xs, i) {
-    if (!xs[i]) return;
+  function playFrom(xs, i, direct = false) {
+    const run = xs.slice(i).filter((x, j) => (direct && !j) || playStatus(x));
+    if (!run.length) return;
     cancelDocument(); cancelClips();
     opening += 1; opened = ''; replaying = null; startingSound = null; resumeAfterWriting = null; byVoice = false; rerun = null;
-    S = session(); xs.slice(i).forEach((x) => { S.want.add(id(x)); S.play.add(id(x)); });
+    S = session();
+    if (direct) S.direct = id(run[0]);
+    run.forEach((x) => { S.want.add(id(x)); S.play.add(id(x)); });
     back = null; ahead = []; said = null; shutSheet();
     if (N) { remember(N); follow(null); hush(true); playing = false; paused = false; N = null; }
-    why = null; stopAt = 0; letGo = null; prime(); start(xs[i], true);
+    why = null; stopAt = 0; letGo = null; prime(); start(run[0]);
   }
   // Clear: rows of the line out of it (all it shows, or what a row's bin took), as one clearing with Undo for ten
   // minutes (only that clearing's own rows come back)
@@ -6464,7 +6476,7 @@ PLAYER = """
   function againFrom(xs, i, projects) {
     if (!xs[i]) return;
     // each row to come as its project and turn alone: a run from far back is hundreds of them, kept with the reading
-    const rest = xs.slice(i + 1).map((x) => { const info = projects[x.p] || {};
+    const rest = xs.slice(i + 1).filter(playStatus).map((x) => { const info = projects[x.p] || {};
       return {x: {p: x.p, t: x.t}, info: {name: info.name, href: info.href, voice: info.voice}}; });
     return again(xs[i], projects[xs[i].p] || {}, rest.length ? {total: rest.length + 1, rest} : null);
   }
@@ -6474,13 +6486,14 @@ PLAYER = """
     rerun = run;
     shutSheet(); takeUp(); prime();
     const pending = replaying = {opening: ++opening, pause: null}; opened = id(x); humSync('a reply played again');
-    const got = await fetched('/chat/text?p=' + encodeURIComponent(x.p) + '&t=' + encodeURIComponent(x.t), 'json');
+    const got = await fetched('/chat/text?p=' + encodeURIComponent(x.p) + '&t=' + encodeURIComponent(x.t) + (chained ? '' : '&direct=1'), 'json');
     if (pending.opening !== opening) return;
     opened = ''; replaying = null;
+    if (chained && !playStatus(x)) return replyDone();
     const bs = (got && got.blocks) || []; if (!bs.length) { if (!N) replyDone(); return; }
     stepIn();
     N = {id: id(x), p: x.p, t: x.t, name: info.name || '', href: info.href || '', kvoice: info.voice || 'am_echo', kokoro: !!L.ready,
-      blocks: bs, j: 0, piece: 0, tapped: true, say: true, seat: 'heard'};
+      blocks: bs, j: 0, piece: 0, tapped: true, say: true, direct: !chained, seat: 'heard'};
     via = '';
     if (pending.pause) { playing = false; paused = true; why = pending.pause; humSync(); save(); return changed(); }
     begin(0, 0);
@@ -6857,7 +6870,7 @@ PLAYER = """
     if (!allowing) allowing = new Promise((ok) => {
       sound(hum).then(() => { unlocked = true; claim(); ok(); }).catch(() => on(document, 'pointerdown', () => { unlocked = true; ok(); }, {once: true, capture: true})); });
     allowing.then(() => { allowing = null; go(); humSync('the page opened'); }); };
-  const save = () => { const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
+  const save = () => { const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {direct: S.direct, want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
     sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
@@ -7067,10 +7080,10 @@ PLAYER = """
     try { navigator.sendBeacon('/chat/measure', new URLSearchParams({m: JSON.stringify(state('player-story'))})); } catch (e) {} }
   // the reading last left on this device: here again, held
   try { const was = get('linenow');
-    // Auto must check the board's current setting before taking up a notice again on a reload.
-    if (was?.N?.seat === 'auto' && was.N.t?.startsWith('notice-')) was.N = null;
+    // Don't resume a notice from a continuous queue before the board's current switch is known.
+    if (was?.N?.t?.startsWith('notice-') && !was.N.direct) was.N = null;
     if (was && was.N && Array.isArray(was.N.blocks) && Date.now() - (was.saved || 0) < 12 * 3600e3) { N = was.N;
-      if (was.S) S = {want: new Set(was.S.want), play: new Set(was.S.play), auto: new Map(was.S.auto), begun: new Set(was.S.begun)};
+      if (was.S) S = {direct: was.S.direct, want: new Set(was.S.want), play: new Set(was.S.play), auto: new Map(was.S.auto), begun: new Set(was.S.begun)};
       if (was.rerun && Array.isArray(was.rerun.rest) && N.seat === 'heard') rerun = was.rerun;
       // sounding a moment ago with Auto on (the page refreshed mid-reading): it goes on from the piece it was at, at the
       // first touch where a phone lets a page sound only after one
@@ -15865,8 +15878,15 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, IndexError):
                 return self._send(404, b"no such project")
             keys = [k for k in (q.get("k") or [""])[0].split(",") if k]
+            turn = (q.get("t") or [""])[0]
+            # A phone can keep a previous player open across a board upgrade. Guard its queue too.
+            if (turn.startswith("notice-") or any(k.startswith("notice-") for k in keys)) and (
+                    q.get("direct") != ["1"] and not _voices().get("status_since")):
+                keys = [k for k in keys if not k.startswith("notice-")]
+                if turn.startswith("notice-"):
+                    turn = ""
             return self._send(200, json.dumps({"name": name_of(root), "voice": voice_of((q.get("p") or [""])[0], root)[0],
-                                               "blocks": line_text(root, keys, (q.get("t") or [""])[0])}).encode())
+                                               "blocks": line_text(root, keys, turn)}).encode())
         if url.path == "/chat/voice":                 # the voice a chat reads in, for the player: picked, pinned, the choices
             from . import voice
             key, ready = (q.get("p") or ["0"])[0], voice.ready()

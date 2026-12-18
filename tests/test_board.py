@@ -17997,16 +17997,24 @@ const fs = require('node:fs');
             with patch.object(board, "now", return_value=self.at(10, minute)):
                 board.activity_notice(self.root, view, {"id": "test", "title": view}, "Update ")
 
+        def spoken(query):
+            with urllib.request.urlopen(base + "/chat/text?p=0&" + query) as r:
+                return [b["k"] for b in json.load(r)["blocks"]]
+
         self.assertEqual(self.line()["statusSince"], "")
         notice("roadmap", 1)
         notice("library", 2)
         first, previous = self.keys(self.line("phone", self.at(10, 0)))
+        for arg in ("k=", "t="):
+            self.assertEqual(spoken(arg + first), [], "a stale player cannot read a muted notice")
+            self.assertEqual(spoken(arg + first + "&direct=1"), [first])
         self.assertEqual(self.mark("seen", {"0": [first]})["marked"], {"0": [first]})
         with patch.object(board, "now", return_value=self.at(10, 3)):
             self.assertEqual(switch(1), self.at(10, 3))
         board.reading_pace(1.25)
         board.auto_reads(self.root, True)
         notice("showcase", 4)
+        self.assertEqual(spoken("k=notice-test"), ["notice-test"])
         got = self.line("desk")
         self.assertEqual(got["statusSince"], self.at(10, 3))
         self.assertEqual(self.keys(got), [previous, "notice-test"])

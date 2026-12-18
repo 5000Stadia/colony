@@ -3,7 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
 (async () => {
   const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-  const base=process.argv[2], errors=[];let line=[];page.setDefaultTimeout(7000);
+  const base=process.argv[2], errors=[];let line=[],heard=[];page.setDefaultTimeout(7000);
   page.on('pageerror',e=>errors.push(String(e)));
   await page.clock.install({time:new Date('2026-10-30T18:00:00Z')});
   await page.addInitScript(()=>{
@@ -21,10 +21,10 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     statusSince=new URLSearchParams(r.request().postData()).get('on')==='1'?await page.evaluate(()=>new Date().toISOString()):'';
     await r.fulfill({json:{statusSince}});
   });
-  await page.route('**/chat/line?**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({line,statusSince,
+  await page.route('**/chat/line?**',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({line,heard,statusSince,
     projects:{'0':{name:'plants',href:'/fixture/reading-chat'}},total:line.length,ready:false})}));
   await page.route('**/chat/text?**',r=>{
-    const keys=new URL(r.request().url()).searchParams.get('k').split(',');
+    const params=new URL(r.request().url()).searchParams,keys=(params.get('k')||params.get('t')).split(',');
     return r.fulfill({contentType:'application/json',body:JSON.stringify({blocks:keys.map(k=>({k,text:`Queued ${k}. All done.`}))})});
   });
   await page.route('**/chat/feed?**',r=>r.fulfill({status:304,body:''}));
@@ -126,6 +126,49 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await page.waitForFunction(()=>!colonyPlayer.state().reading);
     await openMenu();
     await page.locator('.cpsw:has(.cpauto)').click();assert.equal(await page.locator('.cpautohold').isVisible(),false,'Auto Off hides the menu pause control');await closeMenu();
+    // A single reply spans two notices. Starting from its row or Play all must read both parts in order.
+    const finish=async k=>{
+      await page.waitForFunction(key=>colonyPlayer.state().reading?.k===key,k);
+      await page.evaluate(key=>fixtureSaid.findLast(u=>u.text.includes('Queued '+key+'.')).onend(),k);
+    };
+    for(const mode of ['all','row','enabled']){
+      if(mode==='enabled'){
+        await openMenu();await toggle.tap();await page.waitForFunction(()=>document.querySelector('.cpstatus').checked&&!document.querySelector('.cpstatus').disabled);
+      }
+      const now=await page.evaluate(()=>Date.now()),at=n=>new Date(now+n).toISOString();
+      const row=(t,n)=>({p:'0',t,at:at(n),w:t,b:[[t,at(n)]]});
+      line=[row('notice-roadmap-'+mode,1),row('first-'+mode,2),row('notice-showcase-'+mode,3),row('notice-library-'+mode,4)];
+      line[1].b.push(['last-'+mode,at(5)]);
+      await page.clock.fastForward(10100);await openMenu();
+      await page.locator('.cpmain li[data-id="0|first-'+mode+'"]').waitFor();
+      assert.equal(await page.locator('.cpmain .cprows li').count(),4);
+      if(mode==='row')await page.locator('.cpmain li[data-id="0|first-row"] .cpwords').tap();
+      else await page.locator('.cpplay').tap();
+      if(mode==='enabled')await finish('notice-roadmap-'+mode);
+      await page.waitForFunction(()=>!!colonyPlayer.state().reading);
+      assert.equal((await queued()).reading.k,'first-'+mode);
+      await finish('first-'+mode);
+      if(mode==='enabled'){await finish('notice-showcase-'+mode);await finish('notice-library-'+mode);}
+      await finish('last-'+mode);
+      await page.waitForFunction(()=>!colonyPlayer.state().reading);
+      if(mode!=='enabled'){
+        assert.equal((await queued()).waiting,3,'quiet notices remain available');
+        await openMenu();assert.equal(await page.locator('.cpplay').isDisabled(),true);await closeMenu();
+      }
+    }
+    // Another device turns the switch off while the first part is being read.
+    line=[];await add('queue-start','notice-library-between','queue-end');await page.clock.fastForward(10100);
+    await openMenu();await page.locator('.cpplay').tap();
+    await page.waitForFunction(()=>colonyPlayer.state().reading?.k==='queue-start');
+    statusSince='';await page.clock.fastForward(10100);await page.locator('.cpwhat').tap();
+    await page.waitForFunction(()=>!document.querySelector('.cpstatus').checked);
+    await finish('queue-start');await finish('queue-end');
+    await page.waitForFunction(()=>!colonyPlayer.state().reading);
+    heard=[...line].reverse();line=[];await openMenu();await page.locator('.cpheardopen').tap();
+    await page.locator('.cpheardrows li').first().tap();
+    await finish('queue-start');await finish('queue-end');
+    await page.waitForFunction(()=>!colonyPlayer.state().reading);
+    assert.equal(await page.evaluate(()=>fixtureSaid.some(u=>u.text.includes('notice-library-between'))),false);
     assert.deepEqual(errors,[]);console.log('PASS collapsed Auto pause and persistent queue');
   }catch(e){console.error('Page errors:',errors);throw e;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
