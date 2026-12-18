@@ -151,8 +151,9 @@ def tick(now=None):
         if err:
             s["failed"] = err
             _save(s)
-            board.notice(f"Colony couldn't {'shut down' if s['mode'] == 'off' else 'restart'} the machine ({err}); "
-                         "the projects are parked. Run sudo systemctl reboot yourself.")
+            action = "shut down" if s["mode"] == "off" else "restart"
+            board.notice(f"Colony couldn't {action} the computer ({err}). "
+                         f"Check that your work is saved before you {action} manually.")
         return "restarting" if not err else "failed"
     _save(s)
     return did
@@ -164,7 +165,8 @@ def line(now=None):
     if not s:
         return ""
     if s.get("failed"):
-        return f"Colony couldn't {'shut down' if s['mode'] == 'off' else 'restart'} the machine: {s['failed']}"
-    what = "Shutting down" if s["mode"] == "off" else "Restarting"
+        return f"Colony couldn't {'shut down' if s['mode'] == 'off' else 'restart'} the computer ({s['failed']})."
+    what = "Shutdown" if s["mode"] == "off" else "Restart"
     done = sum(r in s["parked"] for r in s["queue"])
-    return (f"{what} the machine: {done} of {len(s['queue'])} projects parked · by {clock(s['by'])} at the latest")
+    total = len(s["queue"])
+    return f"{what} by {clock(s['by'])} · {done} of {total} project{'s' if total != 1 else ''} ready"

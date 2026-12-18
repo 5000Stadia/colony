@@ -3841,12 +3841,15 @@ def machine_card():
     if machine.state():
         return (f"<form method='post' action='/machine' class='options'><p>{e(machine.line())}</p>"
                 "<button name='do' value='cancel' class='quiet'>Cancel</button></form>")
-    return ("<form method='post' action='/machine' class='options'><p class='muted'>Each project at work is asked in turn "
-            "to park (finish or stop at a clean point, commit) and says when it's safe; once all have, the machine goes. "
-            "At the hour it goes regardless.</p><button name='do' value='restart'>Park, then restart</button> "
-            "<button name='do' value='off' class='quiet'>Park, then shut down</button></form>"
+    return ("<form method='post' action='/machine' class='options'>"
+            "<p>Colony asks active projects to save their work and pause. The computer running Colony "
+            "restarts or shuts down as soon as all projects are ready.</p>"
+            "<p><strong>Colony waits up to one hour.</strong> Any work still running then will be interrupted.</p>"
+            "<button name='do' value='restart'>Restart computer</button> "
+            "<button name='do' value='off' class='quiet'>Shut down computer</button></form>"
             + ("" if autostart.on() or not autostart.available() else
-               "<p class='muted'>Colony won't start by itself afterwards: tick Start with the machine, under This board.</p>"))
+               "<p class='muted'>To start Colony automatically, open <a href='#set-board'>This board</a> "
+               "and turn on <b>Start with the machine</b>.</p>"))
 
 
 def machine_bar():
@@ -14911,8 +14914,9 @@ def settings_page(reg):
             section("board", "This board", e(f"{len(urls(port))} address{'es' * (len(urls(port)) != 1)} · "
                                              f"{'open on your network' if reach() else 'this machine only'}"),
                     card(f"<ul class='folders'>{where}</ul><p class='muted'>{e(app_reach())}</p>", phone_card(), board_fields)),
-            section("machine", "This machine", e(machine.line() or ("starts with the machine" if autostart.on() else
-                                                                    "doesn't start with the machine")), card(machine_card())),
+            section("machine", "Restart or shut down", e(machine.line() or (
+                "Colony starts automatically after a restart" if autostart.on() else
+                "You’ll need to start Colony manually after a restart")), card(machine_card())),
             section("backup", "Backup", e(backup.line()), card(backup_card())),
         ),
     ]

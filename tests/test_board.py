@@ -5530,6 +5530,20 @@ class GlanceTest(BoardBase):
         for field in ("read_aloud", "auto_balance", "permissions", "scratch_clear", "safe_pause"):
             self.assertEqual(len(re.findall(f"form='opts'[^>]* name='{field}'", page)), 1)
 
+    def test_power_settings_explain_the_deadline_and_colony_startup(self):
+        with patch("colony.autostart.available", return_value=True), patch("colony.machine.state", return_value=None):
+            for enabled in (True, False):
+                with self.subTest(enabled=enabled), patch("colony.autostart.on", return_value=enabled):
+                    page = board.settings_page(board.registry())
+                    power = page.split("id='set-machine'", 1)[1].split("</details>", 1)[0]
+                    self.assertIn("Restart or shut down", power)
+                    self.assertIn("Colony starts automatically" if enabled else "start Colony manually", power)
+                    self.assertEqual("href='#set-board'" in power, not enabled)
+                    self.assertIn("up to one hour", power)
+                    self.assertIn("work still running then will be interrupted", power)
+                    self.assertIn("value='restart'>Restart computer", power)
+                    self.assertIn("value='off' class='quiet'>Shut down computer", power)
+
     @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST"), "requires isolated Chrome/Playwright")
     def test_grouped_settings_in_browser(self):
         board.track(self.root)

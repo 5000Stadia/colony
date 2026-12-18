@@ -1437,8 +1437,8 @@ class RestartTest(unittest.TestCase):
             self.assertEqual(len(self.typed), 1, 'the next a minute later')
             machine.tick(t + machine.EVERY)
             self.assertEqual([r for r, _ in self.typed], [busy, other], 'round robin')
-            self.assertEqual(machine.line(), 'Restarting the machine: 1 of 3 projects parked · by '
-                             + machine.clock(t + machine.WITHIN) + ' at the latest')
+            self.assertEqual(machine.line(), 'Restart by ' + machine.clock(t + machine.WITHIN)
+                             + ' · 1 of 3 projects ready')
             board.append(busy, 'notes.jsonl', {'type': 'addressed', 'of': nid, 'at': board.now(), 'text': 'parked: R4 committed'})
             states[other] = 'idle'                                  # its turn ended, nothing left running
             for k in range(1, 4):
@@ -1468,9 +1468,13 @@ class RestartTest(unittest.TestCase):
             self.assertIn('cancelled the machine', board.notes(busy)[-1]['text'])
             with patch.object(machine, '_power', return_value='Access denied'):
                 machine.start(off=True, now=t)
+                self.assertEqual(machine.line(), 'Shutdown by ' + machine.clock(t + machine.WITHIN)
+                                 + ' · 0 of 1 project ready')
                 machine.tick(t + machine.WITHIN)
             told = [n['text'] for n in board.notices()]
-            self.assertIn("couldn't shut down the machine (Access denied)", told[0], 'the person is told on the board')
+            self.assertIn("couldn't shut down the computer (Access denied)", told[0], 'the person is told on the board')
+            self.assertIn("shut down manually", told[0])
+            self.assertNotIn("reboot", told[0])
             self.assertIn('Access denied', machine.line())
 
     def test_colony_can_start_with_the_machine_as_a_systemd_user_service(self):
