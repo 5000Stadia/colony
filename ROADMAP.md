@@ -306,6 +306,8 @@ Result, Dec 17. The independent phone check passed with stand-ins for Linear and
 Both respected project scope, required approval for each write and returned changed tools to review.
 Live hosted requests check setup only. R179 covers the conditions for enabling real access.
 
+- [ ] R326 Compare NightSkill with a direct browser lookup on two disposable accounts. On hold: trial planned, execution awaits approval (related: R309, R321, R322)
+
 ## M11 — Wiser colony: what one project learns, the next one starts with
 
 The person, 2026-10-25, asked: "How do you propose we can improve the wiser per project evolution? Would we have shared lessons for like actions? Would we have a research department subagents that were doing research would reference in conjunction with ?" To the proposal (gate g6e6733): "Add it, start with lessons and the research library". Agent's reading: a lesson is worth most at the moment of the action it is about, the way the hold rule rides in each connection, not in a document read once. Lessons come from evidence colony already keeps (declines, ratings, gate answers, redone work), counted by the steward, and the person adopts each with a tap. Research done once is kept for every project, with a date to look again. No standing research agents. Nov 26: agents adopt their own lessons, and the person can retire any (R200).
