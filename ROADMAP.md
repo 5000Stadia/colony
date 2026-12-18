@@ -99,7 +99,7 @@ The person's words: "Consider it not necessary for me to check any specs unless 
 
 The R325 phone review found Connections on the first screen at both 320 and 390 pixels.
 An independent reviewer reached Usage, saved a voice setting and followed a project link back to
-the default intelligence slider. The final check is how the groups feel on a real phone.
+the default intelligence slider. The person approved the revised layout on Dec 17.
 
 - [x] R6 The board
 - [x] R7 The colony protocol
