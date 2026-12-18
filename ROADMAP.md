@@ -128,7 +128,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R323 Make automatic reading of activity notices optional, initially off (related: R123, R275)
 - [x] R324 Explore the Roadmap as a zoomable tree of work and dependencies (related: R319, R267)
 - [x] R178 Switch between Classic and Workspace on one board and return to each project where it was left (related: R175, R310, R325)
-- [?] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
+- [x] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
