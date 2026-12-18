@@ -573,11 +573,31 @@ def pause_path(root, ident):
     return folder(root) / f"{ident}.pause"
 
 
+LIMIT_REFUSAL = "its program's usage limit stopped it"
+
+
+def _may_resume(job, now):
+    """A missing report is not room. A provider refusal also outranks the last pre-refusal reading."""
+    from . import usage
+    key = job["program"]
+    report = usage.reading(key) or {}
+    windows = report.get("windows")
+    if not windows:
+        return False
+    if job.get("paused_why") == LIMIT_REFUSAL and job.get("paused"):
+        paused = board.epoch(job["paused"])
+        if int(report.get("at") or 0) <= paused and not any(
+                paused < (v.get("resets_at") or 0) <= now for v in windows.values()):
+            return False
+    return usage.builds_stop(key, now, margin=usage.RESUME_MARGIN, report=report) is None
+
+
 def hold(now=None):
     """At each usage check (usage.check): the builds running on a program at its stop (usage.builds_stop) are paused,
     each kept to carry on in its own conversation, and those paused there carry on once it has room again: the person
     wants nothing half done and redone (Nov 24). What changed: [(job id, "paused"|"resumed")]."""
     from . import usage
+    now = time.time() if now is None else now
     why, changed = {}, []
     for root in board.projects():
         for path in sorted(folder(root).glob("h*.json")) if folder(root).is_dir() else []:
@@ -595,7 +615,7 @@ def hold(now=None):
                     if why[key] and providers.get(key).hand_resume_command("m", None, ".", "o", "all", "s"):
                         pause_path(root, job["id"]).write_text(why[key])
                         changed.append((job["id"], "paused"))
-                elif state == "paused" and usage.builds_stop(key, now, margin=usage.RESUME_MARGIN) is None:
+                elif state == "paused" and _may_resume(job, now):
                     carry_on(root, job)
                     changed.append((job["id"], "resumed"))
             except (OSError, KeyError, ValueError):
@@ -605,14 +625,20 @@ def hold(now=None):
 
 def carry_on(root, job, popen=None):
     """Start a paused job again, resuming its conversation when it has one."""
-    job.update(state="running", resumed=board.now())
-    job.setdefault("tells", [])
-    board.save_json(folder(root) / f"{job['id']}.json", job)
+    path = folder(root) / f"{job['id']}.json"
+    updated = dict(job, state="running", resumed=board.now())
+    updated.setdefault("tells", [])
     with open(folder(root) / f"{job['id']}.log", "ab") as log:
-        (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"],
-                                     *(["--resume"] if job.get("session") else [])],
-                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                                    env=dict(os.environ, COLONY_PROJECT=str(root)))
+        board.save_json(path, updated)
+        try:
+            (popen or subprocess.Popen)([sys.executable, "-m", "colony.hand", str(root), job["id"],
+                                         *(["--resume"] if job.get("session") else [])],
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                        env=dict(os.environ, COLONY_PROJECT=str(root)))
+        except OSError:
+            board.save_json(path, job)  # still paused, with the same session, for the next check
+            raise
+    job.update(updated)
 
 
 def settle(proc):
@@ -813,7 +839,7 @@ def run(root, ident, popen=None, resume=False):
     p.hand_report(said, answer)                         # its final message, from a program that can't write it itself
     session = job.get("session") or p.hand_session(_since(progress, start_at))
     if error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
-        paused, error = "its program's usage limit stopped it", None
+        paused, error = LIMIT_REFUSAL, None
     if paused:
         # Dec 10: an interrupt before the startup session ID left the job stopped forever. Keep its original
         # brief for the reset when startup was interrupted before a conversation could be recovered.

@@ -490,8 +490,9 @@ class PoolTest(unittest.TestCase):
         self.weeks.update(claude=(94, reset), codex=(44, reset))
         windows = {"weekly": {"used": 44, "resets_at": reset},
                    "5-hour": {"used": 100, "resets_at": self.now + 3600}}
+        home = usage.reading("claude")
         with patch.object(usage, "week_limits", return_value={"claude": 90}), \
-                patch.object(usage, "read", return_value=windows), patch.object(usage, "on_credits", return_value=False):
+                patch.object(usage, "reading", lambda key: home if key == "claude" else {"at": self.now, "windows": windows}):
             got = pool.choose(self.root, "routine", self.now)
             self.assertEqual(got["program"], "claude")
             self.assertIn("5-hour", got["passed"]["codex"])
@@ -1096,7 +1097,7 @@ class PoolTest(unittest.TestCase):
         proc = MagicMock(returncode=1)
         proc.wait.side_effect = subprocess.TimeoutExpired("claude", hand.STEP)
         with patch.object(board, "projects", return_value=[self.root]), \
-                patch.object(usage, "read", return_value=windows), patch.object(usage, "on_credits", return_value=False), \
+                patch.object(usage, "reading", return_value={"at": self.now, "windows": windows}), \
                 patch.object(hand, "settle") as settle:
             self.assertEqual(hand.hold(self.now), [(ident, "paused")])
             paused = hand.run(self.root, ident, popen=MagicMock(return_value=proc))

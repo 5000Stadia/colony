@@ -10412,6 +10412,51 @@ class UsageTest(BoardBase):
         self.assertEqual([s for _, s in usage.check()], ['resumed'])
         self.assertEqual(usage.check(), [], 'resume only once')
 
+    def test_a_small_stale_drop_after_exhaustion_cannot_restart_work(self):
+        from colony import usage, hand
+        board.track(self.root)
+        board.set_setting("safe_pause", "100")
+        board.set_setting("week_pause", "claude=100")
+        reset = time.time() + 5400
+        def report(used, end=reset):
+            usage.record_claude({"rate_limits": {"seven_day": {"used_percentage": used, "resets_at": end}}})
+        path = hand.folder(self.root) / "h1.json"
+        with patch.object(console, "snapshot", return_value={"state": "idle", "lines": []}), \
+                patch.object(subprocess, "Popen") as launch:
+            report(100)
+            self.assertEqual([s for _, s in usage.check()], ["paused"])
+            board.save_json(path, dict(id="h1", state="paused", program="claude", session="s1"))
+            report(97)
+            self.assertEqual(usage.read("claude")["weekly"]["used"], 100)
+            self.assertEqual(usage.check(), [])
+            launch.assert_not_called()
+            report(1, reset + 7 * 86400)
+            self.assertEqual([s for _, s in usage.check()], ["resumed"])
+            self.assertEqual(launch.call_args.args[0][-2:], ["h1", "--resume"])
+            self.assertEqual(json.loads(path.read_text())["state"], "running")
+
+    def test_a_paused_helper_needs_evidence_of_room_and_a_successful_launch(self):
+        from colony import usage, hand
+        board.track(self.root)
+        path = hand.folder(self.root) / "h2.json"
+        now = time.time()
+        job = dict(id="h2", state="paused", program="codex", session="s2", paused=board.now(),
+                   paused_why=hand.LIMIT_REFUSAL)
+        board.save_json(path, job)
+        with patch.object(usage, "reading", return_value=None) as report, patch.object(subprocess, "Popen") as launch:
+            self.assertEqual(hand.hold(now), [])
+            report.return_value = {"at": now - 60, "windows": {"weekly": {"used": 97, "resets_at": now + 600}},
+                                   "credits": True}
+            self.assertEqual(hand.hold(now), [])
+            launch.assert_not_called()
+            launch.side_effect = OSError("no process available")
+            self.assertEqual(hand.hold(now + 600), [])
+            launch.assert_called_once()
+            self.assertEqual(json.loads(path.read_text()), job)
+            launch.side_effect = None
+            self.assertEqual(hand.hold(now + 601), [("h2", "resumed")])
+            self.assertEqual(launch.call_args.args[0][-2:], ["h2", "--resume"])
+
     def test_reprinting_an_idle_claude_reading_does_not_make_turbo_see_it_as_fresh(self):
         from colony import turbo, usage
         now = time.time()

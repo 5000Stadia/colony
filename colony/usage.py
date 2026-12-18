@@ -43,14 +43,27 @@ def record_claude(payload):
         except (KeyError, TypeError, OSError):
             seen = now
         path = folder() / "claude.json"
-        try:
-            kept = json.loads(path.read_text())
-            if seen < kept.get("seen", kept.get("at", 0)):
-                return
-        except (OSError, ValueError, AttributeError):
-            pass
-        folder().mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"at": now, "seen": seen, "windows": windows, "raw": limits}))
+        with board.board_lock("claude-usage"):
+            try:
+                kept = json.loads(path.read_text())
+                if seen < kept.get("seen", kept.get("at", 0)):
+                    return
+                previous = kept.get("windows") or {}
+            except (OSError, ValueError, AttributeError):
+                previous = {}
+            # Typing into an idle console can give its last answer a new timestamp. A small
+            # dip in the same exhausted window cannot restart paused projects or helpers.
+            # Keep ordinary safe-pause thresholds and substantial manual resets independent.
+            from . import pool
+            for name, old in previous.items():
+                reset = old.get("resets_at")
+                if old.get("used") != 100 or not reset or reset <= now:
+                    continue
+                new = windows.get(name)
+                if not new or (abs((new.get("resets_at") or reset) - reset) <= 3600
+                               and 0 < 100 - new["used"] < pool.RESET_DROP):
+                    windows[name] = old
+            board.save_json(path, {"at": now, "seen": seen, "windows": windows, "raw": limits})
 
 
 def codex_live():
@@ -179,15 +192,18 @@ def stop_point(key, now=None, *, credits=None):
     return CREDIT_STOP if credits_setting() == "stop" and not pool.full(key, now) else None
 
 
-def builds_stop(key, now=None, margin=0):
+def builds_stop(key, now=None, margin=0, *, report=None):
     """Why a program's builds pause now, in a few words, or None: a window at its stop point, not yet reset. margin:
     points below the point that still count, so a pause holds until a window falls clearly below it."""
     from . import providers
     now = time.time() if now is None else now
-    point = stop_point(key, now)
+    report = reading(key) if report is None else report
+    if not report:
+        return None
+    point = stop_point(key, now, credits=bool(report.get("credits")))
     if point is None:
         return None
-    for window, v in read(key, raw=True).items():
+    for window, v in report["windows"].items():
         used, resets = v.get("used"), v.get("resets_at")
         if used is not None and used >= point - margin and not (resets and resets <= now):
             return (f"{providers.get(key).label} is at {used:g}% of its {window} usage limit"
