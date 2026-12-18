@@ -15590,7 +15590,7 @@ class FrontPageTest(BoardBase):
         weeks = {"claude": {"weekly": {"used": 30, "resets_at": time.time() + 3600}},
                  "codex": {"weekly": {"used": 49, "resets_at": time.time() + 7200}}}
         at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
-        spent = lambda key, since: {("project", "plants"): 3, ("colony", "Colony itself"): 1} if key == "claude" else {}
+        spent = lambda key, since: {("project", "plants"): 3, ("outside", "Outside colony"): 1} if key == "claude" else {}
         board._HAIR.update(at=0)
         self.addCleanup(board._HAIR.update, at=0)
         with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
@@ -15601,7 +15601,9 @@ class FrontPageTest(BoardBase):
             claude, codex = hair.split("class='hl'")[1:]
             self.assertIn("Claude Code 30% of the week, resets", claude)
             self.assertIn("width:22.50%", claude, "the project's three quarters of the 30% used")
-            self.assertIn("width:7.50%", claude, "colony's own quarter")
+            self.assertIn("width:7.50%", claude, "outside quarter")
+            self.assertIn("--filled:22.5%", claude, "outside usage keeps the empty track's text colour")
+            self.assertIn("--filled:49%", codex)
             self.assertIn("width:49.00%", codex, "nothing seen from here: the week used, in one piece")
             self.assertIn(hair, board.shell(board.registry(), -2, ""), "on every page")
             board.set_setting("hairline", "off")
@@ -15952,7 +15954,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       await page.goto(base);
       const checkPace = async () => {
         const markers = await page.locator('nav .hl-tick').evaluateAll(nodes => nodes.map(el => {
-          const tick = el.getBoundingClientRect(), track = el.parentElement.getBoundingClientRect();
+          const tick = el.getBoundingClientRect(), track = el.closest('.hl-track').getBoundingClientRect();
           return tick.height > 0 && Math.abs(tick.x + tick.width / 2 - track.x - track.width * parseFloat(el.style.left) / 100) < 1;
         }));
         assert.deepEqual(markers, [true, true]);
@@ -16015,10 +16017,20 @@ const {chromium} = require('/opt/colony-test-playwright');
       const [first, second] = await tracks.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
       const nav = await page.locator('nav').boundingBox();
       assert(first.width >= nav.width * .8 && first.width === second.width);
-      assert.equal(first.height, 5);
-      assert.equal(second.height, 5);
-      const sizes = await tracks.first().evaluate(t => ['::before', '::after'].map(p => getComputedStyle(t.parentElement, p).fontSize));
-      assert.deepEqual(sizes, phone ? ['6px','6px'] : ['12px','12px']);
+      assert.equal(first.height, phone ? 11 : 5);
+      assert.equal(second.height, first.height);
+      if (phone) {
+        const selector = await page.locator('nav .navrow').boundingBox();
+        assert(first.top > selector.y + selector.height);
+        assert((await page.locator('nav .hair').boundingBox()).height <= 30);
+        for (const track of await tracks.all()) {
+          assert(await track.evaluate(t => ['::before', '::after'].every(p => {
+            const label = getComputedStyle(t.parentElement, p);
+            return label.position === 'absolute' && label.backgroundClip === 'text' &&
+              label.backgroundImage.includes('linear-gradient') && parseFloat(label.lineHeight) === t.offsetHeight;
+          })));
+        }
+      }
       assert(first.x === second.x && first.bottom < second.top);
       await checkPace();
       await Promise.all([page.waitForURL(base + '/usage'), tracks.last().click()]);

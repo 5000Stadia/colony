@@ -10728,8 +10728,11 @@ def hair_html(reg=None):
             expected = usage_pace(k, "weekly", r, now)
             if expected is not None:
                 words += f", even pace {expected:.0f}%"
-                seg += f"<i class='hl-tick' style='left:{expected:g}%'></i>"
-            lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%'>"
+                seg += f"<i class='hl-pace'><i class='hl-tick' style='left:{expected:g}%'></i></i>"
+            # Project fills contrast with the empty track. Outside usage comes last, in a track-like grey.
+            filled = used - sum(p for who, p, _ in parts if who[0] == "outside")
+            lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%' "
+                         f"style='--filled:{filled:g}%'>"
                          f"<span class='hl-track'>{seg}</span></span>")
             said.append(words)
     except Exception:

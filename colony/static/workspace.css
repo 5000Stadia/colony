@@ -80,9 +80,19 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .bandlist[aria-expanded=true] { color:var(--board-accent) }
   .workspace nav .navfoot { --ring:var(--card) !important; right:8px; gap:6px }
   .workspace nav .proj.home.on ~ .band .navfoot a { color:var(--bk,var(--ink)) }
-  .workspace nav .hair { grid-area:2 / 1 / 3 / -1; padding:0 2px 2px; margin-top:-4px; gap:4px }
-  .workspace .hair .hl { font-size:6px; line-height:1.25 }
-  .workspace nav .navrow { grid-area:3 / 1 / 4 / -1; gap:5px; align-items:stretch; overflow-anchor:none }
+  .workspace nav .hair { grid-area:3 / 1 / 4 / -1; padding:1px 2px; gap:4px }
+  .workspace .hair .hl { position:relative; display:block; font-size:8px; line-height:11px; font-weight:750 }
+  .workspace .hair .hl .hl-track { height:11px }
+  .workspace .hair .hl::before, .workspace .hair .hl::after {
+    position:absolute; inset:0; z-index:1; padding-inline:6px; pointer-events:none;
+    background:linear-gradient(to right,var(--card) var(--filled),var(--ink) var(--filled));
+    -webkit-background-clip:text; background-clip:text; color:transparent }
+  .workspace .hair .hl::after { text-align:right }
+  /* Leave the tips of the pace marker visible when it passes behind a label. */
+  .workspace .hair .hl-pace { position:absolute; inset:0;
+    clip-path:polygon(-3px -3px, 103% -3px, 103% 1px, calc(100% - 32px) 1px, calc(100% - 32px) 10px,
+      103% 10px, 103% 14px, -3px 14px, -3px 10px, 60px 10px, 60px 1px, -3px 1px) }
+  .workspace nav .navrow { grid-area:2 / 1 / 3 / -1; gap:5px; align-items:stretch; overflow-anchor:none }
   .workspace nav:has(.ws-grid) .navrow { grid-column-end:2 }
   .workspace nav .navrow:not(:has(.proj)) { display:contents }
   .workspace nav .navrow .proj { min-width:96px; max-width:168px; flex:1 0 auto; min-height:48px; border-radius:11px;
@@ -94,7 +104,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .proj .pname { min-width:0; max-width:100%; gap:5px }
   .workspace nav .proj > .hdots { margin:3px 0 1px; max-width:100% }
   .workspace nav .ws-slot .hdots:empty ~ .ws-view { display:block !important; font-size:12px; opacity:.94 }
-  .workspace .ws-grid { grid-area:3 / 2; display:flex !important; flex-direction:column; align-items:center; justify-content:center;
+  .workspace .ws-grid { grid-area:2 / 2; display:flex !important; flex-direction:column; align-items:center; justify-content:center;
     min-width:50px; gap:2px; background:var(--sunk); border-radius:12px; color:var(--board-accent); font-size:11px;
     font-weight:650; border:0; padding:4px 6px }
   .workspace .bandpop { top:auto; bottom:0; width:100%; left:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom));
