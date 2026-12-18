@@ -972,7 +972,8 @@ def report(now=None):
             label = providers.get(mark["program"]).label
             scope = "all comparable helper tiers" if mark.get("all_tiers") else "eligible helpers"
             target = "99%, " if mark.get("all_tiers") else ""
-            out.append(f"{name} prefers {label} for {scope} until {target}reset or {usage.when(mark['until'])}."
+            action = "allows only" if mark.get("only") else "prefers"
+            out.append(f"{name} {action} {label} for {scope} until {target}reset or {usage.when(mark['until'])}."
                        " Project leads stay in place. Usage stops still apply.")
     for key in providers.PROVIDERS:
         out.append(line(key, now))

@@ -397,7 +397,10 @@ def limits_line(root):
         f"set (at {v['used']:g}%; it resets {when(v.get('resets_at'))}). Start nothing new on it until then: what is "
         "already running there finishes, and the rest of your work carries on here. Changing the limit is theirs."
         for v in past.values())
-    if preferred:
+    if only := pool.workers_only(root, now):
+        line += (f" New helpers may use only {providers.get(only).label} until 99%, reset or the deadline. "
+                 "Start by tier. Wait if no comparable helper is available. Leave running workers and leads in place.")
+    elif preferred:
         line += (f" Temporary instruction from the person: prefer {providers.get(preferred).label} for new helpers "
                  "where the tier is comparable and project settings allow. Keep the lead in place. Start by tier "
                  "so Colony checks pins, exceptions and limits each time. Ends at 99%, reset or the deadline.")

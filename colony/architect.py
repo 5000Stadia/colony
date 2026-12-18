@@ -167,6 +167,7 @@ def strongest(root=None, *, tier="step-up", available_at=None):
     from . import intelligence, pool, providers, selection, turbo, usage
     picks = []
     preferred = root and pool.worker_priority(root, available_at)
+    only = root and pool.workers_only(root, available_at)
     for key, p in providers.PROVIDERS.items():
         try:
             if not (providers.usable(p) and providers.supplies(p, "consult")):
@@ -191,6 +192,8 @@ def strongest(root=None, *, tier="step-up", available_at=None):
     for rank, _, pick in near:
         if rank >= 0 and pick["program"] == preferred:
             return pick
+    if only:
+        return None  # no eligible match at the required score
     now = time.time() if available_at is None else available_at
     if len(near) > 1:
         state, settings = turbo.load(), board.registry()["settings"]

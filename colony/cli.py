@@ -2600,6 +2600,8 @@ def cmd_turbo(a):
     turbo is doing for each of its projects. --nothing, from a project's agent answering turbo's note: nothing worth
     doing, so turbo sends it no more until its roadmap changes shape."""
     from . import board, pool, providers, turbo, usage, wakes
+    if a.only and not a.all_tiers:
+        raise SystemExit("colony turbo: --only needs --all-tiers")
     if a.all_tiers and not a.prefer:
         raise SystemExit("colony turbo: --all-tiers needs --prefer PROGRAM")
     if a.replace_routing and not a.all_tiers:
@@ -2619,14 +2621,15 @@ def cmd_turbo(a):
             raise SystemExit("colony turbo: use --prefer PROGRAM --nest NAME --until TIME, or --prefer off --nest NAME")
         try:
             mark = pool.prefer_nest(a.nest, a.prefer, wakes.moment(a.until) if a.until else None,
-                                    all_tiers=a.all_tiers, replace=[_project(n) for n in a.replace_routing], why=a.why)
+                                    all_tiers=a.all_tiers, only=a.only, replace=[_project(n) for n in a.replace_routing], why=a.why)
         except ValueError as err:
             raise SystemExit(f"colony turbo: {err}")
         if mark:
             label = providers.get(a.prefer).label
             scope = "All comparable helper tiers" if a.all_tiers else "Eligible helpers"
             cutoff = "99%, " if a.all_tiers else ""
-            print(f"{scope} in {a.nest} prefer {label} until {cutoff}its reset or {usage.when(mark['until'])}.")
+            action = "can use only" if a.only else "prefer"
+            print(f"{scope} in {a.nest} {action} {label} until {cutoff}its reset or {usage.when(mark['until'])}.")
         else:
             print(f"Cleared the temporary provider preference for {a.nest}.")
         return 0
@@ -3095,6 +3098,7 @@ def main(argv=None):
                         "it right there and takes what crosses")
     p.add_argument("--prefer", metavar="PROGRAM", help="temporarily prefer a program in one nest (off clears it)")
     p.add_argument("--all-tiers", action="store_true", help="include rote and paired reviews, ending at 99%% at latest")
+    p.add_argument("--only", action="store_true", help="with --all-tiers, block new helpers on other programs")
     p.add_argument("--replace-routing", metavar="PROJECT", action="append", default=[],
                    help="only with the person's explicit permission: temporarily supersede this project's existing "
                         "helper pins and project week limit for these workers")

@@ -235,11 +235,13 @@ def _priorities():
         return {}
 
 
-def prefer_nest(name, key, until=None, now=None, *, all_tiers=False, replace=(), why=""):
+def prefer_nest(name, key, until=None, now=None, *, all_tiers=False, only=False, replace=(), why=""):
     """Set or clear a temporary provider preference for a single nest."""
     from . import bench, nest
     if name not in nest.nests():
         raise ValueError(f"No nest named {name!r}.")
+    if only and not all_tiers:
+        raise ValueError("Use --only with --all-tiers.")
     if (replace and not all_tiers) or (all_tiers and key == "off"):
         raise ValueError("Use project exceptions only with a temporary all-tier preference.")
     if replace and not why.strip():
@@ -259,6 +261,8 @@ def prefer_nest(name, key, until=None, now=None, *, all_tiers=False, replace=(),
             if used >= 99 or mark["until"] <= clock:
                 raise ValueError("No room left before the helper cutoff or reset.")
             mark.update(all_tiers=True, exceptions={}, why=why.strip())
+            if only:
+                mark["only"] = True
             for root in replace:
                 if nest.nest_of(root) != name:
                     raise ValueError(f"{root.name} is outside {name}.")
@@ -306,6 +310,12 @@ def _preference(root, now=None):
 def priority(root, now=None):
     active = _preference(root, now)
     return (active[0], active[1]["program"]) if active else None
+
+
+def workers_only(root, now=None):
+    """The sole permitted program for new helpers during an explicit restricted window."""
+    active = _preference(root, now)
+    return active[1]["program"] if active and active[1].get("only") else None
 
 
 def worker_priority(root, now=None, *, tier=None):

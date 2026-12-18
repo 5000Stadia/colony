@@ -132,6 +132,10 @@ def elsewhere(tier, choice, given):
 def _start_stop(root, key, tier, now=None):
     """A home fallback can precede the project pause. Check the limit at the actual start too."""
     from . import pool, usage
+    only = pool.workers_only(root, now)
+    if only and key != only:
+        return (f"New helpers can use only {providers.get(only).label} during the temporary window. "
+                "Wait if no comparable helper is available.")
     stop = usage.builds_stop(key, now)
     if stop:
         return stop
@@ -142,14 +146,14 @@ def _start_stop(root, key, tier, now=None):
 def hook(stdin=None, stdout=None, console=None):
     """The PreToolUse hook on starting a helper: where the tier goes to another program this time, the start is
     refused with what happens instead, and the run begins there; where its brief can't be read, the refusal gives the
-    command that runs it there. Any error lets the helper start as usual. console: the program whose hook this is
+    command that runs it there. On error allow the usual start unless the person ruled it out. console: the program whose hook this is
     (else the project's), for one that answers in JSON even where it lets a call through."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     try:
         quiet = "{}" if console and providers.get(console).HOOK_NEEDS_JSON else ""
     except Exception:
         quiet = ""
-    out = quiet
+    out, fallback = quiet, quiet
     try:
         payload = json.loads(stdin.read() or "null") or {}
         root = board.root_of(payload.get("cwd") or ".")
@@ -160,6 +164,11 @@ def hook(stdin=None, stdout=None, console=None):
         if (tier and (given.get("prompt") or not readable) and (root / ".board").is_dir()
                 and given.get("isolation") != "remote"):
             from . import pool, worknotes
+            only = pool.workers_only(root)
+            if only and providers.key(home) != only:
+                fallback = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                    "permissionDecision": "deny", "permissionDecisionReason":
+                    f"Could not verify the required {providers.get(only).label} placement. Wait before retrying."}})
             choice = _review_choice(root, tier, given.get("description"), pool.choose(root, tier))
             # The guides' fresh reader for a blind review is the program's all-purpose helper, given only its brief:
             # it is placed as a tier but gets no item's running notes (Dec 16, a project's report: blind readers
@@ -174,7 +183,7 @@ def hook(stdin=None, stdout=None, console=None):
             if not redirect:
                 _explicit_home(root, tier)
             local = not redirect or excused(root, tier)
-            why = _start_stop(root, providers.key(home), tier) if local else None
+            why = _start_stop(root, providers.key(home) if local else choice["program"], tier)
             if local and not why:
                 kept = None
                 if away:
@@ -185,13 +194,13 @@ def hook(stdin=None, stdout=None, console=None):
                     # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
                     out = home.helper_brief(payload, given["prompt"]) or quiet
             else:
-                if not local:
+                if not local and not why:
                     why = (told(tier, choice, start(root, tier, choice, given, payload.get("cwd") or str(root)))
                            if readable else elsewhere(tier, choice, given))
                 out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                          "permissionDecisionReason": why}})
     except Exception:
-        out = quiet
+        out = fallback
     if out:
         print(out, file=stdout, flush=True)
     return 0
@@ -250,6 +259,8 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
                f"{providers.get(choice['program']).label} refused its last brief")
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
+    if stop := _start_stop(root, choice["program"], tier, now):
+        return stop, False
     from . import worknotes
     notes = None if blind else worknotes.for_start(root, tier, description, brief)
     brief = worknotes.brief_with(brief, notes) if notes else brief

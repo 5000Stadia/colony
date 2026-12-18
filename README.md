@@ -383,6 +383,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   use `colony turbo --prefer PROGRAM --nest NAME --until HH:MM --all-tiers`. This includes small tasks
   and second reviews. Consultations use one family during the window. Leads keep their programs.
   The preference ends at 99%, reset or the deadline, whichever comes first. Usage stops may apply sooner.
+  Add `--only` to prevent new helpers from falling back to another program during this window.
+  A tier without an eligible match has to wait. Running workers continue.
   Only with the person's authorization, add `--replace-routing PROJECT --why REFERENCE` for an exception to
   that project's existing helper pins and week limit. Saved settings stay intact and later edits take priority.
   Check active preferences with `colony turbo` or clear one with `colony turbo --prefer off --nest NAME`.

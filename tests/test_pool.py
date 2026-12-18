@@ -213,6 +213,36 @@ class PoolTest(unittest.TestCase):
         with patch.object(usage, "reading", return_value=None):
             self.assertIsNone(pool.worker_priority(self.root, self.now))
 
+    def test_only_blocks_unmatched_home_and_named_starts_until_window_ends(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        until = self.now + 3600
+        with self.assertRaises(ValueError):
+            pool.prefer_nest("Suite", "codex", until, self.now, only=True)
+        pool.prefer_nest("Suite", "codex", until, self.now, all_tiers=True, only=True)
+        self.assertIn("only Codex", usage.limits_line(self.root))
+        payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_use_id": "toolu_only",
+                   "tool_input": {"subagent_type": "colony-routine", "prompt": "Check the report."}}
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(usage, "lead_scores", return_value=(53, None)), patch.object(hand, "start") as launch:
+            for program in (None, "claude"):
+                message, started = hand.begin(self.root, "routine", "Check.", str(self.root), now=self.now,
+                                              program=program, asked="previous preference")
+                self.assertFalse(started)
+                self.assertIn("only Codex", message)
+            reply = io.StringIO()
+            hand.hook(io.StringIO(json.dumps(payload)), reply, console="claude")
+            decision = json.loads(reply.getvalue())["hookSpecificOutput"]
+            self.assertEqual(decision["permissionDecision"], "deny")
+            self.assertIn("only Codex", decision["permissionDecisionReason"])
+            with patch.object(pool, "choose", side_effect=OSError("provider offline")):
+                reply = io.StringIO()
+                hand.hook(io.StringIO(json.dumps(payload)), reply, console="claude")
+                self.assertEqual(json.loads(reply.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+            launch.assert_not_called()
+            self.assertIsNone(hand._start_stop(self.root, "codex", "routine", self.now))
+            self.assertIsNone(hand._start_stop(self.root, "claude", "routine", until))
+
     def test_a_failed_crossing_cannot_start_at_home_over_the_limit(self):
         from colony import nest
         nest._save({"Suite": {"members": [str(self.root)]}})
