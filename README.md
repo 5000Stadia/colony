@@ -385,11 +385,15 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Program-provided apps still use the program’s sign-in. For separate mailboxes, use a local connector
   that accepts explicit mailbox credentials. These settings cannot isolate programs running as the same user.
   Under **Check a service** on Connections, browse or search the local catalogue. **Setup reviewed** shows
-  what the vendor documents. **Unverified listing** shows a publisher domain from the official MCP registry
-  whose ownership and sign-in still need checking. Select a result or enter any service name, choose a project
-  and tap **Check setup**. Projects can also use `colony connect --request Linear --about "Review one issue"`.
-  The daily update fetches public listings without sending project requests. Results appear in **From colony**.
-  Open a result to see what setup requires. A match grants no access. Hosted sign-in is still under development.
+  what the publisher documents. A registry listing links to that guidance only when both the listing ID and
+  server address match. **Unverified listing** means Colony still needs to confirm who runs the service.
+  Select a result or enter any name, choose a project and tap **Check setup**. Projects can also use
+  `colony connect --request Linear --about "Review one issue"`. In **From colony**, a card shows the
+  publisher guide, setup, possible reads and actions that would need approval, or explains what is unknown.
+  The daily directory update rechecks open requests locally. For a missing or unverified service, open
+  **Look up public documentation** and type a public service name. Only that separate name goes to web
+  research. Screened findings stay on the request as unverified text. Neither kind of check signs in, runs
+  a package or grants access. Hosted sign-in is still under development.
   Seen within the last quarter hour (you wrote to an agent, tapped or sent on the board, opened one of its
   pages), you count as around whatever the clock says.
 - **A wiser colony:** what one project learns, the next starts with. When you correct an agent, it may

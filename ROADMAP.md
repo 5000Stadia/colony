@@ -383,7 +383,12 @@ Purpose: A person or project can find a service, see which details Colony has ch
 Shown by: Pick a known service on a phone and request one outside the list. Follow both results in From colony.
 
 - [x] R321 Browse and request services from Connections, distinguishing reviewed setup guidance from registry leads (related: R309, R103)
-- [ ] R322 Prepare additional service cards in the background from updated listings and requests outside the catalogue (related: R321, R309, R179)
+- [x] R322 Prepare additional service cards in the background from updated listings and requests outside the catalogue (related: R321, R309, R179)
+
+Close, December 17: A fresh reviewer used Settings and Connections on one phone to check Linear and a
+missing service. Both results appeared for the chosen project in From colony. The public lookup used a
+stand-in in that check. A separate live documentation check returned a screened card. The milestone
+covers discovery and setup guidance. Hosted accounts remain off pending R179.
 
 ## M6 — Later
 
