@@ -7096,7 +7096,7 @@ PLAYER = """
     if (fs.length) { try { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
     const left = r && r.status === 409 ? await r.text() : '';
     gsaid.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console')
-      : r && (r.status === 503 || r.status === 413) ? (await r.text()).slice(0, 140) : 'Not sent: the board could not be reached';
+      : r && (r.status === 503 || r.status === 413) ? (await r.text()).slice(0, 140) : r ? 'The board could not send this message.' : 'Delivery unconfirmed. Check Chat before sending again.';
   });
   grow();
   after(() => { if (!gc.hidden) gmeasure('resting'); }, 2500);
@@ -9454,7 +9454,8 @@ CHAT = """
   // Handed over, yet long not in the conversation while its agent isn't at work: it never reached the agent. It comes
   // back to the box, saying so, rather than showing queued until a reload drops it (the person's first message, Oct 28)
   const LOST = 90000;
-  const lost = () => { const gone = pending.filter((p) => p.sent && Date.now() - p.sent > LOST && !seen(p));
+  // A missing connection says nothing about delivery. Only a fresh feed can report a missing message.
+  const lost = (checked) => { const gone = pending.filter((p) => p.sent && checked - p.sent > LOST && !seen(p));
     if (!gone.length || box.querySelector('.chatlive.busy')) return;
     pending = pending.filter((p) => !gone.includes(p)); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep();
     const back = gone.map((p) => p.text).filter(Boolean).join('\\n\\n');
@@ -9513,14 +9514,17 @@ CHAT = """
     if ([...box.querySelectorAll('textarea')].some((t) => t.value.trim()) || box.contains(document.activeElement) &&
         document.activeElement.matches('textarea, select, input')) return;
     refreshing = true; refreshAbort = new AbortController();
+    const checked = Date.now();
     try {
       const r = await fetch('/chat/feed?p=' + key + (shown ? '&n=' + shown : '') + (to ? '&to=' + encodeURIComponent(to) : ''), {cache: 'no-store', signal: refreshAbort.signal,
         headers: tag ? {'If-None-Match': tag} : {}});
-      if (r.status === 304 || !r.ok || refreshLeft || !box.isConnected) return;
+      if (refreshLeft || !box.isConnected) return;
+      if (r.status === 304) return lost(checked);
+      if (!r.ok) return;
       const html = await r.text(); if (refreshLeft || !box.isConnected || document.documentElement.classList.contains('media-open')) return;
       if (Date.now() - moving < 1200 || [...box.querySelectorAll('textarea')].some((t) => t.value.trim()) ||
           box.contains(document.activeElement) && document.activeElement.matches('textarea, select, input')) return;
-      tag = r.headers.get('ETag') || ''; if (html === last) return;
+      tag = r.headers.get('ETag') || ''; if (html === last) return lost(checked);
       // a part being read stays in view as replies land under it: the page keeps its place rather than following them
       const open = [...box.querySelectorAll('details[open]')].map((d) => d.dataset.k), end = stick && !box.querySelector('.say.reading'), was = lastBottom();
       const shut = [...box.querySelectorAll('details:not([open])')].map((d) => d.dataset.k);   // what came open, folded by them
@@ -9547,7 +9551,7 @@ CHAT = """
         if (n.id === 'chat-throttle' && throttle) return throttle;
         const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n;
       }));
-      workTime(); keep(); if (window.colonyPlayer) window.colonyPlayer.placed();
+      workTime(); keep(); lost(checked); if (window.colonyPlayer) window.colonyPlayer.placed();
       open.forEach((k) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = true; });
       shut.forEach((k) => { const d = k && box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = false; });
       inner.forEach(([k, top]) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d && !d.scrollTop) d.scrollTop = top; });
@@ -9562,7 +9566,7 @@ CHAT = """
     }
   }
   let tick = 0;                                  // every 3 s; reading aloud, twice as often, so the voice starts sooner
-  const refreshTimer = setInterval(() => { workTime(); if (window.colonyPlayer.auto() || ++tick % 2 === 0) refresh(); lost(); }, 1500);
+  const refreshTimer = setInterval(() => { workTime(); if (window.colonyPlayer.auto() || ++tick % 2 === 0) refresh(); }, 1500);
   const sendBtn = form.querySelector('button.send');
   let receiptTimer;
   const receipt = (text) => {
@@ -9748,7 +9752,7 @@ CHAT = """
     held.hidden = false;
     const left = r && r.status === 409 ? await r.text() : '';
     held.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console. Send or clear it there, then send this again.')
-      : r && (r.status === 503 || r.status === 413) ? await r.text() : r ? 'Not sent: the board could not hand it over (' + r.status + ').' : 'Not sent: the board could not be reached.';
+      : r && (r.status === 503 || r.status === 413) ? await r.text() : r ? 'Not sent: the board could not hand it over (' + r.status + ').' : 'Delivery unconfirmed. Check Chat before sending again.';
   });
   // Read aloud: the board's player, over every page, reads; this chat hands it a reply on its ▷ and shows where the
   // reading is: the part being heard marked, and in Audio + text the page going with it, the sentence about to be heard

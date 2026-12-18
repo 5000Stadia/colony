@@ -19186,10 +19186,12 @@ class FirstRunTest(BoardBase):
         board.track(self.root)
         page = board.render(board.registry(), 0, "chat")
         self.assertIn("mine.sent = Date.now()", page, "the moment the board said it was handed over")
-        self.assertIn("Date.now() - p.sent > LOST && !seen(p)", page, "long not in the conversation")
+        self.assertIn("checked - p.sent > LOST && !seen(p)", page, "long not in the conversation")
         self.assertIn("if (!gone.length || box.querySelector('.chatlive.busy')) return;", page, "nor at work on it")
         self.assertIn("Not delivered: it never reached the conversation. It is back in the box: send it again.", page)
-        self.assertIn("refresh(); lost(); }, 1500);", page)
+        self.assertIn("if (r.status === 304) return lost(checked);", page)
+        self.assertNotIn("refresh(); lost(); }, 1500);", page)
+        self.assertIn("Delivery unconfirmed. Check Chat before sending again.", page)
 
     # -- 3. a project added on the board speaks first, and a restart with nothing new types nothing
 
