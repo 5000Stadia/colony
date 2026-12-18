@@ -258,7 +258,7 @@ def glance(reg=None, *, waiting=None):
         else:
             rows, gone = waiting.get(root, ([], {}))
         dated = dated_gates(root)
-        shared = lead.group(root)
+        shared = lead.read_group(root)
         current = progress.current(root) if shared else None
         versions = {v["id"]: v for v in ([current] if current else []) + (progress.reviews(root) if shared else [])}
         buckets = {ident: {} for ident in versions}

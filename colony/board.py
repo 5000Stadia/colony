@@ -3897,6 +3897,7 @@ def machine_bar():
 def home_page(reg, told=""):
     """The board's front page: every project and what each needs of the person, answered where it shows."""
     said = f"<p class='card toldnote' role='status'>Sent as your note to {e(told)}.</p>" if told else ""
+    console.prime_page_screens(projects(reg))
     # the page opens on the day's answer (R200): what waits on the person, the weeks used, Catch me up
     return shell(reg, HOME_PAGE, "<h1 class='vh'>Overview</h1>" + machine_bar() + said
                  + f"<div id='today'>{today_html(reg)}</div>" + tell_box(reg) + "<div id='home'>" + home_list(reg)
@@ -11348,16 +11349,23 @@ def _linked_item_title(href, iid, root, names=None):
 
 def name_items(page, root, *, links=True):
     """Rendered words, with each known roadmap reference shown as a title."""
-    if not root or not page or "R" not in page:
+    if not root or not page or not re.search(r"R\d", page):
         return page
-    names = item_names(root)
+    reads = PAGE_READS.get()
+    key = ("item-labels", root)
+    if reads is not None and key in reads:
+        names, escaped = reads[key]
+    else:
+        names = item_names(root)
+        escaped = {iid: e(title) for iid, title in names.items()}
+        if reads is not None:
+            reads[key] = names, escaped
     if not names and "/item?" not in page and "/open?" not in page:
         return page
     depth, out, previous_title = 0, [], ""
     def label(iid, title):
         return item_link(root, iid, html.unescape(title), inline=True) if links else title
 
-    escaped = {iid: e(title) for iid, title in names.items()}
     item_label = r"(?:R\d+|<code>R\d+</code>)"
     for part in re.split(rf"(<script\b[^>]*>.*?</script>|<a\b[^>]*>(?:📄 )?{item_label}</a>|<code>R\d+</code>|<[^>]*>)",
                          page, flags=re.S):
@@ -13123,12 +13131,31 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
     Inbox (Later, R160) is left out until that day (shelved: with those)."""
     if not p.exists() or (not paused_too and paused(p)):
         return []
+    snap = snap or console.snapshot(p, lines=4)
+    reads = PAGE_READS.get()
+    if reads is None:
+        rows = _waiting_items(p, snap)
+    else:
+        # Overview, its header, the project list and Inbox can all ask on the same GET.
+        # Only a console question depends on the exact lines. Never reuse an answer for a POST.
+        key = ("waiting", p, snap["state"], bool(snap.get("resting")), bool(snap.get("scrolled")),
+               tuple(snap["lines"]) if snap["state"] == "needs you" else ())
+        if key not in reads:
+            reads[key] = _waiting_items(p, snap)
+        rows = plain_copy(reads[key])
+    if shelved or not rows:
+        return rows
+    from . import inbox
+    away = inbox.away(p)
+    return [w for w in rows if w["key"] not in away]
+
+
+def _waiting_items(p, snap):
     gs = gates(p)
     if stand_defaults(p, gs):
         gs = gates(p)
     out = [{"kind": "gate", "key": "gate:" + g["id"], "gate": g, "summary": f"opened a gate: {g['question']}"}
            for g in gs if due(g)]
-    snap = snap or console.snapshot(p, lines=4)
     if snap["state"] == "needs you":
         provider = providers.of(p)
         found = provider.choice(console.screen(console.session_name(p)))
@@ -13149,7 +13176,7 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
     out += [{"kind": "ask", "key": "ask:" + a["id"], "ask": a, "summary": "asked you: " + a["text"][-300:]}
             for a in asks(p, gs) if not covering(a, gs)]
     from . import lead, progress
-    shared = lead.group(p)
+    shared = lead.read_group(p)
     primary = not shared or shared['lead'] == str(p.resolve())
     held = progress.held_items(p) if shared else set()
     if primary:
@@ -13166,9 +13193,7 @@ def waiting_items(p, snap=None, paused_too=False, shelved=False):
     gone = cleared - {w["key"] for w in out}
     for key in gone:                     # its item has gone: if the same thing comes back later, it shows again
         append(p, "dismissed.jsonl", {"type": "restored", "key": key, "at": now()})
-    from . import inbox
-    away = {} if shelved else inbox.away(p)
-    return [w for w in out if w["key"] not in cleared and w["key"] not in away]
+    return [w for w in out if w["key"] not in cleared]
 
 
 def tell_pinned(root, pin, comment=""):
@@ -15452,11 +15477,23 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return True
 
-    def _send(self, code, body):
+    def _accepts_gzip(self):
+        return any(re.fullmatch(r'gzip(?:\s*;\s*q\s*=\s*(?:1(?:\.0+)?|0?\.0*[1-9][0-9]*))?',
+                                part.strip(), re.I) for part in self.headers.get('Accept-Encoding', '').split(','))
+
+    def _send(self, code, body, *, etag=None):
         if getattr(self, "_card_delivery", None):
             self._card_receipts[self._card_delivery] = (code, body)
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if etag:
+            self.send_header("ETag", etag)
+        if code == 200 and self.command == "GET" and len(body) >= 8192 and \
+                self.path.partition("?")[0] in ("/", "/inbox", "/inbox/feed", "/home/feed", "/usage", "/chat/feed"):
+            self.send_header("Vary", "Accept-Encoding")
+            if self._accepts_gzip():
+                body = gzip.compress(body, compresslevel=1, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -15619,8 +15656,7 @@ class Handler(BaseHTTPRequestHandler):
             return lab.get(self, url.path, q)
         if url.path == "/static/player.js":
             version, source, compressed = player_asset()
-            gzip_ok = any(re.fullmatch(r'gzip(?:\s*;\s*q\s*=\s*(?:1(?:\.0+)?|0\.[0-9]*[1-9][0-9]*))?',
-                                       part.strip(), re.I) for part in self.headers.get('Accept-Encoding', '').split(','))
+            gzip_ok = self._accepts_gzip()
             body = compressed if gzip_ok else source
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript; charset=utf-8")
@@ -15662,6 +15698,7 @@ class Handler(BaseHTTPRequestHandler):
         reg = registry()
         if url.path in ("/inbox", "/inbox/feed"):
             from . import inbox
+            console.prime_page_screens(projects(reg))
             at = q.get("at", [""])[0]                       # a place in the stack the person moved to (R172)
             part = q.get("tab", [""])[0]                    # which of its parts (R188, R200)
             part = part if part in ("try", "colony") else "needs"
@@ -15997,13 +16034,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("ETag", tag)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            return self.wfile.write(body)
+            return self._send(200, body, etag=tag)
         if url.path == "/console/text":
             # The session's history as plain text, for scrolling and copying where the terminal can't.
             p = (q.get("p") or ["0"])[0]
@@ -16030,6 +16061,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"no such project")
         if url.path == "/nest":
             return self._send(200, nest_page(reg, (q.get("n") or [""])[0], (q.get("view") or [""])[0]).encode())
+        if url.path in ("/home/today", "/home/feed"):
+            console.prime_page_screens(plist)
         if url.path == "/home/today":                            # the front page's opening, kept current (R200)
             return self._send(200, today_html(reg).encode())
         if url.path == "/home/feed":

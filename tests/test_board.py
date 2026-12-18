@@ -14188,6 +14188,45 @@ const {chromium} = require('/opt/colony-test-playwright');
 class PageSpeedTest(HoursBase):
     server = DailyPageTest.server
 
+    def test_one_page_reuses_waiting_cards_and_the_next_get_sees_changes(self):
+        from colony import inbox
+        with patch.object(board, "_waiting_items", side_effect=[[{"key": "one", "gate": {"id": "first"}}], []]) as read, \
+                patch.object(inbox, "away", return_value={"one": "later"}):
+            token = board.PAGE_READS.set({})
+            try:
+                board.waiting_items(self.root, shelved=True)[0]["gate"].clear()
+                self.assertEqual(board.waiting_items(self.root), [])
+                self.assertEqual(board.waiting_items(self.root, shelved=True)[0]["gate"]["id"], "first")
+                self.assertEqual(read.call_count, 1)
+            finally:
+                board.PAGE_READS.reset(token)
+            self.assertEqual(board.waiting_items(self.root, shelved=True), [])
+            self.assertEqual(read.call_count, 2)
+
+    def test_compressed_board_get_and_chat_updates_preserve_content_and_validation(self):
+        import gzip
+        url = f"http://127.0.0.1:{self.server()}"
+        body = "project page " * 1024
+        with patch.object(board, "home_page", return_value=body), patch.object(board, "chat_feed", return_value=body):
+            for path in ("/", "/chat/feed?p=0"):
+                for encoding in ("gzip;q=0", "br, gzip"):
+                    req = urllib.request.Request(url + path, headers={"Accept-Encoding": encoding})
+                    with urllib.request.urlopen(req) as r:
+                        raw = r.read()
+                        self.assertEqual(len(raw), int(r.headers["Content-Length"]))
+                        self.assertEqual(r.headers["Cache-Control"], "no-store")
+                        self.assertEqual(r.headers["Vary"], "Accept-Encoding")
+                        if encoding == "br, gzip":
+                            self.assertEqual(r.headers["Content-Encoding"], "gzip")
+                            self.assertEqual(gzip.decompress(raw), body.encode())
+                        else:
+                            self.assertIsNone(r.headers.get("Content-Encoding"))
+                            self.assertEqual(raw, body.encode())
+            req.add_header("If-None-Match", r.headers["ETag"])
+            with self.assertRaises(urllib.error.HTTPError) as result:
+                urllib.request.urlopen(req)
+            self.assertEqual(result.exception.code, 304)
+
     def test_a_new_page_sees_the_portable_folder_marker(self):
         folder = self.root / "Colony"
         folder.mkdir()

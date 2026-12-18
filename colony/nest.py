@@ -69,7 +69,7 @@ def _selves(root):
     project's: the nest knows it by the project's (Nov 24: a new lead read that its project was in no nest)."""
     from . import lead
     key = str(Path(root).resolve())
-    g = lead.group(key)
+    g = lead.read_group(key)
     return [key] + ([g['canonical']] if g and g['canonical'] != key else [])
 
 

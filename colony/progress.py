@@ -20,14 +20,15 @@ LEAD_HANDOFF = ('Before finishing this goal, present the verified version with c
 
 
 def current(root):
-    g = lead.info(root)
-    return next((c for c in g['checkpoints'] if c['id'] == g.get('active_checkpoint')), None)
+    g = lead.read_group(root) or {}
+    return next((board.plain_copy(c) for c in g.get('checkpoints', []) if c['id'] == g.get('active_checkpoint')), None)
 
 
 def reviews(root):
     """The versions waiting on the person's review, the one in the active slot and any set aside: the next version may
     start while one waits, its card staying as it is (the person, Nov 27; their words in roadmap/R200.words.md)."""
-    return [c for c in lead.info(root)['checkpoints'] if c['state'] == 'review']
+    g = lead.read_group(root) or {}
+    return [board.plain_copy(c) for c in g.get('checkpoints', []) if c['state'] == 'review']
 
 
 def under_way(root):
