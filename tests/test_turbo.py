@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from colony import (bench, board, console, consult, context, hand, intelligence, jobs, mail, monitor, notices, outbox, pool,
-                    providers, selection, supply, supports, throttle, tokens, turbo, usage, work)
+                    providers, reminders, selection, supply, supports, throttle, tokens, turbo, usage, work)
 from tests.test_board import ROADMAP, BoardBase
 
 DAY, HOUR = turbo.DAY, turbo.HOUR
@@ -750,6 +750,163 @@ class TurboTest(TurboBase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class ReminderTrialTest(TurboBase):
+    def setUp(self):
+        super().setUp()
+        self.resets = self.now + 8 * HOUR
+        self.read_at(self.now, 80)
+        self.patch(turbo, "rate", lambda key, now: 1)
+        (self.root / "ROADMAP.md").write_text("# Plan\n\n## M1 — Plants\n- [x] R1 Pots\n\n## Later\n- [ ] R2 Patio\n")
+
+    def checks(self):
+        return [n for n in board.notes(self.root) if n.get("kind") == "turbo-check"]
+
+    def test_one_check_even_if_turbo_restarts_and_only_the_reply_counts(self):
+        from colony import cli
+        turbo.tick(self.now)
+        self.assertFalse(self.checks(), "no trial by default")
+        with redirect_stdout(io.StringIO()) as out:
+            cli.main(["turbo", "--reminder-trial", "claude"])
+        self.assertIn("0 reported starts", out.getvalue())
+        turbo.tick(self.now)
+        self.assertEqual(self.keys, [turbo.NUDGE])
+        self.assertEqual(self.consulted, [])
+        self.assertFalse(self.mine().get("boost"))
+        [n] = self.checks()
+        self.assertTrue(n["quiet"])
+        self.assertIn("no approval", n["text"])
+        self.assertIn("provider choices", n["text"])
+        self.assertIn("1 pending", turbo.report(self.now))
+        self.assertEqual(board.deliver(self.root)[0][0]["id"], n["id"])
+        self.assertEqual(board.deliver(self.root, session=True), ([], []))
+        self.assertIn("1 unresolved", turbo.report(self.now))
+        board.append(self.root, "notes.jsonl", dict(type="addressed", of=n["id"], text="started R3", at=board.now()))
+        turbo.save({})
+        turbo.tick(self.now + 2 * HOUR)
+        self.assertEqual(len(self.checks()), 1)
+        self.assertEqual(self.keys, [turbo.NUDGE])
+        self.assertIn("1 reported starts, 0 empty checks", turbo.report(self.resets + 1))
+
+    def test_empty_reply_and_rejected_input_do_not_keep_waking_the_lead(self):
+        reminders.arm("claude")
+        with patch.object(console, "type_into", return_value=False):
+            turbo.tick(self.now)
+        self.assertIn("1 withdrawn", reminders.report(self.now))
+        self.assertEqual(board.deliver(self.root)[0], [])
+        turbo.tick(self.now + HOUR)
+        self.assertEqual(self.keys, [])
+        self.resets += turbo.WEEK
+        self.read_at(self.now + turbo.WEEK, 80)
+        turbo.tick(self.now + turbo.WEEK)
+        self.assertEqual(self.keys, [], "the next week was never armed")
+        with patch.object(time, "time", return_value=self.now + turbo.WEEK):
+            reminders.arm("claude")
+            turbo.tick(self.now + turbo.WEEK)
+            [n] = board.deliver(self.root)[0]
+            board.append(self.root, "notes.jsonl", dict(type="addressed", of=n["id"], text="none", at=board.now()))
+            self.assertIn("0 reported starts, 1 empty checks", reminders.report(time.time()))
+
+    def test_no_check_without_actual_spare_capacity_in_the_chosen_final_day(self):
+        self.resets += DAY
+        self.read_at(self.now, 50)
+        reminders.arm("claude")
+        with patch.object(pool, "early", return_value=True):
+            turbo.tick(self.now)
+        self.assertFalse(self.checks())
+        self.resets -= DAY
+        self.read_at(self.now, 80)
+        turbo.tick(self.now)
+        self.assertFalse(self.checks(), "changed reset")
+        reminders.arm("claude")
+        with patch.object(turbo, "rate", return_value=None):
+            turbo.tick(self.now)
+        with patch.object(turbo, "rate", return_value=2.45):
+            turbo.tick(self.now)  # still on, but now on course for 99.6%
+        self.assertFalse(self.checks())
+        self.read_at(self.now - turbo.STALE - 1, 80)
+        turbo.tick(self.now)
+        self.read_at(self.now, 80)
+        with patch.object(pool, "began", return_value=(self.now - 6 * HOUR, 75)):
+            turbo.tick(self.now)
+        self.assertFalse(self.checks())
+        with patch.object(turbo, "rate", return_value=4):
+            turbo.tick(self.now)
+        turbo.tick(self.now + 60)
+        self.assertFalse(self.checks(), "latched hold")
+
+    def test_only_an_idle_unblocked_lead_on_the_selected_provider(self):
+        from colony import carryon, progress
+        reminders.arm("claude")
+        for obj, attr, value in [
+            (board, "paused", True), (board, "fenced", True), (carryon, "talking", True),
+            (context, "refreshing", True), (usage, "paused", {str(self.root): {"provider": "claude"}}),
+            (console, "drafting", True), (console, "attached", True), (throttle, "reason", "wait"),
+            (progress, "reviews", [{}]), (progress, "hold", "roadmap work is on hold"),
+            (providers, "of", providers.get("codex")), (turbo, "said_nothing", self.now)
+        ]:
+            with self.subTest(attr=attr), patch.object(obj, attr, return_value=value):
+                turbo.tick(self.now)
+                self.assertFalse(self.checks())
+        for snap in (dict(state="working"), dict(state="off"), dict(state="idle", asleep=True)):
+            with patch.object(console, "snapshot", return_value=snap):
+                turbo.tick(self.now)
+        for setting in ("turbo_enabled", "turbo_deeper", "carry_on"):
+            board.project_settings(self.root, {setting: "off"})
+            turbo.tick(self.now)
+            board.project_settings(self.root, {setting: "on"})
+        self.assertFalse(self.checks())
+        gate = board.add_gate(self.root, "Which pot?")
+        turbo.tick(self.now)
+        self.assertFalse(self.checks())
+        board.clear_gate(self.root, gate["id"])
+        turbo.tick(self.now)
+        self.assertEqual(len(self.checks()), 1)
+        with patch.object(board, "paused", return_value=True):
+            [other] = board.deliver(self.root)[0]
+            self.assertEqual(other["anchor"]["gate"], gate["id"])
+        self.assertFalse(board.deliver(self.root)[0])
+        self.assertIn("1 withdrawn", reminders.report(self.now))
+
+    def test_regular_turbo_work_does_not_get_an_extra_check(self):
+        reminders.arm("claude")
+        (self.root / "ROADMAP.md").write_text(ROADMAP)
+        turbo.tick(self.now)
+        self.assertEqual(len(self.turbo_notes()), 1)
+        self.assertFalse(self.checks())
+
+    def test_new_limits_and_opt_out_are_checked_again_at_delivery(self):
+        reminders.arm("claude")
+        board.project_settings(self.root, {"week_pause": "claude=75"})
+        turbo.tick(self.now)
+        self.assertFalse(self.checks())
+        board.project_settings(self.root, {"week_pause": "claude=off"})
+        turbo.tick(self.now)
+        self.assertEqual(len(self.checks()), 1)
+        reminders.arm("off")
+        self.assertFalse(board.deliver(self.root)[0])
+        self.assertIn("1 withdrawn", reminders.report(self.now))
+
+    def test_only_the_prompt_can_deliver_a_check_and_a_new_helper_cancels_it(self):
+        reminders.arm("claude")
+        turbo.tick(self.now)
+        self.assertEqual(len(self.checks()), 1)
+        self.assertFalse(board.open_notes(self.root))
+        with patch.object(hand, "running", return_value=[{"program": "codex"}]):
+            self.assertFalse(board.deliver(self.root)[0])
+        self.assertIn("1 withdrawn", reminders.report(self.now))
+
+    def test_reaching_reset_before_delivery_cancels_it(self):
+        reminders.arm("claude")
+        turbo.tick(self.now)
+        self.assertEqual(len(self.checks()), 1)
+        with patch.object(time, "time", return_value=self.resets):
+            self.assertFalse(board.deliver(self.root)[0])
+        self.assertIn("1 withdrawn", reminders.report(self.resets))
+        reminders.arm("off")
+        self.assertIn("ended", reminders.report(self.now))
+        self.assertFalse(reminders.room(json.loads(reminders.path().read_text()), turbo.load(), self.now))
 
 
 class NoticeTest(TurboBase):

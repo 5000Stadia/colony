@@ -375,6 +375,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
   next idle moment.
+  An optional trial runs for one program's current week. Use `colony turbo --reminder-trial PROGRAM` to
+  let each idle lead on that program check once for previously approved work missing from an empty queue.
+  It runs only in the final day when Turbo forecasts spare room. Pauses, pending decisions, reviews and
+  provider choices still apply. The reminder grants no approval. See reported starts, empty checks and
+  unanswered reminders with `colony turbo`. The trial ends at reset or with `colony turbo --reminder-trial off`.
 - **Connections:** outside services your projects reach (an eBay account, a mailbox), each an MCP server colony
   starts on this machine, with no gateway or outside account in between, and only in the projects you give it
   (Settings › Connections). Enter keys there, never in chat. Local connections store keys under your system

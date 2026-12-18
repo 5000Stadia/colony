@@ -661,6 +661,11 @@ def tick(now=None):
                 trouble(err)
         rec["projects"] = {r: m for r, m in rec["projects"].items() if m}
     save(state)
+    from . import reminders
+    try:
+        done += reminders.tick(state, roots, now)
+    except Exception as err:
+        trouble(err)
     return done
 
 
@@ -950,10 +955,12 @@ def advised(root):
 
 def report(now=None):
     """Each program's pace, and for one in turbo, what each of its projects gets or why it is left be."""
-    from . import lead_moves, pool, work
+    from . import lead_moves, pool, reminders, work
     now = time.time() if now is None else now
     settings = board.registry()["settings"]
     out = [lead_moves.report(now)]
+    if trial := reminders.report(now):
+        out.append(trial)
     for key in providers.PROVIDERS:
         out.append(line(key, now))
         if pool.early(key, now):

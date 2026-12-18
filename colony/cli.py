@@ -2600,6 +2600,16 @@ def cmd_turbo(a):
     turbo is doing for each of its projects. --nothing, from a project's agent answering turbo's note: nothing worth
     doing, so turbo sends it no more until its roadmap changes shape."""
     from . import board, pool, providers, turbo, usage, wakes
+    if a.reminder_trial:
+        from . import reminders
+        if a.prefer or a.nest or a.until or a.early or a.full or a.nothing:
+            raise SystemExit("colony turbo: use --reminder-trial on its own")
+        try:
+            reminders.arm(a.reminder_trial)
+        except ValueError as err:
+            raise SystemExit(f"colony turbo: {err}")
+        print(reminders.report(time.time()) or "Reminder trial off.")
+        return 0
     if a.prefer:
         if not a.nest or a.early or a.full or a.nothing:
             raise SystemExit("colony turbo: use --prefer PROGRAM --nest NAME --until TIME, or --prefer off --nest NAME")
@@ -3067,6 +3077,8 @@ def main(argv=None):
     p.add_argument("name"); p.add_argument("program")
     p.set_defaults(fn=cmd_program)
     p = sub.add_parser("turbo", help="each program's pace this week, and what turbo is doing about it")
+    p.add_argument("--reminder-trial", metavar="PROGRAM",
+                   help="check idle leads with empty queues once in this program's final day (off ends the trial)")
     p.add_argument("--nothing", action="store_true",
                    help="(a project's agent) nothing worth doing: no more from turbo until the roadmap changes")
     p.add_argument("--early", metavar="PROGRAM",

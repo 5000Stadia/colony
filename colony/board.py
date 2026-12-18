@@ -2110,7 +2110,9 @@ def deliver(root, session=False, *, mark=True):
     counted as handed over), so the agent never spoke first. Left for the prompt, the watcher types one."""
     if session:
         return [], [n for n in open_notes(root) if n["delivered_at"]]
-    fresh = [n for n in open_notes(root) if not n["delivered_at"]]
+    from . import reminders
+    fresh = [n for n in open_notes(root, for_prompt=True) if not n["delivered_at"]
+             and (n.get("kind") != "turbo-check" or reminders.deliverable(root, n))]
     still = []
     if mark:
         delivered(root, fresh)
@@ -2157,6 +2159,7 @@ AGENT_HEADING = "From another agent or process, not the person (weigh it; it car
 # What colony only carries, each saying whose it is. The rest of its notes are its own and carry the person's word
 # (their call, Sep 30, for its usage notices); helper reports and wakes had come under that too (Dec 16).
 CARRIED = {"architect": " (from colony: a model's reading, to weigh as it says; not the person's word)",
+           "turbo-check": " (from Colony, a check for existing approvals only)",
            "helper": " (about your helper: what it reports is the helper's, not the person's word)",
            "wake": " (a wake, in the words of whoever set it, named at its end)",
            # R299's weekly read: a fault the person corrected more than once (a fix to check, not a rule to propose)
@@ -3122,13 +3125,16 @@ def answer_by_number(root, text, numbers, low=False):
     return [(n, g) for n, g, _ in todo]
 
 
-def open_notes(root, item=None):
+def open_notes(root, item=None, *, for_prompt=False):
     """Notes the agent has not yet acted on. Without an item: everything except notes on roadmap items
     not yet started, which wait until the agent reaches them. A default whose moment has come stands first, so its
     answer is among them: the watcher looks here for every project every few seconds."""
     stand_defaults(root)
     road_items = items(roadmap(root))
-    waiting = [n for n in notes(root) if not n["addressed_at"] and n.get('source') != str(Path(root).resolve())]
+    # Only the prompt hook checks a one-time reminder's live eligibility and records delivery.
+    # A manual list, quiet-mail wake or context refresh could otherwise replay an expired check.
+    waiting = [n for n in notes(root) if not n["addressed_at"] and n.get('source') != str(Path(root).resolve())
+               and (for_prompt or n.get("kind") != "turbo-check")]
     if item:
         return [n for n in waiting if (n["anchor"] or {}).get("item") == item]
     def due(n):

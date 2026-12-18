@@ -186,6 +186,16 @@ class Work:
         return set(self.items) | {f"R{n}" for text in words for n in jobs.ITEM.findall(text.replace("_", " "))}
 
     @property
+    def clear_at_prompt(self):
+        """Check for background work at a prompt hook, when the host may already report this turn."""
+        from . import lingering, providers
+        if self.handed or self.items or self.pooled:
+            return False
+        if providers.of(self.root).screen_reports_background:
+            return not self.behind
+        return not (on_screen(self.snap) or lingering.commands(self.root, self.name))
+
+    @property
     def idle_except_host(self):
         """For a checkpoint wake only. The caller must verify the host's turns and goals separately."""
         from . import lingering
