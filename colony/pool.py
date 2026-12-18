@@ -193,7 +193,8 @@ def mark_early(key, on=True, now=None, full=False):
 
 
 def remind_early(now=None):
-    """Prompt once per mark when its weekly reading reaches the planned stop."""
+    """Report the actual weekly limit, or the earlier cutoff for helpers drawing paid credits."""
+    from . import usage
     now = time.time() if now is None else now
     if not _early_marks():
         return
@@ -203,13 +204,22 @@ def remind_early(now=None):
             if _early_reset(key, mark, now):
                 _replace_early(marks, key, None)
                 continue
-            used, resets = week(key)
-            if mark.get("notice") or used is None or (resets and resets <= now):
+            if mark.get("notice"):
                 continue
-            if used >= (100 if mark.get("full") else CEILING):
-                program = providers.get(key).label
-                mark["notice"] = board.notice(f"{program}'s week is used up as planned: apply your reset now.",
-                                               early_reset=key)
+            report = usage.reading(key) or {}
+            window = report.get("windows", {}).get("weekly") or {}
+            used, resets = window.get("used"), window.get("resets_at")
+            if used is None or (resets and resets <= now):
+                continue
+            # Use the mark already under lock. Calling full() here can try to expire it under the same lock.
+            short = report.get("credits") and not mark.get("full") and usage.credits_setting() == "stop"
+            if used >= (CEILING if short else 100):
+                message = f"{providers.get(key).label} has used {used:g}% of its weekly allowance."
+                if used < 100:
+                    message += " New helpers pause here to avoid paid credits."
+                if resets:
+                    message += f" The scheduled reset is {usage.when(resets)}."
+                mark["notice"] = board.notice(message, early_reset=key)
                 mark["notice_used"] = used
                 board.save_json(_early_path(), marks)
 
