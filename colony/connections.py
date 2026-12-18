@@ -135,9 +135,13 @@ def keys_path(name, root=None):
 
 def keys(name, root=None):
     """The keys kept at that level, as the person entered them."""
+    return _read_keys(keys_path(name, root))
+
+
+def _read_keys(path):
     out = {}
     try:
-        for line in keys_path(name, root).read_text().splitlines():
+        for line in path.read_text().splitlines():
             k, sep, v = line.partition("=")
             if sep and k.strip():
                 out[k.strip()] = v
@@ -962,28 +966,107 @@ PLAIN = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TZ", "S
          "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "NODE_PATH", "VIRTUAL_ENV")
 
 
+def _effective(data, name, root):
+    """The connection or named account a project's call to name uses, as granted() gives it (approved, on there,
+    assigned there), found without reading any keys: (c, store, owner) of its keys file, or None."""
+    c, account = data["connections"].get(name), None
+    if c is None:
+        c = next((x for x in data["connections"].values() if name in (x.get("accounts") or {})), None)
+        if c is None:
+            return None
+        account = c["accounts"][name]
+    if not c.get("approved", True) or not is_on(c, root):
+        return None
+    if account is None:
+        return None if selected(c, root) else (c, name, root if has_own(c, root) else None)
+    if name not in selected(c, root):
+        return None
+    base = next(n for n, x in data["connections"].items() if x is c)
+    return dict(c, base=base, account=account, title=f"{c['title']} · {account['label']}"), account["file"], None
+
+
+def _binding(path):
+    """Which keys file, as it stands (its inode and change time): it names the account without its keys, and differs
+    once they are replaced or removed."""
+    try:
+        st = path.stat()
+        stamp = f"{st.st_ino}-{st.st_mtime_ns}"
+    except FileNotFoundError:
+        stamp = "empty"
+    return hashlib.sha256(f"{path}:{stamp}".encode()).hexdigest()[:24]
+
+
 def _credentials(name, root, expected=None):
     """Snapshot the effective account. No key or key digest goes in a gate."""
-    c = granted(root).get(name)
-    if not c:
-        raise ValueError(f"{name} isn't here: approved by the person, on in this project, with its keys entered (colony connect lists what is).")
-    account = c.get("account")
-    store = account["file"] if account else name
-    owner = root if not account and has_own(c, root) else None
+    found = _effective(load(), name, root)
+    here = (f"{name} isn't here: approved by the person, on in this project, with its keys entered (colony connect "
+            "lists what is).")
+    if not found:
+        raise ValueError(here)
+    c, store, owner = found
     path = keys_path(store, owner)
-    def stamp():
-        try:
-            st = path.stat()
-            return f"{st.st_ino}-{st.st_mtime_ns}"
-        except FileNotFoundError:
-            return "empty"
-    before = stamp()
-    values = keys(store, owner)
-    binding = hashlib.sha256(f"{path}:{before}".encode()).hexdigest()[:24]
-    if (stamp() != before or any(not values.get(k) for k in c.get("keys", []))
-            or (expected is not None and binding != expected)):
+    binding = _binding(path)
+    values = _read_keys(path)
+    if any(not values.get(k) for k in c.get("keys", [])):
+        raise ValueError(here)
+    if _binding(path) != binding or (expected is not None and binding != expected):
         raise ValueError("The account has changed. Request this action again.")
     return dict(c, binding=binding), values
+
+
+# what a held call's card says of the account it would use, when it can't be approved (held_account)
+ASK_AGAIN = " Decline this request and ask the agent for a new one."
+BEFORE_CHECKS = "This request is from before accounts were checked." + ASK_AGAIN
+NOT_HERE = "This project no longer uses that account." + ASK_AGAIN
+KEYS_GONE = "That account's keys were removed." + ASK_AGAIN
+KEYS_CHANGED = "That account's keys changed after this request." + ASK_AGAIN
+UNCHECKED = "That account can't be checked now, so this request can't be approved."
+
+
+def _account_label(data, name, root):
+    """The account a held call names, in words safe on any card: a named account's own label (public to the projects
+    it is assigned to), this project's own, or the shared one."""
+    c = data["connections"].get(name)
+    if c is not None:
+        return "This project's own" if has_own(c, root) else "Shared"
+    for x in data["connections"].values():
+        account = (x.get("accounts") or {}).get(name)
+        if account:
+            return str(account.get("label") or "Named")
+    return "Removed"
+
+
+def held_account(root, hold):
+    """For a held call's card: (label, warning), plain words. The warning is empty only while the account it was asked
+    with is still the one its keys would come from, ready (the check release makes again as it runs); otherwise it
+    says why its approval is off. Reads that one account's keys file and no other's; never shows a key, its file or
+    the binding."""
+    hold = hold if isinstance(hold, dict) else {}
+    name = hold.get("connection") if isinstance(hold.get("connection"), str) else ""
+    try:
+        data = load()
+        label = _account_label(data, name, root)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "", UNCHECKED
+    if not hold.get("binding"):
+        return label, BEFORE_CHECKS
+    try:
+        found = _effective(data, name, root)
+        if not found:
+            return label, NOT_HERE
+        c, store, owner = found
+        path = keys_path(store, owner)
+        binding = _binding(path)
+        if binding != hold["binding"]:
+            return label, KEYS_CHANGED if path.exists() else KEYS_GONE
+        values = _read_keys(path)
+        if any(not values.get(k) for k in c.get("keys", [])):
+            return label, KEYS_GONE
+        if _binding(path) != binding:
+            return label, KEYS_CHANGED
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return label, UNCHECKED
+    return label, ""
 
 
 def _start(name, root, expected=None):
@@ -1085,12 +1168,60 @@ def _hold(root, name, c, tool, arguments):
 
 
 def _new_hold(root, name, c, tool, arguments):
-    shown = json.dumps(arguments or {}, indent=1, ensure_ascii=False)
-    return board.add_gate(root, f"{c['title']}: {tool}?", None,
-                          f"The agent asks to run {tool} on {c['title']} with:\n{shown}\n\n"
-                          f"\"{HOLD_YES}\" runs it now; its outcome reaches the agent as a note.",
-                          consultation=None, points=None, options=[HOLD_YES, HOLD_NO],
-                          hold={"connection": name, "tool": tool, "arguments": arguments or {}, "binding": c["binding"]})
+    hold = {"connection": name, "tool": tool, "arguments": arguments or {}, "binding": c["binding"]}
+    return board.add_gate(root, f"{c['title']}: {_tool_shown(tool)}?", None, held_summary(hold),
+                          consultation=None, points=None, options=[HOLD_YES, HOLD_NO], hold=hold)
+
+
+# a plain send's targets, shown on its card: where it goes is what the person weighs; every other argument (a body, a
+# file, a token) stays off the card, the board and speech, counted only
+SEND_TARGETS = (("to", "to"), ("recipient", "to"), ("recipients", "to"), ("cc", "cc"), ("bcc", "bcc"))
+ADDRESS = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+"   # an email
+                     r"|[@#][A-Za-z0-9._-]{1,40}"                                            # a handle or channel
+                     r"|\+?[0-9][0-9 ().-]{4,19}")                                            # a phone number
+TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _tool_shown(tool):
+    return tool if isinstance(tool, str) and TOOL.fullmatch(tool) else "an unnamed tool"
+
+
+def _action(tool):
+    """A tool's name as the action it takes: send_mail is Send mail."""
+    words = re.sub(r"[_.:-]+", " ", tool).strip() if isinstance(tool, str) and TOOL.fullmatch(tool) else ""
+    return words[:1].upper() + words[1:] if words else "Run an unnamed tool"
+
+
+def _addresses(value):
+    """A send target's addresses, if each is a plain one (an email, a handle or channel, a phone number); else None."""
+    out = []
+    for v in value if isinstance(value, list) else [value]:
+        if isinstance(v, dict):
+            v = v.get("email") or v.get("address")
+        if not isinstance(v, str) or not ADDRESS.fullmatch(v.strip()):
+            return None
+        out.append(v.strip())
+    return out or None
+
+
+def held_summary(hold):
+    """What a held call would do, in one line safe anywhere (a card, a link, speech, a status report): the tool and,
+    for a plain send, where it goes. No other argument is shown, only how many there are. Reads nothing."""
+    hold = hold if isinstance(hold, dict) else {}
+    args = hold.get("arguments")
+    named = {str(k).lower(): v for k, v in args.items()} if isinstance(args, dict) else {}
+    hidden = len(args) if isinstance(args, dict) else int(bool(args))
+    parts = []
+    for key, how in SEND_TARGETS:
+        found = _addresses(named[key]) if key in named else None
+        if found:
+            hidden -= 1
+            parts.append(f"{how} " + ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else ""))
+    line = _action(hold.get("tool")) + (" " + ", ".join(parts) if parts else "") + "."
+    if hidden:
+        line += (f" {hidden} {'other ' if parts else ''}input{'s' if hidden > 1 else ''} "
+                 f"{'are' if hidden > 1 else 'is'} not shown.")
+    return line
 
 
 def run(name, root):

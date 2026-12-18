@@ -123,7 +123,8 @@ class ConnectionsTest(BoardBase):
         self.assertEqual(board.gates(self.root)[-1]["id"], gate["id"], "asked again while it waits: the same gate")
         self.assertFalse(self.sent.exists(), "anything not marked read-only waits")
         self.assertEqual(gate["hold"], {"connection": "shop", "tool": "send", "arguments": {"to": "ann@example.com"}, "binding": gate["hold"]["binding"]})
-        self.assertIn("ann@example.com", gate["why"], "the person sees what would go out")
+        self.assertEqual(gate["why"], "Send to ann@example.com.", "the person sees where it goes")
+        self.assertEqual(connections.held_account(self.root, gate["hold"]), ("Shared", ""))
         choices = board.gate_choices(0, gate, "/")
         self.assertIn(connections.HOLD_YES, choices)
         self.assertNotIn("Choose for me", choices, "a held call is theirs to release, never handed back")
@@ -205,16 +206,108 @@ class ConnectionsTest(BoardBase):
         gate = board.gates(self.root)[-1]
         self.assertIn("Sales", gate["question"])
         self.assertNotIn("private", str(gate))
+        self.assertEqual(connections.held_account(self.root, gate["hold"]), ("Sales", ""))
         connections.save_account("shop", "", {"SHOP_TOKEN": "changed"}, alias=sales)
-        board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
-        self.assertIn("failed", self.ran(gate["id"]))
+        label, warning = connections.held_account(self.root, gate["hold"])
+        self.assertEqual((label, warning), ("Sales", connections.KEYS_CHANGED))
+        with self.assertRaises(ValueError) as stale:
+            board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
+        self.assertEqual(str(stale.exception), warning, "the stale yes is refused, saying why")
+        self.assertIsNone(board.gates(self.root)[-1]["answer"], "and the request stays open")
+        time.sleep(0.5)
         self.assertFalse(self.sent.exists())
+        self.assertEqual([n for n in board.notes(self.root) if gate["id"] in n["text"]], [], "nothing is told")
+        board.answer_gate(self.root, gate["id"], connections.HOLD_NO)
+        self.assertIn("declined", self.ran(gate["id"]), "decline stays available")
         self.assertIn("error", ask("tools/call", name="look"))
         self.agent(account=sales)("tools/call", name="send", arguments={"to": "two"})
         gate = board.gates(self.root)[-1]
         board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
         self.assertIn("ran: send to two with •••", self.ran(gate["id"]))
         self.assertEqual(self.sent.read_text(), "two\n")
+
+    def test_keys_changed_after_the_cards_check_still_run_nothing(self):
+        sales = connections.save_account("shop", "Sales", {"SHOP_TOKEN": "private"})
+        connections.assign_accounts("shop", self.root, [sales])
+        self.agent(account=sales)("tools/call", name="send", arguments={"to": "one"})
+        gate = board.gates(self.root)[-1]
+        self.assertEqual(connections.held_account(self.root, gate["hold"]), ("Sales", ""))
+        connections.save_account("shop", "", {"SHOP_TOKEN": "rotated-secret"}, alias=sales)
+        # the tap passed the check at submission; the keys changed before the call ran
+        with patch.object(connections, "held_account", return_value=("Sales", "")):
+            board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
+        told = self.ran(gate["id"])
+        self.assertIn("failed: ValueError: The account has changed.", told)
+        self.assertNotIn("rotated-secret", told)
+        time.sleep(0.5)
+        self.assertFalse(self.sent.exists(), "release checks the account again as it runs")
+
+    def test_a_held_calls_card_names_its_account_and_says_when_it_changed(self):
+        connections.set_key("shop", "SHOP_TOKEN", "shared-secret")
+        connections.add("mail", "Mail", [sys.executable, str(self.server)], needs=["MAIL_TOKEN"])
+        passed("mail")
+        connections.approve("mail")
+        connections.set_key("mail", "MAIL_TOKEN", "unrelated-secret")
+        self.agent()("tools/call", name="send", arguments={"to": "ann@example.com"})
+        hold = board.gates(self.root)[-1]["hold"]
+        real, read = connections._read_keys, []
+        with patch.object(connections, "_read_keys", side_effect=lambda p: read.append(p) or real(p)):
+            self.assertEqual(connections.held_account(self.root, hold), ("Shared", ""))
+        self.assertEqual(read, [connections.keys_path("shop")], "only the account it names is read")
+
+        def told(h=hold):
+            label, warning = connections.held_account(self.root, h)
+            for private in ("shared-secret", "unrelated-secret", hold["binding"], str(connections.keys_dir())):
+                self.assertNotIn(private, label + warning)
+            return label, warning
+        self.assertEqual(told({k: v for k, v in hold.items() if k != "binding"}), ("Shared", connections.BEFORE_CHECKS))
+        self.assertEqual(told(dict(hold, connection="gone")), ("Removed", connections.NOT_HERE))
+        self.assertEqual(told(None), ("Removed", connections.BEFORE_CHECKS))
+        connections.set_key("shop", "SHOP_TOKEN", "replaced")
+        self.assertEqual(told(), ("Shared", connections.KEYS_CHANGED))
+        connections.keys_path("shop").unlink()
+        self.assertEqual(told(), ("Shared", connections.KEYS_GONE))
+        connections.set_key("shop", "SHOP_TOKEN", "back")
+        self.agent()("tools/call", name="send", arguments={"to": "ann@example.com"})
+        hold = board.gates(self.root)[-1]["hold"]
+        self.assertEqual(told(hold), ("Shared", ""), "asked again, the new request is good")
+        with patch.object(connections, "keys_path", side_effect=PermissionError("no")):
+            self.assertEqual(told(hold), ("Shared", connections.UNCHECKED))
+        connections.choose_path("shop", self.root, "off")
+        self.assertEqual(told(hold), ("Shared", connections.NOT_HERE))
+
+        connections.configure("shop", self.other, own=True, on=True)
+        connections.set_key("shop", "SHOP_TOKEN", "stall-only", self.other)
+        board.track(self.other)
+        self.agent(self.other)("tools/call", name="send", arguments={"to": "bo@example.com"})
+        own = board.gates(self.other)[-1]["hold"]
+        self.assertEqual(connections.held_account(self.other, own), ("This project's own", ""))
+        sales = connections.save_account("shop", "Sales", {"SHOP_TOKEN": "sales-secret"})
+        connections.assign_accounts("shop", self.other, [sales])
+        self.assertEqual(connections.held_account(self.other, own), ("This project's own", connections.NOT_HERE),
+                         "a named account replaced it there")
+        self.agent(self.other, account=sales)("tools/call", name="send", arguments={"to": "cy@example.com"})
+        named = board.gates(self.other)[-1]["hold"]
+        self.assertEqual(connections.held_account(self.other, named), ("Sales", ""))
+        connections.remove_account("shop", sales)
+        self.assertEqual(connections.held_account(self.other, named), ("Removed", connections.NOT_HERE))
+
+    def test_a_held_calls_summary_shows_where_it_goes_and_nothing_private(self):
+        private = {"body": "private message", "token": "sk-private", "file": "/private/example.key",
+                   "nested": {"to": "x@example.com"}}
+        say = connections.held_summary
+        self.assertEqual(say({"tool": "send", "arguments": dict(private, to="ann@example.com")}),
+                         "Send to ann@example.com. 4 other inputs are not shown.")
+        self.assertEqual(say({"tool": "post_message", "arguments": {"To": ["a@x.io", {"email": "b@y.io"}, "c@z.io", "d@w.io"],
+                                                            "cc": "#ops"}}),
+                         "Post message to a@x.io, b@y.io, c@z.io and 1 more, cc #ops.")
+        for args in ({"to": "/private/example.key"}, {"to": "https://x.io/?key=sk-1"}, {"to": ["ok@x.io", "a b c"]},
+                     {"to": {"name": "private"}}, "raw text", ["private"]):
+            line = say({"tool": "send", "arguments": args})
+            self.assertEqual(line, "Send. 1 input is not shown.")
+        self.assertEqual(say({"tool": "x\n{\"to\": 1}", "arguments": {}}), "Run an unnamed tool.")
+        self.assertEqual(say(None), "Run an unnamed tool.")
+        self.assertEqual(say({"tool": "look"}), "Look.")
 
     def test_a_project_can_have_its_own_account_and_holds(self):
         connections.set_key("shop", "SHOP_TOKEN", "shared")
