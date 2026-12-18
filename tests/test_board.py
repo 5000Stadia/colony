@@ -3109,6 +3109,33 @@ process.stdout.write(JSON.stringify({
         for gone in ("Write a short carry-over", "colony-carry", "class='say'", "class='listen'"):
             self.assertNotIn(gone, feed, "the request, the tags, and reading it aloud are left out")
 
+    def test_a_delayed_carry_after_another_notice_is_never_a_reply(self):
+        from colony import chat, reports
+        board.track(self.root)
+        at = "2026-10-19T10:05:00Z"
+        carry = '<colony-carry id="1234567890abcdef">Private handoff.</colony-carry>'
+        events = [("colony", "[colony] Another notice.", at), ("say", carry, at)]
+        session = {"provider": "codex", "path": "demo", "id": "s"}
+        with patch("colony.context.session", return_value=session), patch.object(chat, "events", return_value=events):
+            feed = board.chat_feed(0, self.root)
+            self.assertIn("<summary>Context refreshed: what it carried over</summary>", feed)
+            self.assertIn("Private handoff.", feed)
+            for gone in ("colony-carry", "class='say'", "class='turnacts'"):
+                self.assertNotIn(gone, feed)
+            self.assertFalse(board._queue_chat_parts(self.root, at))
+            self.assertEqual(reports._last_words(self.root, False), ("", "", ""))
+            events.append(("say", "A real reply.", at))
+            self.assertEqual(board._chat_turn(self.root, at)[1], [(1, "A real reply.")])
+        st = {}
+        self.assertFalse(board._parts_of(events[:1], st, 0, (), []))
+        rows = board._parts_of(events[1:], st, 0, (), [])
+        self.assertEqual([(r["k"], r["text"]) for r in rows], [(f"s{at}-1", "A real reply.")])
+        old = dict(rows[0], k=f"s{at}-0", text=board.spoken_text(carry))
+        board.append_rows(self.root, "line.jsonl", [old, *rows])
+        self.assertEqual([r["text"] for r in board.line_text(self.root, turn=at)], ["A real reply."])
+        self.assertEqual(chat.turns([("you", carry, at)])[0]["text"], carry)
+        self.assertEqual(chat.turns([("say", "About " + carry, at)])[0]["items"][0][0], "say")
+
 
 class MeasureTest(BoardBase):
     def test_a_measure_is_taken_by_colony_at_the_commit_never_from_the_agent(self):

@@ -27,7 +27,7 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import console, hours, pins, providers, showcase
+from . import chat, console, hours, pins, providers, showcase
 from .project_names import name_of
 
 # A GET shares what it reads for the lifetime of the request.
@@ -7952,6 +7952,10 @@ def library_notice(root, pin):
 def _said(kept, row, at):
     k = row.get("k")
     if k and k not in kept["rows"]:
+        # Earlier players stored some delayed handoffs. Spoken text lost the angle
+        # brackets on the right, but still has the opening marker and job id.
+        if chat.CARRY_START.match(row["text"]):
+            return
         broadcast = row.get("broadcast")              # legacy rows with only "colony" carry no notice identity
         kept["rows"][k] = {"t": row["t"], "at": row["at"], "e": iso_epoch(row["at"]), "w": short(row["text"], 320),
                            "pos": at, **({"broadcast": broadcast} if isinstance(broadcast, str) and broadcast else {}),
@@ -8238,6 +8242,8 @@ def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
             if root is not None and iso_epoch(when) >= since:
                 t["broadcast"] = _line_broadcast(root, prompt, t.pop("previous", ""), t["at"], when)
         k = f"s{t['at']}-{j}"
+        if kind == "say" and chat.CARRY_START.match(text):
+            continue
         if kind == "step" and t.get("notes"):          # work went on after them: they were working notes (a_note)
             if folded is not None:
                 folded.extend(t["notes"])
@@ -8727,6 +8733,12 @@ def activity_notice_html(key, root, row):
 NEEDS_X = ("<button type='button' class='needsx' aria-label='Close'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' "
            "stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>")
 
+def _carry_fold(key, root, k, said):
+    m = re.search(r"<colony-carry[^>]*>([\s\S]*?)(?:</colony-carry>|$)", said)
+    return (f"<details class='msg colony' data-k='c{k}'><summary>Context refreshed: what it carried over</summary>"
+            f"<div>{chat_prose((m[1] if m else said).strip(), key, root)}</div></details>")
+
+
 def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -8803,10 +8815,8 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
             out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>{live_addresses(e(said), key)}{passed}</div>")
         elif t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over ("):
             # what it wrote down before a context refresh: one line, opened to read; never read aloud
-            said = "\n\n".join(x for kind, x in t["items"] if kind == "say")
-            m = re.search(r"<colony-carry[^>]*>([\s\S]*?)</colony-carry>", said)
-            out.append(f"<details class='msg colony' data-k='c{k}'><summary>Context refreshed: what it carried over</summary>"
-                       f"<div>{chat_prose((m[1] if m else said).strip(), key, root)}</div></details>")
+            said = "\n\n".join(x for kind, x in t["items"] if kind in ("say", "carry"))
+            out.append(_carry_fold(key, root, k, said))
             continue
         elif t["from"] == "colony":
             head, _, rest = t["text"].removeprefix("[colony]").strip().partition("\n")
@@ -8837,6 +8847,8 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
                                      else f"<li><code class='step'>{e(x)}</code></li>" for kind_, x in run)
                            + "</ul></details>")
                 run = []
+            if kind == "carry":
+                out.append(_carry_fold(key, root, f"{k}-{j}", text))
             if kind == "say":
                 when = (t.get("times") or [])[j] if j < len(t.get("times") or []) else t.get("last") or t["at"]
                 notices_through(iso_epoch(when))

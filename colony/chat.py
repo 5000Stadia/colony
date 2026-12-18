@@ -465,6 +465,11 @@ def events(provider_key, path):
     return providers.PROVIDERS[provider_key].events(path)
 
 
+# A refresh can be interrupted. Its answer may follow another prompt, or the reader
+# may start after the request. Only the agent's own envelope identifies it then.
+CARRY_START = re.compile(r'^\s*<colony-carry id="[0-9a-f]{16}"')
+
+
 def turns(evs):
     """The conversation as turns: what started each (the person's message, colony's, or a compaction), then what the
     agent did, in order: its prose, and its steps between."""
@@ -475,6 +480,8 @@ def turns(evs):
         else:
             if not out:
                 out.append({"from": None, "text": "", "at": at, "items": []})
+            if kind == "say" and CARRY_START.match(text):
+                kind = "carry"  # Keep the part's place so later replies retain their keys.
             out[-1]["items"].append((kind, text))
             out[-1].setdefault("times", []).append(at or out[-1].get("last") or out[-1]["at"])   # each piece's own time
             if at:
