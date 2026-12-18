@@ -213,6 +213,27 @@ class PoolTest(unittest.TestCase):
         with patch.object(usage, "reading", return_value=None):
             self.assertIsNone(pool.worker_priority(self.root, self.now))
 
+    def test_a_failed_crossing_cannot_start_at_home_over_the_limit(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        pool.prefer_nest("Suite", "codex", self.now + 3600, self.now, all_tiers=True)
+        payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_use_id": "toolu_limit",
+                   "tool_input": {"subagent_type": "colony-routine", "prompt": "Check the report."}}
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(usage, "lead_scores", return_value=(53, None)), \
+                patch.object(usage, "week_limits", return_value={"claude": 1}), \
+                patch.object(hand, "start") as launch:
+            message, started = hand.begin(self.root, "routine", "Check the report.", str(self.root), now=self.now)
+            self.assertFalse(started)
+            self.assertIn("week limit", message)
+            reply = io.StringIO()
+            hand.hook(io.StringIO(json.dumps(payload)), reply, console="claude")
+            decision = json.loads(reply.getvalue())["hookSpecificOutput"]
+            self.assertEqual(decision["permissionDecision"], "deny")
+            self.assertIn("week limit", decision["permissionDecisionReason"])
+            launch.assert_not_called()
+            self.assertFalse(board.read(self.root, "job-starts.jsonl"))
+
     def test_all_tiers_keep_the_current_program_even_without_a_score_for_a_crossing(self):
         from colony import nest
         nest._save({"Suite": {"members": [str(self.root)]}})

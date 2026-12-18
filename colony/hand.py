@@ -129,6 +129,16 @@ def elsewhere(tier, choice, given):
             "again for this task.")
 
 
+def _start_stop(root, key, tier, now=None):
+    """A home fallback can precede the project pause. Check the limit at the actual start too."""
+    from . import pool, usage
+    stop = usage.builds_stop(key, now)
+    if stop:
+        return stop
+    if pool._limited(root, key) and pool.worker_priority(root, now, tier=tier) != key:
+        return f"{providers.get(key).label} is past this project's week limit."
+
+
 def hook(stdin=None, stdout=None, console=None):
     """The PreToolUse hook on starting a helper: where the tier goes to another program this time, the start is
     refused with what happens instead, and the run begins there; where its brief can't be read, the refusal gives the
@@ -163,7 +173,9 @@ def hook(stdin=None, stdout=None, console=None):
             # Dec 10: when the pool already picked home, short-circuiting left the override for the next helper.
             if not redirect:
                 _explicit_home(root, tier)
-            if not redirect or excused(root, tier):
+            local = not redirect or excused(root, tier)
+            why = _start_stop(root, providers.key(home), tier) if local else None
+            if local and not why:
                 kept = None
                 if away:
                     kept = ("kept home by request or after a refusal" if redirect else
@@ -173,8 +185,9 @@ def hook(stdin=None, stdout=None, console=None):
                     # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
                     out = home.helper_brief(payload, given["prompt"]) or quiet
             else:
-                why = (told(tier, choice, start(root, tier, choice, given, payload.get("cwd") or str(root)))
-                       if readable else elsewhere(tier, choice, given))
+                if not local:
+                    why = (told(tier, choice, start(root, tier, choice, given, payload.get("cwd") or str(root)))
+                           if readable else elsewhere(tier, choice, given))
                 out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                          "permissionDecisionReason": why}})
     except Exception:
@@ -204,12 +217,8 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     if program and not asked.strip():
         return "--program is for a program the person named: say their ask with --why.", False
     if program:
-        from . import usage
-        stop = usage.builds_stop(program, now)
-        if stop:
+        if stop := _start_stop(root, program, tier, now):
             return stop, False
-        if pool._limited(root, program) and pool.worker_priority(root, now, tier=tier) != program:
-            return f"{providers.get(program).label} is past this project's week limit.", False
         active = pool._preference(root, now)
         if active and active[1].get("all_tiers") and active[1]["program"] == program:
             if not pool.choose(root, tier, now).get("all_tiers"):
@@ -234,6 +243,8 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     away = choice["program"] != providers.key(home)
     shut = away and not caught(home, root)
     if not away or shut or (not program and excused(root, tier, now, use=False)):   # the start by name uses it up
+        if stop := _start_stop(root, providers.key(home), tier, now):
+            return stop, False
         why = (choice["why"] if not away else
                "at this project's permissions a run on another program can't be started from here" if shut else
                f"{providers.get(choice['program']).label} refused its last brief")
