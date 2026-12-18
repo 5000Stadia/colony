@@ -28,6 +28,11 @@ class SigninIntegrationTest(unittest.TestCase):
     def patch(self, target, name, **kwargs):
         return self.stack.enter_context(patch.object(target, name, **kwargs))
 
+    def test_claude_terminal_hyperlink_with_opaque_query_reaches_the_phone(self):
+        url = 'https://claude.ai/oauth/authorize?fixture-short-link'
+        output = f"If the browser didn't open, visit:\n\x1b]8;;{url}\x07{url}\x1b]8;;\x07\nPaste code here if prompted > "
+        self.assertEqual(signin._safe_prompt(self.claude, output), {'url': url, 'accept_code': True})
+
     def test_native_prompt_parsers_accept_only_official_authorization_endpoints(self):
         for domain, path in (('claude.com', '/cai/oauth/authorize'), ('platform.claude.com', '/oauth/authorize')):
             url = f'https://{domain}{path}?client_id=fixture&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=fixture'
@@ -38,6 +43,7 @@ class SigninIntegrationTest(unittest.TestCase):
             self.assertEqual(self.codex.signin_prompt(text), {
                 'url': 'https://auth.openai.com/codex/device', 'code': code, 'accept_code': False})
         for provider, good in ((self.claude, 'https://claude.com/cai/oauth/authorize'),
+                               (self.claude, 'https://claude.ai/oauth/authorize'),
                                (self.codex, 'https://auth.openai.com/codex/device')):
             domain, path = good[8:].split('/', 1)
             bad = [good.replace('https:', 'http:'), good.replace(domain, domain + '.evil.example'),

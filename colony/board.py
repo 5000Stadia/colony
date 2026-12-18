@@ -13975,6 +13975,7 @@ SIGNIN_JS = r"""
       const link = card.querySelector('.signin-open'); let url = null;
       try { const u = new URL(session && session.url || ''); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch (_) {}
       const show = pending && phase === 'waiting' && url;
+      card.querySelector('.signin-help').hidden = !show;
       link.hidden = !show;
       if (show) link.href = url; else link.removeAttribute('href');
       const code = card.querySelector('.signin-code');
@@ -14043,7 +14044,7 @@ def signin_page(reg):
         label = {'signed-in': 'Signed in', 'reconnect': 'Reconnect needed', 'unknown': 'Status unconfirmed'}.get(row['state'], 'Status unconfirmed')
         cards.append(f"<section class='card provider-signin' data-provider='{e(k)}'><h2>{e(provider.label)}</h2>"
                      f"<p><b class='signin-status'>{label}</b></p><p class='signin-reason'>{e(row.get('reason') or '')}</p>"
-                     f"<p class='muted signin-help'>{e(provider.signin_help)}</p>"
+                     f"<p class='muted signin-help' hidden>{e(provider.signin_help)}</p>"
                      "<p class='signin-message' role='status' aria-live='polite'></p>"
                      "<div class='signin-handoff'><a class='signin-open' target='_blank' rel='noopener noreferrer' hidden>Open provider sign-in</a>"
                      "<code class='signin-code' hidden></code></div>"

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from . import board, providers
 
 CHECK_SECONDS = 300
+LINK_SECONDS = 30
 SESSION_SECONDS = 600
 OUTPUT_LIMIT = 32768
 MARKER_LIMIT = 128
@@ -32,7 +33,8 @@ _REASONS = {
     'authentication': 'The provider rejected authentication. Reconnect to continue.',
 }
 _MESSAGES = {
-    'starting': 'Starting native sign-in…',
+    'starting': 'Getting the sign-in link… A button will appear here.',
+    'no-link': 'Colony could not get a sign-in link. Try again.',
     'waiting': 'Finish signing in with the provider.',
     'verifying': 'Checking the saved native sign-in…',
     'done': 'Connected. Idle consoles will reload their sign-in; project pauses are unchanged.',
@@ -320,12 +322,16 @@ def _run(key, provider, session):
             process = session['process']
             os.set_blocking(process.stdout.fileno(), False)
             selector.register(process.stdout, selectors.EVENT_READ)
+            link_deadline = time.monotonic() + LINK_SECONDS
         while True:
             with _lock:
                 if session['state'] not in _ACTIVE:
                     return
                 if time.monotonic() >= session['deadline']:
                     _finish(session, 'expired')
+                    return
+                if session['state'] == 'starting' and time.monotonic() >= link_deadline:
+                    _finish(session, 'no-link')
                     return
             for selected, _ in selector.select(.1):
                 chunk = os.read(selected.fileobj.fileno(), 4096)
@@ -335,7 +341,7 @@ def _run(key, provider, session):
                     with _lock:
                         if session['state'] in _ACTIVE and prompt:
                             session['prompt'].update(prompt)
-                            if not session.get('submitted'):
+                            if session['prompt'].get('url') and not session.get('submitted'):
                                 session['state'] = 'waiting'
                 else:
                     selector.unregister(selected.fileobj)

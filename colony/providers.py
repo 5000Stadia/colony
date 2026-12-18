@@ -1437,10 +1437,11 @@ class ClaudeCode(Provider):
         env["BROWSER"] = "true"                 # the board shows the URL; never open a browser on the server
         return env
 
-    signin_help = "Open the Claude sign-in link on this phone. Copy the code the provider shows, return here and paste it below."
+    signin_help = "Tap Open provider sign-in. Copy the code Claude shows, then return here and paste it below."
 
     def signin_prompt(self, text):
-        url = _signin_url(text, {("claude.com", "/cai/oauth/authorize"),
+        url = _signin_url(text, {("claude.ai", "/oauth/authorize"),
+                                 ("claude.com", "/cai/oauth/authorize"),
                                  ("platform.claude.com", "/oauth/authorize")})
         return {"url": url, "accept_code": True} if url else {}
 

@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
       reason: state === 'reconnect' ? 'Sign in again.' : '', ...(session ? {session} : {})});
     const states = {claude: row('reconnect'), codex: row('unknown')};
     const waiting = provider => ({id: 'fixture-' + provider, state: 'waiting', expires_at: '2099-01-01T00:00:00Z',
-      url: provider === 'claude' ? 'https://claude.com/cai/oauth/authorize?fixture=1' : 'https://auth.openai.com/codex/device',
+      url: provider === 'claude' ? 'https://claude.ai/oauth/authorize?fixture-short-link' : 'https://auth.openai.com/codex/device',
       message: 'Continue in your browser.', ...(provider === 'claude' ? {accept_code: true} : {code: 'ABCD-EFGH'})});
     const reply = route => route.fulfill({status: 200, contentType: 'application/json',
       headers: {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}, body: JSON.stringify({providers: states})});
@@ -76,13 +76,15 @@ const assert = require('node:assert/strict');
     await page.goto(process.argv[2] + '/signin');
     await page.locator('#provider-signins').waitFor();
     assert.equal(mutations.length, 0, 'opening the page must not start a sign-in or check');
+    assert(await card('claude').locator('.signin-help').isHidden());
     await fits();
     assert.match(await card('codex').innerText(), /unknown|unconfirmed|not checked|not yet checked|not been checked|not confirmed/i);
     await action('claude', 'start').evaluate(button => { button.click(); button.click(); });
     await card('claude').locator('.signin-submit input[name=code]').waitFor();
     assert.equal(mutations.filter(x => x.action === 'start').length, 1);
     const link = card('claude').locator('.signin-open');
-    assert.match(await link.getAttribute('href'), /^https:\/\/claude\.com\//);
+    assert.equal(await link.getAttribute('href'), waiting('claude').url);
+    assert(await card('claude').locator('.signin-help').isVisible());
     assert.equal(await link.getAttribute('target'), '_blank');
     assert((await link.getAttribute('rel')).split(/\s+/).includes('noopener'));
     assert((await link.getAttribute('rel')).split(/\s+/).includes('noreferrer'));

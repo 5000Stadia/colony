@@ -265,6 +265,16 @@ class SigninTest(unittest.TestCase):
             self.wait_for(lambda row: row['session']['state'] == 'failed')
         self.assertEqual(self.provider.completions, 0)
 
+    def test_missing_link_stops_early_and_allows_retry(self):
+        with patch.object(signin, 'LINK_SECONDS', .5), \
+                patch.object(self.provider, 'signin_prompt', return_value={'code': 'ONLY-CODE'}):
+            first = signin.start('fake')['session']
+            row = self.wait_for(lambda row: row['session']['state'] == 'no-link')
+            self.assertNotIn('code', row['session'])
+            self.assertIn('sign-in link', row['session']['message'])
+        self.assertNotEqual(signin.start('fake')['session']['id'], first['id'])
+        self.waiting()
+
     def test_adapter_invalid_url_is_not_exposed(self):
         for url in ('http://auth.example.test', 'https://user:pass@auth.example.test',
                     'javascript:alert(1)', 'https://auth.example.test/\nSECRET'):
