@@ -6,26 +6,29 @@ fail, and which failed. Don't check on them while they run, and open the log onl
 Each turn re-reads your whole conversation, so the turns around a test cost more than the test (measured in November
 2026: about a quarter of Codex's cost, most of it checking on running tests and re-reading their logs).
 
-On Linux a launcher can exit with 143 while its test continues. Before retrying, check `colony run --status`,
-the run's log and its result. For a long test, save the exit code from inside a child shell in a fresh run
-directory. Keep the outer shell waiting so an ordinary run still returns its status. For example, with the
-test command and arguments in `"$@"`:
+On Linux, Codex can lose a launcher to SIGTERM (exit 143) and kill the rest of its process group,
+including a child shell recording the result. For a long, noninteractive test that should survive this,
+run the recorder and test together in a separate session. Keep the caller waiting. This example takes
+the full command, including `colony run --cpus N --`, in `"$@"`.
 
 ```sh
 run_dir=$(mktemp -d) || exit 1
 echo "$run_dir"
-sh -c '
+setsid --fork --wait sh -c '
     dir=$1
     shift
+    echo "$$" > "$dir/session"
     "$@"
     rc=$?
     echo "$rc" > "$dir/exit.tmp" && mv "$dir/exit.tmp" "$dir/exit"
     exit "$rc"
-' record "$run_dir" "$@" > "$run_dir/log" 2>&1
+' record "$run_dir" "$@" </dev/null > "$run_dir/log" 2>&1
 rc=$?
 tail -n 5 "$run_dir/log"
 exit "$rc"
 ```
 
-If the whole group stops, the result may be missing. Never infer success from a missing result or repeat a
-release without checking what actually finished.
+After 143, check `colony run --status`, the log, and the exit file before retrying. The separate session
+can survive cancellation too. For an intentional stop, verify the recorded session still belongs to the
+run and stop the test there. Never infer success from a missing result or repeat a release without checking
+what actually finished.

@@ -176,17 +176,18 @@ class Command(unittest.TestCase):
         other = Path(self.tmp.name) / "two" / "project"
         root.mkdir(parents=True)
         other.mkdir(parents=True)
-        # A shell outside the run can die. The command remains in the same process group and
-        # records its own exit independently of that shell's 143.
+        # Codex can kill the rest of a launcher's group after the launcher exits.
+        # Keep the recorder and command together as in guides/tests.md.
         run = [sys.executable, "-m", "colony", "run", "--cpus", "2", "--", "sh", "-c",
                "echo ready; read line; exit 7"]
         record = ['sh', '-c', '"$@"; rc=$?; echo "$rc" > result.tmp; mv result.tmp result; exit "$rc"', 'record']
-        with subprocess.Popen(["sh", "-c", '"$@"; exit $?', "shell", *record, *run],
+        with subprocess.Popen(["sh", "-c", '"$@"; exit $?', "shell", "setsid", "--fork", "--wait", *record, *run],
                               env=dict(self.env, COLONY_PROJECT=str(root)), cwd=self.tmp.name,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as launcher:
+                              start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as launcher:
             self.assertEqual(launcher.stdout.readline().strip(), "ready")
             launcher.terminate()
             self.assertEqual(launcher.wait(timeout=5), -signal.SIGTERM)
+            os.killpg(launcher.pid, signal.SIGKILL)
             try:
                 with patch.dict(os.environ, COLONY_CORES_DIR=self.tmp.name):
                     snap = {"state": "idle", "lines": []}
