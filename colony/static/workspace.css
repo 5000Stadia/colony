@@ -80,7 +80,8 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .bandlist[aria-expanded=true] { color:var(--board-accent) }
   .workspace nav .navfoot { --ring:var(--card) !important; right:8px; gap:6px }
   .workspace nav .proj.home.on ~ .band .navfoot a { color:var(--bk,var(--ink)) }
-  .workspace nav .hair { grid-area:2 / 1 / 3 / -1; padding:0 2px 3px; margin-top:-3px }
+  .workspace nav .hair { grid-area:2 / 1 / 3 / -1; padding:0 2px 2px; margin-top:-4px; gap:4px }
+  .workspace .hair .hl { font-size:6px; line-height:1.25 }
   .workspace nav .navrow { grid-area:3 / 1 / 4 / -1; gap:5px; align-items:stretch; overflow-anchor:none }
   .workspace nav:has(.ws-grid) .navrow { grid-column-end:2 }
   .workspace nav .navrow:not(:has(.proj)) { display:contents }
@@ -111,6 +112,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace .ws-dock > [aria-current], html.workspace.autoon .ws-player, html.workspace.cpgo .ws-player {
     background:color-mix(in srgb,var(--accent) 14%,var(--card)); color:var(--accent) }
   .workspace .ws-dock .tabmark { position:absolute; top:4px; right:15% }
+  .workspace .ws-dock .ws-roadmap > svg { transform:rotate(90deg) }
   .workspace .ws-unheard:not(:empty), .workspace body:has(.thumbbtn.marked) .ws-more::after {
     position:absolute; top:2px; right:10%; border-radius:12px; font-size:11px; color:var(--card); padding:2px 4px; background:var(--accent) }
   .workspace body:has(.thumbbtn.marked) .ws-more::after { content:''; padding:4px; background:var(--flag) }

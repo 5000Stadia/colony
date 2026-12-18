@@ -13,12 +13,15 @@ window.boardWorkspace = (() => {
     settings:'M3 5h4m4 0h10M3 12h10m4 0h4M3 19h4m4 0h10M7 3h4v4H7z M13 10h4v4h-4z M7 17h4v4H7z',
     player:'M3 17v-5a9 9 0 0 1 18 0v5M3 12h5v8H5a2 2 0 0 1-2-2z M21 12h-5v8h3a2 2 0 0 0 2-2z',
     chat:'M3 3h18v14H9l-6 4z M7 8h10M7 12h6',
-    roadmap:'M5 3v18m-2-18h4m-4 18h4m-2-7c12 0 12-5 12-11m-3 0h6',
+    roadmap:'M5 4v16M5 14c12 0 12-5 12-10',
     more:'M4 12h.5m7.25 0h.5m7.25 0h.5',
     usage:'M3 3v18h18M7 15l4-6 4 3 6-8'
   };
   const icon = name => '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="' +
-    (name === 'more' ? 4 : 1.8) + '" aria-hidden="true"><path d="' + icons[name] + '"/></svg>';
+    (name === 'more' ? 4 : 1.8) + '" aria-hidden="true"><path d="' + icons[name] + '"/>' +
+    (name === 'roadmap' ? '<g fill="currentColor" stroke="none">' +
+      '<rect x="2" y="1" width="6" height="6" rx="1"/><rect x="2" y="17" width="6" height="6" rx="1"/>' +
+      '<rect x="14" y="1" width="6" height="6" rx="1"/></g>' : '') + '</svg>';
   const el = (tag, cls, text) => {
     const node = document.createElement(tag);
     node.className = cls;

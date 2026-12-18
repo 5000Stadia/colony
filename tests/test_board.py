@@ -16015,6 +16015,10 @@ const {chromium} = require('/opt/colony-test-playwright');
       const [first, second] = await tracks.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
       const nav = await page.locator('nav').boundingBox();
       assert(first.width >= nav.width * .8 && first.width === second.width);
+      assert.equal(first.height, 5);
+      assert.equal(second.height, 5);
+      const sizes = await tracks.first().evaluate(t => ['::before', '::after'].map(p => getComputedStyle(t.parentElement, p).fontSize));
+      assert.deepEqual(sizes, phone ? ['6px','6px'] : ['12px','12px']);
       assert(first.x === second.x && first.bottom < second.top);
       await checkPace();
       await Promise.all([page.waitForURL(base + '/usage'), tracks.last().click()]);
@@ -22802,6 +22806,10 @@ const assert = require('node:assert/strict');
       await layout('workspace');
       await fits();
       if (width<700) {
+        const roadmap = page.locator('.ws-dock .ws-roadmap');
+        assert.equal(await roadmap.evaluate(a=>getComputedStyle(a).transform),'none');
+        assert.equal(await roadmap.locator('svg').evaluate(s=>getComputedStyle(s).transform),'matrix(0, 1, -1, 0, 0, 0)');
+        assert.equal(await roadmap.locator('rect[width="6"][height="6"]').count(),3);
         const strip = await page.locator('.navrow').evaluate(row => {
           const chips = [...row.querySelectorAll('.proj')];
           const top = document.querySelector('.ws-grid').getBoundingClientRect().top;
