@@ -695,6 +695,7 @@ ANSWER = r"""
     const open = [...card.querySelectorAll(PARTS)].filter((x) => !x.classList.contains('inpartdone'));
     const part = open.length > 1 ? open.find((x) => x === form || x.contains(form)) : null;
     const check = card.querySelector('.incheckwrap');
+    const release = button?.hasAttribute('data-release');
     if (part) {
       if (part.classList.contains('inpartsending')) return;
       part.classList.add('inpartsending');
@@ -702,7 +703,7 @@ ANSWER = r"""
       if (card.classList.contains('inanswered')) return;
       card.classList.add('inanswered');
       document.querySelector('#inbox + .incheckwrap')?.remove();
-      stack.after(check);
+      if (!release) stack.after(check);  // wait for account confirmation before showing success
     }
 
     const hidden = (name, value) => {
@@ -727,6 +728,18 @@ ANSWER = r"""
       // the attribute, not form.action: a version's Approve and Request corrections are buttons named action, which
       // form.action returns in its place, and every approval went to /[object RadioNodeList] (Dec 10)
       const r = await fetch(form.getAttribute('action'), {method: 'POST', body, headers: {'X-Colony-Inbox': 'fragment'}});
+      if (release && r.status === 409) {
+        const box = form.closest('.gatechoices');
+        box.querySelector('.hold-warning').textContent = 'The account could not be confirmed. Nothing ran.';
+        button.disabled = true;
+        card.classList.remove('inanswered');
+        if (note) {
+          const file = form.querySelector('input[type=file]');
+          if (file) note.form.append(file);
+        }
+        form.querySelectorAll('input[name=comment], input[name=card_delivery]').forEach(el => el.remove());
+        return;
+      }
       ok = r.ok;
       if (!part && r.ok && r.redirected && new URL(r.url).pathname === '/inbox') {
         // Like keepCurrent, keep the container so its delegated controls still work.
@@ -739,6 +752,7 @@ ANSWER = r"""
       HTMLFormElement.prototype.submit.call(form);
       return;
     }
+    if (release) stack.after(check);
     const playing = check.getAnimations({subtree: true});
     Promise.allSettled(playing.map(a => a.finished)).then(() => check.remove());
     stack.innerHTML = next.innerHTML;

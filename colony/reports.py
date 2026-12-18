@@ -540,6 +540,8 @@ def _taps(pid, p, g, x, here):
     """A decision's options as taps: the recommended one first and marked (the writer's pick; with no word from the
     writer on it, its agent's), each with the writer's pros and cons, the default saying when it stands."""
     from . import hours
+    if g.get("hold"):
+        return board.gate_choices(pid, g, here, p)
     e = board.e
     title = lambda text: board.name_items(e(text), p, links=False)
     opts = list(g["options"])

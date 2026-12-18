@@ -405,7 +405,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   accounts and save. Assign the same account in another project to share it. Projects get separate tool
   names for each selection. For scripts, use the exact name shown by `colony connect --list`. Saving no
   accounts switches the service off for that project. A missing selection never uses the default account.
-  Account choices apply when the console reloads at idle. A change of keys invalidates outstanding approvals.
+  Account choices apply when the console reloads at idle. The Inbox shows which account a held action uses.
+  If the account changes or becomes unavailable, the card warns you and disables approval. You can still
+  decline the request and ask the agent to submit a new one. Colony checks again when you tap and before it runs.
   Program-provided apps still use the program’s sign-in. For separate mailboxes, use a local connector
   that accepts explicit mailbox credentials. These settings cannot isolate programs running as the same user.
   Under **Check a service** on Connections, browse or search the local catalogue. **Setup reviewed** shows

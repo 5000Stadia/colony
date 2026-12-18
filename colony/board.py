@@ -2031,6 +2031,11 @@ def _gates_at(path, stamp):
             continue
         e = json.loads(line)
         if e["type"] == "gate":
+            if e.get("hold"):
+                # Older cards repeated the raw arguments in the explanation, including
+                # material that should never appear in links, speech or status reports.
+                from . import connections
+                e["why"] = connections.held_summary(e["hold"])
             out[e["id"]] = dict(e, answer=None, answered_at=None, point_decisions=None, note_id=None, comment="",
                                 cleared=False, answered_by=None)
         elif e["type"] == "answer" and e["of"] in out:
@@ -2814,8 +2819,21 @@ def words_alone(root, form):
     return bool(g and g.get("points") and not g["answer"])
 
 
+class StaleAccount(ValueError):
+    """A held action can no longer run with the account shown on the card."""
+
+
+def check_approval(root, gate, text):
+    if gate and gate.get("hold") and not gate["answer"]:
+        from . import connections
+        if text.strip() == connections.HOLD_YES:
+            _, warning = connections.held_account(root, gate["hold"])
+            if warning:
+                raise StaleAccount(warning)
+
+
 def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=False, not_withdrawn=False, via=None,
-                comment="", low=False):
+                comment="", low=False, uploads=()):
     """The person's answer to a gate. From the board it reaches the agent the way every other word from the
     person does, as a note; settled in conversation, the agent records it and already knows (tell=False). comment:
     what they had written in the card's box when they tapped an answer, which goes with it. only_open:
@@ -2838,6 +2856,11 @@ def answer_gate(root, gate_id, text, tell=True, *, decisions=None, only_open=Fal
             raise ValueError(f"The agent withdrew this question at {on_day(before['answered_at'])}, so your answer was "
                              "not sent. " + (f"It was asked again as: {new['question']} Answer that one on the project's "
                                              "page." if new else before["answer"]))
+        if tell:
+            check_approval(root, before, text)
+        if uploads and before:  # Keep attachments only after the tap passes the account check.
+            paths = [f"Attached: {Path(root) / pins.save_upload(root, *u)}" for u in uploads]
+            comment = "\n".join(paths) + (f"\n\n{comment}" if comment else "")
         # a held call's outcome is told once, by colony, as it runs or not (connections.answered)
         answer = _answer_gate(root, gate_id, text, tell=tell and not (before or {}).get("hold"), decisions=decisions,
                               via=via, comment=comment, low=low)
@@ -3122,6 +3145,7 @@ def answer_by_number(root, text, numbers, low=False):
             if g["answer"] == w:
                 continue                                    # sent twice
             raise ValueError(f"Decision {n} was answered meanwhile: {g['answer']}")
+        check_approval(root, g, w)
         todo.append((n, g, w))
     for n, g, w in todo:
         answer_gate(root, g["id"], w, low=low)
@@ -7323,6 +7347,11 @@ document.addEventListener('submit', async (ev) => {
     return; }
   rule.remove();
   if (inReport) inReport.replaceChildren(...kept);
+  if (r?.status === 409 && b.hasAttribute('data-release')) {
+    b.disabled = true;
+    f.closest('.gatechoices').querySelector('.hold-warning').textContent = 'The account could not be confirmed. Nothing ran.';
+    return;
+  }
   const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Not sent: the board could not be reached. Tap again.';
   f.closest('.gatechoices') ? f.closest('.gatechoices').after(p) : f.after(p);
 }, true);
@@ -7386,6 +7415,15 @@ async function poll() {
       + (bands ? '&notice_view=' + encodeURIComponent(tabs.dataset.view) : '') : '/status';
     const r = await fetch(url, {cache: 'no-store', signal: pollAbort.signal}); if (!r.ok) return;
     const st = await r.json(); if (pollLeft || document.body !== pollBody) return;
+    // The Inbox keeps its current card even while typing. Only update the affected approval.
+    for (const box of pollBody.querySelectorAll('[data-held-gate]')) {
+      const row = st.projects[box.dataset.heldProject];
+      const warning = row?.held_actions?.[box.dataset.heldGate] ?? 'This request is no longer available. Refresh the page.';
+      const notice = box.querySelector('.hold-warning');
+      if (notice.textContent !== warning) notice.textContent = warning;
+      const release = box.querySelector('[data-release]');
+      if (release) release.disabled = !!warning;
+    }
     const headerChanged = updateWorkBand(bands, st.work_bands);
     const footChanged = updateWorkBand(pollBody.querySelector('#chat-throttle'), st.chat_throttle);
     const throttle = pollBody.querySelector('.status-throttle');
@@ -11880,14 +11918,24 @@ def gate_choices(pid, gate, back, root=None):
         return ((f"<span class='rpro'>+ {shown(side['for'])}</span>" if side.get("for") else "")
                 + (f"<span class='rcon'>− {shown(side['against'])}</span>" if side.get("against") else "")
                 + (f"<span class='rwhy'>Why this one: {shown(why)}</span>" if why and o == gate.get("recommended") else ""))
-    one = lambda o, label=None: (f"<form method='post' action='/answer'><input type='hidden' name='p' value='{e(pid)}'>"
-                                 f"<input type='hidden' name='gate' value='{e(gate['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
-                                 f"<input type='hidden' name='text' value='{e(o)}'><button class='choice{' rec' if o == rec else ' yours' if label else ''}'>"
-                                 + ("<span class='tag'>Recommended</span>" if o == rec else "")
-                                 + (f"<b>{shown(o)}</b>{weighed(o)}" if report and not label else e(label) if label else shown(o))
-                                 + "</button></form>")
+    def one(o, label=None, attrs=""):
+        return (f"<form method='post' action='/answer'><input type='hidden' name='p' value='{e(pid)}'>"
+                f"<input type='hidden' name='gate' value='{e(gate['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
+                f"<input type='hidden' name='text' value='{e(o)}'><button class='choice{' rec' if o == rec else ' yours' if label else ''}'{attrs}>"
+                + ("<span class='tag'>Recommended</span>" if o == rec else "")
+                + (f"<b>{shown(o)}</b>{weighed(o)}" if report and not label else e(label) if label else shown(o))
+                + "</button></form>")
     css = "gatechoices rtaps" if report else "gatechoices"
-    if gate.get("hold") or gate.get("rule_review"):   # the person's connection or standing rule is theirs to decide
+    if gate.get("hold"):
+        from . import connections
+        label, warning = (connections.held_account(root, gate["hold"]) if root is not None
+                          else ("", "The account could not be checked."))
+        account = f"<span class='hold-label'>Account · {e(label)}</span>" if label else ""
+        release = " data-release" + (" disabled" if warning else "")
+        return (f"<div class='{css}' data-held-project='{e(pid)}' data-held-gate='{e(gate['id'])}'>"
+                f"{account}<span class='hold-warning' role='status'>{e(warning)}</span>"
+                + "".join(one(o, attrs=release if o == connections.HOLD_YES else "") for o in opts) + "</div>")
+    if gate.get("rule_review"):
         return f"<div class='{css}'>" + "".join(one(o) for o in opts) + "</div>"
     # handed back in a tap: this once (where no answer is recommended, which would be the same tap), or this and every
     # question like it, the agent told where the line is
@@ -13189,7 +13237,10 @@ def trying(group):
 
 def card_counts(p, snap=None):
     """(what needs the person, what is ready to try): a project's cards in the Inbox's two parts (R188)."""
-    cs = cards(p, snap)
+    return _card_counts(cards(p, snap))
+
+
+def _card_counts(cs):
     tries = sum(1 for c in cs if trying(c))
     return len(cs) - tries, tries
 
@@ -15115,9 +15166,15 @@ def status_payload(reg, plist):
         for p in plist:
             if p.exists():
                 snap = console.snapshot(p)
-                waiting, tries = card_counts(p, snap)
+                current = cards(p, snap)
+                waiting, tries = _card_counts(current)
                 rows.append(dict(seen(snap, p), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=waiting,
                                  to_try=tries, work=at_work(p, titles=True)))
+                for group in current:
+                    gate = group[0].get("gate")
+                    if gate and gate.get("hold"):
+                        from . import connections
+                        rows[-1].setdefault("held_actions", {})[gate["id"]] = connections.held_account(p, gate["hold"])[1]
             else:
                 rows.append(dict(name=name_of(p), project=str(p), state='off', lines=[], waiting=0, work=''))
         settings, at, state = reg["settings"], time.time(), turbo.load()
@@ -17109,17 +17166,17 @@ class Handler(BaseHTTPRequestHandler):
             pass                                           # Send on an empty box: nothing was said, so back to the page
         elif path == "/answer":
             comment = form.get("comment", "").strip()
-            if self._uploads:                              # attached in the box before the tap: kept, said with it
-                try:
-                    comment = "\n".join(f"Attached: {Path(root) / pins.save_upload(root, *u)}" for u in self._uploads) + (f"\n\n{comment}" if comment else "")
-                except ValueError:
-                    return self._send(413, b"that file is too large (25 MB at most)")
+            if any(len(data) > pins.UPLOAD_LIMIT for _, data in self._uploads):
+                return self._send(413, b"that file is too large (25 MB at most)")
             try:
                 decisions = {k.removeprefix("point_"): v for k, v in form.items() if k.startswith("point_")}
                 answer_gate(root, form.get("gate"), text, decisions=decisions or None, comment=comment, low=low,
-                            not_withdrawn=True)
+                            not_withdrawn=True, uploads=self._uploads)
             except StopIteration:
                 return self._send(404, b"No such gate in this project.")
+            except StaleAccount as err:
+                return self._send(409, shell(reg, pid, f"<h1>Action not approved</h1><p>{e(err)}</p>"
+                                             f"<p><a href='{e(back)}'>Back to the request</a></p>").encode())
             except ValueError as err:
                 return self._send(400, shell(reg, pid, f"<h1>Gate answer not saved</h1><p>{e(str(err))}</p>"
                                              f"<p><a href='{project_url(pid)}'>Back to the project</a></p>").encode())
@@ -17764,6 +17821,10 @@ body:has(.qeditor) .gc, body:has(.qeditor) .composer, body:has(.qeditor) .cplaye
   border:1px solid var(--line); background:var(--sunk); color:var(--ink); font:inherit; cursor:pointer }
 .gatechoices button.choice.rec, .chat details.need .gatechoices button.choice.rec { border:1.5px solid var(--accent); background:var(--card) }
 .gatechoices button.choice.yours { color:var(--muted); font-style:italic }
+.gatechoices .hold-label { font-weight:600; overflow-wrap:anywhere }
+.gatechoices .hold-warning { color:var(--flag); background:var(--flag-bg); border-radius:8px; padding:10px 12px; line-height:1.4 }
+.gatechoices .hold-warning:empty { display:none }
+.gatechoices button.choice[data-release]:disabled { color:var(--muted); opacity:.6; cursor:not-allowed }
 .gatechoices button.choice[data-with]::after { content:attr(data-with); display:block; font-size:12px; font-weight:600; font-style:normal; color:var(--accent); margin-top:2px }
 .gatechoices .tag { display:block; font-size:12px; font-weight:600; color:var(--accent); letter-spacing:.02em }
 .chat a.shot { display:block; margin-top:8px } .chat a.shot img { display:block; max-width:100%; max-height:420px; border-radius:12px;

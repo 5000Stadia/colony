@@ -317,6 +317,7 @@ Result, Dec 17. The independent phone check passed with stand-ins for Linear and
 Both respected project scope, required approval for each write and returned changed tools to review.
 Live hosted requests check setup only. R179 covers the conditions for enabling real access.
 
+- [x] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)
 - [ ] R326 Compare NightSkill with a direct browser lookup on two disposable accounts. On hold: trial planned, execution awaits approval (related: R309, R321, R322)
 
 ## M11 — Wiser colony: what one project learns, the next one starts with
@@ -477,7 +478,6 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [ ] R313 Show the agent earlier answers as it prepares a decision card, so a settled question stays settled even when the work moves to a related item (related: R186, R300, R302)
 - [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view (related: R234, R239, R302)
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
-- [ ] R317 Show which account an approval will use and warn on the card if it changes, so the person can see what a tap would do (related: R103, R309, R160)
 - [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
 - [x] R319 Expand a roadmap status across milestones or on one milestone card (related: R249, R267)
 - [x] R320 Keep deferred ideas at the end of the plan and review them before scheduling work (related: R249, R319)

@@ -12644,6 +12644,46 @@ class InboxTest(HoursBase):
         from colony import inbox
         return inbox.html(board.registry())
 
+    def test_held_action_rechecks_the_account_without_closing_the_question(self):
+        from colony import connections, reports
+        hold = dict(connection="shop", tool="send", binding="old-binding",
+                    arguments={"body": "private message", "token": "private-token"})
+        request = board.add_gate(self.root, "Shop · Sales: send?", why=json.dumps(hold["arguments"]),
+                                 hold=hold, options=[connections.HOLD_YES, connections.HOLD_NO])
+        other = board.add_gate(self.root, "Review another order?", options=["Yes", "No"])
+        with patch.object(connections, "held_account", return_value=("Sales", "")) as checked, \
+                patch.object(connections, "answered") as released:
+            self.assertIn("data-release>", self.top())
+            checked.return_value = ("Sales", "The account changed.")
+            page = self.top()
+            self.assertIn("data-release disabled", page)
+            self.assertEqual(page.count("data-release disabled"), 1)
+            self.assertIn("The account changed.", page)
+            self.assertIn("Account · Sales", page)
+            self.assertIn("Don&#x27;t", page)
+            gate = board.gates(self.root)[0]
+            taps = reports._taps(0, self.root, gate, {}, "/")
+            self.assertIn("data-release disabled", taps)
+            status = json.loads(board.status_payload(board.registry(), [self.root]))
+            self.assertEqual(status["projects"][0]["held_actions"], {request["id"]: "The account changed."})
+            for private in ("private message", "private-token", "old-binding"):
+                self.assertNotIn(private, page + taps + json.dumps(status) + board.gate_spoken(gate, self.root))
+            port = self.server()
+            code, result = self.post(port, "/answer", p=0, gate=request["id"], text=connections.HOLD_YES)
+            self.assertEqual(code, 409)
+            self.assertIn("The account changed.", result)
+            with patch.object(board.pins, "save_upload") as save, self.assertRaises(board.StaleAccount):
+                board.answer_gate(self.root, request["id"], connections.HOLD_YES, uploads=[("example.txt", b"test")])
+            save.assert_not_called()
+            with self.assertRaises(board.StaleAccount):
+                board.answer_by_number(self.root, "1 Yes; 2 Do it", {"1": other["id"], "2": request["id"]})
+            self.assertTrue(all(g["answer"] is None for g in board.gates(self.root)))
+            released.assert_not_called()
+            board.answer_gate(self.root, other["id"], "Yes")
+            board.answer_gate(self.root, request["id"], connections.HOLD_NO)
+            self.assertEqual([g["answer"] for g in board.gates(self.root)], [connections.HOLD_NO, "Yes"])
+            released.assert_called_once_with(self.root, gate, connections.HOLD_NO, "")
+
     def glance_projects(self):
         from colony import inbox, lead, progress
         base = Path(self.tmp.name)
