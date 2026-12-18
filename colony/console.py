@@ -1604,7 +1604,7 @@ const refit = () => {{
     const keys = document.querySelector('.keys'), top = termEl.getBoundingClientRect().top;
     let foot = window.visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight;
     // The terminal's keys sit above the message box, the player, and the whole thumb row.
-    document.querySelectorAll('#gc, #cplayer .cpbar, #cplayer .cppill, #thumb').forEach((el) => {{
+    document.querySelectorAll('#gc, #cplayer .cpbar, #cplayer .cppill, #thumb, .ws-dock').forEach((el) => {{
       const r = el.getBoundingClientRect();
       if (!el.hidden && r.height) foot = Math.min(foot, r.top);
     }});
@@ -1670,7 +1670,7 @@ document.getElementById('fullscreen').addEventListener('click', () => focus(true
 // to the element it started on, and the terminal replaces its rows as it redraws, which ends the drag.
 const termEl = document.getElementById('term'), STEP = 14;
 // Auto may open, fold or resize after the terminal has fitted; its fixed controls then leave a different space.
-const overlays = [...document.querySelectorAll('#gc, #cplayer')];
+const overlays = [...document.querySelectorAll('#gc, #cplayer, nav, .ws-dock')];
 const layout = new ResizeObserver(refit);
 const placed = new MutationObserver(refit);
 overlays.forEach((el) => {{ layout.observe(el); placed.observe(el, {{attributes: true, attributeFilter: ['style', 'class', 'hidden']}}); }});

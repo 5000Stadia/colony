@@ -113,7 +113,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace .bandpop .bandrow { padding:9px }
   .workspace body:has(nav) #computer .uwin { scroll-margin-top:calc(var(--navh,0px) + 10px) }
   html.workspace:has(.ws-dock) { --board-foot:calc(58px + env(safe-area-inset-bottom)) }
-  .workspace body:not(.typing,.gctyping,.focus):not(:has(.qeditor)) .ws-dock { display:flex !important; position:fixed;
+  .workspace body:not(.typing,.gctyping):not(:has(.qeditor)) .ws-dock { display:flex !important; position:fixed;
     z-index:46; bottom:0; left:0; right:0; background:var(--card); border-top:1px solid var(--line);
     border-radius:16px 16px 0 0; padding:4px 4px calc(4px + env(safe-area-inset-bottom)); gap:2px }
   .workspace .ws-dock > * { position:relative; flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center;
@@ -132,7 +132,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace #thumb.open .thumbfan { max-height:calc(100dvh - var(--board-foot) - 14px) }
   .workspace body:has(#thumb.project):not(.typing) .toend { right:12px; bottom:calc(var(--stk, 64px) + var(--ndh,0px) + 12px) }
   html.workspace.thumbseat body:has(#thumb):not(.gctyping) .gchead { max-width:100% }
-  .workspace body:has(.ws-dock) main { padding-bottom:calc(26px + var(--board-foot)) }
+  .workspace body:has(.ws-dock):not(.focus) main { padding-bottom:calc(26px + var(--board-foot)) }
   .workspace .chat details.needs { right:10px }
   html.workspace:is(.media-open,.answering) .ws-dock { visibility:hidden }
   @media (max-width:365px) {

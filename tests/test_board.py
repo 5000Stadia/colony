@@ -1408,6 +1408,7 @@ const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
     await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox']});
   try {
     const page = await browser.newPage(devices['iPhone 13']);
+    await page.addInitScript(() => localStorage.setItem('board-layout', 'workspace'));
     const assets = process.env.COLONY_TEST_XTERM;
     if (assets) {
       await page.route('https://cdn.jsdelivr.net/npm/@xterm/**', route =>
@@ -1448,6 +1449,15 @@ const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
 
     await page.keyboard.type('hello from the phone');
     await page.keyboard.press('Enter');
+    await waitForOutput('hello from the phone');
+    await page.waitForFunction(() => {
+      const dock = document.querySelector('.ws-dock');
+      const keys = document.querySelector('.keys').getBoundingClientRect();
+      return dock?.offsetHeight && keys.bottom <= dock.getBoundingClientRect().top + 1 &&
+             document.querySelector('#term').getBoundingClientRect().bottom <= keys.top + 1;
+    }, null, {timeout: 4000});
+    await page.locator('.ws-dock .ws-chat').tap();
+    await page.locator('.tabs[data-view=chat]').waitFor({state:'attached', timeout:5000});
     await waitForOutput('hello from the phone');
   } finally {
     await browser.close();
