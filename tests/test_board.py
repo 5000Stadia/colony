@@ -15972,7 +15972,6 @@ const {chromium} = require('/opt/colony-test-playwright');
         const markers = await page.locator(selector).evaluateAll(ticks => ticks.map(tick => {
           const used = tick.nextElementSibling;
           const original = used.style.left, pace = tick.style.left;
-          // Meet away from the phone labels, which intentionally mask the middle of both lines.
           used.style.left = tick.style.left = '50%';
           tick.scrollIntoView({block: 'center'});
           const rect = tick.getBoundingClientRect();
@@ -16069,6 +16068,17 @@ const {chromium} = require('/opt/colony-test-playwright');
         assert(first.top > selector.y + selector.height);
         assert((await page.locator('nav .hair').boundingBox()).height <= 30);
         for (const track of await tracks.all()) {
+          assert(await track.evaluate(t => {
+            const line = t.querySelector('.hl-used'), actual = line.style.left;
+            const rect = t.getBoundingClientRect();
+            const clear = [0, 6, 96, 100].every(percent => {
+              line.style.left = percent + '%';
+              const x = rect.x + rect.width * percent / 100;
+              return document.elementFromPoint(x, rect.y + rect.height / 2) === line;
+            });
+            line.style.left = actual;
+            return clear;
+          }), 'The actual usage marker stays continuous under phone labels');
           assert(await track.evaluate(t => ['::before', '::after'].every(p => {
             const label = getComputedStyle(t.parentElement, p);
             return label.position === 'absolute' && label.backgroundClip === 'text' &&
