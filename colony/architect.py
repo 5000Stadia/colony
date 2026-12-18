@@ -166,9 +166,12 @@ def strongest(root=None, *, tier="step-up", available_at=None):
     With available_at, skip stopped programs and spent models at that time. Return the pick, or None."""
     from . import intelligence, pool, providers, selection, turbo, usage
     picks = []
+    preferred = root and pool.worker_priority(root, available_at)
     for key, p in providers.PROVIDERS.items():
         try:
-            if not (providers.usable(p) and providers.supplies(p, "consult")) or (root and pool._limited(root, key)):
+            if not (providers.usable(p) and providers.supplies(p, "consult")):
+                continue
+            if root and key != preferred and pool._limited(root, key):
                 continue
             if available_at is not None and stopped(key, available_at):
                 continue
@@ -185,6 +188,9 @@ def strongest(root=None, *, tier="step-up", available_at=None):
         return None
     top = max(rank for rank, _, _ in picks)
     near = [x for x in picks if x[0] >= top - intelligence.SPREAD]
+    for rank, _, pick in near:
+        if rank >= 0 and pick["program"] == preferred:
+            return pick
     now = time.time() if available_at is None else available_at
     if len(near) > 1:
         state, settings = turbo.load(), board.registry()["settings"]

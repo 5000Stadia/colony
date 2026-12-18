@@ -203,6 +203,17 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         return f"No program {program!r}: one of {', '.join(providers.PROVIDERS)}.", False
     if program and not asked.strip():
         return "--program is for a program the person named: say their ask with --why.", False
+    if program:
+        from . import usage
+        stop = usage.builds_stop(program, now)
+        if stop:
+            return stop, False
+        if pool._limited(root, program) and pool.worker_priority(root, now, tier=tier) != program:
+            return f"{providers.get(program).label} is past this project's week limit.", False
+        active = pool._preference(root, now)
+        if active and active[1].get("all_tiers") and active[1]["program"] == program:
+            if not pool.choose(root, tier, now).get("all_tiers"):
+                return "No eligible match under the temporary preference. Start by tier for normal routing.", False
     if program == providers.key(home):                 # their own program: the next start by name stays here
         with board.board_lock("hand-kept"):
             board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})

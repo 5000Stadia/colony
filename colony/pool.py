@@ -20,8 +20,8 @@ whole, short only of running out early by turbo's forecast (R182). A program tha
 person's credits gets no new helper past 98% of its week, so what runs there lands inside it.
 
 Where the person will reset a program's week as soon as it is used up (colony turbo --early: a reset of their own to
-use), that week is as good as at its end: it weighs nearly nothing, nothing is kept back on it, and every build that
-can go there goes, until a reading shows the reset.
+use), that week is as good as at its end: it weighs nearly nothing, nothing is kept back on it, and it has priority until a
+reading shows the reset, subject to expiring capacity and explicit helper preferences.
 """
 import json
 import math
@@ -225,11 +225,15 @@ def _priorities():
         return {}
 
 
-def prefer_nest(name, key, until=None, now=None):
+def prefer_nest(name, key, until=None, now=None, *, all_tiers=False, replace=(), why=""):
     """Set or clear a temporary provider preference for a single nest."""
-    from . import nest
+    from . import bench, nest
     if name not in nest.nests():
         raise ValueError(f"No nest named {name!r}.")
+    if (replace and not all_tiers) or (all_tiers and key == "off"):
+        raise ValueError("Use project exceptions only with a temporary all-tier preference.")
+    if replace and not why.strip():
+        raise ValueError("Give the person's authorization for project exceptions with --why.")
     mark = None
     if key != "off":
         clock = time.time() if now is None else now
@@ -241,6 +245,16 @@ def prefer_nest(name, key, until=None, now=None):
         if used is None or not resets:
             raise ValueError(f"No reading of {providers.get(key).label}'s week yet.")
         mark = dict(program=key, used=used, resets_at=resets, until=min(until, resets), at=clock)
+        if all_tiers:
+            if used >= 99 or mark["until"] <= clock:
+                raise ValueError("No room left before the helper cutoff or reset.")
+            mark.update(all_tiers=True, exceptions={}, why=why.strip())
+            for root in replace:
+                if nest.nest_of(root) != name:
+                    raise ValueError(f"{root.name} is outside {name}.")
+                # Only this project's existing choices. A later edit always wins.
+                own = board.project_settings(root)[1]
+                mark["exceptions"][str(root)] = dict(pins=bench.plan(root), limit=own.get("week_pause"))
     with board.board_lock("nest-priorities"):
         marks = _priorities()
         if mark:
@@ -251,8 +265,8 @@ def prefer_nest(name, key, until=None, now=None):
     return mark
 
 
-def priority(root, now=None):
-    """The temporary (nest, program) preference, ending at the deadline or at a reset."""
+def _preference(root, now=None):
+    """Return the live instruction. Retire an exhausted mark even if a later reading dips."""
     from . import nest
     marks = _priorities()
     if not marks:
@@ -268,14 +282,49 @@ def priority(root, now=None):
     # Dec 10: one 0% report could erase a preference set at 70%. Require the same confirmation as an early reset.
     cut = (mark.get("at") is not None and used is not None and used <= mark["used"] - RESET_DROP
            and (began(key, clock, resets)[0] or 0) >= mark["at"])
-    if clock < mark["until"] and not (moved or cut):
-        return name, key
+    reached = mark.get("all_tiers") and used is not None and used >= 99
+    if clock < mark["until"] and not (moved or cut or reached):
+        return name, mark
     with board.board_lock("nest-priorities"):
         current = _priorities()
         if current.get(name) == mark:
             current.pop(name)
             board.save_json(_priorities_path(), current)
     return None
+
+
+def priority(root, now=None):
+    active = _preference(root, now)
+    return (active[0], active[1]["program"]) if active else None
+
+
+def worker_priority(root, now=None, *, tier=None):
+    """Explicit all-tier window, for new workers only. Never alter a project's saved lead or limits."""
+    from . import selection, turbo, usage
+    now = time.time() if now is None else now
+    active = _preference(root, now)
+    if not active or not active[1].get("all_tiers"):
+        return None
+    mark = active[1]
+    key = mark["program"]
+    if now - ((usage.reading(key) or {}).get("at") or 0) > turbo.STALE:
+        return None
+    exception = mark["exceptions"].get(str(root), {})
+    if tier:
+        pin = selection.pin_of(root, tier)
+        if pin and pin.get("model") and pin != exception.get("pins", {}).get(tier):
+            return None
+    if _limited(root, key):
+        own = board.project_settings(root)[1].get("week_pause")
+        if not own or own != exception.get("limit"):
+            return None
+        global_limits = board.week_shares(board.registry()["settings"].get("week_pause") or {})
+        cap = global_limits.get(key, global_limits.get("*"))
+        if cap and (week(key)[0] or 0) >= cap:
+            return None
+    if not providers.usable(providers.get(key)) or kept(key, now) or usage.builds_stop(key, now):
+        return None
+    return key
 
 
 def _capacity_start(since, resets):
@@ -595,10 +644,11 @@ def routing_zones(weeks, state, settings, now):
     _, tolerance, _ = blend(weeks.values())
     lowest = min((w["position"] for w in weeks.values() if w), default=0)
     zones = {}
+    # Capacity lost at a real reset takes precedence over a cheaper week that can reset later.
+    expiring = {k for k, w in weeks.items() if w and w["phase"] == "finishing" and w["used"] < 99
+                and w["forecast"] is not None and w["pressure"] == ENDING}
     for key, week in weeks.items():
-        room_to_lose = (week and week["phase"] == "finishing"
-                        and week["forecast"] is not None and week["pressure"] == ENDING)
-        if early(key, now) or turbo.pushing(key, state, settings, now) or room_to_lose:
+        if key in expiring or (not expiring and (early(key, now) or turbo.pushing(key, state, settings, now))):
             zones[key] = 0
         else:
             ahead = week and tolerance is not None and week["position"] - lowest > tolerance
@@ -626,6 +676,22 @@ def choose(root, tier, now=None):
     home = providers.key(providers.of(root))
     mine = selection.helper(root, tier)
     out = dict(program=home, model=mine["model"], effort=mine.get("effort"), why="its own program", passed={}, zones={})
+    if key := worker_priority(root, now, tier=tier):
+        if key == home:
+            return dict(out, why="temporary preference for all helper tiers", all_tiers=True)
+        try:
+            candidate = selection.auto(key, tier)
+            # Concrete pins carry no stored scores. Compare the actual runnable pairs.
+            score, rating = usage.lead_scores(home, mine, key, candidate)
+            if (score is not None and rating is not None and rating >= crossing_score(score, mine.get("target"))
+                    and candidate["model"] not in usage.spent(key, now)):
+                return dict(out, program=key, model=candidate["model"], effort=candidate.get("effort"),
+                            why="temporary preference for all helper tiers", all_tiers=True)
+        except (selection.Unavailable, OSError, ValueError):
+            pass
+        # Older evidence from a saved pick must not reverse a failed live comparison.
+        out["passed"][key] = "no available comparable pick verified for this tier"
+        out["unverified"] = key
     if not _crossable(root, tier, mine):
         return out
     limited = _limited(root, home)
@@ -634,7 +700,7 @@ def choose(root, tier, now=None):
         # program with room, at its own pick, whatever the price (Dec 1: a project's helper went to Claude, kept for
         # Codex by the person's word); with none, it stays, and the project's hold is the bar (usage.check)
         for key in providers.PROVIDERS:
-            if key == home:
+            if key == home or key in out["passed"]:
                 continue
             # Dec 10: the weekly-cap fallback sent a helper to Codex at 44% weekly and 100% for five hours.
             shut = _shut(root, key, now) or usage.builds_stop(key, now)
@@ -652,8 +718,9 @@ def choose(root, tier, now=None):
     if score is None:
         return out
     minimum = crossing_score(score, mine.get("target"))
-    if preferred := priority(root, now):
-        name, key = preferred
+    preferred = _preference(root, now)
+    if preferred and not preferred[1].get("all_tiers"):
+        name, key = preferred[0], preferred[1]["program"]
         if not _shut(root, key, now) and not usage.builds_stop(key, now):
             try:
                 candidate = mine if key == home else selection.auto(key, tier)
@@ -665,7 +732,7 @@ def choose(root, tier, now=None):
                             why=f"{name}'s temporary provider preference")
     candidates = {home: mine}
     for key in providers.PROVIDERS:
-        if key == home:
+        if key == home or key in out["passed"]:
             continue
         shut = _shut(root, key, now) or usage.builds_stop(key, now)
         if shut:
@@ -722,7 +789,7 @@ def choose(root, tier, now=None):
 def choose_second_review(root, usual, first_provider, now=None):
     """Prefer a comparable routine pick on a different program from the first review."""
     from . import intelligence, selection, usage
-    if usual["program"] != first_provider:
+    if usual["program"] != first_provider or usual.get("all_tiers"):
         return usual
     home = providers.key(providers.of(root))
     try:
@@ -743,7 +810,9 @@ def choose_second_review(root, usual, first_provider, now=None):
     if score is None or not selection.same(base, usual):
         return usual
     for program in providers.PROVIDERS:
-        if program == first_provider or _shut(root, program, now) or usage.builds_stop(program, now):
+        if program in (first_provider, usual.get("unverified")):
+            continue
+        if _shut(root, program, now) or usage.builds_stop(program, now):
             continue
         try:
             alternate = pick(program)

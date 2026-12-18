@@ -371,14 +371,21 @@ def weeks_past(limits, clock):
 def limits_line(root):
     """What a project's agent hears each turn while another program than its own is past its week limit: nothing
     new starts there, and its own program carries on. (Its own program past its limit pauses the project: check().)"""
-    from . import providers
+    from . import pool, providers
     mine = providers.key(providers.of(root))
-    past = weeks_past({k: n for k, n in week_limits(root).items() if k != mine}, time.time())
-    return " ".join(
+    now = time.time()
+    preferred = pool.worker_priority(root, now)
+    past = weeks_past({k: n for k, n in week_limits(root).items() if k not in (mine, preferred)}, now)
+    line = " ".join(
         f"Week limit: {providers.PROVIDERS[v['program']].label} is past {v['limit']:g}% of its week, the limit the person "
         f"set (at {v['used']:g}%; it resets {when(v.get('resets_at'))}). Start nothing new on it until then: what is "
         "already running there finishes, and the rest of your work carries on here. Changing the limit is theirs."
         for v in past.values())
+    if preferred:
+        line += (f" Temporary instruction from the person: prefer {providers.get(preferred).label} for new helpers "
+                 "where the tier is comparable and project settings allow. Keep the lead in place. Start by tier "
+                 "so Colony checks pins, exceptions and limits each time. Ends at 99%, reset or the deadline.")
+    return line.strip()
 
 
 def over(key, pct):

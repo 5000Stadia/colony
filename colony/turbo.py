@@ -961,10 +961,23 @@ def report(now=None):
     out = [lead_moves.report(now)]
     if trial := reminders.report(now):
         out.append(trial)
+    if pool._priorities():
+        shown = set()
+        for root in board.projects():
+            active = pool._preference(root, now)
+            if not active or active[0] in shown:
+                continue
+            name, mark = active
+            shown.add(name)
+            label = providers.get(mark["program"]).label
+            scope = "all comparable helper tiers" if mark.get("all_tiers") else "eligible helpers"
+            target = "99%, " if mark.get("all_tiers") else ""
+            out.append(f"{name} prefers {label} for {scope} until {target}reset or {usage.when(mark['until'])}."
+                       " Project leads stay in place. Usage stops still apply.")
     for key in providers.PROVIDERS:
         out.append(line(key, now))
         if pool.early(key, now):
-            out.append("  The person resets its week as soon as it is used up: every build that can go there goes now"
+            out.append("  Manual reset planned. Eligible builds favor this week after temporary preferences and expiring capacity"
                        + ("" if not usage.on_credits(key)
                           else ", to 100%: they reset it right there, and what crosses it runs on their credits"
                           if pool.full(key, now) else ", and past its limit on their credits, as their setting says"

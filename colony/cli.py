@@ -2600,6 +2600,10 @@ def cmd_turbo(a):
     turbo is doing for each of its projects. --nothing, from a project's agent answering turbo's note: nothing worth
     doing, so turbo sends it no more until its roadmap changes shape."""
     from . import board, pool, providers, turbo, usage, wakes
+    if a.all_tiers and not a.prefer:
+        raise SystemExit("colony turbo: --all-tiers needs --prefer PROGRAM")
+    if a.replace_routing and not a.all_tiers:
+        raise SystemExit("colony turbo: --replace-routing PROJECT needs --all-tiers with --prefer")
     if a.reminder_trial:
         from . import reminders
         if a.prefer or a.nest or a.until or a.early or a.full or a.nothing:
@@ -2614,12 +2618,15 @@ def cmd_turbo(a):
         if not a.nest or a.early or a.full or a.nothing:
             raise SystemExit("colony turbo: use --prefer PROGRAM --nest NAME --until TIME, or --prefer off --nest NAME")
         try:
-            mark = pool.prefer_nest(a.nest, a.prefer, wakes.moment(a.until) if a.until else None)
+            mark = pool.prefer_nest(a.nest, a.prefer, wakes.moment(a.until) if a.until else None,
+                                    all_tiers=a.all_tiers, replace=[_project(n) for n in a.replace_routing], why=a.why)
         except ValueError as err:
             raise SystemExit(f"colony turbo: {err}")
         if mark:
             label = providers.get(a.prefer).label
-            print(f"Eligible work in {a.nest} prefers {label} until its reset or {usage.when(mark['until'])}.")
+            scope = "All comparable helper tiers" if a.all_tiers else "Eligible helpers"
+            cutoff = "99%, " if a.all_tiers else ""
+            print(f"{scope} in {a.nest} prefer {label} until {cutoff}its reset or {usage.when(mark['until'])}.")
         else:
             print(f"Cleared the temporary provider preference for {a.nest}.")
         return 0
@@ -3087,6 +3094,11 @@ def main(argv=None):
                    help="with --early: to 100%%, where a program past its limit would run on credits; the person resets "
                         "it right there and takes what crosses")
     p.add_argument("--prefer", metavar="PROGRAM", help="temporarily prefer a program in one nest (off clears it)")
+    p.add_argument("--all-tiers", action="store_true", help="include rote and paired reviews, ending at 99%% at latest")
+    p.add_argument("--replace-routing", metavar="PROJECT", action="append", default=[],
+                   help="only with the person's explicit permission: temporarily supersede this project's existing "
+                        "helper pins and project week limit for these workers")
+    p.add_argument("--why", default="", help="the person's authorization for --replace-routing")
     p.add_argument("--nest", help="the nest covered by --prefer")
     p.add_argument("--until", help="when the preference expires, as a local date-time or HH:MM")
     p.set_defaults(fn=cmd_turbo)

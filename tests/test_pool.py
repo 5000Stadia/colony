@@ -149,6 +149,92 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(pool.choose(self.root, "routine", until)["program"], "codex")
         self.assertFalse(pool.early("claude", self.now))
 
+    def test_expiring_week_beats_a_cheaper_manual_reset_until_the_forecast_recovers(self):
+        self.weeks["claude"] = (89, self.now + 3 * 3600)
+        pool.mark_early("codex", now=self.now)
+        with patch.object(turbo, "rate", return_value=0.3) as rate:
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude")
+            self.assertEqual(got["zones"]["claude"], 0)
+            self.assertGreater(got["zones"]["codex"], 0)
+            rate.return_value = 4
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+            self.assertTrue(pool.early("codex", self.now))
+
+    def test_all_tiers_expire_without_touching_the_lead_or_changing_the_saved_cap_or_pin(self):
+        from colony import bench, consult, nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        until = self.now + 1800
+        pin = dict(model=self.home["model"], effort=self.home["effort"], role="routine", at="before")
+        board.project_settings(self.root, {"week_pause": "codex=1"})
+        with patch.object(usage, "week_limits", return_value={"codex": 1}), \
+                patch.object(selection, "pin_of", return_value=pin), \
+                patch.object(bench, "plan", return_value={t: dict(pin) for t in bench.TIERS}), \
+                patch.object(consult, "pick", return_value=("model", "high")), \
+                patch.object(usage, "builds_stop", return_value=None) as stop:
+            pool.prefer_nest("Suite", "codex", until, self.now, all_tiers=True)
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+            with self.assertRaisesRegex(ValueError, "authorization"):
+                pool.prefer_nest("Suite", "codex", until, self.now, all_tiers=True, replace=[self.root])
+            pool.prefer_nest("Suite", "codex", until, self.now, all_tiers=True, replace=[self.root], why="approved trial")
+            for tier in bench.TIERS:
+                got = pool.choose(self.root, tier, self.now)
+                self.assertEqual(got["program"], "codex")
+            self.assertIs(pool.choose_second_review(self.root, got, "codex", self.now), got)
+            self.assertIn("Temporary instruction", usage.limits_line(self.root))
+            self.assertEqual([p[0] for p in consult.consultants(self.root)[0]], ["codex"])
+            self.assertIn("limit", pool.agent_room("codex", self.root))
+            self.assertIsNone(pool.worker_priority(self.root.parent / "other", self.now))
+            self.other["evidence"]["score"] = 23
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude")
+            self.other["evidence"]["score"] = 55
+            stop.return_value = "short window spent"
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+            stop.return_value = None
+            pin["at"] = "after"
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+            pin["at"] = "before"
+            board.project_settings(self.root, {"week_pause": "codex=2"})
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+            board.project_settings(self.root, {"week_pause": "codex=1"})
+            self.assertEqual(pool.choose(self.root, "routine", until)["program"], "claude")
+            self.assertIn("Week limit", usage.limits_line(self.root))
+            self.assertEqual(board.project_settings(self.root)[1]["week_pause"], {"codex": 1})
+
+    def test_a_failed_live_comparison_cannot_fall_through_to_a_saved_pick(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        pool.prefer_nest("Suite", "codex", self.now + 3600, self.now, all_tiers=True)
+        with patch.object(usage, "lead_scores", return_value=(53, None)):
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude")
+            self.assertIn("codex", got["passed"])
+            self.assertIs(pool.choose_second_review(self.root, got, "claude", self.now), got)
+        with patch.object(usage, "reading", return_value=None):
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+
+    def test_all_tiers_keep_the_current_program_even_without_a_score_for_a_crossing(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        pool.mark_early("codex", now=self.now)
+        pool.prefer_nest("Suite", "claude", self.now + 3600, self.now, all_tiers=True)
+        with patch.object(usage, "lead_scores", return_value=(None, None)):
+            got = pool.choose(self.root, "routine", self.now)
+            self.assertEqual(got["program"], "claude")
+            self.assertIs(pool.choose_second_review(self.root, got, "claude", self.now), got)
+
+    def test_all_tiers_stop_at_target_or_reset_and_do_not_restart_on_a_lower_reading(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        for used, shift in [(99, 0), (1, pool.WEEK)]:
+            value, reset = self.weeks["codex"]
+            pool.prefer_nest("Suite", "codex", self.now + 3600, self.now, all_tiers=True)
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "codex")
+            self.weeks["codex"] = used, reset + shift
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+            self.weeks["codex"] = value, reset
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude")
+
     def test_a_pace_move_uses_the_main_spread_and_destination_stops(self):
         self.home = pick("claude-opus-5-5", "xhigh", 58, 6.05, target=59.5)
         self.other = pick("gpt-6.2-astra", "high", 57, 1)
@@ -1331,6 +1417,22 @@ class CodexLedTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Claude Code refused its last brief", said)
         self.assertTrue(hand.excused(self.root, "routine"), "still there for the start by name")
+
+    def test_naming_a_program_cannot_bypass_a_usage_stop_or_an_expired_exception(self):
+        from colony import nest
+        nest._save({"Suite": {"members": [str(self.root)]}})
+        board.project_settings(self.root, {"week_pause": "claude=1"})
+        until = self.now + 120
+        pool.prefer_nest("Suite", "claude", until, self.now, all_tiers=True, replace=[self.root], why="trial")
+        def start(now):
+            return hand.begin(self.root, "routine", "Read the change.", str(self.root), now=now,
+                              program="claude", asked="Use this program.", popen=MagicMock())
+        with patch.object(usage, "week_limits", return_value={"claude": 1}):
+            with patch.object(usage, "builds_stop", return_value="stop"):
+                self.assertEqual(start(self.now), ("stop", False))
+            reason, ok = start(until)
+            self.assertFalse(ok)
+            self.assertIn("week limit", reason)
 
     def test_a_helper_goes_to_the_program_the_person_named(self):
         """Dec 9, a project's report: the person asked for one Codex and one Claude helper on a design, and no start

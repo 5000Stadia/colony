@@ -174,6 +174,9 @@ def consultants(root=None):
     shut = {k: ("past this project's limit for it" if root and pool._limited(root, k) else
                 "at its stop" if _stopped(usage, k) else None) for k in fams}
     room = [k for k in fams if not shut[k]]
+    preferred = root and pool.worker_priority(root)
+    if preferred in fams and not _stopped(usage, preferred):
+        return [(preferred, *pick(preferred))], "One consultant under the temporary all-tier provider preference."
     note = ("only one model family is available here, so one consultant" if len(fams) == 1 else
             f"{next(k for k in fams if k not in room)}'s week is {shut[next(k for k in fams if k not in room)]}, "
             "so one consultant" if len(room) == 1 and len(fams) == 2 else None)

@@ -376,6 +376,14 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
   next idle moment.
+  When the forecast shows capacity will expire, comparable helpers favor that week ahead of a cheaper
+  provider awaiting a manual reset. To extend a temporary preference to every comparable helper tier,
+  use `colony turbo --prefer PROGRAM --nest NAME --until HH:MM --all-tiers`. This includes small tasks
+  and second reviews. Consultations use one family during the window. Leads keep their programs.
+  The preference ends at 99%, reset or the deadline, whichever comes first. Usage stops may apply sooner.
+  Only with the person's authorization, add `--replace-routing PROJECT --why REFERENCE` for an exception to
+  that project's existing helper pins and week limit. Saved settings stay intact and later edits take priority.
+  Check active preferences with `colony turbo` or clear one with `colony turbo --prefer off --nest NAME`.
   An optional trial runs for one program's current week. Use `colony turbo --reminder-trial PROGRAM` to
   let each idle lead on that program check once for previously approved work missing from an empty queue.
   It runs only in the final day when Turbo forecasts spare room. Pauses, pending decisions, reviews and
