@@ -24146,6 +24146,19 @@ class StrongestChoiceTest(BoardBase):
         self.assertEqual(board.asks(self.root), [], "it answers the question the turn ended on, as a note of theirs does")
         self.assertNotIn("Use the blue pots.", self.hook("[colony] You have mail."), "handed in once")
 
+    def test_resending_a_waiting_message_clears_it_even_with_a_new_paragraph(self):
+        for more in ("", "\n\nCheck the light too."):
+            self.parked.add(self.root, "Use the blue pots.")
+            self.assertNotIn("Use the blue pots.", self.hook("Use the blue pots." + more))
+            self.assertEqual(self.parked.waiting(self.root), [])
+            self.assertEqual(self.parked.handed(self.root), [])
+        self.parked.add(self.root, "Water")
+        self.parked.add(self.root, "Yes", re="Use the small pot?")
+        rendered = self.hook("Waterproof the bench. Yes")
+        self.assertIn("Water", rendered)
+        self.assertIn("Use the small pot?", rendered)
+        self.assertEqual(len(self.parked.handed(self.root)), 2)
+
     def test_a_carry_over_takes_none_and_a_strongest_paste_that_carries_them_is_not_handed_them_twice(self):
         from colony import context
         self.parked.add(self.root, "Use the blue pots.")

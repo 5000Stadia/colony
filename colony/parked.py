@@ -79,6 +79,10 @@ def render(held):
     return "\n\n".join([HEADING] + [f"(Written at {when(m['at'])}:)\n{said(m)}" for m in held])
 
 
+def prefix(m):
+    return f"(Left earlier, at {when(m['at'])}, for your next turn:)\n{said(m)}"
+
+
 def carried(root, text):
     """The person's message on the strongest model with what waits for the next turn, as one text for one turn: each
     left one first, oldest first, under a line saying when it was written, then theirs. (text, the ids): the caller
@@ -86,5 +90,5 @@ def carried(root, text):
     held = waiting(root)
     if not held:
         return text, []
-    parts = [f"(Left earlier, at {when(m['at'])}, for your next turn:)\n{said(m)}" for m in held]
+    parts = [prefix(m) for m in held]
     return "\n\n".join(parts + [f"(Sent now:)\n{text}"]), [m["id"] for m in held]

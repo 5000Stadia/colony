@@ -1466,7 +1466,13 @@ def cmd_notes(a):
         # what the person left for the next turn (R214), handed in with this one's prompt as a new note is: never at a
         # session's start or with a move's carry-over; one a Strongest, now paste carries is in the prompt already
         from . import parked
-        left = [] if a.session or held_back else [m for m in parked.waiting(root) if m["text"] not in prompt]
+        pending = [] if a.session or held_back else parked.waiting(root)
+        # A person can resend their waiting draft with another paragraph. The prompt
+        # itself delivers it. A mere substring or a card answer still needs its context.
+        direct = _unpasted(prompt).strip() if pending and _persons(prompt) else ""
+        included = [m["id"] for m in pending if not m.get("re") and
+                    (direct == m["text"] or direct.startswith(m["text"] + "\n\n"))]
+        left = [m for m in pending if m["id"] not in included and parked.prefix(m) not in prompt]
         if any(not m.get("re") for m in left):                  # replies on cards already answered their own question
             board.answer_asks(root, "by a message left for this turn")   # their words, as a note of theirs answers
             board.drop_held_needs_you(root)
@@ -1553,6 +1559,8 @@ def cmd_notes(a):
         print(text, flush=True)
     if a.deliver:
         board.delivered(root, fresh, own + earlier_own)
+        if included:
+            parked.taken(root, included, "message")
         parked.taken(root, [m["id"] for m in left], "turn")      # handed in: off their waiting list, shown where it went
         mail.delivered(root, new_mail)
         lead.acknowledge_engagement(root, engagement_receipt)

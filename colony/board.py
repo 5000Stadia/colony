@@ -9564,6 +9564,12 @@ CHAT = """
   let tick = 0;                                  // every 3 s; reading aloud, twice as often, so the voice starts sooner
   const refreshTimer = setInterval(() => { workTime(); if (window.colonyPlayer.auto() || ++tick % 2 === 0) refresh(); lost(); }, 1500);
   const sendBtn = form.querySelector('button.send');
+  let receiptTimer;
+  const receipt = (text) => {
+    clearTimeout(receiptTimer);
+    held.hidden = false; held.textContent = text;
+    receiptTimer = setTimeout(() => { if (held.textContent === text) held.hidden = true; }, 4500);
+  };
   let armed = 0;                                  // ■ tapped once: a second tap within 3 s stops the agent
   const busy = () => { const b = !!box.querySelector('.chatlive.busy'), empty = !ta.value.trim() && !file.files.length;
     const here = toThisChat(), stop = b && empty && here, asking = stop && Date.now() - armed < 3000;
@@ -9715,8 +9721,8 @@ CHAT = """
     if (here) mine.before = times(mine.match);
     ta.value = ''; grow(); file.value = ''; chosen(); busy(); held.hidden = true;
     ta.blur();                                       // sent: the keyboard goes down, the conversation in view
+    held.hidden = false; held.textContent = 'Sending to ' + who + '…';
     if (here) { pending.push(mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); toEnd(); }
-    else { held.hidden = false; held.textContent = 'Sending to ' + who + '…'; }
     const r = await fetch('/chat/send', {method: 'POST', body}).catch(() => null);
     address.lock(false); sendBtn.disabled = false;
     // waiting to go in (R180): the conversation shows it as the board keeps it, with why, until its console takes it
@@ -9729,6 +9735,8 @@ CHAT = """
           : r.status === 202 ? 'Waiting to go in to ' + who : 'Sent to ' + who;
         return;
       }
+      receipt(howSent === 'next' ? 'Saved for the next turn' :
+        r.status === 202 ? 'Queued for automatic delivery' : 'Sent to ' + who);
     }
     if (r && r.status === 202) { answering(''); pending = pending.filter((p) => p !== mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); return refresh(); }
     if (r && r.ok) { answering(''); mine.sent = Date.now(); return setTimeout(refresh, 600); }
