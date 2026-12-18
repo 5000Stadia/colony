@@ -18723,13 +18723,21 @@ details.glance-done { cursor:pointer }
 .inhead .inplay { width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
   background:transparent; color:var(--accent); display:inline-flex; align-items:center; justify-content:center } .inhead .inplay svg { width:21px; height:21px }
 .incard { position:relative; scroll-margin-top:calc(var(--navh, 0px) + 8px) }
-.incard.inanswered > :not(.incheckwrap) { visibility:hidden }
-/* the check waits behind the card, centred in what shows of it below the bar: answering uncovers it */
-.incheckwrap { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center;
-  visibility:hidden; pointer-events:none }
-.incard.inanswered .incheckwrap { visibility:visible }
-.incheck { position:sticky; top:calc((100vh + var(--navh, 0px)) / 2 - 40px); bottom:calc((100vh - var(--navh, 0px)) / 2 - 40px);
-  color:var(--board-accent); font-size:80px; line-height:1 }
+.incard.inanswered > * { visibility:hidden }
+.incheckwrap { display:none }
+#inbox + .incheckwrap { display:grid; position:fixed; inset:0; place-items:center; pointer-events:none; z-index:61 }
+.incheckwrap .incheck { position:relative; display:grid; place-items:center; width:84px; height:84px; border-radius:50%;
+  color:var(--board-accent); background:color-mix(in srgb, currentColor 13%, var(--card)); box-shadow:0 0 0 4px var(--card) }
+.incheckwrap svg { width:58px; height:58px }
+@media (prefers-reduced-motion:no-preference) {
+  .incheckwrap .incheck { animation:check-pop .36s ease-out }
+  .incheckwrap path { animation:check-draw .26s .06s ease-out backwards }
+  .incheckwrap .incheck::after { content:''; position:absolute; inset:0; border-radius:50%; border:2px solid;
+    animation:check-ring .38s .14s ease-out both }
+  @keyframes check-pop { from { transform:scale(.72); opacity:0 } 64% { transform:scale(1.08) } }
+  @keyframes check-draw { from { stroke-dasharray:1; stroke-dashoffset:1 } to { stroke-dasharray:1; stroke-dashoffset:0 } }
+  @keyframes check-ring { from { opacity:0 } 18% { opacity:.4 } to { opacity:0; transform:scale(1.55) } }
+}
 /* a card of several answers keeps its place: each answered part shows its own check, and dims behind it */
 .incard .inpartsaid { margin:10px 0 4px; font-weight:600; color:var(--board-accent) }
 .incard .inpartsaid .incheck { position:static; font-size:24px; vertical-align:-3px; margin-right:2px }

@@ -13404,7 +13404,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   };
   const send = async (selector, nextText, screenshot) => {
     await page.evaluate(() => { window.cardDocument = document; window.cardSentAt = performance.now(); });
-    const check = page.locator('.incard .incheck');
+    const check = page.locator('#inbox + .incheckwrap .incheck');
     const action = selector.includes('verdict') ? 'approve' : 'answer';
     let release;
     if (screenshot) await page.route('**/' + action, async (route) => {
@@ -13413,14 +13413,32 @@ const {chromium} = require('/opt/colony-test-playwright');
     }, {times: 1});
     await page.locator(selector).first().click();
     await check.waitFor({state: 'visible', timeout: 750});
-    // read in one step from the check on the page now: the next card may already have replaced the one just seen
-    assert(await page.evaluate(() => getComputedStyle(document.querySelector('.incard .incheck')).color === 'rgb(47, 93, 80)'),
-           'the board green');
-    if (screenshot) { await shot(screenshot); release(); }
+    assert(await check.evaluate(el => getComputedStyle(el).color === 'rgb(47, 93, 80)'), 'the board green');
+    if (screenshot) {
+      assert(await check.evaluate(el => !el.getAnimations({subtree:true}).length), 'reduced motion');
+      await shot(screenshot);
+      await page.locator('.incard').evaluate(el => el.style.minHeight = '200vh');
+      for (const y of [0, 600]) {
+        await page.evaluate(top => scrollTo({top, behavior:'instant'}), y);
+        assert(await check.evaluate((el, top) => {
+          const r = el.getBoundingClientRect();
+          return scrollY === top && Math.abs(r.left + r.right - innerWidth) < 2 && Math.abs(r.top + r.bottom - innerHeight) < 2;
+        }, y), 'centred on screen while scrolling');
+      }
+      release();
+    }
     await page.waitForFunction((text) => {
       const card = document.querySelector('.incard');
       return card && !card.classList.contains('inanswered') && card.textContent.includes(text);
     }, nextText);
+    if (!screenshot) {
+      assert(await check.evaluate(el => {
+        const animations = el.getAnimations({subtree:true});
+        animations.forEach(a => a.play());
+        return animations.some(a => a.animationName === 'check-draw');
+      }), 'the next card comes through even while the check is drawing');
+    }
+    await check.waitFor({state:'detached', timeout:2000});
     assert(await page.evaluate(() => document === window.cardDocument), 'the same document: no reload');
     assert(await page.locator('.incard').evaluate((el) => {
       const top = el.getBoundingClientRect().top, nav = document.querySelector('nav').getBoundingClientRect();
@@ -13453,6 +13471,8 @@ const {chromium} = require('/opt/colony-test-playwright');
   await state('next');
   await set('now');
   await shot('ready-now');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.addStyleTag({content:'.incheckwrap path { animation-play-state:paused !important }'});
   await page.locator('.incard form.verdict input[name=text]').fill('lovely');
   await send('.incard form.verdict button:not(.quiet)', 'The reminder queue is built.');
   await state('now');

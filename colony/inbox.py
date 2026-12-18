@@ -438,9 +438,9 @@ def card(x, back="/inbox", *, settings=None):
             "<button class='quiet' title='Off your list until that day, then back by itself'>Hide</button></form></div>")
     tint = board.PALETTE.get(board.colour(p))            # the card in its project's own colour, as its page is
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
-    # the check that answering shows is in the card from the start, last and behind it (the person, Dec 10): a
-    # character, so nothing to load, and a tap only uncovers it
-    check = "<div class='incheckwrap'><span class='incheck' role='img' aria-label='Answer sent'>✓</span></div>"
+    check = ("<div class='incheckwrap'><span class='incheck' role='img' aria-label='Answer sent'>"
+             "<svg viewBox='0 0 48 48' fill='none' stroke='currentColor' stroke-width='5' stroke-linecap='round' "
+             "stroke-linejoin='round'><path pathLength='1' d='M8 25l10 10L40 13'/></svg></span></div>")
     return f"<div class='card incard'{tint}>{head}{extra}{body}{foot}{check}</div>"
 
 
@@ -670,8 +670,7 @@ PICK = """
 """
 
 
-# Answering keeps the card's space and uncovers the check already in it; the next card comes in as soon as the board
-# answers, with no wait added for the check (the person wanted it as quick as possible).
+# The check sits beside the stack so the next card can replace this one without cutting the animation short.
 ANSWER = r"""
 (() => {
   const stack = document.getElementById('inbox');
@@ -695,12 +694,15 @@ ANSWER = r"""
   window.colonyInboxAnswer = async (card, form, button, note, saved) => {
     const open = [...card.querySelectorAll(PARTS)].filter((x) => !x.classList.contains('inpartdone'));
     const part = open.length > 1 ? open.find((x) => x === form || x.contains(form)) : null;
+    const check = card.querySelector('.incheckwrap');
     if (part) {
       if (part.classList.contains('inpartsending')) return;
       part.classList.add('inpartsending');
     } else {
       if (card.classList.contains('inanswered')) return;
       card.classList.add('inanswered');
+      document.querySelector('#inbox + .incheckwrap')?.remove();
+      stack.after(check);
     }
 
     const hidden = (name, value) => {
@@ -731,12 +733,14 @@ ANSWER = r"""
         next = new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('inbox');
       }
     } catch (e) {}
-    if (!stack.isConnected) return;
+    if (!stack.isConnected) { check.remove(); return; }
     if (part && ok) return answered(card, part, form, button);
     if (!next) {
       HTMLFormElement.prototype.submit.call(form);
       return;
     }
+    const playing = check.getAnimations({subtree: true});
+    Promise.allSettled(playing.map(a => a.finished)).then(() => check.remove());
     stack.innerHTML = next.innerHTML;
     const base = stack.querySelector('.intabs').dataset.base;
     const at = Number(stack.querySelector('.incount')?.dataset.at || 1);
