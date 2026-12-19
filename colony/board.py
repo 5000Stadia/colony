@@ -17645,6 +17645,12 @@ details.item { border-top:1px solid var(--line); padding:6px 0 } details.item su
 .project-picture img { width:100%; height:100%; object-fit:cover }
 .pname .project-picture { width:21px; height:21px; font-size:12px }
 .pname .project-picture:empty { display:none }
+/* Badge the picture when present. Without one, the name leads and its status follows. */
+nav .pname .project-picture:not(:empty) + .sdot {
+  width:11px; height:11px; margin-left:-12px; top:-6px; background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
+nav .pname .project-picture:not(:empty) + .sdot:is(.working,.asleep) { --mk:var(--accent) }
+nav .pname .project-picture:empty + .sdot { order:1 }
+nav .pname :is(.rename-project,.badge) { order:2 }
 .prowline .project-picture + .sdot {
   margin-left:-15px; align-self:center; top:9px; box-shadow:0 0 0 2px var(--card); background:var(--card) }
 .prowline b.project-label, .bandrow .prowline b { flex:0 1 auto; min-width:0 }
@@ -18745,7 +18751,10 @@ nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) 
 @keyframes hdcarry { 0%, 100% { transform:translate(-.6px, 0) } 40% { transform:translate(.6px, -1.4px) } 70% { transform:translate(.9px, 0) } }
 @keyframes hdturn { 50% { transform:scale(.7) } }
 .hd.quiet::before { opacity:.5 } .hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag); width:7px; height:7px; right:-5px; animation:none }
-nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
+/* Dark silhouettes edged in light stay distinct as a wave passes behind them. */
+nav .proj .hd::before { background:#10141b }
+nav .proj .hd { filter:drop-shadow(0 0 1px #ffffffa0) }
+nav .proj.on .hd:not(.quiet)::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
 .hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { margin:0 6px 0 8px }
 .hdlegend .hd::before, .hdlegend .hd::after, .hdlegend .sdot, .hdlegend .sdot.needs-you, .hdlegend .sdot::before, .hdlegend .sdot::after { animation:none }
