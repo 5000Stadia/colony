@@ -150,16 +150,20 @@ def says_no_reply(text):
     return bool(NO_REPLY.search(text or "")) and "?" not in (text or "")
 
 
-def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None, *, ident=None):
+def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None, *, ident=None, next_turn=False):
     """`dev`: a report of where colony's shape got in the way (R148), tagged and quiet. `quiet`: any mail with nothing
     to act on at once (the person, Nov 28: a low-priority note needn't take a turn of its own). Quiet mail waits for
     the recipient's next turn, handed with its prompt, or its idle mark (50 minutes quiet: monitor.py, Dec 7); past
     the mark or asleep, a small model reads it and it wakes them only if it needs them. `by`: who writes, where it is colony's own code and not the project or person it runs
     beside ("colony": the daily check, R210)."""
+    if next_turn and (ask or urgent):
+        raise ValueError("Next-turn mail cannot also request a reply or interrupt a turn.")
     if not board.registry()["settings"]["messaging"]:
         raise PermissionError("messaging between projects is off (colony settings messaging on)")
     try:
-        dest, msg, src_root = _compose(to, text, ask, re, urgent, dev, quiet, by, ident=ident)
+        dest, msg, src_root = _compose(to, text, ask, re, urgent, dev, quiet or next_turn, by, ident=ident)
+        if next_turn:
+            msg["low"] = True  # like a next-turn note, never start a turn at the idle mark or on a sleeper
     except (KeyError, PermissionError, OSError):
         raise
     except Exception as err:

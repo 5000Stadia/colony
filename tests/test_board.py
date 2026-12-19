@@ -7531,6 +7531,44 @@ class MailWakeTest(BoardBase):
         console.snapshot, console.type_into, console.ensure = self.saved
         super().tearDown()
 
+    def test_five_projects_finishing_items_and_sending_fyis_never_wake_the_coordinator(self):
+        from colony import context, hibernate, hints, nest
+        children = [Path(self.tmp.name) / f"child{i}" for i in range(5)]
+        nest.join(self.root, "studio")
+        for child in children:
+            child.mkdir()
+            (child / "ROADMAP.md").write_text(ROADMAP + "- [ ] R4 another step\n")
+            board.track(child)
+            nest.join(child, "studio")
+            hints.check(child)
+        nest.leadership("studio", ["release"], self.root, children)
+        for p in [self.root, *children]:
+            board.deliver(p)
+        w = monitor.Watcher()
+        w.judge = MagicMock()
+        for child in children:
+            for iid in ("R2", "R3"):
+                board.set_mark(child, iid, "x")
+                hints.check(child)
+            mail.send("plants", "Shared date moved within the agreed window.", by=child.name, next_turn=True)
+        self.assertFalse([n for n in board.notes(self.root) if n.get("kind") == "leadership"])
+        self.assertEqual(context.quiet_waiting(self.root), ([], []))
+        with patch.object(context, "quiet_mark", return_value=True):
+            w.mail()
+        self.state["state"] = "off"
+        with patch.object(hibernate, "asleep", return_value={"at": board.now()}):
+            w.mail()
+        self.assertFalse(self.typed or self.started or w.judging)
+        w.judge.assert_not_called()
+        with self.assertRaises(ValueError):
+            mail.send("plants", "Urgent", urgent=True, next_turn=True)
+        self.state["state"] = "idle"
+        mail.send("plants", "Which release should go first?", ask=True)
+        w.mail()
+        self.assertEqual(len(self.typed), 1)
+        self.assertEqual(len(mail.deliver(self.root)[0]), 6)
+        self.assertFalse(mail.deliver(self.root)[0])
+
     def test_mail_wakes_an_idle_project_once_and_starts_one_that_is_off(self):
         w = monitor.Watcher()
         mail.send("plants", "hello")

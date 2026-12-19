@@ -976,7 +976,7 @@ def quiet_waiting(root):
     mail a small model reads past it). Not what the person left for the next turn (R214: they chose it wake no one), nor a
     vision update."""
     from . import mail, vision
-    return ([m for m in mail.inbox(root) if not m['delivered_at'] and m.get('quiet')],
+    return ([m for m in mail.inbox(root) if not m['delivered_at'] and m.get('quiet') and not m.get('low')],
             [n for n in board.open_notes(root) if not n['delivered_at'] and n.get('quiet') and not n.get('low')
              and not vision.is_update(n)])
 

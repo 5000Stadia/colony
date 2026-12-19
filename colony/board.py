@@ -13000,6 +13000,10 @@ def nest_page(reg, name, view=""):
            *([f"<h2>Standards</h2><div class='card'>" + "".join(
                f"<div class='note'>“{e(r['words'])}”<span class='who'>{' · said in ' + e(r['from']) if r.get('from') else ''}"
                f" · {e(local_day(r['at']))}</span></div>" for r in n["standards"]) + "</div>"] if n.get("standards") else []),
+           *(["<h2>Leadership</h2><div class='card'>" + "".join(
+               f"<p>{e(line)}</p>" for line in nest.leadership_lines(n)) +
+               "<p class='muted'>Shared priorities only. Builders own technical decisions and quality.</p></div>"]
+             if n.get("leadership") else []),
            "<h2>Projects</h2><div class='card plist'>"]
     for i, p in members:
         sub = first_sentence_of(roadmap(p)["vision"] or roadmap(p)["goal"]) if p.exists() else ""

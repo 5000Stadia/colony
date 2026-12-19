@@ -433,6 +433,118 @@ class NestTest(BoardBase):
         board.track(root)
         return root
 
+    def test_scoped_leadership_stays_local_and_ends_one_outcome_at_a_time(self):
+        from colony import nest
+        board.track(self.root)
+        a, b, c, independent, other = [self.project(k) for k in ("audio", "film", "sound", "jury", "other")]
+        for root in (self.root, a, b, c, independent):
+            nest.join(root, "studio")
+        args = ["nest", "studio", "audio", "film", "--lead", "plants", "--scope", "cut", "--scope", "release"]
+        counts = {p: len(board.notes(p)) for p in (a, b, self.root, independent)}
+        self.assertEqual(self.cli(*args).returncode, 0)
+        self.assertIn("unchanged", self.cli(*args).stdout)
+        for p in (a, b, self.root):
+            self.assertEqual(len(board.notes(p)), counts[p] + 1)
+            self.assertTrue(board.notes(p)[-1]["low"])
+            self.assertIn("No extra planning", nest.session_text(p))
+            self.assertIn("Builders own technical choices", nest.session_text(p))
+        self.assertEqual(len(board.notes(independent)), counts[independent])
+        self.assertNotIn("coordinates", nest.session_text(independent))
+        self.assertIn("plants coordinates cut", nest.session_text(a))
+        self.assertIn("plants coordinates audio, film on cut", board.nest_page(board.registry(), "studio"))
+        view = self.cli("nest", "studio", "--overview").stdout
+        self.assertIn("14 days", view)
+        self.assertIn(str(a / "ROADMAP.md"), view)
+        self.assertTrue(nest.leadership("studio", ["mix"], a, [c]))
+        self.assertIn("You coordinate sound on mix", nest.session_text(a))
+        for leader, project in ((a, a), (c, self.root), (b, c), (other, a), (a, other)):
+            with self.assertRaises(ValueError):
+                nest.leadership("studio", ["invalid"], leader, [project])
+        self.assertEqual(self.cli("nest", "studio", "--finish", "cut").returncode, 0)
+        self.assertNotIn("coordinates cut", nest.session_text(b))
+        self.assertIn("plants coordinates release", nest.session_text(b))
+        nest.leadership("studio", ["release"])
+        self.assertNotIn("No extra planning", nest.session_text(b))
+        self.assertNotIn("plants coordinates", nest.session_text(a))
+        self.assertIn("audio coordinates mix", nest.session_text(c))
+        nest.join(a, "other")
+        self.assertNotIn("coordinates mix", nest.session_text(c))
+        self.assertNotIn("Leadership</h2>", board.nest_page(board.registry(), "studio"))
+
+    def test_only_the_direct_coordinator_gets_one_quiet_glance_at_milestone_close(self):
+        from colony import hints, nest
+        board.track(self.root)
+        a, b = self.project("audio"), self.project("sound")
+        for root in (self.root, a, b):
+            nest.join(root, "studio")
+        nest.set_flagship("studio", self.root)
+        nest.leadership("studio", ["release"], self.root, [a])
+        nest.leadership("studio", ["mix", "edit"], a, [b])
+        self.assertIn("--next-turn", nest.session_text(b))
+        path = b / "ROADMAP.md"
+        def glances(p):
+            return [n for n in board.notes(p) if n.get("kind") == "leadership"]
+        path.write_text(ROADMAP + "\n## M2 — Next\n- [~] R4 new work\n")
+        hints.check(b)
+        path.write_text(path.read_text() + "- [ ] R5 local change\n")
+        hints.check(b)
+        board.set_mark(b, "R2", "x")
+        hints.check(b)
+        self.assertFalse(glances(a))
+        board.set_mark(b, "R3", "x")
+        hints.check(b)
+        hints.check(b)
+        notice, = glances(a)
+        self.assertTrue(notice["quiet"])
+        for phrase in ("sound finished M1", "R4 new work", "mix, edit", "leave it there"):
+            self.assertIn(phrase, notice["text"])
+        self.assertFalse(glances(self.root))
+        nest.leadership("studio", ["mix", "edit"])
+        board.set_mark(b, "R4", "x")
+        board.set_mark(b, "R5", "x")
+        hints.check(b)
+        self.assertEqual(len(glances(a)), 1)
+
+    def test_leadership_suggestion_needs_two_current_holds_and_a_plan_readers_judgement(self):
+        from colony import architect, nest
+        board.track(self.root)
+        a, b = self.project("audio"), self.project("film")
+        for root in (self.root, a, b):
+            nest.join(root, "studio")
+        nest.set_flagship("studio", self.root)
+        first = ROADMAP.replace("water log", "recording. On hold: film and plants must release tracks")
+        both = first.replace("reminders", "mixing. On hold: film cannot schedule the edit")
+        path = a / "ROADMAP.md"
+        path.write_text(first)
+        self.assertEqual(nest.review(self.root), "", "one hold naming two peers is still one hold")
+        path.write_text(both)
+        self.assertEqual(nest.review(b), "", "one reading for the nest")
+        brief = architect.brief(self.root, architect.asked(self.root))
+        self.assertEqual(brief.count("audio R2 · on hold"), 1)
+        proposed = ("Leadership | audio R2 | audio R3 | Should film schedule the cut for both projects? | "
+                    "Two missed sessions delayed release. One schedule would avoid the clash. | A third handoff.")
+        nest.suggest(self.root, brief, "No concern.")
+        nest.suggest(self.root, brief, proposed.replace("audio R3", "audio R2"))
+        nest.suggest(self.root, brief, proposed.replace("audio R3", "audio R99"))
+        path.write_text(first)
+        nest.suggest(self.root, brief, proposed)
+        self.assertFalse(board.gates(self.root))
+        path.write_text(both)
+        with patch.object(architect, "seat", return_value=dict(program="codex", model="test", effort="high")), \
+                patch.object(architect, "waits", return_value=False), patch.object(architect, "stopped", return_value=False), \
+                patch.object(architect, "_compared_next", return_value=False), \
+                patch.object(architect, "_ask", return_value=dict(text=proposed, error=None)) as ask:
+            architect.visit(self.root, what="plan")
+            self.assertEqual(ask.call_count, 1)
+        gate, = board.gates(self.root)
+        self.assertTrue(board.due(gate))
+        self.assertIn("Two missed sessions", gate["why"])
+        self.assertFalse(nest.nests()["studio"].get("leadership"))
+        nest.suggest(self.root, brief, proposed)
+        board.answer_gate(self.root, gate["id"], "Keep current roles")
+        nest.suggest(self.root, brief, proposed)
+        self.assertEqual(len(board.gates(self.root)), 1)
+
     def test_a_flagship_hears_its_posture_its_nestmates_hear_who_leads_and_it_ends_when_it_leaves(self):
         from colony import nest
         board.track(self.root)
@@ -513,6 +625,7 @@ class NestTest(BoardBase):
         self.assertNotIn("books owns", told[0], "its own piece is no news")
         heard = [n["text"] for n in board.notes(flow) if "books started R90" in n["text"]]
         self.assertEqual(len(heard), 1, "and the home project")
+        self.assertTrue(all(n.get("low") for n in board.notes(flow) if "books started" in n["text"]))
         self.assertFalse([n for n in board.notes(books) if "R91" in n["text"] and "tagged" in n["text"]], "on its own piece")
         self.assertTrue([n for n in board.notes(books) if "R92" in n["text"] and "no decided home, for `loyalty`" in n["text"]
                          and "send plants one line" in n["text"]])

@@ -3,7 +3,7 @@
 A nest is a label several projects carry (one nest per project) and, optionally, a shared vision in the person's
 words: the why its projects build toward together, which each member's own vision serves. Each member knows its
 nestmates and that shared vision; a project outside the nest sees none of it. Much lighter than a shared project:
-no shared roadmap and no coordinated agents. Kept in nests.json in colony's home, keyed by project path, so a
+no shared roadmap. A member may coordinate priorities for named outcomes. Kept in nests.json in colony's home, keyed by project path, so a
 project closed and reopened (colony track) is still in its nest.
 
 A nest can have one flagship (R246): the member that holds its whole with the person. Its posture is in what it hears
@@ -36,12 +36,12 @@ def _locked():
 
 POSTURE = ("As its flagship, this project holds the nest's whole with the person: the shared vision, and the nest's "
            "chart (each member's next finished version tied to what the nest's next real-world step needs). It builds no "
-           "member's part. It weighs each new idea against the whole before the idea joins a member's plan. Where a "
+           "member's part. Leave local work to its builder. Weigh changes to shared outcomes. Where a "
            "decision touches more than one member, it brings the person one card for all of them. It gathers and relays; "
            "what is the person's to decide stays theirs.")
 MATES = ("{flagship} is its flagship: it holds the nest's shared vision and chart with the person. Where there is a "
-         "chart, this project's next finished version is what the nest's next landfall needs of it. Send the flagship "
-         "what crosses projects, and don't put to the person a question it has already put to them.")
+         "chart, this project's next finished version is what the nest's next landfall needs of it. Work directly on local tasks. "
+         "Use the closest responsible lead for shared decisions. Avoid duplicate questions to the person.")
 
 
 def nests():
@@ -117,7 +117,220 @@ def set_flagship(name, root):
     return True
 
 
+def leadership_lines(n):
+    return [f"{Path(row['lead']).name} coordinates {', '.join(Path(p).name for p in row['projects'])} "
+            f"on {row['scope']}" for row in n.get("leadership", [])]
+
+
+def _role(n, key):
+    lines = []
+    leads = [r for r in n.get("leadership", []) if r["lead"] == key]
+    follows = [r for r in n.get("leadership", []) if key in r["projects"]]
+    if leads:
+        lines.append(" ".join(
+            f"You coordinate {', '.join(Path(p).name for p in r['projects'])} on {r['scope']}." for r in leads) +
+            " Use `colony nest --overview` for progress. Trust one builder to see each outcome through. "
+            "Intervene only where the wider view changes the result. Count your involvement as a cost. "
+            "On delivery, retire each scope with `colony nest NAME --finish \"scope\"`.")
+    if follows:
+        lines.append(" ".join(f"{Path(r['lead']).name} coordinates {r['scope']}." for r in follows) +
+                     " Before adding work that changes another project or a shared commitment, use "
+                     "`colony send NAME --next-turn` for information or `--ask` if their input could change the decision. "
+                     "Keep local items local.")
+    if lines:
+        lines.append("Work directly. No extra planning, reports or sign-off. For a real conflict, "
+                     "compare the missing facts. The coordinator settles only shared priorities within approved "
+                     "scope, until delivery. Builders own technical choices and quality. Bring consequential "
+                     "tradeoffs and scope changes to the person.")
+    return " ".join(lines)
+
+
+def leadership(name, scopes, leader=None, projects=()):
+    """One parent per project. Assign named outcomes together, or retire them on delivery."""
+    scopes = list(dict.fromkeys(s.strip() for s in scopes))
+    if not scopes or not all(scopes):
+        raise ValueError("Name each shared outcome.")
+    with _locked():
+        data = nests()
+        if name not in data:
+            raise ValueError(f"No nest named {name}.")
+        n = data[name]
+        old = n.get("leadership", [])
+        rows = [row for row in old if row["scope"] not in scopes]
+        if leader is None:
+            if len(old) - len(rows) != len(scopes):
+                raise ValueError("Name an active leadership scope exactly as listed by colony nest.")
+        else:
+            lead = str(Path(leader).resolve())
+            members = sorted(set(str(Path(p).resolve()) for p in projects))
+            if not members or not {lead, *members} <= set(n["members"]):
+                raise ValueError("Choose a coordinator and projects in this nest.")
+            assigned = {r["scope"]: r for r in old}
+            for scope in scopes:
+                row = dict(lead=lead, projects=members, scope=scope)
+                if assigned.setdefault(scope, row) != row:
+                    raise ValueError("That scope already exists. Finish it before changing who leads it.")
+            rows = list(assigned.values())
+            if rows == old:
+                return False
+            parents = {}
+            for row in rows:
+                for child in row["projects"]:
+                    if parents.setdefault(child, row["lead"]) != row["lead"]:
+                        raise ValueError("A project already has a different coordinator.")
+            for child in parents:
+                seen = set()
+                while child in parents:
+                    if child in seen:
+                        raise ValueError("A project cannot lead itself, even indirectly.")
+                    seen.add(child)
+                    child = parents[child]
+        before = {p: _role(n, p) for p in n["members"]}
+        n["leadership"] = rows
+        _save(data)
+        _role_changes(name, n, before)
+    return True
+
+
+def _role_changes(name, n, before):
+    for key, prior in before.items():
+        role = _role(n, key)
+        if role != prior and Path(key).is_dir():
+            board.add_note(Path(key), None, f"{name} leadership now. " + (role or "Your scoped assignment has ended."),
+                           author="colony", low=True)
+
+
+def milestone_glance(root, road, closed):
+    """Use the existing close event. One quiet glance for the direct coordinator, across all its scopes."""
+    from . import lead, reckoning
+    n = nests().get(nest_of(root), {})
+    keys = _selves(root)
+    rows = [r for r in n.get("leadership", []) if any(p in keys for p in r["projects"])]
+    if not rows:
+        return
+    milestones = [m for m in road["milestones"] if not reckoning._later(m)]
+    finished = [f"{m['id']} · {m['title']}" for m in milestones if m["id"] in closed]
+    if not finished:
+        return
+    target = Path(lead.info(rows[0]["lead"])["lead"])
+    if not target.is_dir():
+        return
+    remaining = [i for m in milestones for i in m["items"] if i["state"] != "done"]
+    active = next((i for i in remaining if i["state"] == "doing" and not i.get("held")), None)
+    now = f" In progress · {active['id']} {board.plain(active['text'])[:100]}." if active else ""
+    waiting = sum(bool(i.get("held")) for i in remaining)
+    scopes = ", ".join(r["scope"] for r in rows)
+    board.add_note(target, None, f"{lead.plan_root(root).name} finished {', '.join(finished)}. "
+                   f"{len(remaining)} items still open, {waiting} on hold.{now} "
+                   f"Check progress at a glance on {scopes}. Use existing results. "
+                   "If on track, leave it there. No new review or progress request.",
+                   author="colony", quiet=True, kind="leadership")
+
+
+def overview(name):
+    """Existing plan records only. A hold naming another member is evidence to read, not a diagnosis."""
+    from . import jobs
+    n = nests()[name]
+    members = [Path(p) for p in n["members"] if Path(p).is_dir()]
+    lines = leadership_lines(n)
+    waits = {}
+    since = time.time() - 14 * 86400
+    for root in members:
+        plan = board.items(board.roadmap(root))
+        times = board.item_times(root) or {}
+        recent = [k for k, v in times.items() if k in plan and (v.get("at") or 0) >= since
+                  and v["state"] in ("done", "verify")]
+        added = sum(k in plan and (v.get("created") or 0) >= since for k, v in times.items())
+        reopened = sum((v.get("returned_at") or 0) >= since for v in times.values())
+        costs = {k: sum(sum((r.get(side) or {}).values()) for side in ("lead", "helpers"))
+                 for k, r in jobs.item_uses(root).items() if k in recent}
+        active = [i for i in plan.values() if i["state"] == "doing" and not i.get("held")]
+        lines.append(f"{root.name} · 14 days · {added} added, {len(recent)} finished or ready to try, "
+                     f"{reopened} reopened" + (f", highest recorded estimate {max(costs, key=costs.get)} "
+                     f"${max(costs.values()):.2f}" if costs else ""))
+        lines.extend(f"  Building {i['id']} · {board.plain(i['text'])[:100]}" for i in active[:3])
+        for k in sorted(recent, key=lambda k: times[k]["at"], reverse=True)[:2]:
+            lines.append(f"  {board.LABEL[times[k]['state']]} {k} · {board.plain(plan[k]['text'])[:100]}")
+        for iid, item in plan.items():
+            if not item.get("held"):
+                continue
+            text = item["text"] + " " + item["desc"]
+            match = board.still_held(text)
+            reason = (text[match.end():] if match else board.hold_line(text, board.item_details(root, iid)))
+            reason = reason.strip(" :.")[:220]
+            for peer in members:
+                if peer != root and re.search(rf"(?<!\w){re.escape(peer.name)}(?!\w)", reason, re.I):
+                    pair = tuple(sorted((root.name, peer.name)))
+                    waits.setdefault(pair, {})[f"{root.name} {iid}"] = reason
+    return lines, waits
+
+
+def wait_lines(groups):
+    evidence = {ref: why for group in groups for ref, why in group.items()}
+    return [f"{ref} · on hold · {why}" for ref, why in evidence.items()]
+
+
+def review(root):
+    """A single existing plan reader can see the wider picture. Do not start a review for this."""
+    name = nest_of(root)
+    n = nests().get(name, {})
+    members = n.get("members", [])
+    if len(members) < 2 or (n.get("flagship") or members[0]) not in _selves(root):
+        return ""
+    lines, waits = overview(name)
+    repeated = [group for group in waits.values() if len(group) >= 2]
+    if not repeated and not n.get("leadership"):
+        return ""
+    lines.insert(0, f"## {name} · shared outcomes and the cost of coordinating them")
+    lines.append("Weigh elapsed time, cost and quality against usable results. Leave healthy work alone.")
+    if repeated:
+        lines.extend(wait_lines(repeated)[:9])
+        lines.append("Holds can be appropriate. Only if two different items above show a shared scheduling problem "
+                     "with a concrete loss, including delay caused by leadership itself, one of your two questions "
+                     "may go to the person's Inbox. Propose a limited change or removal, never an extra review. "
+                     "Skip existing trials and ordinary dependencies. Use one plain line exactly in this format "
+                     "with actual references from one pair: Leadership | Project R1 | Project R2 | Should ...? | "
+                     "observed impact and expected benefit | risk. Otherwise omit the line.")
+    return "\n".join(lines)
+
+
+def suggest(root, brief, answer):
+    """The architect supplies judgement. Recheck live evidence, and never ask twice on the same evidence."""
+    line = next((s for s in answer.splitlines() if s.startswith("Leadership | ")), "")
+    if not line:
+        return
+    fields = [s.strip() for s in line.split("|")]
+    if len(fields) != 6 or not all(fields):
+        return
+    _, a, b, question, impact, risk = fields
+    if a == b or not question.endswith("?"):
+        return
+    name = nest_of(root)
+    if not name or f"## {name} · shared outcomes and the cost of coordinating them" not in brief:
+        return
+    n = nests().get(name, {})
+    if not n.get("members") or (n.get("flagship") or n["members"][0]) not in _selves(root):
+        return
+    group = next((g for g in overview(name)[1].values() if a in g and b in g), None)
+    if not group or any(f"{ref} · on hold · {group[ref]}" not in brief.splitlines() for ref in (a, b)):
+        return
+    prefix = f"{name} leadership · "
+    with _locked():
+        for gate in board.gates(root):
+            why = gate.get("why", "")
+            if gate["question"] == question or (why.startswith(prefix) and (
+                    not gate["answer"] or {a, b} & set(why.splitlines()[0].split(" · ")))):
+                return
+        yes, no = "Try this change", "Keep current roles"
+        return board.add_gate(root, question, why=f"{prefix}{a} · {b}\n{impact}", options=[yes, no],
+                              recommended=yes, sides={yes: {"against": risk}, no: {"for": "No change to ownership."}})
+
+
 def _unflag(n, key):
+    if n.get("leadership"):
+        before = {p: _role(n, p) for p in [key, *n["members"]]}
+        n["leadership"] = [r for r in n["leadership"] if key != r["lead"] and key not in r["projects"]]
+        _role_changes("Nest", n, before)
     if n.get("flagship") == key:
         n.pop("flagship")
 
@@ -231,6 +444,12 @@ def _about(root, kept=None):
               else " It has no shared vision yet.")
     lead = flagship(name)
     role = (" " + POSTURE if is_flagship(root) else " " + MATES.format(flagship=lead.name) if lead else "")
+    n = nests().get(name, {})
+    for key in _selves(root):
+        if key in n.get("members", []):
+            if scope := _role(n, key):
+                role += " " + scope
+            break
     return f"Its nestmates: {mates} (colony projects; write to them with colony send).{role}{_register_line(root)}{shared}"
 
 
@@ -406,11 +625,11 @@ def check_pieces(root):
                         seams.setdefault(m, []).append(row)
         named = lambda rs: ", ".join(f"{r['piece'] or r['key']} (`{r['key']}`)" for r in rs)
         lines = [f"{Path(h).name} owns {named(rs)} by the nest's "
-                 f"register ({path}): read the row{'s' if len(rs) > 1 else ''} and agree the seam with {Path(h).name} "
-                 f"before you build (colony send {Path(h).name} \"...\")." for h, rs in theirs.items()]
+                 f"register ({path}). Use the agreed boundary. Only if it changes or is unclear, settle that with "
+                 f"{Path(h).name} before you build." for h, rs in theirs.items()]
         lines += [f"{named(rs)} {'is' if len(rs) == 1 else 'are'} split with {Path(m).name} by the register: read "
-                  f"the row{'s' if len(rs) > 1 else ''} for which side is yours, and tell {Path(m).name} what you will "
-                  "build there before you build it." for m, rs in seams.items()]
+                  f"the row{'s' if len(rs) > 1 else ''} for which side is yours. Tell {Path(m).name} only if its side "
+                  "is affected and it hasn't heard already." for m, rs in seams.items()]
         if unknown:
             lines.append(f"The register has no row, or no decided home, for {', '.join(f'`{k}`' for k in unknown)}: "
                          + ("add one, with its home, before you build." if is_flagship(root) else
@@ -422,15 +641,14 @@ def check_pieces(root):
         for h, rs in theirs.items():
             if Path(h).is_dir():
                 board.add_note(Path(h), None, f"{root.name} started {iid} \"{it['text'][:160]}\", on {named(rs)}"
-                               + f", which the {name} nest's register gives to you ({path}). It is told to agree the "
-                               "seam with you before it builds: answer what it asks, and tell it what of your plan for "
-                               "that piece it needs.", author="colony", quiet=True)
+                               + f", which the {name} nest's register gives to you ({path}). Reply only for a concrete "
+                               "question or conflict with your work.", author="colony", low=True)
         for m, rs in seams.items():
             if Path(m).is_dir():
                 board.add_note(Path(m), None, f"{root.name} started {iid} \"{it['text'][:160]}\", on {named(rs)}"
-                               + f", which the {name} nest's register splits with you ({path}). It is told to say what "
-                               "it will build there before it builds: answer where it touches your side.",
-                               author="colony", quiet=True)
+                               + f", which the {name} nest's register splits with you ({path}). Reply only for a concrete "
+                               "question or conflict with your work.",
+                               author="colony", low=True)
         told[iid] = board.now()
     board.save_json(seen, {"states": now, "told": told})
 

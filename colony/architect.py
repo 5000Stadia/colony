@@ -695,6 +695,11 @@ def brief(root, what):
             + (f"The items marked finished since your last reading are what was built since; their details files: "
                f"{', '.join(files) or 'none (their lines above are all there is)'}. " if done else "")
             + f"An item's details are in {shown(details)}/R#.md where it has one.")
+    from . import nest
+    try:
+        shared = nest.review(root)
+    except (OSError, ValueError, KeyError):
+        shared = ""  # a missing nestmate's records must not block a plan reading
     counts, story = _counts(root), _history(root, road)
     shown_by = (("the counts and the history above" if story else "the counts above")
                 if any(m["items"] and m["id"] in counts for m in road["milestones"]) else
@@ -712,7 +717,8 @@ def brief(root, what):
                  "milestone: what its arrival does not need)",
                  "how the parts hang together: what shares an idea or code, what waits on what, what says the same "
                  "thing twice",
-                 f"how the work has gone: {history}"]
+                 f"how the work has gone: {history}. Where a stretch stands out, weigh the time and cost against "
+                 "what became usable and the quality it required. Growth alone says little"]
         if done:
             shape.append("what the work finished since your last reading shows that the plan ahead has not taken in")
         if len(what.get("closed") or []) > 1:
@@ -741,6 +747,7 @@ def brief(root, what):
              "## In the person's own words", road["vision"].strip() + _vision_notes(root),
              "## The roadmap", _roadmap_text(road, marks, counts),
              *(["## How the work has gone", story] if story else []),
+             *([shared] if shared else []),
              "## What to read",
              read + f"\nRead under {folder}, read-only: the marked items' details files first, then whatever your "
              "judgement turns on (code, documents, results). Don't survey the project for its own sake.",
@@ -1103,7 +1110,9 @@ def visit(root, what=None, now=None):
         st["sig"] = None                               # looked at afresh on the next pass
         _save(root, st)
     if said and what["kind"] == "plan":
+        from . import nest
         _counted()
+        nest.suggest(root, text, body)
     if pair:
         try:
             compare(root, what, pair, vid)

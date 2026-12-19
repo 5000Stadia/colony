@@ -2,7 +2,7 @@
 
 Other projects: `colony projects`; ask with `colony send NAME --ask "..."`, answer with `colony reply ID "..."`. Mail
 arrives by itself. Plain mail starts a turn for an idle recipient when it needs them; mail with nothing to act on at
-once (a heads-up, a name corrected) goes with `--quiet`, handed with their next prompt, starting none.
+once (a heads-up, a name corrected) goes with `--next-turn`, handed with their next prompt, starting none. Use `--quiet` when the idle check may wake them.
 
 In a nest, what the person answers on a nestmate's board reaches you as a count, never one by one: `colony nest
 --answers` lists their answers to its questions and their verdicts on its items since you last read them (`--since

@@ -268,7 +268,16 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   items go into those items' descriptions or specs.
 - **Nests:** projects that share a purpose share a nest (a business and its departments, a holodeck and its
   parts, D&D and its campaigns). A nest has its own page (its shared vision, projects, links, demos and the
-  standards you set for it); nothing crosses into another nest.
+  standards you set for it). Under **Leadership**, an existing member can settle scheduling conflicts for
+  named shared outcomes. Builders make technical decisions and work directly. Before adding an item they flag
+  only changes to shared commitments or another project's work. Information sent with `colony send NAME --next-turn`
+  waits for a real turn without waking anyone or calling a reader. A decision that needs the lead goes by `--ask`.
+  A milestone close brings the direct coordinator a quiet progress summary. Each assignment ends at delivery.
+  For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
+  within Studio. `colony nest Studio --overview` reads existing records. `colony nest Studio --finish "festival cut"`
+  removes the assignment. A member can lead one group and work under another lead. During an existing plan
+  reading, the architect can suggest a limited change in the Inbox when two holds involving the same projects
+  show a concrete cost. The suggestion changes no roles on its own.
 - **Showcase:** each project's lab-style page of deliverables worth seeing, newest first: what it is and how to
   see or try it, with older ones kept as its history. Comment if you like; it reaches the agent, and
   nothing waits on you. How hands-on you are is yours to set.
@@ -316,7 +325,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   carry on once the network is back. A console frozen mid-work (its working timer unchanged for 15 minutes)
   is restarted in the same conversation and told to carry on, up to 3 times a day; after that, you hear of it.
 - **Projects talk to each other:** `colony send NAME "…"` (`--ask` for an answer, `--quiet` for a
-  low-priority note that waits for the recipient's next turn instead of starting one), `colony reply`,
+  low-priority note that can start a turn at the idle check), `colony reply`,
   and `colony projects` lists them with their goals, so an agent asks rather than guesses. Sends report
   queued status; known delivery or reply delays return the reason to the sender. Mail stays queued for
   retry, and a session handoff is recorded separately from an answer. Routing and explicit wake requests use

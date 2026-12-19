@@ -174,6 +174,8 @@ def check(root):
     from . import lead
     if lead.info(root)["lead"] != str(Path(root).resolve()):
         return          # a shared project's plan is its lead's to judge: the lead hears, a helper is spared the turn
+    from . import nest
+    nest.milestone_glance(root, road, new)
     found = open_hints(root)
     if found:
         board.add_note(root, None, f"{', '.join(new)} finished. Shape hints, read by rule from the plan (yours to judge; "

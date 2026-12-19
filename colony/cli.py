@@ -2095,14 +2095,17 @@ def cmd_send(a):
     from . import mail
     try:
         m = mail.send(a.to, mail.read_text(a.text), ask=a.ask, urgent=a.urgent, dev=getattr(a, 'dev', False),
-                      quiet=getattr(a, 'quiet', False))
+                      quiet=getattr(a, 'quiet', False), next_turn=getattr(a, 'next_turn', False))
+    except ValueError as err:
+        raise SystemExit(str(err))
     except KeyError:
         raise SystemExit(f"no project named {a.to}; `colony projects` lists them")
     except (OSError, RuntimeError) as err:            # each says whether the message was queued
         raise SystemExit(str(err))
     delivery = m.get('delivery', {})
     # what happens to it, said plainly: "for session handoff" read as "at their next session" (a project, Nov 28)
-    when = ("it waits for their next turn or 50 minutes of their sitting idle; idle longer or asleep, it wakes them "
+    when = ("it goes with their next turn and never starts one" if m.get("low") else
+            "it waits for their next turn or 50 minutes of their sitting idle; idle longer or asleep, it wakes them "
              "only if a small model reading it finds it needs them" if m.get("quiet") else
             "it reaches them even mid-turn" if m.get("urgent") else
             "it reaches them when their current turn ends, and starts a turn if they are idle or asleep")
@@ -2489,6 +2492,27 @@ def cmd_close(a):
 
 def cmd_nest(a):
     from . import board, nest
+    if a.overview:
+        name = a.name or nest.nest_of(board.root_of())
+        if name not in nest.nests():
+            raise SystemExit("Choose an existing nest.")
+        from . import lead
+        lines, waits = nest.overview(name)
+        print("\n".join(lines + nest.wait_lines(waits.values())))
+        for member in nest.nests()[name]["members"]:
+            print(f"{Path(member).name} · full roadmap · {lead.plan_path(member)}")
+        return 0
+    if a.lead or a.scope or a.finish:
+        if not a.name or (a.finish and (a.lead or a.projects or a.scope)) or not (
+                a.finish or (a.lead and a.projects and a.scope)):
+            raise SystemExit('colony nest NAME PROJECT... --lead PROJECT --scope "outcome" or NAME --finish "outcome"')
+        try:
+            changed = nest.leadership(a.name, a.finish or a.scope, _project(a.lead) if a.lead else None,
+                                      [_project(n) for n in a.projects])
+        except ValueError as e:
+            raise SystemExit(str(e))
+        print("Leadership updated." if changed else "Leadership unchanged.")
+        return 0
     if a.answers:
         root = board.root_of()
         if not nest.nest_of(root):
@@ -2585,6 +2609,8 @@ def cmd_nest(a):
         first = (n.get("vision") or "").strip().splitlines()
         print(f"{name}: {', '.join(Path(p).name + (' (flagship)' if p == n.get('flagship') else '') for p in n.get('members', [])) or '(no projects)'}"
               + (f"\n  shared vision: {first[0][:100]}" if first else ""))
+        for line in nest.leadership_lines(n):
+            print("  " + line)
         for k, row in enumerate(n.get("standards", []), 1):
             print(f"  standard {k}: \"{row['words']}\"" + (f" (said in {row['from']})" if row.get("from") else ""))
     return 0
@@ -2914,6 +2940,7 @@ def main(argv=None):
     p.add_argument("--urgent", action="store_true", help="deliver even mid-turn, not when the turn ends")
     p.add_argument("--dev", action="store_true", help="a report of where colony's shape got in your way: tagged, and "
                    "quiet (it waits for the recipient's next turn or idle mark; past that, it wakes them only if it needs them)")
+    p.add_argument("--next-turn", action="store_true", help="informational only, never start a turn or call a mail reader")
     p.add_argument("--quiet", action="store_true", help="low priority, nothing to act on at once: it waits for the "
                    "recipient's next turn, handed with its prompt, or for 50 minutes of their sitting idle (a turn "
                    "of its own then); reaching them idle longer or asleep, a small model reads it and wakes them "
@@ -3115,6 +3142,10 @@ def main(argv=None):
     p.add_argument("--since", metavar="DAY", help="with --answers: look back from a day (2026-11-18); marks nothing read")
     p.add_argument("--flagship", nargs="?", const="", metavar="PROJECT", help="make a member (default: this project) the "
                    "nest's flagship, which holds its whole with the person; one per nest")
+    p.add_argument("--lead", metavar="PROJECT", help="coordinator for the named projects and approved outcomes")
+    p.add_argument("--scope", action="append", help="one approved shared outcome (repeat for more)")
+    p.add_argument("--finish", action="append", help="end leadership of this outcome")
+    p.add_argument("--overview", action="store_true", help="show progress and shared waits from existing records")
     p.add_argument("--register", metavar="PATH", help="the nest's register of who owns what, a Markdown file its flagship "
                    "keeps: each row's Piece cell starts with its key in backticks, its Home cell with the member that owns it")
     p.set_defaults(fn=cmd_nest)

@@ -39,6 +39,10 @@ the item's details if the hold was recorded there. Start the next approved check
 
 Before adding or scheduling work, read the whole plan including Later. Where the new piece belongs within an
 open item, widen that item's line and details. Otherwise place it in the milestone it serves.
+In a nest, keep local work local. Before adding an item that changes another project's work or a shared
+commitment, tell its coordinator (otherwise the flagship, if any) once what changes. Use `colony send NAME
+--next-turn "impact"` for information. Use `--ask` only where their input could change the decision. Carry on
+unless a real conflict blocks the work.
 
 The roadmap stays small: a finished item is its terse title; an open one is its title, one line of why, and
 `(related: R5, R9)` for the 0-3 items that bear on it. Everything else about an item (the person's words, readings,
