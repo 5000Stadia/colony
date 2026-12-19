@@ -471,6 +471,36 @@ class NestTest(BoardBase):
         self.assertNotIn("coordinates mix", nest.session_text(c))
         self.assertNotIn("Leadership</h2>", board.nest_page(board.registry(), "studio"))
 
+    def test_overview_pairs_success_with_activity_without_starting_work(self):
+        from colony import measures, nest, reckoning
+        board.track(self.root)
+        nest.join(self.root, "studio")
+        path = self.root / "ROADMAP.md"
+        self.assertIn("Vision · A tool for my plants.", self.cli("nest", "studio", "--overview").stdout)
+        path.write_text(ROADMAP.replace("A tool for my plants.", "## Vision\nGrow food.\n\n"
+                        "**How we’ll know.**\n- We eat what we grow.\n- Another goal.") +
+                        "\n- [?] R4 first harvest\n\n## Measures\nMeasure: meals / 10 · count: meals.sh\n"
+                        "Measure: taste · judge: sample the kitchen notes\n")
+        now = time.time()
+        snapshot = {str(self.root): dict(at=now, milestones={
+            "M1": dict(title="v1: it works for me", open=[3, 1, None, None])})}
+        times = dict(R2=dict(state="doing", at=now-20*86400), R4=dict(state="verify", at=now))
+        recorded = [dict(name="meals", how="count", what="meals.sh", at="2026-01-01T00:00Z", value=0),
+                    dict(name="taste", how="judge", what="earlier method", at="2026-01-01T00:00Z", value=9)]
+        with patch.object(reckoning, "kept", return_value=snapshot), patch.object(board, "item_times", return_value=times), \
+                patch.object(measures, "taken", return_value=recorded), patch.object(measures, "take") as take, \
+                patch.object(board, "add_note") as note, patch.object(board, "add_gate") as gate:
+            view = "\n".join(nest.overview("studio")[0])
+            self.assertLess(view.index("How we'll know · We eat what we grow."), view.index("14 days"))
+            for phrase in ("meals · 0 on 2026-01-01 · target 10", "taste · no current reading",
+                           "1 → 3", "0 finished, 1 ready to try", "marked in progress for 20d"):
+                self.assertIn(phrase, view)
+            self.assertNotIn("Another goal", view)
+            self.assertEqual(nest.review(self.root), "")
+            take.assert_not_called()
+            note.assert_not_called()
+            gate.assert_not_called()
+
     def test_only_the_direct_coordinator_gets_one_quiet_glance_at_milestone_close(self):
         from colony import hints, nest
         board.track(self.root)

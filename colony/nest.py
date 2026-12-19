@@ -129,8 +129,8 @@ def _role(n, key):
     if leads:
         lines.append(" ".join(
             f"You coordinate {', '.join(Path(p).name for p in r['projects'])} on {r['scope']}." for r in leads) +
-            " Use `colony nest --overview` for progress. Trust one builder to see each outcome through. "
-            "Intervene only where the wider view changes the result. Count your involvement as a cost. "
+            " Use `colony nest --overview` to judge what people can now do at the promised quality. "
+            "Trust one builder per outcome. Intervene only where the wider view helps, counting your own cost. "
             "On delivery, retire each scope with `colony nest NAME --finish \"scope\"`.")
     if follows:
         lines.append(" ".join(f"{Path(r['lead']).name} coordinates {r['scope']}." for r in follows) +
@@ -222,21 +222,58 @@ def milestone_glance(root, road, closed):
     scopes = ", ".join(r["scope"] for r in rows)
     board.add_note(target, None, f"{lead.plan_root(root).name} finished {', '.join(finished)}. "
                    f"{len(remaining)} items still open, {waiting} on hold.{now} "
-                   f"Check progress at a glance on {scopes}. Use existing results. "
+                   f"Check {scopes} at a glance against the promised result. Use existing evidence "
+                   "(`colony nest --overview`). "
                    "If on track, leave it there. No new review or progress request.",
                    author="colony", quiet=True, kind="leadership")
 
 
+def _outlook(root, road, snapshot):
+    """Short excerpts and observations already on file. Never run a measure for a glance."""
+    from . import measures, reckoning
+    goal = road["goal"] or ""
+    criterion = re.search(r"(?im)^[#* ]*how we['’]ll know\b[^\n:.]*(?:[:.]|$)\**\s*", goal)
+    proof = goal[criterion.end():].strip() if criterion else ""
+    if goal:
+        excerpt = re.split(r"\n(?:\s*\n|[-*#] |\d+\. )", proof or goal, maxsplit=1)[0]
+        label = "How we'll know" if proof else "Vision"
+        yield f"  {label} · " + board.short(excerpt.lstrip("- "), 400)
+    for m in measures.summary(root)[:3]:
+        last = m["last"]
+        value = "no current reading"
+        if last and all(last.get(k) == m[k] for k in ("how", "what")) and last["value"] is not None:
+            value = measures.fmt(last["value"]) + " on " + last["at"][:10]
+        target = f" · target {measures.fmt(m['target'])}" if m["target"] is not None else ""
+        yield f"  {m['name']} · {value}{target}"
+    for m in road["milestones"]:
+        if reckoning._later(m) or not any(i["state"] == "doing" and not i.get("held") for i in m["items"]):
+            continue
+        label = board.short(f"{m['id']} {m['title']}", 85)
+        trend = ""
+        saved = snapshot.get("milestones", {}).get(m["id"])
+        if saved and saved["title"] == m["title"] and saved["open"][1] is not None:
+            day = time.strftime("%Y-%m-%d", time.localtime(snapshot["at"]))
+            trend = f" · open items in week ending {day} · {saved['open'][1]} → {saved['open'][0]}"
+        yield f"  {label}{trend}"
+
+
 def overview(name):
     """Existing plan records only. A hold naming another member is evidence to read, not a diagnosis."""
-    from . import jobs
+    from . import jobs, reckoning
     n = nests()[name]
     members = [Path(p) for p in n["members"] if Path(p).is_dir()]
     lines = leadership_lines(n)
+    lines.append("What can someone now do at the promised quality? If the standard is unclear, a strong "
+                 "example of the same task can clarify it without expanding scope. A number that can improve "
+                 "while the result worsens is only a clue. For surprising time or cost, distinguish necessary "
+                 "work from waiting, repetition or added scope. Leave healthy work alone.")
     waits = {}
-    since = time.time() - 14 * 86400
+    snapshots = reckoning.kept()
+    now = time.time()
+    since = now - 14 * 86400
     for root in members:
-        plan = board.items(board.roadmap(root))
+        road = board.roadmap(root)
+        plan = board.items(road)
         times = board.item_times(root) or {}
         recent = [k for k, v in times.items() if k in plan and (v.get("at") or 0) >= since
                   and v["state"] in ("done", "verify")]
@@ -245,12 +282,19 @@ def overview(name):
         costs = {k: sum(sum((r.get(side) or {}).values()) for side in ("lead", "helpers"))
                  for k, r in jobs.item_uses(root).items() if k in recent}
         active = [i for i in plan.values() if i["state"] == "doing" and not i.get("held")]
-        lines.append(f"{root.name} · 14 days · {added} added, {len(recent)} finished or ready to try, "
+        lines.append(root.name)
+        lines.extend(_outlook(root, road, snapshots.get(str(root), {})))
+        ready = sum(times[k]["state"] == "verify" for k in recent)
+        lines.append(f"  Whole plan · 14 days · {added} added, {len(recent) - ready} finished, {ready} ready to try, "
                      f"{reopened} reopened" + (f", highest recorded estimate {max(costs, key=costs.get)} "
                      f"${max(costs.values()):.2f}" if costs else ""))
-        lines.extend(f"  Building {i['id']} · {board.plain(i['text'])[:100]}" for i in active[:3])
+        active.sort(key=lambda i: times.get(i["id"], {}).get("at") or now)
+        for i in active[:3]:
+            start = times.get(i["id"], {}).get("at")
+            age = f" · marked in progress for {board.took(now - start)}" if start and start < now else ""
+            lines.append(f"  Building {i['id']}{age} · {board.short(board.plain(i['text']), 100)}")
         for k in sorted(recent, key=lambda k: times[k]["at"], reverse=True)[:2]:
-            lines.append(f"  {board.LABEL[times[k]['state']]} {k} · {board.plain(plan[k]['text'])[:100]}")
+            lines.append(f"  {board.LABEL[times[k]['state']]} {k} · {board.short(board.plain(plan[k]['text']), 100)}")
         for iid, item in plan.items():
             if not item.get("held"):
                 continue
@@ -282,7 +326,6 @@ def review(root):
     if not repeated and not n.get("leadership"):
         return ""
     lines.insert(0, f"## {name} · shared outcomes and the cost of coordinating them")
-    lines.append("Weigh elapsed time, cost and quality against usable results. Leave healthy work alone.")
     if repeated:
         lines.extend(wait_lines(repeated)[:9])
         lines.append("Holds can be appropriate. Only if two different items above show a shared scheduling problem "

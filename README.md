@@ -274,7 +274,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   waits for a real turn without waking anyone or calling a reader. A decision that needs the lead goes by `--ask`.
   A milestone close brings the direct coordinator a quiet progress summary. Each assignment ends at delivery.
   For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
-  within Studio. `colony nest Studio --overview` reads existing records. `colony nest Studio --finish "festival cut"`
+  within Studio. `colony nest Studio --overview` puts an excerpt from each project's success criteria or vision
+  and its recorded measures beside weekly changes in open milestone items, time in progress, cost and shared waits.
+  The lead chooses evidence for the actual task. Counts alone trigger no action. A strong example can help
+  clarify the standard without adding requirements. `colony nest Studio --finish "festival cut"`
   removes the assignment. A member can lead one group and work under another lead. During an existing plan
   reading, the architect can suggest a limited change in the Inbox when two holds involving the same projects
   show a concrete cost. The suggestion changes no roles on its own.
