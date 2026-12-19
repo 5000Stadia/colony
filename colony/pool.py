@@ -661,12 +661,11 @@ def _helper_pick(key, tier, minimum):
         pick = selection.auto(key, tier)
     except selection.Unavailable:
         return None, "it has no pick for the tier"
-    if minimum is not None:
-        score, _ = _measured(pick)
-        if score is None:
-            return None, "its pick isn't measured yet"
-        if score < minimum:
-            return None, f"its pick scores {score:.2f}, below {minimum:.2f} for this tier"
+    score, _ = _measured(pick)
+    if score is None:
+        return None, "its pick isn't measured yet"
+    if score < minimum:
+        return None, f"its pick scores {score:.2f}, below {minimum:.2f} for this tier"
     return pick, ""
 
 
@@ -705,7 +704,7 @@ def choose(root, tier, now=None):
     """Place a helper on another program's comparable pick by its pace zone, then its pace-weighted cost.
     {program, model, effort, why, passed, zones}; `passed` records reasons for skipping programs, and `zones` records
     each program ranked by pace. A tier the project chose its own model for stays its own. Its own program past the
-    project's week limit for it gives the tier to another program with room, price aside.
+    project's week limit for it gives the tier to a comparable program with room, price aside.
     A week marked for early reset can take a comparable helper before the weeks' costs are measured."""
     from . import selection, turbo, usage
     now = time.time() if now is None else now
@@ -730,31 +729,12 @@ def choose(root, tier, now=None):
         out["unverified"] = key
     if not _crossable(root, tier, mine):
         return out
-    limited = _limited(root, home)
-    if limited:
-        # the person's week limit for its own program: nothing new starts there, so the tier goes to the first other
-        # program with room, at its own pick, whatever the price (Dec 1: a project's helper went to Claude, kept for
-        # Codex by the person's word); with none, it stays, and the project's hold is the bar (usage.check)
-        for key in providers.PROVIDERS:
-            if key == home or key in out["passed"]:
-                continue
-            # Dec 10: the weekly-cap fallback sent a helper to Codex at 44% weekly and 100% for five hours.
-            shut = _shut(root, key, now) or usage.builds_stop(key, now)
-            if shut:
-                out["passed"][key] = shut
-                continue
-            theirs, why = _helper_pick(key, tier, None)
-            if why:
-                out["passed"][key] = why
-                continue
-            return dict(out, program=key, model=theirs["model"], effort=theirs.get("effort"),
-                        why=f"{providers.get(home).label}'s {limited.replace('its week', 'week')}, so nothing new starts there")
-        return out
     score, cost = _measured(mine)
     if score is None:
         return out
     minimum = crossing_score(score, mine.get("target"))
-    preferred = _preference(root, now)
+    limited = _limited(root, home)
+    preferred = None if limited else _preference(root, now)
     if preferred and not preferred[1].get("all_tiers"):
         name, key = preferred[0], preferred[1]["program"]
         if not _shut(root, key, now) and not usage.builds_stop(key, now):
@@ -778,7 +758,13 @@ def choose(root, tier, now=None):
         if why:
             out["passed"][key] = why
             continue
+        if limited:
+            # A cap removes home from consideration. The same eligibility checks still apply elsewhere.
+            return dict(out, program=key, model=theirs["model"], effort=theirs.get("effort"),
+                        why=f"{providers.get(home).label}'s {limited.replace('its week', 'week')}, so nothing new starts there")
         candidates[key] = theirs
+    if limited:
+        return out  # No eligible alternative. The launch check holds the helper at home.
     weeks = {key: week_position(key, now) for key in candidates}
     zones = out["zones"] = routing_zones(weeks, turbo.load(), board.registry()["settings"], now, helpers=True)
     home_zone = zones[home]
@@ -828,6 +814,8 @@ def choose_second_review(root, usual, first_provider, now=None):
     if usual["program"] != first_provider or usual.get("all_tiers"):
         return usual
     home = providers.key(providers.of(root))
+    if usual["program"] == home and _limited(root, home):
+        return usual  # Pairing cannot reopen a blocked placement.
     try:
         mine = selection.helper(root, "routine")
     except selection.Unavailable:

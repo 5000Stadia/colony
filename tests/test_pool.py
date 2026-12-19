@@ -536,8 +536,8 @@ class PoolTest(unittest.TestCase):
 
     def test_its_own_program_past_the_persons_week_limit_sends_the_tier_to_one_with_room(self):
         # Dec 1: the person kept new work off Claude until its reset; a project's routine helper still went to Claude
-        self.holds["codex"] = 100.0                      # dearer, and less smart: the person's word decides, not price
-        self.other = pick("gpt-6.2-sol", "low", 49.0, 0.41)
+        self.holds["codex"] = 100.0                      # dearer, but still qualified for the role
+        self.other = pick("gpt-6.2-sol", "medium", 51.8, 0.41)
         self.weeks["claude"] = (94, self.now + 3 * 86400)
         with patch.object(usage, "week_limits", lambda root: {"claude": 90}):
             got = pool.choose(self.root, "routine", self.now)
@@ -550,7 +550,28 @@ class PoolTest(unittest.TestCase):
             self.assertIn("used up", got["passed"]["codex"])
         self.weeks["codex"] = (50, self.now + 3.5 * 86400)
         with patch.object(usage, "week_limits", lambda root: {"claude": 95}):
+            self.other = pick("gpt-6.2-sol", "low", 49.0, 0.41)
+            self.assertIn("below 51.80", pool.choose(self.root, "routine", self.now)["passed"]["codex"])
+            self.other = pick("gpt-6.2-sol", "medium", 51.8, 0.41)
+            self.weeks["codex"] = self.weeks["claude"] = (50, self.now + 3.5 * 86400)
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "short of the limit: price decides")
+
+    def test_a_week_limit_never_waives_the_helper_score_check(self):
+        with patch.object(usage, "week_limits", return_value={"claude": 50}), patch.object(hand, "start") as launch:
+            for home, other, reason in ((51.8, 49, "below 51.80"), (51.8, 51.7, "below 51.80"),
+                                        (51.8, None, "isn't measured"), (None, 52, None)):
+                with self.subTest(home=home, other=other):
+                    self.home["evidence"]["score"] = home
+                    self.other["evidence"]["score"] = other
+                    got = pool.choose(self.root, "routine", self.now)
+                    self.assertEqual(got["program"], "claude")
+                    self.assertIs(pool.choose_second_review(self.root, got, "claude", self.now), got)
+                    if reason:
+                        self.assertIn(reason, got["passed"]["codex"])
+                    message, started = hand.begin(self.root, "routine", "Check the report.", str(self.root), now=self.now)
+                    self.assertFalse(started)
+                    self.assertIn("week limit", message)
+            launch.assert_not_called()
 
     def test_a_week_limit_does_not_send_a_helper_to_a_provider_at_its_short_limit(self):
         reset = self.now + 3 * 86400
