@@ -616,6 +616,10 @@ class Watcher:
                     connections.settled(root, connect)    # its next start loads them
                 continue
             switch = console.switching(root, nm)
+            if switch:
+                from . import context
+                if (context.read(context.file(root)).get("job") or {}).get("launch"):
+                    continue  # The handoff owns this restart until the old processes have exited.
             provider = providers.of(root)
             connected = reconnected.get(providers.key(provider))
             age = console.age(nm) if connected else float('inf')

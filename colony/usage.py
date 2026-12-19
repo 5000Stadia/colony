@@ -1100,6 +1100,17 @@ def go(root, to, why):
     return True
 
 
+def awaiting_landing(roots, kind, now):
+    """Reserve the next automatic slot while its destination is taking the handoff."""
+    from . import context
+    for root in roots:
+        job = context.read(context.file(root)).get("job") or {}
+        if ((job.get("landing") or {}).get("kind") == kind
+                and now - (job.get("told_at") or job.get("moved_at") or job.get("asked", 0)) < context.TIMEOUT):
+            return True
+    return False
+
+
 def last_spent():
     return max((r.get("spent_at") or (r.get("at") if r.get("why") == "spent" else 0) or 0
                 for r in moves().values()), default=0)
@@ -1108,7 +1119,7 @@ def last_spent():
 def next_spent(roots, held, now):
     """Keep one spent-week handoff in flight, starting with the largest recent lead spend."""
     from . import context, jobs
-    if now - last_spent() < SPENT_INTERVAL:
+    if now - last_spent() < SPENT_INTERVAL or (held and awaiting_landing(roots, "spent", now)):
         return None, None
     eligible = []
     for root in roots:

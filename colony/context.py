@@ -514,6 +514,17 @@ def before_compact(root, key, payload):
     with locked(root):
         st = read(file(root))
         job = st.get('job') or {}
+        # A destination may compact before its first prompt. It has no new carry to restore yet.
+        if job.get('move_to') == key and job.get('phase') in ('moving', 'moved'):
+            return
+        if job.get('landing') and job.get('move_to') == key and job.get('session') == s['id']:
+            if job['id'] in snap['markers']:
+                restored(root, st)
+            else:
+                # Keep the same nonce for another delivery if the first never reached the transcript.
+                job.update(phase='prepared', boundary=snap['offset'])
+                atomic_json(file(root), st)
+                return
         # Dec 10: native compaction in a long turn replaced the move already queued for its end.
         # Restore the source conversation separately while the move waits for its normal dispatch.
         slot = 'job'
@@ -577,6 +588,11 @@ def historical(root, job, *, omit_carry=False):
 
 def restored(root, st, slot='job'):
     job = st[slot]
+    if landing := job.pop('landing', None):
+        from . import usage
+        usage.remember(root, job['from_provider'], job['move_to'], landing['kind'])
+        log(root, job, 'moved', landing['reason'],
+            **({'unasked': job['unasked']} if job.get('unasked') else {}))
     job['phase'] = 'restored'
     st['last'] = time.time()
     snap = transcript(session(root))
@@ -720,12 +736,14 @@ def on_prompt(root, key, payload):
         if (job.get('phase') == 'moved' and event == 'UserPromptSubmit' and key == job.get('move_to')
                 and payload['session_id'] != job.get('from_session')):
             # R189: the moved agent's new conversation takes its carry-over at its first prompt, once
-            job.update(session=payload['session_id'], phase='prepared')
-            st['job'], st['session'] = job, payload['session_id']
-            atomic_json(file(root), st)
             text = historical(root, job)
             if len(text.encode()) > OUTPUT_BUDGET:
                 raise ValueError('Restoration exceeds the provider output budget; retained for recovery.')
+            job.update(session=payload['session_id'], phase='prepared')
+            st['job'], st['session'] = job, payload['session_id']
+            # Future native compactions must start from the incoming decisions, even on a return.
+            save_carry(root, st, job['session'], job['carry'])
+            atomic_json(file(root), st)
             return text
         slot = restoration_slot(st, payload['session_id'])
         job = st.get(slot) or {}
@@ -735,7 +753,7 @@ def on_prompt(root, key, payload):
         if job['id'] in snap['markers']:
             restored(root, st, slot)
             return ''
-        if not compact_start and snap['compact'] <= job.get('boundary', snap['offset']):
+        if not compact_start and not job.get('landing') and snap['compact'] <= job.get('boundary', snap['offset']):
             return ''  # PreCompact is not evidence that compaction succeeded.
         text = historical(root, job, omit_carry=retained(job.get('carry'), snap.get('summary'))
                           or job['id'] in snap.get('preserved', []))
@@ -1062,6 +1080,12 @@ def _quiet_window(root, check):
 
 def _tick(root, check):
     from . import lead_moves, throttle, usage
+    pending = read(file(root)).get('job') or {}
+    if pending.get('phase') == 'moving':
+        if pending.get('launch') and providers.key(program(root)) == pending['move_to']:
+            return _launch_move(root, pending)
+        # Interrupted before the settings changed: repeat the safety and model checks first.
+        return _retry_move(root, pending, 'Rechecking the move after an interrupted launch.')
     first_word(root)
     s = session(root)
     selected = program(root)
@@ -1126,7 +1150,8 @@ def _tick(root, check):
         prepared_timed_out = (phase == 'prepared' and job.get('session') == s['id'] and not job.get('move_to')
                               and job.get('source', s['path']) == s['path'] and dispatch is not None and now - dispatch >= TIMEOUT)
         completion = transcript(s) if prepared_timed_out else snap
-        if phase in ('prepared', 'emitted') and job['id'] in completion['markers']:
+        if (phase in ('prepared', 'emitted') and job.get('session') == s['id']
+                and job['id'] in completion['markers']):
             restored(root, st)
             phase = 'restored'
             prepared_timed_out = False
@@ -1182,8 +1207,9 @@ def _tick(root, check):
                 boundary_at_dispatch=job.get('boundary'), last_boundary=completion['compact'])
             blocked('compaction_completion_missing', job['reason'], phase='prepared')
         elif phase == 'moved' and now - (job.get('told_at') or job.get('moved_at', now)) > TIMEOUT and not throttled:
-            job.update(phase='deferred', reason='The moved agent never took its carry-over; it is kept.')
-            log(root, job, 'deferred', job['reason'])
+            if not job.get('late'):
+                job['late'] = True
+                log(root, job, 'waiting', 'The destination has not taken its carry. Keep it for the next prompt.')
         elif phase == 'due' and not reason and not job.get('move_to'):
             st.pop('job')
             job = {}
@@ -1428,23 +1454,43 @@ def open_work(root, cap=1_200):
     return text if len(text.encode()) <= cap else _cut(text, cap - 80) + '… (more: colony notes, and the board)'
 
 
-def move_details(root):
-    """The live records that can change while the agent writes its carry-over."""
-    from . import wakes
+def move_details(root, written=None):
+    """Include completed work too: a move can wait hours after the carry was written."""
+    from . import mail, wakes
+    gates = board.gates(root)
+    lines = []
+    if written:
+        # Board stamps have second precision. Include a decision in the carry's own second.
+        answered = sorted((g for g in gates if (g.get('answered_at') or '') >= written),
+                          key=lambda g: g['answered_at'], reverse=True)
+        handled = [n for n in board.notes(root) if (n.get('addressed_at') or '') >= written]
+        handled.sort(key=lambda n: n['addressed_at'], reverse=True)
+        sent = [m for m in reversed(mail.messages(root)) if m['at'] >= written
+                and m.get('source_root') == str(root)]
+        updates = [
+            ('Decisions', [f"{g['id']} ({g['answered_by']}): {_short(g['question'], 80)} {_short(g['answer'], 400)}"
+                           for g in answered], 650),
+            ('Notes acted on', [f"{n['id']}: {_short(n['reply'], 240)}" for n in handled], 350),
+            ('Outgoing mail', [f"{m['id']} to {m['to']} ({m['delivery']['status']})" for m in sent], 300),
+        ]
+        for label, entries, cap in updates:
+            if entries:
+                lines.append(f'- {label} ({len(entries)}): ' + _short('; '.join(entries), cap))
+        if lines:
+            lines.insert(0, 'Updates since the carry was written take precedence. Read any shortened records in full before acting.')
     groups = [
         ('Running helper jobs', [f"{j['id']} {_short(j.get('description') or j.get('tier', ''))}"
                                  for j in work.of(root).handed_jobs], 'colony jobs'),
-        ('Open decisions', [f"{g['id']}: {_short(g['question'])}" for g in board.gates(root) if board.due(g)], 'board Inbox'),
+        ('Open decisions', [f"{g['id']}: {_short(g['question'])}" for g in gates if board.due(g)], 'board Inbox'),
         ('Pending wakes', [f"{w['id']} {wakes.when(w)} {_short(w['why'], 80)}" for w in wakes.waiting(root)],
          'colony wake --list'),
     ]
-    lines = []
     for label, entries, where in groups:
         if entries:
             text = '; '.join(entries)
             more = f' (see {where})' if len(text.encode()) > 300 else ''
             lines.append(f'- {label}: ' + _short(text, 300) + more)
-    lines.append('- Background commands ended with the old console. Restart any you still need.')
+    lines.append('- The old console closed. Check job status and logs before restarting anything.')
     return '\n'.join(lines)
 
 
@@ -1517,8 +1563,9 @@ def _unasked(root, job, s, why):
         if job['phase'] == 'ready' and job.get('carry'):
             carry = job['carry']                            # its own, written just before its program stopped
         else:
-            carry = unasked_carry(root, s, carries(st).get(s['id']) or {}, why)
-            job.update(written=board.now(), unasked=why)
+            saved = carries(st).get(s['id']) or {}
+            carry = unasked_carry(root, s, saved, why)
+            job.update(written=board.now(), unasked=why, saved_at=saved.get('at'))
         try:
             recent = unanswered_tail(snap, restoration_budget(carry), s['path'])
         except ValueError as err:
@@ -1557,14 +1604,25 @@ def _move(root, job, s):
         target, why = usage.lead_match(root, to, requested=job.get('requested_pick'))
         if target != to:
             return defer(root, job, f'Move deferred: {why}')
+    changes = {'provider': to}
+    own = board.project_settings(root)[1]
+    if 'requested_pick' in job:
+        changes.update(job['requested_pick'])
+    elif own.get('model') and not selection.concrete(to, own):
+        changes.update(model=None, effort=None)
+    reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
+    if job.get('automatic'):
+        reason += f" ({job['automatic']})" if kind == 'spent' else f" by pace ({job['automatic']})"
+    if 'requested_pick' not in job and 'model' in changes:
+        reason += f". Using the destination's main pick because it cannot run {own['model']}"
     with locked(root):
         st = read(file(root))
         current = st.get('job') or {}
         if current.get('phase') != 'moving' or current.get('id') != job['id'] or current.get('move_to') != to:
             return
         job = current
-        details = move_details(root)
-        carry = job.get('carry') or ''
+        details = move_details(root, job.get('saved_at') or job.get('written'))
+        original = carry = job.get('carry') or ''
         saved = carries(st).get(s['id'], {}).get('topics') or {}
         if not job.get('unasked') and saved.get('closed'):
             opened, _, closed = carry.partition('\n' + CLOSED_HEADING + '\n')
@@ -1582,27 +1640,50 @@ def _move(root, job, s):
                            else tail(snap, budget, source=s['path']))
         except ValueError as err:
             job.update(tail=[], tail_deferred=str(err), source=s['path'])
-        job.update(phase='moved', from_session=s['id'], from_provider=s['provider'], moved_at=time.time())
+        # Keep a durable launch request before changing settings. Only the destination transcript
+        # confirms a landing. An interrupted deployment can be retried without repeating a turn.
+        job.update(from_session=s['id'], from_provider=s['provider'],
+                   landing=dict(kind=kind if job.get('automatic') else 'hand', reason=reason),
+                   launch=dict(changes=changes, original=original, departing=console.departing_processes(seat(root))))
         atomic_json(file(root), st)
-    console.forget_conversation(root, to)           # a fresh conversation there, the carry-over in it
-    changes = {'provider': to}
-    own = board.project_settings(root)[1]
-    if 'requested_pick' in job:
-        changes.update(job['requested_pick'])
-    elif own.get('model') and not selection.concrete(to, own):
-        changes.update(model=None, effort=None)         # a different program cannot launch that project's old pair
-    board.project_settings(root, changes)
-    usage.remember(root, s['provider'], to, kind if job.get('automatic') else 'hand')
+    _launch_move(root, job)
+
+
+def _retry_move(root, job, why):
+    with locked(root):
+        st = read(file(root))
+        current = st.get('job') or {}
+        if current.get('id') == job['id'] and current.get('phase') == 'moving':
+            current.update(phase='ready', waiting=why)
+            if launch := current.pop('launch', None):
+                current['carry'] = launch['original']
+                for key in ('landing', 'from_provider', 'from_session'):
+                    current.pop(key, None)
+            atomic_json(file(root), st)
+
+
+def _launch_move(root, job):
+    source, to = job['from_provider'], job['move_to']
+    launch = job['launch']
+    if providers.key(program(root)) == source:
+        if not providers.get(source).hibernate(root):
+            return _retry_move(root, job, 'The outgoing program still has a busy host.')
+        console.forget_conversation(root, to)
+        board.project_settings(root, launch['changes'])
+    if providers.key(program(root)) != to:
+        return
     board.deploy(root)
-    console.reload(root)
-    reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
-    if job.get('automatic'):
-        reason += f" ({job['automatic']})" if kind == 'spent' else f" by pace ({job['automatic']})"
-    if 'requested_pick' not in job and 'model' in changes:
-        reason += f". Using the destination's main pick because it cannot run {own['model']}"
-    log(root, job, 'moved', reason,
-        **({'unasked': job['unasked']} if job.get('unasked') else {}))
-    first_word(root)                                # if its box isn't up yet, each tick tries again
+    if console.reload(root, departing=launch['departing']) is None:
+        return
+    with locked(root):
+        st = read(file(root))
+        current = st.get('job') or {}
+        if current.get('id') != job['id'] or current.get('phase') != 'moving':
+            return
+        current.pop('launch', None)
+        current.update(phase='moved', moved_at=time.time())
+        atomic_json(file(root), st)
+    first_word(root)
 
 
 def waiting(root, job, why, *, moving=False):

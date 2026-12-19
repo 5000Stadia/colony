@@ -678,9 +678,31 @@ def attached(name):
     return r.stdout.strip() not in ("", "0")
 
 
-def reload(root, name=None):
-    """Restart a console on what it would be started with now, back in the same conversation."""
+def departing_processes(name):
+    """Identify the outgoing pane and children so a retry never kills a replacement console."""
+    from . import hand
+    pane = subprocess.run(["tmux", "list-panes", "-t", "=" + name, "-F", "#{pane_pid}"],
+                          capture_output=True, text=True).stdout.split()
+    return [(pid, info[1]) for value in pane if value.isdigit()
+            for pid in _descendants(int(value)) if (info := hand._stat(pid))]
+
+
+def reload(root, name=None, *, departing=None):
+    """Restart a console. A provider switch waits for the recorded processes, even across retries."""
     name = name or session_name(root)
+    if departing is not None:
+        from . import hand
+        current = departing_processes(name)
+        if current and current[0] in [tuple(pair) for pair in departing]:
+            subprocess.run(["tmux", "kill-session", "-t", "=" + name], capture_output=True)
+        # The watcher retries. Never force a process to exit, or start a second writer on a timeout.
+        if any(hand._lives(pid, start) for pid, start in departing):
+            return None
+        if running(name):
+            from . import providers
+            if running_program(name) != providers.key(providers.of(root)):
+                return None
+        return ensure(root, name)
     pane = subprocess.run(["tmux", "display", "-p", "-t", name, "#{pane_pid}"], capture_output=True, text=True).stdout.strip()
     held = _descendants(int(pane)) if pane.isdigit() else []
     subprocess.run(["tmux", "kill-session", "-t", name], capture_output=True)

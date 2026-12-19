@@ -54,6 +54,8 @@ def choose(roots, pressures, now):
     root = Path(old["root"]) if old else None
     if now - last < BETWEEN_MOVES:
         why = "four hours have not passed since the last pace move landed"
+    elif eligible and usage.awaiting_landing(roots, "pace", now):
+        why = "the previous lead has not received its handoff yet"
     elif eligible:
         if root in roots and old["from"] in eligible and providers.key(providers.of(root)) == old["from"]:
             to, _ = usage.pace_move(root, now)

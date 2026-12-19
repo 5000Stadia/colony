@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import PropertyMock, patch
+from unittest.mock import ANY, PropertyMock, patch
 
 from colony import board, console, context, monitor, signin, tokens
 from colony.codex_transfer import atomic_json
@@ -956,6 +956,46 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'ready')
         self.assertIn('Do not resend.', context.file(self.root, 'context-carried.md').read_text())
 
+    def test_departure_carries_answers_and_completed_actions_even_after_a_note_is_closed(self):
+        from colony import mail
+        gate = board.add_gate(self.root, 'Send the invoice?')
+        board.append(self.root, 'notes.jsonl', dict(type='note', id='n123', author='person', text='Stop.',
+                                                   at='2026-12-01T00:00:00Z'))
+        with patch.object(board, 'now', return_value='2026-12-02T00:00:00Z'):
+            board.answer_gate(self.root, gate['id'], 'Do not send it.', tell=False)
+            board.append(self.root, 'notes.jsonl', dict(type='addressed', of='n123', at=board.now(),
+                                                       text='Cancelled the invoice.'))
+            board.append(self.root, mail.FILE, dict(type='message', id='m123', at=board.now(), text='Invoice cancelled.',
+                         source_root=str(self.root), to='Accounts', ask=False, re=None, **{'from': 'project'}))
+            updates = context.move_details(self.root, board.now())
+        for phrase in (gate['id'], 'Do not send it.', 'n123', 'Cancelled the invoice.', 'm123', 'Accounts'):
+            self.assertIn(phrase, updates)
+        later = context.move_details(self.root, '2026-12-02T00:00:01Z')
+        for phrase in (gate['id'], 'n123', 'm123'):
+            self.assertNotIn(phrase, later)
+
+    def test_incoming_handoff_survives_compaction_before_and_after_its_first_prompt(self):
+        for before in (True, False):
+            with self.subTest(compact_first=before):
+                st = self.state('moved', from_provider='claude', from_session='old', move_to='codex',
+                                landing=dict(kind='hand', reason='from Claude Code to Codex'))
+                st['job'].update(session='old', carry='Decision received. Do not proceed.')
+                st['carries'] = {'exact-id': dict(text='Decision pending.', at='yesterday')}
+                atomic_json(context.file(self.root), st)
+                prompt = dict(self.payload, hook_event_name='UserPromptSubmit')
+                if before:
+                    context.before_compact(self.root, 'codex', self.payload)
+                    self.event('compacted', dict(message='Older state.'))
+                text = context.on_prompt(self.root, 'codex', prompt)
+                self.assertIn('Decision received. Do not proceed.', text)
+                context.delivered(self.root, prompt)
+                self.message('developer', text)
+                context.before_compact(self.root, 'codex', self.payload)
+                self.event('compacted', dict(message='Native summary.'))
+                again = context.on_prompt(self.root, 'codex', prompt)
+                self.assertIn('Decision received. Do not proceed.', again)
+                self.assertNotIn('Decision pending.', again)
+
     def test_an_agent_moves_to_another_program_at_a_break_and_takes_its_conversation_there(self):
         self.lead_market()[0]['value'] = 58
         # R189: the project's own agent moves programs, its carry-over and recent exchanges with it, no second project
@@ -998,7 +1038,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(board.program_mode(self.root), 'codex', 'the hand move leaves the placement policy in place')
         self.assertNotIn('model', own, 'the destination cannot launch the old pair')
         console.forget_conversation.assert_called_once_with(self.root, 'claude')
-        console.reload.assert_called_once_with(self.root)
+        console.reload.assert_called_once_with(self.root, departing=ANY)
         with patch.object(console, 'type_into', return_value=True) as typed:
             context.tick(self.root)
         self.assertIn('now runs on Claude Code', typed.call_args[0][1])
@@ -1137,11 +1177,15 @@ class ContextTest(unittest.TestCase):
             with patch.object(hand, 'running', side_effect=[[], [], [{'id': 'h123', 'description': 'Check invoice totals'}]]):
                 context.tick(self.root)
             self.assertEqual(providers.key(providers.of(self.root)), 'claude')
-            reload.assert_called_once_with(self.root)
-            self.assertEqual(usage.moves()[str(self.root)]['why'], 'pace')
+            reload.assert_called_once_with(self.root, departing=ANY)
+            self.assertNotIn(str(self.root), usage.moves())
+            self.assertTrue(usage.awaiting_landing([self.root], 'pace', time.time()))
             restored = self.new_session()
+            self.acknowledge_move(restored)
+            self.assertEqual(usage.moves()[str(self.root)]['why'], 'pace')
+            self.assertFalse(usage.awaiting_landing([self.root], 'pace', time.time()))
             for words in (carry, gate['id'], 'Use the compact layout?', wake['id'], 'Check the release',
-                          'h123 Check invoice totals', 'Background commands ended with the old console'):
+                          'h123 Check invoice totals', 'Check job status and logs before restarting anything'):
                 self.assertIn(words, restored)
             self.assertLessEqual(len(restored.encode()), context.OUTPUT_BUDGET)
 
@@ -1234,6 +1278,75 @@ class ContextTest(unittest.TestCase):
         prompt.pop('source')
         return context.on_prompt(self.root, 'claude', prompt)
 
+    def acknowledge_move(self, text):
+        from colony import usage
+        payload = dict(session_id='new-claude')
+        context.delivered(self.root, payload)
+        self.assertNotIn(str(self.root), usage.moves(), 'hook output alone is not a receipt')
+        with Path(context.session(self.root)['path']).open('a') as stream:
+            stream.write(json.dumps(dict(type='attachment', attachment=dict(type='hook_success', content=text))) + '\n')
+        context.tick(self.root)
+        self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'restored')
+
+    def test_a_busy_host_and_interrupted_launch_never_count_as_landed_or_start_twice(self):
+        from colony import pool, providers, usage
+        self.lead_market()
+        self.enterContext(patch.object(pool, 'agent_room', return_value=None))
+        job = context.move(self.root, 'claude')
+        job.update(phase='moving', carry='Check the invoice.', written=board.now())
+        atomic_json(context.file(self.root), {'job': job})
+        with patch.object(providers.get('codex'), 'hibernate', side_effect=[False, True]), \
+                patch.object(console, 'departing_processes', return_value=[(45, 12)]), \
+                patch.object(console, 'forget_conversation') as forget, \
+                patch.object(board, 'deploy', side_effect=[OSError('interrupted'), None, None]), \
+                patch.object(console, 'reload', side_effect=[None, 'new seat']) as reload, \
+                patch.object(console, 'type_into', return_value=True) as typed:
+            context._move(self.root, job, self.s)
+            self.assertEqual(providers.key(providers.of(self.root)), 'codex')
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual((job['phase'], job['carry']), ('ready', 'Check the invoice.'))
+            forget.assert_not_called()
+            job.update(phase='moving')
+            atomic_json(context.file(self.root), {'job': job})
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                context._move(self.root, job, self.s)
+            self.assertNotIn(str(self.root), usage.moves())
+            context.tick(self.root)
+            typed.assert_not_called()
+            context.tick(self.root)
+            forget.assert_called_once()
+            self.assertEqual(reload.call_args.kwargs['departing'], [[45, 12]])
+            typed.assert_called_once()
+            self.assertNotIn(str(self.root), usage.moves())
+            text = self.new_session()
+            self.assertIn('Check the invoice.', text)
+            self.acknowledge_move(text)
+            self.assertEqual(usage.moves()[str(self.root)]['why'], 'hand')
+
+    def test_watcher_does_not_race_a_pending_handoff_restart(self):
+        atomic_json(context.file(self.root), dict(job=dict(phase='moving', launch=dict(departing=[[45, 12]]))))
+        watcher = monitor.Watcher()
+        watcher.current_checked = time.time()
+        with patch.object(board, 'projects', return_value=[self.root]), patch.object(console, 'running', return_value=True), \
+                patch.object(console, 'switching', return_value=('claude', 'codex')), \
+                patch.object(console, 'snapshot', return_value={'state': 'idle'}) as snapshot, \
+                patch.object(console, 'reload') as reload:
+            watcher.current()
+            snapshot.assert_not_called()
+            reload.assert_not_called()
+
+    def test_move_reload_waits_for_the_old_process_and_leaves_a_replacement_alone(self):
+        from colony import hand
+        with patch.object(console, 'departing_processes', side_effect=[[(45, 12)], [(45, 13)]]), \
+                patch.object(console.subprocess, 'run') as tmux, patch.object(console, 'ensure') as ensure, \
+                patch.object(console, 'running', return_value=True), patch.object(console, 'running_program', return_value='codex'), \
+                patch.object(hand, '_lives', side_effect=[True, False]):
+            self.assertIsNone(console.reload(self.root, 'seat', departing=[[45, 12]]))
+            ensure.assert_not_called()
+            console.reload(self.root, 'seat', departing=[[45, 12]])
+            tmux.assert_called_once_with(['tmux', 'kill-session', '-t', '=seat'], capture_output=True)
+            ensure.assert_called_once_with(self.root, 'seat')
+
     def test_a_week_spent_moves_the_agent_with_no_call_to_the_program_it_leaves(self):
         # R189's promise ("Out of room"): the carry-over is built from the transcript, with no call to the outgoing
         # model. Nov 30: as built, the move asked the outgoing agent for its carry-over, and a program at its limit
@@ -1252,11 +1365,14 @@ class ContextTest(unittest.TestCase):
         note = board.add_note(self.root, None, 'Also add a print view to the invoice page.', author='person')
         self.assertTrue(passes(3), f"moved off a spent week: {context.read(context.file(self.root)).get('job')}")
         self.assertFalse([t for t in typed if 'Context carry-over' in t], 'nothing asked of a program that answers nothing')
+        from colony import usage
+        self.assertNotIn(str(self.root), usage.moves())
+        self.assertTrue(usage.awaiting_landing([self.root], 'spent', time.time()))
+        text = self.new_session()
+        self.acknowledge_move(text)
         [moved] = [e for e in board.read(self.root, 'context-history.jsonl') if e['status'] == 'moved']
         self.assertIn("Codex's weekly usage limit is spent (100%)", moved['unasked'])
-        from colony import usage
         self.assertEqual(usage.moves()[str(self.root)]['why'], 'spent')
-        text = self.new_session()
         self.assertLessEqual(len(text.encode()), context.OUTPUT_BUDGET)
         for words in ('moved from Codex to Claude Code', 'Written by colony, not by the agent',
                       "Codex's weekly usage limit is spent", '(2026-11-30 09:00):\nInvoice page done; print view next, A4 only.',
@@ -1448,7 +1564,9 @@ class ContextTest(unittest.TestCase):
         self.assertIsNot(cli.cmd_move, cli.cmd_program)
 
     def test_the_watchers_pass_refreshes_context(self):
-        with patch.object(context, 'tick_all') as refresh, patch.object(monitor.Watcher, 'mail'), patch('colony.vision.observe_all'):
+        # The daily discovery thread can outlive the temporary board home.
+        with patch.object(context, 'tick_all') as refresh, patch.object(monitor.Watcher, 'mail'), \
+                patch.object(monitor.Watcher, 'models'), patch('colony.vision.observe_all'):
             watcher = monitor.Watcher(); watcher.tick(); refresh.assert_called_once()
 
     def test_claude_usage_cache_and_compaction_attachment(self):
