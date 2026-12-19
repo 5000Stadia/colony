@@ -165,7 +165,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R222 Estimate slider costs from the last 100 agent turns (related: R221, R191)
 - [x] R224 Compare estimated costs using each provider's last 100 turns (related: R222)
 - [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
-- [~] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)
+- [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)
 - [x] R209 This computer at a glance: CPU, memory and disk, each split by project, colony itself, everything else and free, live
 - [x] R212 Replies taken out of the read-aloud line, one or a run of earlier ones — with twenty waiting they often want only the newest few, and the line has only Clear for all of it; the person's ask, Nov 30
 
