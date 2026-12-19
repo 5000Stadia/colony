@@ -9973,6 +9973,50 @@ class UsageTest(BoardBase):
         usage.record_claude({"rate_limits": {"seven_day": {"used_percentage": weekly, "resets_at": time.time() + resets_in},
                                              "five_hour": {"used_percentage": 5, "resets_at": time.time() + 600}}})
 
+    def test_helper_updates_usage_during_work_and_at_exit_without_an_interactive_console(self):
+        from datetime import datetime, timezone
+        from colony import hand, usage
+        board.track(self.root)
+        now = int(time.time())
+        job = dict(id="h1", at=board.now(), tier="step-up", cwd=str(self.root), program="claude",
+                   model="m", effort="max", state="running", prompt="Check the cause.")
+        hand.folder(self.root).mkdir(parents=True, exist_ok=True)
+        board.save_json(hand.folder(self.root) / "h1.json", job)
+        def event(t, fraction):
+            windows = {"seven_day": {"utilization": fraction, "resetsAt": now + 86400}}
+            return json.dumps(dict(type="rate_limit_event", written_at=datetime.fromtimestamp(t, timezone.utc).isoformat(),
+                                   rate_limit_info=dict(unifiedWindows=windows))) + "\n"
+        observed = []
+        class Run:
+            def __init__(self, cmd, stdin, stdout, **kwargs):
+                self.stdin, self.pid, self.returncode = self, 1234, None
+                self.path = Path(stdout.name)
+                stdout.write("bad data\n" + event(now-60, .18) + event(now-30, .19)[:30])
+            def write(self, text):
+                pass
+            def close(self):
+                pass
+            def wait(self, timeout=None):
+                if not observed:
+                    observed.append(None)
+                    raise subprocess.TimeoutExpired("claude", timeout)
+                observed.append(usage.read("claude"))
+                with self.path.open("a") as log:
+                    log.write(event(now-30, .19)[30:] + event(now-45, .17) + event(now-10, 1.5))
+                    log.write('{"type":"result","result":"Checked."}\n')
+                self.returncode = 0
+                return 0
+        hand.run(self.root, "h1", popen=Run)
+        self.assertEqual(observed[-1]["weekly"]["used"], 18)
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 19)
+        self.assertEqual(usage.reading("claude")["at"], now-30)
+        self.claude_at(21)
+        providers.get("claude").hand_usage(event(now-10, .20))
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 21)
+        providers.get("claude").hand_usage(event(time.time(), .22))
+        self.assertEqual(usage.read("claude")["weekly"]["used"], 22)
+        self.assertEqual(usage.read("claude")["5-hour"]["used"], 5)
+
     def test_a_models_own_limit_moves_its_projects_to_the_best_model_still_open_until_it_lifts(self):
         # Nov 16: Fable's own week ran out while Claude's was at 60%, and every project on Fable stopped
         from colony import console, selection, usage

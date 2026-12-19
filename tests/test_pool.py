@@ -1594,10 +1594,15 @@ class CodexLedTest(unittest.TestCase):
         code, said, _ = start("--program", "codex", "--why", "the person asked for one on Codex", brief="")
         self.assertEqual(code, 0, said)
         self.assertIn("start it by its name", said)
-        out, started = self.hook(self.payload(agent_type="colony-stepup", task_name="stepup_design"))
+        with patch("colony.console.loaded_helper", return_value={"model": "m", "effort": "high"}), \
+                patch.object(selection, "helper", return_value={"model": "m", "effort": "max"}):
+            out, started = self.hook(self.payload(agent_type="colony-stepup", task_name="stepup_design"))
         self.assertEqual(out.strip(), "{}", "the next start by name runs here")
         started.assert_not_called()
         self.assertNotIn("step-up", hand._kept(self.root), "used once")
+        record = board.read(self.root, "job-starts.jsonl")[-1]
+        self.assertEqual(record["kept"], "explicit program override")
+        self.assertEqual(record["pick"]["effort"], "max")
 
     def test_an_explicit_home_override_is_used_even_when_the_pool_already_picks_home(self):
         _, ok = hand.begin(self.root, "routine", "", str(self.root), program="codex", asked="Keep one on Codex.")

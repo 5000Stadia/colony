@@ -3,8 +3,8 @@ safe pause colony calls when one runs low, so no work is cut off mid-task by the
 project on that program is told on its next turn, not woken, to wind down and tell the person where things stand
 and their options; once the window resets, it is woken to carry on.
 
-PROVIDER: where each program keeps its limits. Codex writes them into its session files as it works; Claude Code
-hands them to its status line, which colony wires to record them (colony statusline).
+PROVIDER: Codex writes limits into its session files as it works. Claude Code reports them through its status
+line (colony statusline) and in the event stream of helpers running without a console.
 """
 import json
 import re
@@ -26,8 +26,8 @@ def folder():
     return board.home() / "usage"
 
 
-def record_claude(payload):
-    """Claude Code's limits, from what it hands its status line: kept for the board and the watcher.
+def record_claude(payload, *, observed_at=None):
+    """Claude Code's limits, from its status line or a timestamped helper event.
 
     PROVIDER: each console hands over the limits of its own last answer, so one idle for days still says what the week
     stood at then (Dec 6: 0, 26 and 36 from idle consoles between readings of 50, read as a cut, placed builds on the
@@ -38,10 +38,13 @@ def record_claude(payload):
                for k, v in limits.items() if k in NAMES and v and v.get("used_percentage") is not None}
     if windows:
         now = time.time()
-        try:
-            seen = min(Path(payload["transcript_path"]).stat().st_mtime, now)
-        except (KeyError, TypeError, OSError):
-            seen = now
+        if observed_at is not None:
+            seen = min(observed_at, now)
+        else:
+            try:
+                seen = min(Path(payload["transcript_path"]).stat().st_mtime, now)
+            except (KeyError, TypeError, OSError):
+                seen = now
         path = folder() / "claude.json"
         with board.board_lock("claude-usage"):
             try:
@@ -57,6 +60,8 @@ def record_claude(payload):
             from . import pool
             for name, old in previous.items():
                 reset = old.get("resets_at")
+                if observed_at is not None and name not in windows and reset and reset > now:
+                    windows[name] = old  # a partial helper reading cannot clear a different window's hold
                 if old.get("used") != 100 or not reset or reset <= now:
                     continue
                 new = windows.get(name)

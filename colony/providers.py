@@ -697,6 +697,10 @@ class Provider:
         run printed (log). Nothing where out is already written or it gave none."""
         pass
 
+    def hand_usage(self, log):
+        """Record any account limits reported in new lines of a handed helper's output."""
+        pass
+
     def hand_env(self):
         """What a handed helper's run needs in its environment beyond the runner's own (its sign-in): {name: value}."""
         return {}
@@ -1347,6 +1351,34 @@ class ClaudeCode(Provider):
     def hand_changed(self, said):
         """PROVIDER: stream-json names each tool it uses: an edit or a write, or a commit in a command."""
         return bool(re.search(r'"name"\s*:\s*"(?:Edit|Write|MultiEdit|NotebookEdit)"|\bgit (?:-C \S+ )?commit\b', said or ""))
+
+    def hand_usage(self, log):
+        """PROVIDER: headless Claude Code reports fractions in stream-json, without a status line."""
+        from . import usage
+        for line in log.splitlines():
+            if '"rate_limit_event"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+                    continue
+                at = _stamp_of({"timestamp": event.get("written_at")})
+                windows = event["rate_limit_info"]["unifiedWindows"]
+            except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
+                continue
+            if not at or not isinstance(windows, dict):
+                continue
+            limits = {}
+            for name in usage.NAMES:
+                window = windows.get(name)
+                if not isinstance(window, dict):
+                    continue
+                used, reset = window.get("utilization"), window.get("resetsAt")
+                if (type(used) in (float, int) and 0 <= used <= 1
+                        and type(reset) in (float, int) and at < reset < float("inf")):
+                    limits[name] = dict(used_percentage=round(100 * used, 6), resets_at=reset)
+            if limits:
+                usage.record_claude({"rate_limits": limits}, observed_at=at)
 
     def hand_report(self, log, out):
         """PROVIDER: its final message is the last result event's result; one marked is_error is no report."""

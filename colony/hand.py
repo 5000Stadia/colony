@@ -181,15 +181,12 @@ def hook(stdin=None, stdout=None, console=None):
             away = choice["program"] != providers.key(home)
             redirect = away and caught(home, root)
             # Dec 10: when the pool already picked home, short-circuiting left the override for the next helper.
-            if not redirect:
-                _explicit_home(root, tier)
-            local = not redirect or excused(root, tier)
+            kept = excused(root, tier) if redirect else _explicit_home(root, tier)
+            local = not redirect or bool(kept)
             why = _start_stop(root, providers.key(home) if local else choice["program"], tier)
             if local and not why:
-                kept = None
-                if away:
-                    kept = ("kept home by request or after a refusal" if redirect else
-                            "this project's permissions prevent a handoff")
+                if away and not kept:
+                    kept = "this project's permissions prevent a handoff"
                 noted(root, payload, tier, given, home, choice, notes=notes and notes[0], kept=kept)
                 if notes and readable:
                     # PROVIDER: Claude Code takes the brief with its notes line (updatedInput, no decision of colony's)
@@ -252,11 +249,13 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
     away = choice["program"] != providers.key(home)
     shut = away and not caught(home, root)
-    if not away or shut or (not program and excused(root, tier, now, use=False)):   # the start by name uses it up
+    kept = away and not shut and not program and excused(root, tier, now, use=False)
+    if not away or shut or kept:   # the start by name uses it up
         if stop := _start_stop(root, providers.key(home), tier, now):
             return stop, False
         why = (choice["why"] if not away else
                "at this project's permissions a run on another program can't be started from here" if shut else
+               kept if kept == EXPLICIT else
                f"{providers.get(choice['program']).label} refused its last brief")
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
@@ -282,7 +281,7 @@ def noted(root, payload, tier, given, home, choice, notes=None, kept=None):
         pick = None
     pair = loaded or pick or {}
     pending = pick if loaded and pick and not selection.same(loaded, pick) else None
-    if pending:
+    if pending and not kept:
         kept = "takes hold at the console's next reload"
     board.append(root, "job-starts.jsonl", {"use": payload.get("tool_use_id"), "at": board.now(), "tier": tier,
                                             "program": program, "model": pair.get("model"),
@@ -305,6 +304,9 @@ def _kept(root):
         return {}
 
 
+EXPLICIT = "explicit program override"
+
+
 def _explicit_home(root, tier, now=None, use=True):
     """Whether the person asked for the next start of this tier at home, consuming the request on start."""
     now = time.time() if now is None else now
@@ -316,15 +318,15 @@ def _explicit_home(root, tier, now=None, use=True):
             return False
         if use:
             board.save_json(folder(root) / KEPT, {k: v for k, v in kept.items() if k != tier})
-        return True
+        return EXPLICIT
 
 
 def excused(root, tier, now=None, use=True):
-    """Whether a start would stay at home by request or because the other program refused its last brief (Nov 25:
+    """Why a start would stay at home, or False. By request or because the other program refused its last brief (Nov 25:
     Codex refused a review and the same start by name would have been handed there again). With use False, only read."""
     now = time.time() if now is None else now
     if _explicit_home(root, tier, now, use):
-        return True
+        return EXPLICIT
     for path in sorted(folder(root).glob("h*.json"), reverse=True) if folder(root).is_dir() else []:
         try:
             job = json.loads(path.read_text())
@@ -332,7 +334,7 @@ def excused(root, tier, now=None, use=True):
                     and now - board.epoch(job.get("ended") or job["at"]) < REFUSED_FOR):
                 if use:
                     path.write_text(json.dumps(dict(job, excused=board.now())))
-                return True
+                return "the other program refused its last brief"
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return False
@@ -702,6 +704,17 @@ def run(root, ident, popen=None, resume=False):
     hold_word = pause_path(root, ident)
     report_at = start_at = progress.stat().st_size if progress.exists() else 0
     tell_since = None
+    usage_at = start_at if providers.supplies(p, "hand_usage") else None
+
+    def read_usage():
+        nonlocal usage_at
+        if usage_at is not None:
+            fresh, usage_at = _lines(progress, usage_at)
+            if fresh:
+                try:
+                    p.hand_usage(fresh)
+                except OSError:
+                    pass  # a usage write must never interrupt a running helper
 
     def save(**updates):
         with board.board_lock(lock):
@@ -786,6 +799,7 @@ def run(root, ident, popen=None, resume=False):
                                                                   minutes=max(1, round(inside[0]["age"] / 60)))), []
                 continue
             except subprocess.TimeoutExpired:
+                read_usage()
                 at = time.monotonic()
                 current = json.loads(path.read_text())
                 pending = any("sent" not in entry for entry in current.get("tells", []))
@@ -854,6 +868,7 @@ def run(root, ident, popen=None, resume=False):
             error = f"it ended with exit status {proc.returncode}"
     except OSError as err:
         error = f"it could not start ({err.__class__.__name__})"
+    read_usage()
     word.unlink(missing_ok=True)
     hold_word.unlink(missing_ok=True)
     said = _since(progress, report_at)
