@@ -6668,7 +6668,7 @@ PLAYER = """
     let overlap = 0;
     if (mini && !seatedRow && !docked && !gc.hidden && !gcTyping && pill.offsetWidth) {
       const r = pill.getBoundingClientRect(), row = gc.querySelector('.gcrow').getBoundingClientRect();
-      const covers = [...gc.querySelectorAll('.gchead, .gcfiles, .gclist')].map((el) => el.getBoundingClientRect())
+      const covers = [...gc.querySelectorAll('.gchead, .gcsaid, .gcfiles, .gclist')].map((el) => el.getBoundingClientRect())
         .filter((q) => q.height && q.right + 8 > r.left && q.left - 8 < r.right);
       const top = Math.min(row.top, ...covers.map((q) => q.top));
       overlap = Math.max(0, Math.round(top - gc.getBoundingClientRect().top + parseFloat(getComputedStyle(bar).paddingBottom) - 4)); }
@@ -6905,7 +6905,48 @@ PLAYER = """
       document.addEventListener('pointerdown', outsideMention);
       document.addEventListener('keydown', escape);
     }
-    return {draw, target, copies, close, draft, choose: () => show('to'), lock: (yes) => { to.disabled = cc.disabled = yes; }};
+    // A returned draft is the same send while its receipt is unknown. A changed
+    // destination, reply, delivery choice, words or attachment is a different send.
+    let retry = null, last = null;
+    const clearRepeat = () => {
+      const repeat = form.querySelector('.gcsaid button, .chatheld button');
+      if (repeat) { repeat.parentNode.textContent = ''; place(); }
+    };
+    form.addEventListener('input', clearRepeat);
+    const prepare = (body, status) => {
+      const fields = [...body].filter(([k, v]) => k !== 'held' && (k !== 'file' || v.size)).map(([k, v]) =>
+        [k, typeof v === 'string' ? v.trim() : [v.name, v.size, v.lastModified]]);
+      const signature = JSON.stringify(fields);
+      if (last && signature === last.signature && Date.now() - last.at < 120000) {
+        status.hidden = false; status.textContent = last.queued ? 'Already queued. ' : 'Already sent. ';
+        const again = document.createElement('button');
+        again.type = 'button'; again.className = 'quiet'; again.textContent = 'Send again';
+        const repeat = () => { if (again.isConnected) { last = null; form.requestSubmit(); } };
+        again.addEventListener('pointerdown', ev => ev.preventDefault());
+        again.addEventListener('touchend', ev => { ev.preventDefault(); repeat(); }, {passive: false});
+        again.onclick = repeat;
+        status.append(again); place();
+        return false;
+      }
+      const id = retry?.signature === signature ? retry.id :
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+      body.set('delivery', id);
+      retry = {signature, id};
+      return true;
+    };
+    const send = async (body) => {
+      const r = await fetch('/chat/send', {method: 'POST', body}).catch(() => null);
+      if (r?.ok) {
+        // A phone can put the same dictated paragraph back in the box. Short
+        // answers are commonly repeated on purpose. A fresh send always gets a new id.
+        last = body.get('text')?.trim().length >= 64 && !body.get('file')?.size
+          ? {signature: retry.signature, at: Date.now(), queued: r.status === 202} : null;
+        retry = null;
+      }
+      return r;
+    };
+    const forget = () => { last = null; };
+    return {draw, target, copies, close, draft, prepare, send, forget, choose: () => show('to'), lock: (yes) => { to.disabled = cc.disabled = yes; }};
   }
   const voiced = () => { const mine = here(), p = listed().find((x) => x.key === mine);
     if (p) return {key: p.key, name: p.name};
@@ -7013,7 +7054,7 @@ PLAYER = """
   const gc = document.createElement('form'); gc.id = 'gc'; gc.className = 'gc'; gc.hidden = true;
   gc.innerHTML = "<ol class='gclist' hidden></ol><div class='gcbox'>"
     + "<div class='gcfiles' hidden></div><div class='gcfiles gcre' hidden></div><div class='gcfiles gcnext' hidden></div>"
-    + "<div class='gchead'>" + @RECIPIENTS@ + "<span class='gcsaid' role='status'></span></div>"
+    + "<div class='gcsaid' role='status'></div><div class='gchead'>" + @RECIPIENTS@ + "</div>"
     + "<div class='gcrow'><button type='button' class='gcattach' aria-label='Attach photos or files'>+</button><input type='file' multiple hidden>"
     + "<textarea rows='1' placeholder='Message'></textarea>"
     // the choice beside Send, as in Chat's own box (R214): this box stands in for it, so the person writes here as often.
@@ -7120,7 +7161,9 @@ PLAYER = """
   const desk = window.matchMedia('(min-width: 701px) and (hover: hover) and (pointer: fine)');
   on(gta, 'keydown', (ev) => { if (ev.key !== 'Enter' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || ev.isComposing || ev.defaultPrevented || !desk.matches) return;
     ev.preventDefault(); gc.requestSubmit ? gc.requestSubmit() : gc.querySelector('.gcsend').click(); });
+  const gsend = gc.querySelector('.gcsend');
   on(gc, 'submit', async (ev) => { ev.preventDefault();
+    if (gsend.disabled) return;
     const t = address.target(), text = gta.value.trim(), fs = [...gfile.files];
     const away = !!(reTo && t && String(reTo.key) !== String(t.key));   // a forward: the reply goes, words or none
     if (!text && !fs.length && !away) return;
@@ -7138,18 +7181,26 @@ PLAYER = """
     const held = P.writtenFor();
     const body = new FormData(); Object.keys(dest).forEach((d) => body.append(d, dest[d])); body.append('text', sent); body.append('cc', keys); body.append('how', how); body.append('held', held); fs.forEach((f) => body.append('file', f));
     Object.keys(fwd).forEach((f) => body.append(f, fwd[f]));
+    const payload = fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest, fwd));
+    if (!address.prepare(payload, gsaid)) return;
+    gsend.disabled = true; gsend.textContent = '…'; address.lock(true);
     gta.value = ''; gfile.value = ''; chosen(); draft.to = null; draft.cc = []; address.close(); keepDraft(); grow(); gta.blur(); gsaid.textContent = 'Sending to ' + who + '…'; placed();
-    const r = await fetch('/chat/send', {method: 'POST', body: fs.length ? body : new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest, fwd))}).catch(() => null);
+    const r = await address.send(payload);
+    gsend.disabled = false; gsend.textContent = '↑'; address.lock(false);
     if (r && r.ok && reTo === (re || fw)) { reTo = null; reDraw(); }
     if (r && r.ok) ghowSet('now');                            // each message starts at Now, as in Chat's own box
     // 202: waiting to go in (R180), shown in its Chat, and it goes in by itself; or left for the next turn, as chosen
     const told = r && r.ok && how === 'next' ? 'Left for the next turn of ' + who + ': it wakes no one'
       : r && r.status === 202 ? 'Waiting to go in to ' + who + ': it goes in by itself' : 'Sent to ' + who;
-    if (r && r.ok) { gsaid.textContent = told; after(() => { if (gsaid.textContent === told) gsaid.textContent = ''; }, 4000); return; }
+    if (r && r.ok) {
+      gsaid.textContent = told; placed();
+      after(() => { if (gsaid.textContent === told) { gsaid.textContent = ''; placed(); } }, 4000);
+      return;
+    }
     // not sent: the words come back, still for that project, its copies and its choice with them (none went)
     ghowSet(how);
-    gta.value = text + (gta.value.trim() ? '\\n\\n' + gta.value : ''); draft.to = {...t, chosen: true}; draft.cc = also; keepDraft(); grow(); placed();
-    if (fs.length) { try { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
+    gta.value = text + (gta.value.trim() && gta.value.trim() !== text ? '\\n\\n' + gta.value : ''); draft.to = {...t, chosen: true}; draft.cc = also; keepDraft(); grow(); placed();
+    if (fs.length) { try { const dt = new DataTransfer(); [...fs, ...gfile.files].forEach((f) => dt.items.add(f)); gfile.files = dt.files; chosen(); } catch (e) {} }
     const left = r && r.status === 409 ? await r.text() : '';
     gsaid.textContent = r && r.status === 409 ? (left.startsWith('Not sent') ? left : 'Not sent: ' + (left ? '“' + left + '” is' : 'something is') + ' half-typed in its console')
       : r && (r.status === 503 || r.status === 413) ? (await r.text()).slice(0, 140) : r ? 'The board could not send this message.' : 'Delivery unconfirmed. Check Chat before sending again.';
@@ -9527,13 +9578,13 @@ CHAT = """
     if (!gone.length || box.querySelector('.chatlive.busy')) return;
     pending = pending.filter((p) => !gone.includes(p)); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep();
     const back = gone.map((p) => p.text).filter(Boolean).join('\\n\\n');
-    if (back) { ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); }
+    if (back) { address.forget(); ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); }
     held.hidden = false; held.textContent = 'Not delivered: it never reached the conversation. It is back in the box: send it again.'; };
   // Take back, on a message waiting to go in (R180): out of the line, into the box, ahead of anything typed since
   box.addEventListener('click', async (ev) => { const b = ev.target.closest('.wback'); if (!b) return;
     const m = b.closest('.msg.waiting'); b.disabled = true;
     const r = await fetch('/chat/unsend', {method: 'POST', body: new URLSearchParams({p: key, id: m.dataset.w})}).catch(() => null);
-    if (r && r.ok) { const back = await r.text(); m.remove(); ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); held.hidden = true; }
+    if (r && r.ok) { address.forget(); const back = await r.text(); m.remove(); ta.value = back + (ta.value.trim() ? '\\n\\n' + ta.value : ''); grow(); busy(); held.hidden = true; }
     else { held.hidden = false; held.textContent = r ? await r.text() : 'Not taken back: the board could not be reached.'; }
     refresh(); });
   // Send now or Remove, on a message left for the agent's next turn (R213, R214): sent at once on the usual model, or
@@ -9788,6 +9839,7 @@ CHAT = """
     else body.set('p', to.key);
     if (also.length) body.set('cc', also.map((p) => p.key).join(','));
     body.set('held', window.colonyPlayer && window.colonyPlayer.writtenFor ? window.colonyPlayer.writtenFor() : 0);
+    if (!address.prepare(body, held)) return;
     address.close();
     address.lock(true); sendBtn.disabled = true;
     if (here) mine.before = times(mine.match);
@@ -9795,7 +9847,7 @@ CHAT = """
     ta.blur();                                       // sent: the keyboard goes down, the conversation in view
     held.hidden = false; held.textContent = 'Sending to ' + who + '…';
     if (here) { pending.push(mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep(); toEnd(); }
-    const r = await fetch('/chat/send', {method: 'POST', body}).catch(() => null);
+    const r = await address.send(body);
     address.lock(false); sendBtn.disabled = false;
     // waiting to go in (R180): the conversation shows it as the board keeps it, with why, until its console takes it
     if (r && r.ok) {
@@ -9814,7 +9866,7 @@ CHAT = """
     if (r && r.ok) { answering(''); mine.sent = Date.now(); return setTimeout(refresh, 600); }
     // not sent: it comes back to the box, ahead of anything typed since, its files with it
     pending = pending.filter((p) => p !== mine); box.querySelectorAll('.mine').forEach((m) => m.remove()); keep();
-    if (text) ta.value = text + (ta.value.trim() ? '\\n\\n' + ta.value : '');
+    if (text) ta.value = text + (ta.value.trim() && ta.value.trim() !== text ? '\\n\\n' + ta.value : '');
     if (fs.length) { try { const dt = new DataTransfer(); [...fs, ...file.files].forEach((x) => dt.items.add(x)); file.files = dt.files; } catch (e) {} }
     grow(); chosen(); busy();
     held.hidden = false;
@@ -15392,6 +15444,86 @@ class Handler(BaseHTTPRequestHandler):
             return 409, "Not sent: its console didn't take the message in time. Send it again in a moment."
         return 409, "Not sent: an unsent draft is waiting in Console. Review or send it there, then send this message again."
 
+    def _chat_once(self, reg, values):
+        """Keep a small receipt before replying to the phone. Only retries reuse a delivery id."""
+        delivery = values.get("delivery", [""])[0]
+        if not re.fullmatch(r"[0-9a-f]{32}", delivery):
+            return self._submit_chat(reg, values)
+        # A retry may arrive before the first console answers. Split the locks so one starting
+        # console needn't hold up the whole board. Never keep message text or uploads here.
+        bucket = "chat-receipts-" + delivery[0]
+        path = home() / (bucket + ".json")
+        with board_lock(bucket):
+            try:
+                receipts = json.loads(path.read_text())
+            except FileNotFoundError:
+                receipts = {}
+            if delivery in receipts:
+                return receipts[delivery], b""
+            status, body = self._submit_chat(reg, values)
+            if status in (202, 204):
+                receipts[delivery] = status
+                save_json(path, dict(list(receipts.items())[-32:]))
+            return status, body
+
+    def _submit_chat(self, reg, values):
+        key, text = values.get("p", ["0"])[0], values.get("text", [""])[0].strip()
+        # a whole nest: every project of it on the board gets the words as the person's note (a file, kept with the first)
+        whole = values.get("nest", [""])[0]
+        members = nest_roots(whole) if whole else []
+        if whole and not members:
+            return 400, b"no such nest"
+        dst = src = members[0] if whole else projects(registry())[int(key)]
+        # ↩ under a reply, sent to a project other than the one that wrote it: a forward (R308). Their own words
+        # here; the reply's first words, which their box puts before them, go back on for that project alone
+        fwd = forward_from(values, reg)
+        if fwd and (own := REPLY.match(text)):
+            text = text[own.end():].strip()
+        if fwd and not text and not whole and Path(dst) == Path(fwd["from"]):
+            fwd = None                                # a reply with no words: nothing goes, as before
+        mentions = mention_lines(text, reg, skip=() if whole else (str(dst),))
+        if self._uploads:                              # kept where the one it's for can read them, their paths in the message
+            try:
+                kept = [f"Attached: {Path(dst) / pins.save_upload(dst, *u)}" for u in self._uploads]
+            except ValueError:
+                return 413, b"that file is too large (25 MB at most)"
+            text = "\n".join(kept) + (f"\n\n{text}" if text else "")
+        # Cc: the same words to other projects as the person's note, each copy naming who else has it; none goes
+        # unless the message itself does (a forward goes with no words of theirs)
+        copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text or fwd else []), text
+        if fwd and not text:                          # nothing of theirs for the reply's own project: none for it
+            members, copied = ([r for r in rs if Path(r) != Path(fwd["from"])] for rs in (members, copied))
+        annotated = words + mentions
+        # the choice beside Send (R213, R214): the strongest model for this one, or left for the agent's next turn
+        how = values.get("how", ["now"])[0] if text or fwd else "now"
+        low = how in ("next", "hold")                 # hold: a page open from before R214
+        if whole:                                     # each copy a note: one left for the next turn is a low one
+            for root in members if text or fwd else []:
+                add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole)
+                         + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
+            for root in copied:
+                add_note(root, None, copies_line([name_of(r) for r in copied if r != root],
+                                                 to=f"the {whole} nest ({_and([name_of(r) for r in members])})")
+                         + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
+            return 204, b""
+        text = forwarded(fwd, dst, words)
+        if copied:
+            text = copies_line([name_of(r) for r in copied]) + "\n" + text
+        if low:                                       # not sent: kept, exactly as it would have gone in; each copy
+            from . import parked                      # waits for its own agent's next turn, as a low note
+            parked.add(src, text + mentions, words=words if mentions or fwd else "")
+            for root in copied:
+                add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src))
+                         + "\n" + forwarded(fwd, root, annotated), author="person", low=True)
+            return 202, b"Left for its next turn: it goes in with that turn, and wakes no one."
+        # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
+        try:
+            began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
+        except ValueError:
+            began = None
+        return self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions,
+                                  fwd=fwd)
+
     def _chat_deliver(self, src, text, copied=(), words="", top=False, began=None, mentions="", fwd=None):
         """The person's message from Chat into src's console, as Send hands it over: (status, words). 204 once it has
         left the box; 202 where it waits in line, behind what was sent before it, or for a console there that didn't
@@ -17080,66 +17212,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, IndexError):
                 ok = False
             return self._send(204 if ok else 404, b"" if ok else b"no such app")
-        if path == "/chat/send":                         # what the person sends in Chat: into the console, as Message does
-            key, text = values.get("p", ["0"])[0], values.get("text", [""])[0].strip()
-            # a whole nest: every project of it on the board gets the words as the person's note (a file, kept with the first)
-            whole = values.get("nest", [""])[0]
-            members = nest_roots(whole) if whole else []
-            if whole and not members:
-                return self._send(400, b"no such nest")
-            dst = src = members[0] if whole else projects(registry())[int(key)]
-            # ↩ under a reply, sent to a project other than the one that wrote it: a forward (R308). Their own words
-            # here; the reply's first words, which their box puts before them, go back on for that project alone
-            fwd = forward_from(values, reg)
-            if fwd and (own := REPLY.match(text)):
-                text = text[own.end():].strip()
-            if fwd and not text and not whole and Path(dst) == Path(fwd["from"]):
-                fwd = None                                # a reply with no words: nothing goes, as before
-            mentions = mention_lines(text, reg, skip=() if whole else (str(dst),))
-            if self._uploads:                              # kept where the one it's for can read them, their paths in the message
-                try:
-                    kept = [f"Attached: {Path(dst) / pins.save_upload(dst, *u)}" for u in self._uploads]
-                except ValueError:
-                    return self._send(413, b"that file is too large (25 MB at most)")
-                text = "\n".join(kept) + (f"\n\n{text}" if text else "")
-            # Cc: the same words to other projects as the person's note, each copy naming who else has it; none goes
-            # unless the message itself does (a forward goes with no words of theirs)
-            copied, words = (cc_roots(values.get("cc", [""])[0], members or [dst]) if text or fwd else []), text
-            if fwd and not text:                          # nothing of theirs for the reply's own project: none for it
-                members, copied = ([r for r in rs if Path(r) != Path(fwd["from"])] for rs in (members, copied))
-            annotated = words + mentions
-            # the choice beside Send (R213, R214): the strongest model for this one, or left for the agent's next turn
-            how = values.get("how", ["now"])[0] if text or fwd else "now"
-            low = how in ("next", "hold")                 # hold: a page open from before R214
-            if whole:                                     # each copy a note: one left for the next turn is a low one
-                for root in members if text or fwd else []:
-                    add_note(root, None, copies_line([name_of(r) for r in members + copied if r != root], whole=whole)
-                             + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
-                for root in copied:
-                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root],
-                                                     to=f"the {whole} nest ({_and([name_of(r) for r in members])})")
-                             + "\n" + forwarded(fwd, root, annotated), author="person", low=low)
-                self.send_response(204)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            text = forwarded(fwd, dst, words)
-            if copied:
-                text = copies_line([name_of(r) for r in copied]) + "\n" + text
-            if low:                                       # not sent: kept, exactly as it would have gone in; each copy
-                from . import parked                      # waits for its own agent's next turn, as a low note
-                parked.add(src, text + mentions, words=words if mentions or fwd else "")
-                for root in copied:
-                    add_note(root, None, copies_line([name_of(r) for r in copied if r != root], to=name_of(src))
-                             + "\n" + forwarded(fwd, root, annotated), author="person", low=True)
-                return self._send(202, b"Left for its next turn: it goes in with that turn, and wakes no one.")
-            # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
-            try:
-                began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
-            except ValueError:
-                began = None
-            return self._send(*self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions,
-                                                  fwd=fwd))
+        if path == "/chat/send":
+            return self._send(*self._chat_once(reg, values))
         if path == "/chat/parked":                       # Send now or Remove, on a message left for the next turn
             from . import parked
             try:
@@ -18124,7 +18198,11 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
   padding:3px 10px 2px; font-size:12.5px; background:color-mix(in srgb, var(--accent) 8%, var(--card));
   border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom:0; border-radius:10px 10px 0 0;
   position:relative; z-index:1; white-space:nowrap; overflow:hidden }
-.gcsaid { color:var(--muted); overflow:hidden; text-overflow:ellipsis }
+.gcsaid:empty { display:none }
+.gcsaid { width:fit-content; max-width:100%; margin:0 auto 4px; padding:5px 10px; border-radius:12px;
+  background:var(--card); border:1px solid var(--line); color:var(--ink); font-size:13px; overflow-wrap:anywhere }
+.gcsaid button, .chatheld button { font-size:inherit; padding:4px 8px; min-height:32px }
+.gc .gcsend:disabled { opacity:.65 }
 .gchead .gcto, .gchead .gccc { border:0; background:transparent; padding:2px; min-height:30px; min-width:28px;
   font-size:12.5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .gcto { color:var(--accent); font-weight:600 }

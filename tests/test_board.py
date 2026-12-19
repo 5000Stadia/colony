@@ -17210,6 +17210,91 @@ class TellProjectsTest(BoardBase):
         project_names.rename(tools, "Trowel", changed_by="agent")
         return tools
 
+    def test_chat_retries_reuse_the_first_receipt_including_queued_messages_and_copies(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from colony import parked
+        self.serve()
+        plants, ledger, garden = self.roots
+        k = self.keys()
+        def submit(token, **fields):
+            return self.post("/chat/send", p=k["Plants"], text="Check the planting dates.",
+                             cc=k["Ledger"], delivery=token * 32, **fields)[0]
+        with patch.object(console, "ensure", return_value="t"), \
+                patch.object(console, "paste_into", return_value=True) as paste:
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(list(pool.map(submit, ["a", "a"])), [204, 204])
+            self.assertEqual(submit("a", held="340"), 204)
+            self.assertEqual(paste.call_count, 1)
+            self.assertEqual(len(self.person_notes(ledger)), 1)
+            self.assertEqual(submit("b"), 204)
+            self.assertEqual(paste.call_count, 2)
+            for _ in range(2):
+                self.assertEqual(submit("c", how="next"), 202)
+            self.assertEqual(len(parked.waiting(plants)), 1)
+            self.assertEqual(len(self.person_notes(ledger)), 3)
+            with patch.object(board.Handler, "_chat_deliver", return_value=(409, b"try again")):
+                self.assertEqual(submit("d"), 409)
+            self.assertEqual(submit("d"), 204)
+            self.assertEqual(paste.call_count, 3)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_phone_send_survives_lost_confirmation_and_repeated_taps_in_both_boxes(self):
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright'), assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  try {
+    for (const auto of [true, false]) {
+      const page = await browser.newPage({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
+      page.setDefaultTimeout(5000);
+      await page.addInitScript(v => localStorage.setItem('aloud', v), auto ? '1' : '0');
+      let release;
+      const wait = new Promise(resolve => { release = resolve; }), ids = [], errors = [];
+      page.on('pageerror', e => errors.push(String(e)));
+      await page.route('**/chat/send', async route => {
+        const raw = route.request().postData();
+        ids.push(raw.match(/(?:delivery=|name="delivery"\r\n\r\n)([0-9a-f]{32})/)[1]);
+        if (ids.length === 1) { await wait; return route.abort(); }
+        return route.fulfill({status: 204});
+      });
+      await page.goto(process.argv[1] + '/?p=' + process.argv[2] + '&view=chat');
+      const form = page.locator(auto ? '#gc' : '#composer');
+      const text = form.locator('textarea'), send = form.locator(auto ? '.gcsend' : 'button.send');
+      const words = 'Check the planting dates in both gardens before the next planned delivery.';
+      await text.fill(words);
+      const first = page.waitForRequest('**/chat/send');
+      await send.tap(); await first;
+      await form.evaluate(f => { f.requestSubmit(); f.requestSubmit(); });
+      assert(await send.isDisabled());
+      release();
+      await form.getByText(/Delivery unconfirmed/).waitFor();
+      assert.equal(await text.inputValue(), words);
+      await send.tap();
+      await form.getByText('Sent to Plants', {exact:true}).waitFor();
+      assert.equal(ids.length, 2);
+      assert.equal(ids[0], ids[1]);
+      await text.fill(words); await send.tap();
+      const again = form.getByRole('button', {name:'Send again', exact:true});
+      await again.waitFor();
+      assert.equal(ids.length, 2);
+      await again.tap();
+      await form.getByText('Sent to Plants', {exact:true}).waitFor();
+      assert.notEqual(ids[1], ids[2]);
+      await text.fill(words + ' Include the greenhouse.'); await send.tap();
+      await form.getByText('Sent to Plants', {exact:true}).waitFor();
+      assert.equal(ids.length, 4);
+      assert.notEqual(ids[2], ids[3]);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.serve()
+        result = subprocess.run(['node', '-e', script, self.base, self.keys()["Plants"]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_chat_resolves_whole_project_mentions_longest_first_without_sending_to_them(self):
         tools = self.mention_projects()
         plants, ledger, garden = self.roots
