@@ -4786,7 +4786,7 @@ def shell(reg, pid, body, wide=False, *, chat=False):
             f"{'' if voice_on(reg) else ' data-no-voice'}></script><nav{'' if pid >= 0 else ' class=noproj'}>{sidebar(reg, pid)}{hair_html(reg)}</nav>"
             f"<main{' class=wide' if wide else ''}{' data-chat-opening' if chat else ''}>"
             f"{restore_bar()}{trouble_bar()}{signin_notice()}{body}</main><script>{PROJECT_ACTIONS}{POLL}{thumb_js(reg)}"
-            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}window.boardWorkspace?.mount(reorder);{LAYOUT}</script>{CHAT_REVEAL if chat else ''}</body></html>")
+            f"{CHIPS}{DRAFTS}{ANSWERS}{LAZY}{LASTPAGE}window.boardWorkspace?.mount(reorder);{LAYOUT}{PROJECT_WAVE}</script>{CHAT_REVEAL if chat else ''}</body></html>")
 
 
 # Closed and opened again, the board comes back to the page the person was last on. A fresh open lands on the front
@@ -17547,6 +17547,7 @@ def serve(port, lan=False, watch=True):
         httpd.server_close()
 
 
+PROJECT_WAVE = (Path(__file__).parent / "static" / "project-wave.js").read_text()
 WORKSPACE_JS = (Path(__file__).parent / "static" / "workspace.js").read_text()
 CSS = """
 /* a length, so the page's scripts read the room under the box as pixels whatever sum gives it */
@@ -18750,27 +18751,20 @@ nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
 @media (prefers-reduced-motion: reduce) { .hd::after { animation:none !important } }
-/* A moving pool of light behind the label. Only the layer moves, leaving the tab and its hit area still. */
-nav .proj:has(> .pname > .sdot.working:not(.behind)) { position:relative; overflow:hidden; isolation:isolate;
-  --ripple:var(--pc,var(--accent)) }
+/* The strip has one shared trail. Keep each window behind its project's marks and name. */
+nav .navrow .proj { position:relative; isolation:isolate }
+nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pc,var(--board-accent)) 13%,var(--sunk)) }
+nav .wave-window { position:absolute; inset:0; width:100%; height:100%; pointer-events:none;
+  z-index:-1; border-radius:inherit; overflow:hidden; color:var(--pc,var(--board-accent));
+  mask-image:linear-gradient(transparent 20%,#0004 45%,#0009 64%,#000 87%) }
+@media (min-width:701px) { nav .wave-window { opacity:.6 } }
 @media (prefers-color-scheme:dark) {
-  nav .proj:has(> .pname > .sdot.working:not(.behind)) { --ripple:var(--pcd,var(--accent)) }
+  nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pcd,var(--board-accent)) 17%,var(--sunk)) }
+  nav .wave-window { color:var(--pcd,var(--board-accent)) }
 }
-nav .proj[style].on:has(> .pname > .sdot.working:not(.behind)), .workspace nav .proj.on:has(> .pname > .sdot.working:not(.behind)) {
-  --ripple:var(--card) }
-nav .proj:has(> .pname > .sdot.working:not(.behind))::after {
-  content:''; position:absolute; inset:0; z-index:-1; pointer-events:none;
-  background:
-    linear-gradient(90deg,transparent 8%,var(--ripple) 52%,transparent 92%) bottom / 100% 3px no-repeat,
-    radial-gradient(ellipse 50% 86% at 50% 108%,color-mix(in srgb,var(--ripple) 32%,transparent),transparent),
-    radial-gradient(ellipse 34% 54% at 50% 108%,transparent 62%,color-mix(in srgb,var(--ripple) 12%,transparent) 72%,transparent 88%);
-  animation:project-ripple 3.6s ease-in-out infinite alternate }
-nav .proj:nth-child(2n)::after { animation-delay:-2.3s }
-nav .proj:nth-child(3n)::after { animation-delay:-4.8s }
-@keyframes project-ripple { from { transform:translateX(-41%) } to { transform:translateX(41%) } }
-@media (prefers-reduced-motion: reduce) {
-  nav .proj::after, nav .proj .sdot.working::before { animation:none !important }
-}
+nav .proj[style].on .wave-window, .workspace nav .proj.on .wave-window { color:var(--card) }
+@media (max-width:700px) { nav .proj.on .wave-window { color:var(--card) } }
+@media (prefers-reduced-motion: reduce) { nav .proj .sdot.working::before { animation:none !important } }
 .sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
 @keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--pulse, var(--flag)) 25%, transparent) } }

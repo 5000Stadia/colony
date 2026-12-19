@@ -2061,9 +2061,10 @@ class ChatTest(BoardBase):
         self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
         self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
-        self.assertIn("nav .proj:has(> .pname > .sdot.working:not(.behind))::after", board.CSS, "only an active turn gets the ripple")
-        self.assertIn("animation:project-ripple", board.CSS)
-        self.assertIn("nav .proj::after, nav .proj .sdot.working::before { animation:none !important }", board.CSS)
+        self.assertIn("row.querySelectorAll('.pname > .sdot.working')", board.PROJECT_WAVE)
+        self.assertIn("href:'#project-wave'", board.PROJECT_WAVE)
+        self.assertIn("if (!still.matches) schedule()", board.PROJECT_WAVE)
+        self.assertIn("nav .proj .sdot.working::before { animation:none !important }", board.CSS)
         # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
         # board's green where it chose none
         self.assertIn(".proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:", board.CSS)
@@ -23059,11 +23060,14 @@ const assert = require('node:assert/strict');
             });
             const order = chips.slice();
             row.arrangeProjects(order);
-            return [chips.indexOf(order[0]),order.findIndex(a => a.classList.contains('ws-boundary'))];
+            row.closest('nav').dispatchEvent(new Event('colony-activity'));
+            const panes = row.querySelectorAll('.wave-window use[href="#project-wave"]');
+            return [chips.indexOf(order[0]),order.findIndex(a => a.classList.contains('ws-boundary')),panes.length];
           };
           return [aligned,show(2),show(3),show(0)];
         });
-        assert.deepEqual(strip,[3,[1,2],[2,-1],[0,-1]]);
+        assert.deepEqual(strip,[3,[1,2,2],[2,-1,3],[0,-1,0]]);
+        assert.equal(await page.locator('nav #project-wave').count(),1);
       }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
