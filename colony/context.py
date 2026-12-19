@@ -558,6 +558,9 @@ def before_compact(root, key, payload):
             job['tail_deferred'] = str(err)
         if job.get('phase') != 'prepared':
             job['prepared_at'] = time.time()
+        # A scheduled refresh can coincide with compaction inside a new turn. An empty
+        # compaction turn has no ongoing request, even though it also has a turn id.
+        job['mid_turn'] = bool(snap.get('turn') and snap.get('turn_input'))
         job.update(phase='prepared', tail=recent, before=snap['tokens'], source=s['path'], boundary=snap['offset'])
         st[slot] = job
         atomic_json(file(root), st)

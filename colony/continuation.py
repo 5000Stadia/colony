@@ -33,7 +33,7 @@ def status(root):
     return deepcopy(lead.info(root)['goals'].get(str(Path(root).resolve()), {}))
 
 
-def session_line(root, tid):
+def session_line(root, tid, *, mid_turn=False):
     """Give a restored seat its checkpoint and native goal state without starting a turn or changing either."""
     g = lead.group(root)
     if not tid or not g or not _engaged(g, root):
@@ -62,6 +62,15 @@ def session_line(root, tid):
         receipt = g['goals'].get(str(Path(root).resolve()), {})
         by = receipt.get('paused_by') if owned(goal, receipt, tid) else None
         if by == 'context refresh':
+            # Native compaction can return mid-turn. The goal controls the next turn and can only
+            # resume at idle, so telling the current turn to wait cuts its work short.
+            if (mid_turn and not board.paused(root) and not board.fenced(root)
+                    and receipt.get('scope') == scope(g, root) and goal['objective'] == progress.objective(root, root)
+                    and not any(receipt.get(k) for k in ('manual_stop', 'native_stop', 'pending', 'foreign', 'error'))
+                    and not progress.hold(root, root, include_refresh=False)):
+                return (f"Board checkpoint {c['id']} is {c['state']}. Continue the approved work already underway "
+                        "in this turn. The refresh affects only automatic follow-up turns. "
+                        "Report a delay only if work is actually blocked.")
             line += ' Colony paused it for a context refresh. Colony checks for other holds before resuming it at idle.'
         elif by and c['state'] == 'review' and not (board.paused(root) or g.get('paused')):
             # Dec 16 (dev report): colony's own pause while a version waits on review read as "wait", while the idle

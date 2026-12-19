@@ -160,18 +160,48 @@ class ContinuationTest(unittest.TestCase):
         goal = self.own(state='paused', paused_by='context refresh')
         payload = dict(session_id=self.tid, transcript_path=str(self.root / 'rollout.jsonl'),
                        cwd=str(self.root), hook_event_name='SessionStart', source='compact')
-        with patch.object(cli, '_hook_input', return_value=payload), patch.object(context, 'in_project', return_value=True), \
-                patch.object(codex_remote, 'accepts_hook', return_value=True), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cli.main(['notes', '--deliver', '--session', '--console', 'codex']), 0)
-        line = out.getvalue()
+        def briefing():
+            with patch.object(cli, '_hook_input', return_value=payload), patch.object(context, 'in_project', return_value=True), \
+                    patch.object(codex_remote, 'accepts_hook', return_value=True), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(['notes', '--deliver', '--session', '--console', 'codex']), 0)
+            return out.getvalue()
+        line = briefing()
         self.assertIn('checkpoint M1 is active', line)
         self.assertIn('native goal is paused', line)
         self.assertIn('paused it for a context refresh', line)
+        self.assertIn('Wait for the goal to resume', line)
+        # A native compaction can return inside the very turn that must finish before rearming.
+        for automatic in (True, False):
+            job = dict(session=self.tid, automatic=automatic, mid_turn=True, phase='emitted')
+            atomic_json(context.file(self.root), dict(job=job))
+            line = briefing()
+            self.assertIn('Continue the approved work already underway in this turn', line)
+            self.assertNotIn('Wait for the goal to resume', line)
+        payload['source'] = 'resume'
+        self.assertIn('Wait for the goal to resume', briefing())
         progress.pause(self.root, True, by=self.root, why='Waiting for the release test')
         self.assertIn('Waiting for the release test', continuation.session_line(self.root, self.tid))
         goal.update(createdAt=23, objective='A personal objective')
         self.assertNotIn('Colony paused it', continuation.session_line(self.root, self.tid))
         self.assertEqual(continuation.session_line(self.root, 'old-session'), '')
+        self.assertEqual(self.client.setters(), [])
+
+    def test_refresh_guidance_respects_other_holds_and_goal_ownership(self):
+        goal = self.own('paused', paused_by='context refresh')
+        def line():
+            return continuation.session_line(self.root, self.tid, mid_turn=True)
+        with patch.object(context, 'refreshing', return_value=True):
+            self.assertEqual(progress.hold(self.root, self.root), 'context refresh')
+            self.assertIn('Continue the approved work', line())
+            for target, value in [('colony.usage.paused', {str(self.root): {}}), ('colony.board.paused', True),
+                                  ('colony.board.asks', ['open']), ('colony.board.fenced', True)]:
+                with self.subTest(target=target), patch(target, return_value=value):
+                    self.assertIn('Wait for the goal to resume', line())
+            goal.update(createdAt=42)
+            self.assertIn('Wait for the goal to resume', line())
+            goal.update(createdAt=17)
+            lead.update(self.root, lambda g: g['checkpoints'][0].update(state='review'))
+            self.assertIn('Wait for the goal to resume', line())
         self.assertEqual(self.client.setters(), [])
 
     def test_colonys_own_pause_for_a_review_does_not_say_wait_while_the_next_version_may_start(self):

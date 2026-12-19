@@ -1498,7 +1498,10 @@ def cmd_notes(a):
         if registered and a.console == 'codex':
             job = context.read(context.file(root)).get('job') or {}
             if a.session or (job.get('phase') == 'emitted' and job.get('session') == payload['session_id']):
-                goal_line = continuation.session_line(root, payload['session_id'])
+                mid_turn = (a.session and payload.get('source') == 'compact' and job.get('mid_turn')
+                            and job.get('session') == payload['session_id'] and not job.get('move_to')
+                            and job.get('phase') in ('prepared', 'emitted'))
+                goal_line = continuation.session_line(root, payload['session_id'], mid_turn=mid_turn)
         rules_text = rules.session_text(root) if a.session else ''
         nest_text = nest.session_text(root) if a.session else ''
         role_text = lead.role_text(root) if a.session else ''

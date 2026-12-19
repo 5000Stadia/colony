@@ -199,6 +199,7 @@ class ContextTest(unittest.TestCase):
         job = context.read(context.file(self.root))['job']
         self.assertEqual(job['phase'], 'prepared')
         self.assertFalse(job.get('automatic'))
+        self.assertFalse(job['mid_turn'])
         self.assertNotIn('tail_deferred', job)
         self.assertEqual(job['tail'], [dict(role='user', text=words),
                                        dict(role='assistant', text='Finished; do not repeat.')])
@@ -228,6 +229,7 @@ class ContextTest(unittest.TestCase):
                 self.state(phase='compacting')
                 context.before_compact(self.root, 'codex', self.payload)
                 job = context.read(context.file(self.root))['job']
+                self.assertEqual(job['mid_turn'], state != 'unanswered')
                 self.assertEqual(job['tail'], [])
                 self.assertIn('not completed', job['tail_deferred'])
 

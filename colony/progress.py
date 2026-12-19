@@ -194,7 +194,7 @@ def objective(root, member):
             'Later waits for the person’s direction. ' + LEAD_HANDOFF)
 
 
-def hold(root, member):
+def hold(root, member, *, include_refresh=True):
     g, c = lead.info(root), current(root)
     member = str(Path(member).resolve())
     if g.get('handoff'):
@@ -219,7 +219,7 @@ def hold(root, member):
         return 'usage pause'
     if throttle.reason(member):
         return 'Throttle'
-    if context.refreshing(member):
+    if include_refresh and context.refreshing(member):
         return 'context refresh'
     for source in g['members']:
         if any(board.due(gate) and (not gate.get('item') or gate['item'] in c['items']) for gate in board.gates(Path(source))):
