@@ -68,16 +68,16 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(got["passed"], {})
             self.weeks = {"claude": (56, reset), "codex": (58, reset)}
             got = choose()
-            self.assertEqual(got["program"], "codex", "straddling even pace by two points still lets price win")
-            self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
+            self.assertEqual(got["program"], "claude", "even a small gap takes priority over price")
+            self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
             self.weeks["claude"] = (25, reset)
             self.weeks["codex"] = (80, reset)
             got = choose()
             self.assertEqual(got["program"], "claude", "the cheap pick is spending too fast")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
-            self.assertIn("further ahead of pace", got["passed"]["codex"])
+            self.assertIn("further ahead relative", got["passed"]["codex"])
             self.weeks["claude"] = (79, reset)
-            self.assertEqual(choose()["program"], "codex", "within tolerance, the cheaper share wins on either side of pace")
+            self.assertEqual(choose()["program"], "claude", "both ahead, the smaller excess wins")
             self.weeks["claude"] = (80, reset)
             self.assertEqual(choose()["program"], "codex", "both over pace, price wins")
             board.set_setting("throttle_enabled", "off")
@@ -105,7 +105,27 @@ class PoolTest(unittest.TestCase):
             self.assertIn("below 51.80", got["passed"]["codex"])
             got = pool.choose(self.root, "rote", self.now)
             self.assertEqual(got["program"], "claude")
-            self.assertEqual(got["zones"], {})
+            self.assertEqual(got["zones"], {"claude": 1})
+
+    def test_each_helper_uses_the_current_gap_even_in_the_first_hours(self):
+        from colony import bench
+        for tier in bench.TIERS:
+            with self.subTest(tier=tier):
+                self.weeks = {"claude": (1, self.now + pool.WEEK - 10800),
+                              "codex": (1, self.now + pool.WEEK - 1800)}
+                self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "claude")
+                self.weeks["claude"] = (3, self.weeks["claude"][1])
+                self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "codex")
+
+    def test_a_turbo_week_that_caught_up_yields_to_the_week_further_behind(self):
+        reset = self.now + 3 * 86400
+        self.weeks = {"claude": (35, reset), "codex": (36, reset)}
+        turbo.save({"codex": {"on": True, "hold": False, "at": self.now, "resets_at": reset}})
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        self.weeks["codex"] = (34, reset)
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+        self.weeks["codex"] = (None, reset)
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
 
     def test_a_build_crosses_on_the_other_programs_own_pick_within_the_target_spread(self):
         self.home = pick("claude-opus-5-5", "xhigh", 58.0, 6.05, target=57.25)
@@ -277,6 +297,7 @@ class PoolTest(unittest.TestCase):
     def test_all_tiers_stop_at_target_or_reset_and_do_not_restart_on_a_lower_reading(self):
         from colony import nest
         nest._save({"Suite": {"members": [str(self.root)]}})
+        self.holds["codex"] = 100  # on a tie the home pick costs less after the preference expires
         for used, shift in [(99, 0), (1, pool.WEEK)]:
             value, reset = self.weeks["codex"]
             pool.prefer_nest("Suite", "codex", self.now + 3600, self.now, all_tiers=True)
@@ -507,7 +528,7 @@ class PoolTest(unittest.TestCase):
         self.other = pick("gpt-6.2-sol", "medium", 52.7, 0.41)
         with patch.object(usage, "week_limits", lambda root: {"codex": 40}):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "the project's own limit")
-        self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude", "small tasks stay home")
+        self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "codex", "rote also uses the pool")
         with patch.object(selection, "pin_of", lambda root, role: {"model": "claude-opus-5-5"}):
             self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude", "a chosen model is theirs")
         self.holds["claude"] = None
@@ -522,7 +543,7 @@ class PoolTest(unittest.TestCase):
             got = pool.choose(self.root, "routine", self.now)
             self.assertEqual((got["program"], got["model"]), ("codex", "gpt-6.2-sol"))
             self.assertIn("Claude Code's week is past this project's limit for it (90%), so nothing new starts there", got["why"])
-            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "claude", "small tasks stay home")
+            self.assertEqual(pool.choose(self.root, "rote", self.now)["program"], "codex", "rote also uses the pool")
             self.weeks["codex"] = (100, self.now + 3600)
             got = pool.choose(self.root, "routine", self.now)
             self.assertEqual(got["program"], "claude", "no other with room: it stays, and the project's hold is the bar")
@@ -563,7 +584,7 @@ class PoolTest(unittest.TestCase):
     def test_a_fresh_early_week_takes_builds_before_its_capacity_is_estimated(self):
         self.weeks = {"claude": (61, self.now + 2.75 * 86400), "codex": (0, self.now + pool.WEEK)}
         self.holds.pop("codex")
-        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex", "a gap needs no price")
         pool.mark_early("codex", now=self.now)
         for capacity in (3000.0, None):
             with self.subTest(home_capacity=capacity):
@@ -742,7 +763,7 @@ class PoolTest(unittest.TestCase):
         self.weeks = {"claude": (30, self.now + 4.6 * 86400), "codex": (86, self.now + 3.36 * 86400)}
         said = pool.placing(self.root, self.now)
         self.assertTrue(said.startswith("A new build here starts on Claude Code now, not Codex (86% of its week used"), said)
-        self.assertIn("its week is further ahead of pace than the tolerance allows", said)
+        self.assertIn("its weekly usage is further ahead relative to its schedule", said)
         self.weeks["codex"] = (86, self.now + 3600)                  # its last hour, with room it would lose
         said = pool.placing(self.root, self.now)
         self.assertTrue(said.startswith("A new build here starts on Codex now: "), said)

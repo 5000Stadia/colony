@@ -14,8 +14,8 @@ role and talk at hand-offs.
 Helpers run at four tiers (routine, step-up, chores, rote), handed to you at each session start. A helper
 spends about 40% of its run getting up to speed before its first edit (measured in November 2026, on Claude Code
 and Codex alike): hand off work that is large against what it must read; small work stays with you. Colony
-chooses the program a routine or step-up helper runs on, by how much of each week is left: start a build by its tier
-name and choose no program yourself. Where the person names the program for a helper, start it on that one from
+compares each eligible program’s weekly use with its schedule when you request a helper. Start each by its tier
+name and let colony choose the program. Where the person names the program for a helper, start it on that one from
 either program with `colony hand --start TIER --program codex|claude --why "their ask"`, its brief on stdin.
 
 When you already plan two routine reviews with different briefs, give their descriptions (Codex task names) a shared

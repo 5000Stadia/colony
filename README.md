@@ -350,12 +350,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   once, quietly, to look it over: the little that will matter later goes where it would be found (a comment
   or test beside the code, the item's roadmap file, the project's instructions), and the rest ends with the
   item.
-- **Two subscriptions, one pool:** with Claude Code and Codex both signed in, a helper's work (routine, chores
-  or step-up) starts on the program likelier to leave neither week unused at its reset: each program's pick is
-  priced by the share of its week it takes, weighted by where that week is headed at its rate so far, and another
-  program's pick counts only where it reaches the role's target or the home pick's score. Room is kept on each week for second opinions until its last day, and then
+- **Two subscriptions, one pool:** when you request a helper in any of the four tiers, Colony compares each
+  eligible program’s weekly percentage with its expected use at that moment. The program furthest below its
+  schedule wins. If both are ahead, the smaller excess wins. A tie goes to the lower projected share of a week.
+  Another program’s model must match the home score or reach the lower edge of the role’s target range.
+  Room is kept on each week for second opinions until its last day, and then
   the week is used whole. `colony turbo` and the Usage page say where a new build starts now, and why. A project
-  that set its own model or weekly limit keeps it. Each project's own agent goes by the same measure, under its
+  that set its own model or weekly limit keeps it. Each project's lead has a separate
   placement in Settings (Automatic, or pinned to Claude or Codex). After two hours of sustained pressure,
   Automatic considers the eligible lead that used the most in the last four hours. It moves at a break, with a
   handoff for the next program. Colony waits four hours before moving another lead for pace and at least seven

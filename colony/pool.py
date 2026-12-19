@@ -11,8 +11,8 @@ their resets, and neither runs out early.
 
 Only work that starts afresh anyway crosses: a helper rebuilds its context whichever program runs it (measured: about
 40% of a build helper's run goes before its first edit, on either), so its program costs no extra handoff. A
-project's agent stays with its program during its work, with its conversation and cache. Rote stays home because
-its tasks are small against the cost of starting a run elsewhere.
+project's agent stays with its program during its work, with its conversation and cache. All four helper tiers compare the gap from expected
+weekly use when requested. The weekly price breaks ties.
 
 This is the one place a build's program is chosen (R183): a project starts its builds by colony's tier names and
 picks no program itself. Room is kept on each week for second opinions until its last day; there the week is used
@@ -29,7 +29,7 @@ import time
 
 from . import board, providers
 
-CROSS = ("routine", "step-up", "chores")
+CROSS = ("routine", "step-up", "chores", "rote")
 RESERVE = 90                        # percent of a week past which no helper goes to that program, until its last day:
                                     # consultations keep it
 FLOOR = 10                          # percent of a week used before what it holds is estimated afresh
@@ -670,20 +670,24 @@ def _helper_pick(key, tier, minimum):
     return pick, ""
 
 
-def routing_zones(weeks, state, settings, now):
-    """Prefer Turbo and room about to expire, then weeks within tolerance of the furthest-behind pick."""
+def routing_zones(weeks, state, settings, now, *, helpers=False):
+    """Helpers compare actual gaps immediately. Plan readings keep their forecast and tolerance."""
     from . import turbo
-    _, tolerance, _ = blend(weeks.values())
-    lowest = min((w["position"] for w in weeks.values() if w), default=0)
+    tolerance = 0 if helpers else blend(weeks.values())[1]
+    # The forecast deliberately flattens the first twelve hours. A new helper can balance those hours too.
+    positions = {k: w["used"] - w["expected"] if helpers else w["position"] for k, w in weeks.items() if w}
+    lowest = min(positions.values(), default=0)
     zones = {}
     # Capacity lost at a real reset takes precedence over a cheaper week that can reset later.
     expiring = {k for k, w in weeks.items() if w and w["phase"] == "finishing" and w["used"] < 99
                 and w["forecast"] is not None and w["pressure"] == ENDING}
     for key, week in weeks.items():
-        if key in expiring or (not expiring and (early(key, now) or turbo.pushing(key, state, settings, now))):
+        # A latched Turbo episode can outlast the gap that triggered it. Recheck at each helper request.
+        ahead = week and tolerance is not None and positions[key] - lowest > tolerance
+        push = (not helpers or not ahead) and turbo.pushing(key, state, settings, now)
+        if key in expiring or (not expiring and (early(key, now) or push)):
             zones[key] = 0
         else:
-            ahead = week and tolerance is not None and week["position"] - lowest > tolerance
             zones[key] = 2 if ahead else 1
     return zones
 
@@ -776,7 +780,7 @@ def choose(root, tier, now=None):
             continue
         candidates[key] = theirs
     weeks = {key: week_position(key, now) for key in candidates}
-    zones = out["zones"] = routing_zones(weeks, turbo.load(), board.registry()["settings"], now)
+    zones = out["zones"] = routing_zones(weeks, turbo.load(), board.registry()["settings"], now, helpers=True)
     home_zone = zones[home]
     if len(candidates) == 1:
         return out
@@ -790,7 +794,7 @@ def choose(root, tier, now=None):
         zone = zones[key]
         if zone > home_zone:
             out["passed"][key] = ("its own program has first call on new work" if home_zone == 0
-                                  else "its week is further ahead of pace than the tolerance allows")
+                                  else "its weekly usage is further ahead relative to its schedule")
             continue
         early_why = (f"{label}'s week is to be used up before the person resets it, and its pick for the "
                      f"tier scores {s:.1f} to {score:.1f}" if early(key, now) else None)
@@ -798,7 +802,7 @@ def choose(root, tier, now=None):
         p = weighted_share(key, c, weeks[key], now)
         if zone < home_zone:
             why = (f"{label} has first call on new work" if zone == 0
-                   else f"{label}'s week is further behind pace by more than the tolerance")
+                   else f"{label} has more room relative to its weekly schedule")
         elif price is None or p is None:
             if early_why and not early(home, now):
                 why = early_why

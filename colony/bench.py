@@ -492,7 +492,7 @@ def plan_text(root, kept=None):
             "round and condense them as they grow; when the item is done, colony asks you to look them over once. "
             "Costly decisions go to consultants (colony consult)."
             + (f" Each tier is a helper: {p.HELPER_CALL}." if p.helper_name("routine") else "")
-            + (" Colony places each routine or step-up helper on the program with more of its week left for the work, "
+            + (" Colony places each helper by its tier and the programs’ weekly pace, "
                "so start builds by these tier names and choose no program yourself; where one runs on another "
                "program, colony says so as you start it, and its report comes to you as a note. If two routine reviews "
                "are already needed for distinct reasons, start them in order with a shared unique prefix in their "

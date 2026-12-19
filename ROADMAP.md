@@ -281,6 +281,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R182 Each week used to the full by its reset — the person closed the automatic-push trial as built on December 4 (related: R169, R81)
 - [x] R327 Check once for overlooked approved work when Turbo finds an empty queue in the final day of a provider week (related: R182, R227, R307)
 - [x] R328 Use expiring capacity first across comparable helper tiers while project leads stay in place (related: R183, R256, R287)
+- [x] R341 Balance new helpers across eligible providers by the gap between actual and expected weekly use (related: R183, R189, R328)
 - [x] R183 New work placed on the program with more room
 - [x] R202 A Codex-led project's helpers can go to Claude
 - [x] R203 Claude's cache priced as it is written and read
