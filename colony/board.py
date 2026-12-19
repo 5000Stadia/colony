@@ -17645,12 +17645,10 @@ details.item { border-top:1px solid var(--line); padding:6px 0 } details.item su
 .project-picture img { width:100%; height:100%; object-fit:cover }
 .pname .project-picture { width:21px; height:21px; font-size:12px }
 .pname .project-picture:empty { display:none }
-/* Badge the picture when present. Without one, the name leads and its status follows. */
+/* The leading status sits on the picture's corner when one is present. */
 nav .pname .project-picture:not(:empty) + .sdot {
   width:11px; height:11px; margin-left:-12px; top:-6px; background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
 nav .pname .project-picture:not(:empty) + .sdot:is(.working,.asleep) { --mk:var(--accent) }
-nav .pname .project-picture:empty + .sdot { order:1 }
-nav .pname :is(.rename-project,.badge) { order:2 }
 .prowline .project-picture + .sdot {
   margin-left:-15px; align-self:center; top:9px; box-shadow:0 0 0 2px var(--card); background:var(--card) }
 .prowline b.project-label, .bandrow .prowline b { flex:0 1 auto; min-width:0 }
