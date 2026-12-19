@@ -28,15 +28,41 @@
   // Energy pulses ride the bright edge, `spacing` apart and 1.75 times its own pace: a spark at each head, in every
   // window it crosses, and a glow fading along the line behind it. They have a layer of their own, brighter than the
   // wave's.
-  const pace = 1.75 / (.055 * 340), spacing = 460, tail = 80, halo = 11;
+  const waveSpeed = 1 / (.055 * 340);
+  const pace = 1.75 * waveSpeed, spacing = 460, tail = 44, halo = 6.5;
   const glow = svg('linearGradient', {id:'project-pulse-glow',gradientUnits:'userSpaceOnUse',spreadMethod:'repeat',
     x1:0,y1:0,x2:spacing,y2:0}, defs);
   stops(glow, 'white', [[0,0],[1-tail/spacing,0],[1-tail/spacing*.45,.2],[1,.8]]);
   stops(svg('radialGradient',{id:'project-spark'},defs), 'white', [[0,1],[.3,.9],[1,0]]);
-  const streak = svg('path', {stroke:'url(#project-pulse-glow)','stroke-width':3.5,'stroke-linecap':'round'},
-    svg('g', {id:'project-pulse',fill:'none'}, defs));
+  const pulse = svg('g', {id:'project-pulse',fill:'none','stroke-linecap':'round'}, defs);
+  const streak = svg('path', {stroke:'url(#project-pulse-glow)','stroke-width':2.2}, pulse);
+  // Tiny discharges run on two strands. Trace the moving curves at the current time so the light
+  // can overtake an orb without changing the phase of the wave under it.
+  const arcs = svg('g', {'stroke-linejoin':'round'}, pulse);
+  const wire = svg('path', {id:'project-wire'}, defs);
+  svg('use', {href:'#project-wire',stroke:'currentColor','stroke-width':2.7,opacity:.61}, arcs);
+  svg('use', {href:'#project-wire',stroke:'white','stroke-width':1.2}, arcs);
+  const strand = f => (x,t) => (1-f)*edge(x,t) + f*crest(x,t);
+  const inner = strand(.4);
+  function electricity(ms,t,first,end) {
+    const interval = 312, lead = ms * waveSpeed * 2.25 % interval;
+    let d = '';
+    for (let x = lead + Math.ceil((first-lead)/interval)*interval; x <= end+interval; x += interval) {
+      for (const [at,y,length] of [[x,edge,24],[x-127,inner,17]]) {
+        if (at < first || at-length > end) continue;
+        const point = (back,dy) => {
+          const u = at - back*length;
+          return u.toFixed(1)+' '+(y(u,t)+dy).toFixed(2);
+        };
+        const bend = 1.6 + .65*Math.sin(at*.28);
+        d += 'M'+point(1,0)+'L'+point(.78,.3)+'L'+point(.53,-bend)+'L'+point(.6,bend)
+          +'L'+point(.26,-.45)+'L'+point(0,0)+'M'+point(.53,-bend)+'L'+point(.69,-bend-1.6);
+      }
+    }
+    wire.setAttribute('d',d);
+  }
   const trails = [
-    ...[.2,.4,.6,.8].map(f => trail((x,t) => (1-f)*edge(x,t) + f*crest(x,t), [[.85,.16]])),
+    ...[.2,.4,.6,.8].map(f => trail(strand(f), [[.85,.16]])),
     trail(crest, [[12,.08],[4,.15],[1.3,.4,'white']]),
     trail((x,t) => 38 + 4.8*Math.sin(x*.069-t*.79+2) + 2.4*Math.cos(x*.026+t*.46),
       [[8,.12],[4,.21],[1.5,.48,'white']]),
@@ -57,7 +83,7 @@
     svg('use',{href:'#project-pulse'},layer);
     const head = svg('g',{visibility:'hidden'},layer);
     svg('circle',{r:halo,fill:'url(#'+id+')'},head);
-    svg('circle',{r:4,fill:'url(#project-spark)'},head);
+    svg('circle',{r:2.4,fill:'url(#project-spark)'},head);
     return [layer, head];
   }
   const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -99,17 +125,22 @@
       }
       for (const path of paths) path.setAttribute('d',d);
     }
+    // The halo and tail breathe together across tab boundaries. The period divides the orb spacing.
+    const intensity = (.65 + .35*Math.cos(2*Math.PI * ms*pace / (spacing/2))).toFixed(3);
+    streak.setAttribute('opacity',intensity);
     streak.setAttribute('d', bright.getAttribute('d'));
     const lead = ms * pace % spacing;
     glow.setAttribute('x1', (lead - spacing).toFixed(1));
     glow.setAttribute('x2', lead.toFixed(1));
-    streak.setAttribute('visibility', still.matches ? 'hidden' : 'visible');
+    pulse.setAttribute('visibility', still.matches ? 'hidden' : 'visible');
+    if (!still.matches) electricity(ms,t,first,end);
     for (const [x, r, head] of shown) {
       // the one pulse in or nearest this window: pulses are further apart than any tab is wide
       const at = lead + Math.floor((x + r.width + halo - lead) / spacing) * spacing;
       if (still.matches || at < x - halo) { head.setAttribute('visibility','hidden'); continue; }
       head.setAttribute('transform','translate('+at.toFixed(1)+' '+edge(at,t).toFixed(2)+') scale(1 '+
         (48 / r.height).toFixed(3)+')');
+      head.setAttribute('opacity',intensity);
       head.setAttribute('visibility','visible');
     }
     if (!still.matches) schedule();

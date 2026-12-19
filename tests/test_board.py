@@ -23107,15 +23107,22 @@ const assert = require('node:assert/strict');
         });
         // Follow the browser's actual refresh cadence, even when frames are close together.
         await page.emulateMedia({reducedMotion:'no-preference'});
-        assert.equal(await page.evaluate(async () => {
+        assert.deepEqual(await page.evaluate(async () => {
           const path = document.querySelector('nav #project-wave path');
-          const samples = new Set();
+          const wire = document.querySelector('nav #project-wire');
+          const pulse = document.querySelector('nav #project-pulse');
+          const samples = new Set(), arcs = new Set(), fades = new Set();
           for (let i=0; i<5; i++) {
             await new Promise(requestAnimationFrame);
             samples.add(path.getAttribute('d'));
+            arcs.add(wire.getAttribute('d'));
+            fades.add(pulse.querySelector('path').getAttribute('opacity'));
           }
-          return samples.size;
-        }),5);
+          return [samples.size, arcs.size, fades.size > 1];
+        }),[5,5,true]);
+        await page.emulateMedia({reducedMotion:'reduce'});
+        await page.waitForFunction(() => document.querySelector('nav #project-pulse').getAttribute('visibility')==='hidden');
+        await page.emulateMedia({reducedMotion:'no-preference'});
       }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
