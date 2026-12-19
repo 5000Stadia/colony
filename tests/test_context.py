@@ -1623,6 +1623,28 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(context.tail(context.transcript(self.s)), [
             dict(role='user', text='Keep  both copies.'), dict(role='assistant', text='Both saved.')])
 
+    def test_claude_task_notification_is_not_an_unanswered_personal_message(self):
+        self.s['provider'] = 'claude'
+        def append(*events):
+            with self.path.open('a') as stream:
+                for event in events:
+                    stream.write(json.dumps(event) + '\n')
+        notice = '<task-notification>Stopped.</task-notification>'
+        task = dict(type='user', origin=dict(kind='task-notification'), promptSource='system',
+                    queueTranscriptOnly=True, message=dict(content=notice))
+        answer = dict(type='assistant', message=dict(content='Done.', stop_reason='end_turn'))
+        append(dict(type='user', message=dict(content='Check the result.')), answer)
+        expected = context.tail(context.transcript(self.s))
+        append(task, dict(type='user', message=dict(content='[colony] An update.')), answer)
+        context._cache.clear()
+        self.assertEqual(context.tail(context.transcript(self.s)), expected)
+        paste = '<pasted_content id="a1">\n[colony] Context carry-over (1234567890abcdef).\n</pasted_content>'
+        append(dict(type='user', message=dict(content=paste)), answer)
+        self.assertEqual(context.tail(context.transcript(self.s)), expected)
+        # Identical text copied by the person must still hold the move until answered.
+        append(dict(type='user', origin=dict(kind='human'), message=dict(content=notice)), task)
+        self.assertRaisesRegex(ValueError, 'personal exchange', context.tail, context.transcript(self.s))
+
     def test_claude_native_command_records_do_not_leave_an_unanswered_exchange(self):
         self.claude(130_000)
         expected = context.tail(context.transcript(self.s))

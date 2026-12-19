@@ -826,6 +826,15 @@ def shapes(provider):
 
 class ClaudeCode(Provider):
     @staticmethod
+    def transcript_prompt(event, text):
+        """PROVIDER: Claude Code records task notices as user messages and wraps long inputs as pastes."""
+        from . import chat
+        origin = event.get("origin")
+        if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+            return None
+        return chat._typed(text)
+
+    @staticmethod
     def delivered_prompt(event):
         """PROVIDER: a prompt taken up mid-turn appears as an attachment, without a user record."""
         from . import chat
