@@ -16072,8 +16072,11 @@ const {chromium} = require('/opt/colony-test-playwright');
           tick.scrollIntoView({block: 'center'});
           const rect = tick.getBoundingClientRect();
           const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          const usedRect = used.getBoundingClientRect();
           used.style.left = original; tick.style.left = pace;
-          return getComputedStyle(tick).backgroundColor === 'rgb(255, 255, 255)' &&
+          return rect.width === 1 && usedRect.width === 1.5 &&
+                 rect.x + rect.width / 2 === usedRect.x + usedRect.width / 2 &&
+                 getComputedStyle(tick).backgroundColor === 'rgb(255, 255, 255)' &&
                  getComputedStyle(used).backgroundColor === 'rgb(0, 0, 0)' && top === used;
         }));
         assert.deepEqual(markers, Array(count).fill(true));

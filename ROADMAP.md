@@ -139,6 +139,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R340 Send energy pulses along the wave, light the lower half of working tabs, and anchor the wave to its tab
 - [x] R342 Send fine electrical streaks through the existing waves and make the passing orbs smaller (related: R339, R340)
 - [x] R343 Extend the waves to the foot of each working tab with a lower copy and remove the orbs (related: R340, R342)
+- [x] R344 Halve the width of actual usage and even pace markers on the board and Usage page (related: R177, R310)
 - [x] R329 Keep quiet projects reachable beside the latest activity in the Workspace phone header (related: R178, R135)
 - [x] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)

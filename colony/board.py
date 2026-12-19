@@ -18256,7 +18256,10 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .hair .hl span { display:block; height:100%; background:var(--c, var(--muted)) }
 .hair .hl span + span { box-shadow:inset 1px 0 0 var(--card) }   /* two projects of one colour still read as two */
 .hair .hl-track { position:relative }
-.hair :is(.hl-tick,.hl-used) { position:absolute; inset-block:0; transform:translateX(-50%) }
+.hair :is(.hl-tick,.hl-used) { inset-block:0 }
+/* Halve both the usage markers and their outlines without moving their centres. */
+.hair :is(.hl-tick,.hl-used), .u-pace .u-track .g-tick, .u-track .u-used {
+  position:absolute; transform:translateX(-50%) scaleX(.5) }
 .hair .hl-tick, .u-pace .u-track .g-tick { width:2px; background:#fff; box-shadow:0 0 0 1px #0006 }
 /* Actual usage paints last and covers the pace mark where they coincide. */
 .hair .hl-used, .u-track .u-used { width:3px; background:#000; box-shadow:0 0 0 1px #8889 }
@@ -18267,8 +18270,7 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .u-explain { font-size:14px; margin:0 0 12px }
 .u-track { position:relative }
 .u-track .g-gap { border-radius:4px }
-.u-pace .u-track .g-tick, .u-track .u-used { position:absolute; transform:translateX(-50%);
-  border-radius:2px; top:-2px; bottom:-4px }
+.u-pace .u-track .g-tick, .u-track .u-used { border-radius:2px; top:-2px; bottom:-4px }
 .u-even { position:relative; left:clamp(0%, calc(var(--tick) - 5em), 100% - 10em); width:10em;
   margin-top:5px; text-align:center; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums }
 .ulegend { display:flex; flex-wrap:wrap; gap:3px 12px; margin-top:6px; font-size:12.5px }
