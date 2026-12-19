@@ -16740,6 +16740,19 @@ class LessonsTest(BoardBase):
 
 
 class TokensTest(BoardBase):
+    def test_only_a_complete_scan_advances_throttle_coverage(self):
+        from colony import tokens
+        source = self.root / "empty.jsonl"
+        source.touch()
+        with patch.object(tokens, "sources", return_value=[(source, "claude")]):
+            before = time.time()
+            self.assertTrue(REAL_COUNT())
+            covered = tokens.scanned_through()
+            self.assertGreaterEqual(covered, before)
+            self.assertLessEqual(covered, tokens.looked())
+            self.assertFalse(REAL_COUNT(budget=-1))
+            self.assertEqual(tokens.scanned_through(), covered)
+
     def test_temporary_helper_spend_follows_its_session_even_after_exit(self):
         from colony import hand, tokens
         board.track(self.root)
@@ -23809,6 +23822,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         from colony import throttle, turbo
         board.track(self.root)
         other = self.ferns()
+        board.project_settings(other, {"turbo_models": "on"})
         now = time.time()
         reset = now + 86400
         week = dict(used=80, expected=63, position=17, ahead_hours=29, left_hours=24, on_schedule=False, reset=reset)
@@ -23863,10 +23877,22 @@ const {chromium} = require('/opt/colony-test-playwright');
     assert(/^Throttle: next automatic turn about /.test(await pause.getAttribute('title')), 'Throttle has its estimate');
     const marksFit = await page.locator('nav .proj .pace-mark').evaluateAll((marks) => marks.every(mark => {
       const r = mark.getBoundingClientRect(), dot = mark.closest('.pname').querySelector('.sdot').getBoundingClientRect();
-      return r.width <= 10 && r.right <= dot.left && r.left >= 0 && dot.right <= innerWidth;
+      const aligned = mark.classList.contains('turbo') ? r.right <= dot.left :
+        Math.abs(r.left + r.width / 2 - dot.left - dot.width / 2) < 1 && r.top >= dot.top && r.bottom <= dot.bottom;
+      return r.width <= 10 && aligned && r.left >= 0 && dot.right <= innerWidth;
     }));
-    assert(marksFit, 'both marks fit to the left of their dots');
+    assert(marksFit, 'Throttle overlays its status and Turbo precedes its status');
     await shot('strip');
+    await page.locator('nav .pname .project-picture').evaluateAll(pictures => {
+      for (const picture of pictures) picture.textContent = picture.dataset.initial;
+    });
+    assert(await page.locator('nav .proj .pace-mark').evaluateAll(marks => marks.every(mark => {
+      const dot = mark.closest('.sdot').getBoundingClientRect(), r = mark.getBoundingClientRect();
+      const logo = mark.closest('.pname').querySelector('.project-picture').getBoundingClientRect();
+      return dot.left < logo.right && (mark.classList.contains('turbo') ?
+        r.right <= dot.left && r.left >= logo.left : r.left >= dot.left && r.right <= dot.right);
+    })), 'marks follow the corner status when a picture arrives');
+    await shot('strip-pictures');
     const header = clock('#notice-throttle');
     await page.locator('#notice-throttle').evaluate(el => { el.open = false; });
     const first = await header.textContent();
@@ -23879,7 +23905,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     assert(await clock('.status-throttle').textContent() === second, 'status card uses the same clock');
     liftAt = Date.now() / 1000 - 1;
     await page.waitForFunction(() => [...document.querySelectorAll('[data-lift-at]')]
-      .every(el => el.textContent === 'next automatic turn is about due'));
+      .every(el => el.textContent === 'waiting for the next usage check'));
     liftAt = undefined;
 
     await page.goto(base + '/?p=0&view=chat');
@@ -23892,7 +23918,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     const foot = page.locator('#notice-throttle-foot');
     assert(await foot.evaluate(el => getComputedStyle(el).position === 'static'), 'chat card is in the conversation flow');
     await foot.locator('summary').tap();
-    await foot.getByRole('button', {name: 'Skip this wait · no Throttle here for 6 h'}).waitFor();
+    await foot.getByRole('button', {name: 'Skip Throttle here for 6 hours'}).waitFor();
     await page.evaluate(async () => {
       window.heldChat = document.getElementById('chat');
       const form = document.querySelector('#notice-throttle-foot form');

@@ -64,6 +64,7 @@ def notice_state(settings, kind, scope, episode, now):
 
 
 def tile(kind, root, view, episode, tell, title, facts, choices, usage_anchor):
+    action, alerts = ("Change Throttle", "Throttle notifications") if kind == "throttle" else ("This time", "Tell me")
     acts = "".join(f"<button name='choice' value='{e(code)}'{' class=main' if i == 0 else ''}>{e(label)}</button>"
                    for i, (code, label) in enumerate(choices))
     asks = "".join(f"<button name='choice' value='{code}' aria-pressed='{str(tell == code).lower()}'>{e(label)}</button>"
@@ -72,8 +73,8 @@ def tile(kind, root, view, episode, tell, title, facts, choices, usage_anchor):
                      (("kind", kind), ("project", root), ("view", view), ("episode", episode)))
     return (f"<div class='notice-tile'><h3>{e(title)}</h3><ul>" + "".join(f"<li>{e(fact)}</li>" for fact in facts)
             + f"</ul><a href='/usage#{e(usage_anchor)}'>{e(KINDS[kind])} on Usage →</a>"
-              f"<form method='post' action='/work-notice'>{fields}<div class='notice-label'>This time</div>"
-              f"<div class='notice-choices'>{acts}</div><div class='notice-label'>Tell me</div>"
+              f"<form method='post' action='/work-notice'>{fields}<div class='notice-label'>{action}</div>"
+              f"<div class='notice-choices'>{acts}</div><div class='notice-label'>{alerts}</div>"
               f"<div class='notice-choices'>{asks}</div></form></div>")
 
 
@@ -147,6 +148,8 @@ def turbo_feedback(root, settings, now, result, program):
 
 
 def throttle_turn(hold):
+    if hold and hold.get("checking"):
+        return "waiting for the next usage check"
     if hold and (at := hold.get("lift_at")):
         return f"next automatic turn about {usage.when(at)}"
     return ""
@@ -182,7 +185,8 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
         extra = factor - 1
         wait = f"{extra * 60:.0f} seconds" if extra < 1 else f"{extra:.2g} minutes"
         project_fact = f"At this project’s spend mix ({factor:.1f}×), it waits about {wait} for each minute of work."
-    facts = [pool_line + ".",
+    facts = ["Only the next automatic turn waits. Current work can continue. Your messages go through at once.",
+             pool_line + ".",
              "The tolerance narrows as the resets approach. It allows one hour of even pace for each day left, plus one hour.",
              project_fact]
     rows = [gauge_row(providers.get(key).label, w["used"], w["expected"],
@@ -192,13 +196,15 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
                       accent=providers.get(key).accent) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")
-    facts.append("The wait changes with the pace. Colony checks every minute. Your own messages go through at once.")
+    facts.append("Colony checks usage every minute. The wait can shorten or grow.")
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
     episode = hold["episode"]
     tell, opened = notice_state(settings, "throttle", str(root), episode, now)
     choices_tile = tile("throttle", root, view, episode, tell, f"Throttle · {project} waits between turns", facts,
-                        (("run-now", "Skip this wait · no Throttle here for 6 h"), ("off-until", f"Off until the reset ({date})"),
-                         ("off-project", "Off for this project"), ("off-all", "Off everywhere")), "throttle")
+                        (("run-now", "Skip Throttle here for 6 hours"),
+                         ("off-until", f"Disable Throttle for all projects until reset ({date})"),
+                         ("off-project", "Disable Throttle for this project"),
+                         ("off-all", "Disable Throttle for all projects")), "throttle")
     if view == "inbox":
         return f"<div class='work-notice throttle'>{choices_tile}</div>"
     return band("throttle", episode=episode,
@@ -240,12 +246,12 @@ def throttle_unread(holds, settings, now):
 def throttle_inbox(holds, settings, now):
     if not holds:
         return ""
-    lift = min((h["lift_at"] for h in holds.values() if h.get("lift_at")), default=None)
+    first = min(holds.values(), key=lambda h: h["lift_at"])
     count = len(holds)
     summary = f"Throttle · {count} project{'s wait' if count != 1 else ' waits'}"
-    if lift:
-        summary += f" · {throttle_turn({'lift_at': lift})}"
-    return (f"<details class='card inown' data-k='inbox-throttle'><summary>{e(summary)}</summary>"
+    summary += f" · {throttle_turn(first)}"
+    episodes = " ".join(sorted(h["episode"] for h in holds.values()))
+    return (f"<details class='card inown' data-k='inbox-throttle' data-episode='{e(episodes)}' open><summary>{e(summary)}</summary>"
             + "".join(throttle_band(root, "inbox", settings, now, hold) for root, hold in holds.items()) + "</details>")
 
 

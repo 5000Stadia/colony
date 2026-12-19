@@ -61,6 +61,11 @@ def looked():
     return _reading().get("looked")
 
 
+def scanned_through():
+    """Start of the last complete pass. A reply written mid-scan may have missed that pass."""
+    return _reading().get("scanned_through", 0)
+
+
 def _save(state):
     path().parent.mkdir(parents=True, exist_ok=True)
     tmp = path().with_suffix(".tmp")
@@ -346,7 +351,8 @@ def update(budget=BUDGET):
         held = _file_lock()
         if held is None:                                 # another process is writing the record
             return False
-        state, end = load(), time.time() + budget
+        state, started = load(), time.time()
+        end = started + budget
         files, done = state["files"], True
         place = _Places([Path(p) for p in board.projects(board.registry())], old_steward())
         if state.get("v", 0) < 2:                       # hours kept before worktrees were followed: theirs now
@@ -392,6 +398,8 @@ def update(budget=BUDGET):
                            if (kept := [r for r in rows if r[0] >= since])}
         state["files"] = {k: v for k, v in files.items() if os.path.exists(k)}
         state["looked"] = time.time()
+        if done:
+            state["scanned_through"] = started
         _save(state)
         return done
     finally:

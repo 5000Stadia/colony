@@ -196,8 +196,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
   memory, test slots and disk. The pacing controls show when Throttle or Turbo is active, what each setting does
   and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
-  automatic turns using the work of the main agent and its helpers. Helpers can finish during a wait, and
-  their usage can extend it. Your messages still go through immediately.
+  automatic turns using the work of the main agent and its helpers. Current work continues and your messages
+  go through immediately. Colony recalculates about once a minute. At zero the next automatic turn waits
+  for a usage check, so late helper usage can extend the wait. The pause bars overlay the project status
+  icon and Turbo lines sit just before it. **Inbox → From colony** opens the Throttle card with controls
+  for this project or all projects and separate notification preferences.
   From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
   showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
@@ -276,7 +279,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
   within Studio. `colony nest Studio --overview` puts an excerpt from each project's success criteria or vision
   and its recorded measures beside weekly changes in open milestone items, time in progress, cost and shared waits.
-  The lead chooses evidence for the actual task. Counts alone trigger no action. A strong example can help
+  The lead chooses evidence for the actual task. Counts alone trigger no action. When time or cost stands
+  out, the lead can look for avoidable waits or checks that repeat valid evidence. A strong example can help
   clarify the standard without adding requirements. `colony nest Studio --finish "festival cut"`
   removes the assignment. A member can lead one group and work under another lead. During an existing plan
   reading, the architect can suggest a limited change in the Inbox when two holds involving the same projects

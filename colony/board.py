@@ -3574,8 +3574,9 @@ def project_row(i, p, sub="", *, marks=""):
     tint = PALETTE.get(colour(p)) if p.exists() else None        # its colour, for its ready light
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
     return (f"<a class='prow' href='{project_url(p)}'{tint}><span class='prowline'>"
-            f"<span class='pace-marks' data-p='{i}'>{marks}</span>"
-            f"{pictures.mark(p)}<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
+            f"{pictures.mark(p)}<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'>"
+            f"<span class='pace-marks' data-p='{i}'>{marks}</span></span>"
+            f"<b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
             f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
             f"<span class='badge gate pbadge' data-p='{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
             f"<span class='pinbtn{' on' if pinned else ''}' role='button' onclick='return pinProject(event, {i}, {0 if pinned else 1})' "
@@ -4475,8 +4476,8 @@ def sidebar(reg, pid):
             tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
             marks = f"<span class='pace-marks' data-p='{i}'>{pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))}</span>"
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
-                         f"data-stirred='{e(activity.get(str(p.resolve()), ''))}' data-address='{e(addresses[p])}'><span class='pname'>{marks}"
-                         f"{pictures.mark(p)}<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
+                         f"data-stirred='{e(activity.get(str(p.resolve()), ''))}' data-address='{e(addresses[p])}'><span class='pname'>"
+                         f"{pictures.mark(p)}<span class='sdot {dot(snap)}' id='dot-{i}'>{marks}</span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
                          f"{helper_html(i, helper_dots(p, snap) if p.exists() else [])}"
@@ -4564,8 +4565,8 @@ def band_list(plist, pid, listed):
         p, st, waiting, work, tint, marks = listed[i]
         here = homes.get(str(p.resolve()), "") if p.exists() else ""
         rows.append(f"<a class='prow bandrow{' on' if i == pid else ''}' href='{project_url(p)}' data-i='{i}' "
-                    f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>{marks}"
-                    f"{pictures.mark(p)}<span class='sdot msdot {st}' data-p='{i}'></span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
+                    f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>"
+                    f"{pictures.mark(p)}<span class='sdot msdot {st}' data-p='{i}'>{marks}</span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
                     f"<span class='pwork' data-p='{i}'>{e(work)}</span>"
                     f"<span class='badge gate pbadge' data-p='{i}'{'' if waiting else ' hidden'}>{waiting}</span></span>"
                     + (f"<span class='psub'>{e(here)}</span>" if here else "") + "</a>")
@@ -7443,7 +7444,7 @@ function tickThrottle() {
     const seconds = Math.ceil(at - now);
     const pad = (n) => String(n).padStart(2, '0');
     const time = Math.floor(seconds / 3600) + ':' + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
-    const text = seconds <= 0 ? 'next automatic turn is about due' : 'next automatic turn in ' + time;
+    const text = seconds <= 0 ? 'waiting for the next usage check' : 'next automatic turn in ' + time;
     if (el.textContent !== text) el.textContent = text;
   });
 }
@@ -13886,8 +13887,10 @@ function keepCurrent(el, url, after, select, held = () => false) {
       if (left || held() || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000 || html === last) return;
       const kept = [...el.querySelectorAll('*')].filter((x) => x.scrollTop).map((x) => [x.className, x.textContent.slice(0, 80), x.scrollTop]);
       const opened = new Set([...el.querySelectorAll('details[open][data-k]:not(.hversion)')].map((d) => d.dataset.k));
+      const folded = new Set([...el.querySelectorAll('details[data-episode]:not([open])')].map(d => d.dataset.episode));
       el.innerHTML = last = html;
       el.querySelectorAll('details[data-k]').forEach((d) => { if (opened.has(d.dataset.k)) d.open = true; });
+      el.querySelectorAll('details[data-episode]').forEach(d => { if (folded.has(d.dataset.episode)) d.open = false; });
       for (const [cls, text, top] of kept) {
         const x = [...el.querySelectorAll('*')].find((y) => y.className === cls && y.textContent.slice(0, 80) === text);
         if (x) x.scrollTop = top;
@@ -18481,14 +18484,18 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
   border:1px solid var(--line); border-radius:8px; cursor:pointer; color:var(--notice-ink); background:var(--notice-bg) }
 .work-notice > summary::-webkit-details-marker { display:none }
 #chat-throttle:empty, .pace-marks:empty { display:none }
-.pace-marks { display:inline-flex; align-items:center; gap:3px; flex:none; margin-right:-3px }
-.pace-mark { display:inline-block; flex:none; width:9px; height:9px }
-.pace-mark.turbo { color:var(--pace); position:relative }
+.sdot:has(.pace-mark) { position:relative }
+.pace-marks { position:absolute; inset:0; z-index:1 }
+.pace-mark { position:absolute; top:50%; width:9px; height:9px; transform:translateY(-50%); color:var(--pace) }
+.pname .project-picture:empty + .sdot:has(.pace-mark.turbo) { margin-left:11px }
+.pace-mark.turbo { right:calc(100% + 2px); filter:drop-shadow(0 0 1px var(--card)) }
 .pace-mark.turbo::before, .pace-mark.turbo::after { content:''; position:absolute; right:0; height:2px; background:currentColor; border-radius:2px }
 .pace-mark.turbo::before { top:2px; width:7px }
 .pace-mark.turbo::after { top:6px; width:9px }
-.pace-mark.throttle { color:var(--pace); width:7px; border-inline:2px solid currentColor }
-@media (max-width:700px) { nav .proj.on .pace-marks { background:var(--card); padding:2px; border-radius:3px } }
+.pace-mark.throttle { left:50%; transform:translate(-50%,-50%); width:6px; height:8px;
+  border-inline:2px solid currentColor; background:var(--card); box-shadow:0 0 0 1px var(--card) }
+nav .proj.on .pace-mark.turbo, .project-picture:not(:empty) + .sdot .pace-mark.turbo,
+.prowline .pace-mark.turbo { background:var(--card); border-radius:3px; box-shadow:0 0 0 1px var(--card) }
 .notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
 .work-notice.throttle .notice-tag::before { content:""; display:inline-block; width:3px; height:10px; margin-right:6px;
   border-inline:3px solid currentColor; box-sizing:content-box }
@@ -18518,6 +18525,7 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .notice-choices { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px }
 .notice-choices button { max-width:100%; padding:6px 10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); text-align:left }
 .notice-choices button.main, .notice-choices button[aria-pressed='true'] { border-color:var(--notice-ink); color:var(--notice-ink); font-weight:600 }
+.throttle .notice-choices button { flex:1 0 auto; text-wrap:balance }
 .turbo-resume { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px }
 .tabs { display:flex; gap:4px; margin:6px 0 10px } .tabs a { padding:4px 12px; border-radius:7px; color:var(--muted); text-decoration:none }
 .tabs a.on { background:var(--sunk); color:var(--ink); font-weight:600 }

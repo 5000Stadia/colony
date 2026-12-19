@@ -1516,6 +1516,46 @@ class ThrottleTest(TurboBase):
             self.assertNotIn("measured", fresh)
             self.assertEqual(fresh["factor"], later["base_factor"])
 
+    def test_countdown_waits_for_a_usage_check_and_keeps_one_hold_when_spending_rises(self):
+        self.finish(self.root, self.now, 30)
+        throttle.tick(self.now)
+        first = self.status()
+        due = first["lift_at"]
+        self.assertTrue(usage.turn_hold(self.root, now=due))
+        self.assertFalse(usage.turn_hold(self.root, now=due, person=True))
+        self.assertIn("usage check", notices.throttle_turn(self.status(due)))
+        # A scan that began before zero could have missed the last helper reply.
+        with patch.object(tokens, "scanned_through", return_value=due - 2):
+            throttle.tick(due + 1)
+            self.assertTrue(usage.turn_hold(self.root, now=due + 1))
+        self.read_at(due + 2, used=85)
+        replies = {str(self.root): {"claude": [(due - 1, 0.1)]}}
+        with patch.object(tokens, "recent_spend", return_value=replies), \
+                patch.object(tokens, "scanned_through", return_value=due + 2):
+            throttle.tick(due + 60)
+        extended = self.status(due + 60)
+        self.assertEqual(extended["episode"], first["episode"])
+        self.assertEqual(extended["since"], first["since"])
+        self.assertGreater(extended["base_factor"], first["factor"])
+        self.assertGreater(extended["lift_at"], due + 60)
+        end = extended["lift_at"] + 30
+        with patch.object(tokens, "recent_spend", return_value=replies), \
+                patch.object(tokens, "scanned_through", return_value=end):
+            throttle.tick(end)
+        self.assertFalse(usage.turn_hold(self.root, now=end))
+        log = [json.loads(line) for line in (self.root / ".board" / throttle.LOG).read_text().splitlines()]
+        self.assertEqual([e["type"] for e in log], ["held", "released"])
+        self.assertEqual(log[-1]["waited"], round(end - self.now))
+
+    def test_skip_still_works_while_waiting_for_the_check(self):
+        self.finish(self.root, self.now, 30)
+        throttle.tick(self.now)
+        hold = self.status()
+        at = hold["lift_at"] + 1
+        self.assertTrue(throttle.let_run(self.root, hold["episode"], at))
+        throttle.tick(at)
+        self.assertFalse(usage.turn_hold(self.root, now=at))
+
     def test_measured_work_excludes_old_weeks_and_providers_with_room(self):
         pace = {"at": self.now, "weeks": {
             "hot": dict(pressure=2, capacity=100, used=50, reset=self.now + HOUR, period_hours=2),
@@ -1564,7 +1604,7 @@ class ThrottleTest(TurboBase):
                 lift = at + (hold["factor"] - 1) * 60
                 self.assertAlmostEqual(hold["lift_at"], lift)
                 self.assertTrue(usage.turn_hold(root, now=lift - 1))
-                self.assertFalse(usage.turn_hold(root, now=lift))
+                self.assertTrue(usage.turn_hold(root, now=lift))
                 self.finish(root, at + 1, 61)
                 self.assertEqual(throttle.load(), state, "a repeated end hook for the same start keeps the deadline")
 
@@ -1605,7 +1645,8 @@ class ThrottleTest(TurboBase):
         header = board.render(reg, 0, "chat").split("<header class='slim'>", 1)[1].split("</header>", 1)[0]
         self.assertIn("id='notice-throttle'", header)
         self.assertIn(turn, header)
-        self.assertIn("The wait changes with the pace. Colony checks every minute. Your own messages go through at once.", header)
+        self.assertIn("Only the next automatic turn waits.", header)
+        self.assertIn("Colony checks usage every minute.", header)
         throttle.tick(self.now + 60)
         self.assertIsNone(self.status(self.now + 60))
         self.assertNotIn("Throttle on:", board.today_html(reg))
@@ -1789,7 +1830,14 @@ class ThrottleTest(TurboBase):
             self.assertEqual(page.count("name='view' value='inbox'"), projects)
             return page
 
-        self.assertIn("2 projects wait · " + notices.throttle_turn(state["projects"][str(other)]), check(1))
+        page = check(1)
+        self.assertIn("2 projects wait · " + notices.throttle_turn(state["projects"][str(other)]), page)
+        self.assertIn("data-k='inbox-throttle' data-episode=", page)
+        self.assertIn(" open><summary>Throttle", page)
+        self.assertIn("Skip Throttle here for 6 hours", page)
+        self.assertIn("Disable Throttle for all projects until reset", page)
+        self.assertIn("Disable Throttle for this project</button>", page)
+        self.assertIn("Disable Throttle for all projects</button>", page)
         self.choose("each")
         check(1)
         form = dict(kind="throttle", project=str(other), view="inbox", episode="second", choice="each")

@@ -60,12 +60,17 @@ def _fresh(pace, now):
     return pace and now - pace["at"] <= turbo.FRESH and now < pace["reset"]
 
 
+def _holding(hold, now):
+    # A cached pace expires. A wait already imposed needs a check, an override or the reset.
+    return hold and hold.get("episode") and "blend" in hold and now < hold["reset"]
+
+
 def project_status(root, state, settings, now):
-    """Read a recorded cooldown. It expires at the deadline even between watcher checks."""
+    """The countdown estimates when the watcher can release an automatic turn."""
     hold = state.get("projects", {}).get(str(root))
-    if (_fresh(hold, now) and "blend" in hold and hold.get("episode") and now < hold["lift_at"]
+    if (_holding(hold, now)
             and enabled(settings, now) and project_enabled(root) and not board.paused(root) and not engaged(root, now)):
-        return hold
+        return dict(hold, checking=True) if now >= hold["lift_at"] else hold
 
 
 def reason(root, now=None):
@@ -84,7 +89,7 @@ def let_run(root, episode, now):
         state = load()
         scope = str(root)
         hold = state.get("projects", {}).get(scope)
-        if not hold or episode != hold.get("episode") or now >= hold["lift_at"]:
+        if not _holding(hold, now) or episode != hold["episode"]:
             return False
         del state["projects"][scope]
         state.get("turns", {}).pop(scope, None)
@@ -112,7 +117,7 @@ def _work_seconds(pace, started, replies):
     return cost / rate if rate > 0 else 0
 
 
-def _cooldown(pace, turn, old, now, replies=None):
+def _cooldown(pace, turn, old, now, replies=None, *, scanned=None):
     """Keep the pace available for the next Stop hook, even when the project is ready to start."""
     if not turn:
         return pace
@@ -125,9 +130,12 @@ def _cooldown(pace, turn, old, now, replies=None):
         pace = dict(pace, measured=True, base_factor=factor, factor=seconds / duration)
         factor = pace["factor"]
     lift_at = pace["reset"] if factor is None else min(pace["reset"], started + factor * duration)
-    if lift_at <= now:
+    holding = _holding(old, now)
+    # Only the watcher releases an existing wait on elapsed time. Its ledger must cover
+    # the estimated end, including work completed between the last scan and the countdown.
+    if lift_at <= now and (not holding or scanned is None or scanned >= lift_at):
         return pace
-    if _fresh(old, now) and old.get("episode") and now < old["lift_at"]:
+    if holding:
         episode, since = old["episode"], old["since"]
     else:
         episode, since = secrets.token_hex(4), now
@@ -141,7 +149,7 @@ def _log_change(root, old, new, now):
         return
     if old.get("episode"):
         _log(root, {"type": "released", "episode": old["episode"], "at": now,
-                    "waited": round(min(now, old["lift_at"]) - old["since"]), "by": "check"})
+                    "waited": round(min(now, old["reset"]) - old["since"]), "by": "check"})
     if new.get("episode"):
         _log(root, {"type": "held", "episode": new["episode"], "at": now, "lift_at": new["lift_at"],
                     "blend": new["blend"], "tolerance": new["tolerance"], "factor": new["factor"],
@@ -181,6 +189,7 @@ def tick(now=None):
     reg = board.registry()
     roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
     weeks, pressures, paces, replies = {}, {}, {}, {}
+    scanned = 0
     if enabled(reg["settings"], now):
         state = turbo.load()
         for key, provider in providers.PROVIDERS.items():
@@ -198,6 +207,8 @@ def tick(now=None):
             pressures[key] = week["pressure"]
     if pressures:
         limited = usage.paused()
+        # Read the watermark first so a concurrent scan can't vouch for an older set of replies.
+        scanned = tokens.scanned_through()
         spend = tokens.project_dollars(roots, now - turbo.DAY, now)
         replies = tokens.recent_spend(roots, now)
         reset = min(weeks[key]["reset"] for key in pressures)
@@ -222,7 +233,7 @@ def tick(now=None):
         tracked = {str(root) for root in roots}
         turns = {root: turn for root, turn in state.get("turns", {}).items()
                  if root in tracked and now - turn[1] < turbo.DAY}
-        projects = {root: _cooldown(pace, turns.get(root), previous.get(root), now, replies.get(root))
+        projects = {root: _cooldown(pace, turns.get(root), previous.get(root), now, replies.get(root), scanned=scanned)
                     for root, pace in paces.items() if root not in grace}
         if projects or grace or turns or state:
             updated = dict(projects=projects, run_until=grace, turns=turns)
