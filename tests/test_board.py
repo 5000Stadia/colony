@@ -16192,6 +16192,7 @@ class ComputerTest(BoardBase):
         size = resources._sizes([self.root, inner, talk, scratch, board.home(), resources._saved()])
         self.assertEqual(saved["projects"], {str(self.root): size[str(self.root)] - size[str(inner)] + size[str(talk)]
                                              + size[str(scratch)], str(inner): size[str(inner)]})
+        self.assertEqual(saved["temporary"][str(self.root)], size[str(scratch)])
         self.assertEqual(saved["colony"], size[str(board.home())] - size[str(resources._saved())], "the count's own file after")
 
     def test_disk_totals_follow_the_filesystem_even_before_the_next_folder_count(self):
@@ -16221,6 +16222,78 @@ class ComputerTest(BoardBase):
         saved = json.loads(resources._saved().read_text())
         sizes = resources._sizes([self.root, scratch])
         self.assertEqual(saved["projects"], {str(self.root): sizes[str(self.root)], str(shared): sizes[str(scratch)]})
+
+    def test_shared_temp_is_counted_once_and_follows_evidence_not_the_name(self):
+        from colony import maintenance, resources
+        folder = Path(self.tmp.name) / "temp"
+        folder.mkdir()
+        other = Path(self.tmp.name) / "second"
+        other.mkdir()
+        with patch.object(maintenance, "TEMP", folder / "managed"), \
+                patch.object(providers.ClaudeCode, "kept", return_value={}), \
+                patch.object(providers.Codex, "kept", return_value={}):
+            private = maintenance.temp_dir(self.root, make=True)
+            (private / "active").write_bytes(b"x" * 4000)
+            run, unknown, conflict = [folder / name for name in ("trial", "plants-data", "two")]
+            for d in (run, unknown, conflict):
+                d.mkdir()
+                (d / "output").write_bytes(b"t" * 8192)
+            (folder / "alias").symlink_to(private)
+            # A worktree beneath a run ties its surrounding temporary test data to the repository.
+            tree = run / "code"
+            tree.mkdir()
+            metadata = self.root / ".git" / "worktrees" / "checkout"
+            metadata.mkdir(parents=True)
+            (metadata / "gitdir").write_text(str(tree / ".git") + "\n")
+            (tree / ".git").write_text(f"gitdir: {metadata}\n")
+            with patch.object(maintenance, "_notes", return_value={"R2": str(conflict)}):
+                resources._count([self.root, other])
+            saved = json.loads(resources._saved().read_text())
+            sizes = resources._sizes([private, run, unknown, conflict, self.root])
+            temp = sizes[str(private)] + sizes[str(run)]
+            self.assertEqual(saved["temporary"][str(self.root)], temp)
+            self.assertEqual(saved["projects"][str(self.root)], sizes[str(self.root)] + temp)
+            self.assertEqual(saved["unassigned"], sizes[str(unknown)] + sizes[str(conflict)])
+            with patch.object(resources, "_sizes", wraps=resources._sizes) as measure:
+                unknown.rename(folder / "changed")
+                shared, rest = resources._shared([self.root, other], maintenance._folders([self.root, other]),
+                                                 folder.stat().st_dev)
+                self.assertEqual(shared[str(self.root)], sizes[str(run)])
+                self.assertEqual(rest, saved["unassigned"])
+                self.assertNotIn(str(run), measure.call_args.args[0], "unchanged deep tree reused")
+                self.assertIn(str(folder / "changed"), measure.call_args.args[0])
+
+    def test_disk_reports_temp_within_totals_and_discards_stale_assignments(self):
+        from colony import resources
+        from types import SimpleNamespace
+        st = SimpleNamespace(f_frsize=1000, f_blocks=1000, f_bfree=300, f_bavail=250)
+        resources._saved().write_text(json.dumps(dict(at=time.time(), projects={str(self.root): 500000},
+                                                      temporary={str(self.root): 300000}, unassigned=120000)))
+        with patch.object(resources.os, "statvfs", return_value=st), patch.object(resources, "_sizes") as measure:
+            disk = resources.disk([self.root])
+            self.assertEqual(disk["temporary"], {("project", self.root): 300000})
+            self.assertEqual((disk["unassigned"], disk["rest"]), (120000, 80000))
+            self.assertEqual(sum(v for _, v in disk["parts"]) + disk["unassigned"] + disk["rest"] +
+                             disk["reserved"] + disk["free"], disk["whole"])
+            st.f_bfree, st.f_bavail = 750, 700
+            after = resources.disk([self.root])
+            self.assertNotIn("temporary", after)
+            self.assertNotIn("unassigned", after)
+            measure.assert_not_called()
+
+    def test_project_temp_follows_its_solid_part_in_the_same_colour(self):
+        from colony import resources
+        owner = ("project", self.root)
+        disk = dict(whole=100e9, parts=[(owner, 50e9)], temporary={owner: 30e9}, unassigned=10e9,
+                    rest=10e9, free=30e9, at=time.time())
+        with patch.object(resources, "reading", return_value=None), patch.object(resources, "disk", return_value=disk):
+            card = board.computer_html([self.root], test_slots=True)
+        self.assertRegex(card, r"disk-files' style='width:20.00000%;([^']+)' [^>]+></span>"
+                               r"<span class='disk-temporary' style='width:30.00000%;\1'")
+        self.assertIn("Temporary files <b>40.0 GB</b>", card)
+        self.assertIn("Unassigned", card)
+        self.assertIn("Everything else <b>10.0 GB</b>", card)
+        self.assertIn("<b>50.0 GB</b>", card)
 
     def test_where_the_board_spends_its_time(self):
         stop = threading.Event()

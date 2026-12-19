@@ -534,18 +534,23 @@ def _temp_entries(folder, managed, mounts, skipped):
         return
 
 
-def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices, protected):
-    """Sweep direct temp entries, attributing only those with an identifiable project."""
+def shared_entries(roots, folders, mounts, skipped):
+    """The user's direct temporary entries outside project folders and provider-managed storage."""
     from . import providers
     folder = os.path.realpath(TEMP.parent)
-    managed = [board.home(), *notes, *(board.workdir(r) for r in notes)]
+    managed = [board.home(), *roots, *(board.workdir(r) for r in roots)]
     managed += [p.scratch_container() for p in providers.PROVIDERS.values()]
     managed += [f for fs in folders.values() for f in fs]
     prefix = folder + "/"
     managed_paths = {path for p in managed if p is not None for path in (os.path.abspath(p), os.path.realpath(p))}
     managed = {p[len(prefix):].split("/", 1)[0] for p in managed_paths if p.startswith(prefix)} | {TEMP.name}
+    return folder, dict(_temp_entries(folder, managed, mounts, skipped))
+
+
+def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices, protected):
+    """Sweep direct temp entries, attributing only those with an identifiable project."""
     skipped = {}
-    entries = dict(_temp_entries(folder, managed, mounts, skipped))
+    folder, entries = shared_entries(notes, folders, mounts, skipped)
     citations = _temp_citations(folder, entries, notes)
     sessions, workdirs = {}, {}
     for root, names in live.items():

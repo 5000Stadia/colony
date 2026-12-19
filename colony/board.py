@@ -3941,12 +3941,65 @@ def computer_html(plist, *, test_slots=False):
         quick.append(f"<a href='#resource-{key}'><b>{title}</b><span>{e(total)}</span></a>")
         return f"resource-{key}"
 
+    def disk_split(part, whole):
+        """Each row totals the adjacent solid and striped pieces. Keep small projects readable by name."""
+        def amount(v):
+            if 0 < v < 1e8:
+                return f"{v / 1e6:.0f} MB" if v >= 1e6 else "&lt;1 MB"
+            return gb(v)
+
+        def piece(w, label, size, temp):
+            if not size:
+                return ""
+            kind = "temporary" if temp else "files"
+            return (f"<span class='disk-{kind}' style='width:{size / whole * 100:.5f}%;{dot(paint(w))}' "
+                    f"title='{e(label)} · {kind} · {amount(size)}'></span>")
+
+        def row(owner, files, temp):
+            w = key(owner)
+            label = say(w)
+            color = dot(paint(w))
+            seg.append(piece(w, label, files, False) + piece(w, label, temp, True))
+            stripe = f"<i class='disk-temporary' style='{color}'></i>" if temp else ""
+            return (f"<tr><th scope='row'><i style='{color}'></i>{e(label)}</th>"
+                    f"<td>{amount(files) if files else '–'}</td>"
+                    f"<td>{stripe}{amount(temp) if temp else '–'}</td>"
+                    f"<td><b>{amount(files + temp)}</b></td></tr>")
+
+        seg, rows = [], []
+        for owner, total in part["parts"]:
+            temp = part["temporary"].get(owner, 0)
+            rows.append(row(owner, total - temp, temp))
+        unknown = part.get("unassigned", 0)
+        if unknown:
+            seg.append(piece(rest_key, "Unassigned", unknown, True))
+        total_temp = sum(part["temporary"].values()) + unknown
+        header = ("<thead><tr><th scope='col'>Project</th><th scope='col'>Files</th>"
+                  "<th scope='col'>Temp</th><th scope='col'>Total</th></tr></thead>")
+
+        limit = 4
+        table = f"<table class='disk-parts'>{header}<tbody>{''.join(rows[:limit])}</tbody>"
+        more = ""
+        if len(rows) > limit:
+            table += f"<tbody class='disk-more'>{''.join(rows[limit:])}</tbody>"
+            more = (f"<details data-k='disk-more'><summary><span>Show {len(rows) - limit} more</span>"
+                    "<span>Show fewer</span></summary></details>")
+        unassigned = (f"<span class='uk'><i class='disk-temporary' style='{dot(paint(rest_key))}'></i>"
+                      f"Unassigned temp <b>{amount(unknown)}</b></span>" if unknown else "")
+        legend = (f"<div class='disk-key'><i class='disk-temporary'></i>Temporary files <b>{amount(total_temp)}</b></div>"
+                  + table + "</table>" + more + unassigned)
+        return "".join(seg), legend
+
     def bar(title, head, part, fmt, note=""):
         whole = part["whole"] or 1
         pieces = [(key(w), v) for w, v in part["parts"]] + [(rest_key, part["rest"])]
         rest_label = "Everything else" if part["parts"] else "Used"
         reserved = part.get("reserved", 0)
-        seg = "".join(f"<span style='width:{v / whole * 100:.2f}%;{dot(paint(w))}' "
+        seg, split = "", ""
+        if "temporary" in part:
+            seg, split = disk_split(part, whole)
+            pieces = pieces[-1:]
+        seg += "".join(f"<span style='width:{v / whole * 100:.2f}%;{dot(paint(w))}' "
                       f"title='{e(say(w) if w != rest_key else rest_label)}: {e(fmt(v))}'></span>"
                       for w, v in pieces if v / whole >= 0.001)
         if reserved:
@@ -3964,7 +4017,7 @@ def computer_html(plist, *, test_slots=False):
         target = jump(title.lower(), title, total)
         return (f"<div class='uwin' id='{target}'><div class='uhead'><b>{title}</b><span class='muted'>{e(head)}</span></div>"
                 f"<div class='ubar' role='img' aria-label='{e(title)}: {e(head)}'>{seg}</div>"
-                f"<div class='ulegend'>{legend}</div>{note}</div>")
+                f"<div class='ulegend'>{split}{legend}</div>{note}</div>")
     out = []
     if got:
         cpu, mem = got["cpu"], got["mem"]
@@ -3984,13 +4037,15 @@ def computer_html(plist, *, test_slots=False):
         shares = ("Counting each project's share in the background." if not disk["at"] else
                   f"Project shares counted at {e(time.strftime('%-I:%M %p', time.localtime(disk['at'])))} (every half hour)."
                   if disk["parts"] else "Project shares unavailable until the next count.")
+        if "temporary" in disk:
+            shares += " Shared temp sizes can lag by up to three hours. Temporary files may still be in use."
         note = f"<p class='muted ucount'>Live totals. {shares}{scratch_note(gb)}</p>"
         used = disk["whole"] - disk["free"] - disk.get("reserved", 0)
         out.append(bar("Disk", f"{gb(used)} of {gb(disk['whole'])} used · {gb(disk['free'])} free", disk, gb, note))
     summary = "<div class='resource-links'>" + "".join(quick) + "</div>" if quick else ""
     return ("<h2>This computer</h2>" + summary + "<div class='card'>" + "".join(out)
-            + "<p class='muted ucount'>A project's part is its console and all it started; on disk, its folder, its "
-              "temp folder and its conversations. Colony itself is the board and what it runs. Live while this page is open.</p></div>")
+            + "<p class='muted ucount'>CPU and memory include each console and what it runs. Files include project "
+              "folders and conversations. Colony itself covers the board and its services.</p></div>")
 
 
 def test_slots_html(jump=None):
@@ -18153,6 +18208,23 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .ulegend i, table.tokens i.key { display:inline-block; width:9px; height:9px; border-radius:2px; background:var(--c); margin-right:5px; vertical-align:0 }
 @media (prefers-color-scheme: dark) { .ubar span, .ulegend i, table.tokens i.key { background:var(--cd) } }
 .ulegend i.free { background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line) } .ucount { margin:5px 0 0; font-size:12.5px }
+.ubar .disk-temporary, .ulegend i.disk-temporary {
+  background-image:repeating-linear-gradient(135deg,transparent 0 3px,var(--temp-ink,#ffffff80) 3px 5px) }
+@media (prefers-color-scheme:dark) { #resource-disk { --temp-ink:#0005 } }
+#resource-disk .ubar .disk-temporary { box-shadow:none }
+.disk-key { display:flex; align-items:center; width:100%; gap:3px; color:var(--muted); margin:3px 0 }
+.disk-key b { color:var(--ink); margin-left:2px }
+.ulegend .disk-key i { --c:var(--muted); --cd:var(--muted); width:16px; height:11px }
+.disk-parts { width:100%; border-collapse:collapse; font-size:12.5px; font-variant-numeric:tabular-nums }
+.disk-parts :is(th,td) { padding:5px 0 5px 6px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap }
+.disk-parts th:first-child { padding-left:0; text-align:left; white-space:normal; overflow-wrap:anywhere }
+.disk-parts thead th { font-size:11.5px; color:var(--muted); font-weight:600 }
+.disk-parts tbody th { font-weight:550 }
+#resource-disk .ulegend details { width:100%; margin:0; padding:0; border:0 }
+#resource-disk .ulegend summary { display:list-item; cursor:pointer; line-height:44px; padding:0; margin:0; color:var(--board-accent); font-weight:600 }
+.disk-parts:has(+ details:not([open])) .disk-more, #resource-disk details:not([open]) summary span:last-child,
+#resource-disk details[open] summary span:first-child { display:none }
+@media(max-width:360px) { .disk-parts { font-size:11.5px } .disk-parts :is(th,td) { padding-left:3px } }
 .ubar span.disk-reserved, .ulegend i.disk-reserved {
   background:repeating-linear-gradient(135deg,var(--muted) 0 2px,var(--sunk) 2px 4px) }
 table.tokens tr.sub td:has(> i.key) { position:relative; padding-left:30px } table.tokens i.key { position:absolute; left:14px; top:.62em }

@@ -7,13 +7,14 @@ colony itself. Another unit of this user whose processes work in a project's fol
 server it started apart from its console); the rest of the machine is everything else. Memory is what a unit holds
 that the machine can't take back (anonymous, shared and kernel memory): file cache is free memory put to use, and
 counts with free, as the machine's own "available" does. Disk is each project's folder (less any project's folder
-inside it), its consoles' temp folder (R210) and the conversations its programs keep for it, and colony's own folder for colony itself, counted in the
-background every half hour at the lowest priority, since a count walks every file.
+inside it), conversations and temporary storage, counted in the background at the lowest priority. Shared temp
+entries are assigned only when one project is identified. A temporary file may still be in active use.
 """
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -27,6 +28,7 @@ COLONY = ("colony", "Colony itself")
 SOON = 2.0                   # seconds: a look sooner than this after the last gives the same reading
 STALE = 60.0                 # seconds: a last look older than this is not averaged over; two samples are taken
 DISK_EVERY = 30 * 60         # how often disk is counted
+SHARED_EVERY = 3 * 3600     # deep scans of unchanged shared test folders can take many minutes
 _last, _lock = {}, threading.Lock()
 _disk_running = threading.Event()
 
@@ -186,13 +188,20 @@ def disk(roots):
     if sum(v for _, v in parts) > used:
         parts = []
     out = _whole(whole, parts, used)
+    if parts and "temporary" in got:
+        amounts = got["temporary"]
+        out["temporary"] = {who: min(v, amounts.get(str(who[1]), 0)) for who, v in parts if who != COLONY}
+        unknown = got.get("unassigned", 0)
+        if 0 < unknown <= out["rest"]:
+            out["unassigned"] = unknown
+            out["rest"] -= unknown
     out["reserved"] = whole - used - available
     out["free"] = available
     out["at"] = got.get("at")
     return out
 
 
-def _sizes(paths):
+def _sizes(paths, *, shared=False):
     """{path: bytes on disk}: folders by du at the lowest priority (each in full, a folder inside another too), files
     by their own blocks."""
     out, folders = {}, []
@@ -201,55 +210,142 @@ def _sizes(paths):
             st = os.stat(p)
         except OSError:
             continue
-        if os.path.isdir(p):
+        if shared or os.path.isdir(p):
             folders.append(str(p))
         else:
             out[str(p)] = st.st_blocks * 512
     if folders and shutil.which("du"):
         low = (["nice", "-n", "19"] if shutil.which("nice") else []) + (["ionice", "-c", "3"] if shutil.which("ionice") else [])
-        said = subprocess.run(low + ["du", "-s", "-l", "-x", "-B1", "--files0-from=-"], input="\0".join(folders),
-                              capture_output=True, text=True).stdout
-        for line in said.splitlines():
+        # Nested project roots each need their full size. Disjoint shared entries can deduplicate hard links.
+        cmd = low + ["du", "-s", "-x", "-B1", "-0", "--files0-from=-"]
+        if not shared:
+            cmd.append("-l")
+        said = subprocess.run(cmd, input=os.fsencode("\0".join(folders)), capture_output=True).stdout
+        for line in os.fsdecode(said).split("\0"):
             n, _, p = line.partition("\t")
-            if n.isdigit():
+            if n.isdecimal():
                 out[p] = int(n)
     return out
 
 
-def _count(roots):
-    """Count each owner's disk: its paths' sizes, less what of another owner lies inside them, then keep it."""
-    from . import providers as pv
+def _shared_owners(roots, folder, names):
+    """Reuse the sweep's reference rules. A registered worktree links a test run to its repository
+    even before the run is old enough for the daily sweep. Never guess from a filename prefix."""
+    from . import maintenance, scratch
+    notes = {root: maintenance._notes(root) for root in roots}
+    owners = {name: set(refs) for name, refs in maintenance._temp_citations(folder, names, notes).items()}
+
+    def claim(path, root):
+        if str(path).startswith(folder + "/"):
+            name = str(path)[len(folder) + 1:].split("/", 1)[0]
+            if name in names:
+                owners.setdefault(name, set()).add(root)
+
+    projects = {os.path.realpath(root): root for root in roots}
+    for lease in scratch.leases():
+        if lease["project"] in projects:
+            claim(lease["path"], projects[lease["project"]])
+    for root in roots:
+        tree = board.workdir(root)
+        repo = maintenance._repository(tree) if (tree / ".git").is_file() else os.path.realpath(tree / ".git")
+        if not repo:
+            continue
+        for marker in (Path(repo) / "worktrees").glob("*/gitdir"):
+            try:
+                linked = Path(marker.read_text().strip())
+                if linked.name == ".git" and linked.is_relative_to(folder) and linked.is_file() and not linked.is_symlink():
+                    if maintenance._repository(linked.parent) == repo:
+                        claim(linked, root)
+            except (OSError, ValueError):
+                continue
+    return {name: str(next(iter(rs))) for name, rs in owners.items() if len(rs) == 1}
+
+
+def _shared(roots, folders, device):
+    """Reconcile names every count. Reuse a deep measurement only for the same unchanged top-level
+    entry, with a time limit because changes further inside need not touch that directory."""
+    from . import maintenance
+    if maintenance.TEMP.parent.stat().st_dev != device:
+        return {}, 0
+    folder, entries = maintenance.shared_entries(roots, folders, maintenance._mounts(), {})
+    owners = _shared_owners(roots, folder, entries)
+    cache = board.home() / "computer-temp.json"
     try:
-        from . import maintenance
-        # Dec 10, 2026: projects sharing a worktree each got the full disk charge.
-        # Count the tree under its own project, or the first registered user if it has none.
-        workdirs = {}
-        for r in roots:
-            tree = board.workdir(r)
-            if tree == Path(r) or tree not in workdirs:
-                workdirs[tree] = str(r)
-        owned = [(r, tree) for tree, r in workdirs.items()] + [("colony", board.home())]
-        owned += [(str(r), maintenance.temp_dir(r)) for r in roots]       # its consoles' TMPDIR (R210)
+        previous = json.loads(cache.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    now, kept, pending = time.time(), {}, []
+    for name, st in entries.items():
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        old = previous.get(name)
+        if old and old[:2] == [st.st_ino, st.st_ctime_ns] and now - old[2] < SHARED_EVERY:
+            kept[name] = old
+        else:
+            pending.append(os.path.join(folder, name))
+    for path, size in _sizes(pending, shared=True).items():
+        name = os.path.basename(path)
+        st = entries[name]
+        kept[name] = [st.st_ino, st.st_ctime_ns, now, size]
+    if kept != previous:
+        atomic_json(cache, kept)
+    totals = {}
+    for name, row in kept.items():
+        owner = owners.get(name)
+        totals[owner] = totals.get(owner, 0) + row[-1]
+    unknown = totals.pop(None, 0)
+    return totals, unknown
+
+
+def _count(roots):
+    """Charge every counted path to its nearest owner, keeping temporary bytes within project totals."""
+    from . import maintenance, providers as pv
+    try:
+        device = Path.home().stat().st_dev
+        owned = {board.home(): ("colony", False)}
         for prov in pv.PROVIDERS.values():
             try:
                 for r, paths in prov.kept(roots).items():
-                    owned += [(str(r), p) for p in paths]
+                    for path in paths:
+                        owned[Path(path)] = (str(r), False)
             except Exception:
                 pass
-        sizes = _sizes({str(p) for _, p in owned})
-        owned = [(o, str(p)) for o, p in owned if str(p) in sizes]
-        net = {}
-        folders = [(o, p) for o, p in owned if os.path.isdir(p)]
-        for o, p in owned:
-            if any(o2 == o and q != p and board.path_within(p, q) for o2, q in folders):
-                continue                                   # inside another of its own: counted there
-            inner = []
-            if os.path.isdir(p):                           # another's inside it, the outermost of them
-                inner = [q for o2, q in owned if o2 != o and q != p and board.path_within(q, p)]
-                tops = [q for q in inner if os.path.isdir(q)]
-                inner = [q for q in inner if not any(r != q and board.path_within(q, r) for r in tops)]
-            net[o] = net.get(o, 0) + max(0, sizes[p] - sum(sizes[q] for q in inner))
-        atomic_json(_saved(), dict(at=time.time(), colony=net.pop("colony", 0), projects=net))
+        folders = maintenance._folders(roots)
+        for r, paths in folders.items():
+            for path in sorted(map(Path, paths), key=lambda p: len(p.parts)):
+                if not any(owned.get(parent) == (str(r), True) for parent in path.parents):
+                    owned[path] = (str(r), True)
+        for r in roots:
+            tree = board.workdir(r)
+            if tree == Path(r) or tree not in owned:
+                owned[tree] = (str(r), False)
+        paths = []
+        for path in owned:
+            try:
+                if path.stat().st_dev == device and not path.is_symlink():
+                    paths.append(str(path))
+            except OSError:
+                continue
+        sizes = _sizes(paths)
+        # Subtract only immediate counted children, even for a project nested in another project.
+        net = sizes.copy()
+        for name, size in sizes.items():
+            for parent in Path(name).parents:
+                if str(parent) in net:
+                    net[str(parent)] -= size
+                    break
+        totals, temporary = {}, {}
+        for name, size in net.items():
+            owner, temp = owned[Path(name)]
+            totals[owner] = totals.get(owner, 0) + max(0, size)
+            if temp:
+                temporary[owner] = temporary.get(owner, 0) + max(0, size)
+        shared, unknown = _shared(roots, folders, device)
+        for owner, size in shared.items():
+            totals[owner] = totals.get(owner, 0) + size
+            temporary[owner] = temporary.get(owner, 0) + size
+        atomic_json(_saved(), dict(at=time.time(), colony=totals.pop("colony", 0), projects=totals,
+                                   temporary=temporary, unassigned=unknown))
     except Exception:                                      # a folder gone mid-count: the next look counts again
         pass
     finally:
