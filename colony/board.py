@@ -18684,14 +18684,27 @@ nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
 @media (prefers-reduced-motion: reduce) { .hd::after { animation:none !important } }
-nav .proj:has(> .pname > .sdot.working:not(.behind)) { position:relative; overflow:hidden }
-nav .proj:has(> .pname > .sdot.working:not(.behind))::after { content:''; position:absolute; left:0; bottom:0; width:38%; height:3px;
-  background:var(--accent); animation:boxrun 1.5s ease-in-out infinite }
-nav .proj[style]:has(> .pname > .sdot.working:not(.behind))::after { background:var(--pc) }
-@media (prefers-color-scheme: dark) { nav .proj[style]:has(> .pname > .sdot.working:not(.behind))::after { background:var(--pcd) } }
-nav .proj.on:has(> .pname > .sdot.working:not(.behind))::after { background:var(--card) }
-@keyframes boxrun { from { transform:translateX(-100%) } to { transform:translateX(265%) } }
-@media (prefers-reduced-motion: reduce) { nav .proj::after { animation:none !important; width:100% } }
+/* A moving pool of light behind the label. Only the layer moves, leaving the tab and its hit area still. */
+nav .proj:has(> .pname > .sdot.working:not(.behind)) { position:relative; overflow:hidden; isolation:isolate;
+  --ripple:var(--pc,var(--accent)) }
+@media (prefers-color-scheme:dark) {
+  nav .proj:has(> .pname > .sdot.working:not(.behind)) { --ripple:var(--pcd,var(--accent)) }
+}
+nav .proj[style].on:has(> .pname > .sdot.working:not(.behind)), .workspace nav .proj.on:has(> .pname > .sdot.working:not(.behind)) {
+  --ripple:var(--card) }
+nav .proj:has(> .pname > .sdot.working:not(.behind))::after {
+  content:''; position:absolute; inset:0; z-index:-1; pointer-events:none;
+  background:
+    linear-gradient(90deg,transparent 8%,var(--ripple) 52%,transparent 92%) bottom / 100% 3px no-repeat,
+    radial-gradient(ellipse 50% 86% at 50% 108%,color-mix(in srgb,var(--ripple) 32%,transparent),transparent),
+    radial-gradient(ellipse 34% 54% at 50% 108%,transparent 62%,color-mix(in srgb,var(--ripple) 12%,transparent) 72%,transparent 88%);
+  animation:project-ripple 3.6s ease-in-out infinite alternate }
+nav .proj:nth-child(2n)::after { animation-delay:-2.3s }
+nav .proj:nth-child(3n)::after { animation-delay:-4.8s }
+@keyframes project-ripple { from { transform:translateX(-41%) } to { transform:translateX(41%) } }
+@media (prefers-reduced-motion: reduce) {
+  nav .proj::after, nav .proj .sdot.working::before { animation:none !important }
+}
 .sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
 @keyframes beat { 50% { transform:scale(1.35); box-shadow:0 0 0 4px color-mix(in srgb, var(--pulse, var(--flag)) 25%, transparent) } }

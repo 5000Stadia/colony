@@ -2061,7 +2061,9 @@ class ChatTest(BoardBase):
         self.assertEqual(used, {k for k, _ in shapes}, "each shape drawn is used, and each used is drawn")
         self.assertFalse(re.search(r"--hd:#", board.CSS), "a helper's kind is no colour: purple and blue are the person's")
         self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
-        self.assertIn("nav .proj:has(> .pname > .sdot.working:not(.behind))::after", board.CSS, "mid-turn: a stripe runs along the box")
+        self.assertIn("nav .proj:has(> .pname > .sdot.working:not(.behind))::after", board.CSS, "only an active turn gets the ripple")
+        self.assertIn("animation:project-ripple", board.CSS)
+        self.assertIn("nav .proj::after, nav .proj .sdot.working::before { animation:none !important }", board.CSS)
         # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
         # board's green where it chose none
         self.assertIn(".proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:", board.CSS)
