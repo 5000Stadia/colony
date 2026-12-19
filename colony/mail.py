@@ -150,12 +150,22 @@ def says_no_reply(text):
     return bool(NO_REPLY.search(text or "")) and "?" not in (text or "")
 
 
-def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None, *, ident=None, next_turn=False):
+def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=None, *, ident=None, next_turn=False,
+         idea=False):
     """`dev`: a report of where colony's shape got in the way (R148), tagged and quiet. `quiet`: any mail with nothing
     to act on at once (the person, Nov 28: a low-priority note needn't take a turn of its own). Quiet mail waits for
     the recipient's next turn, handed with its prompt, or its idle mark (50 minutes quiet: monitor.py, Dec 7); past
     the mark or asleep, a small model reads it and it wakes them only if it needs them. `by`: who writes, where it is colony's own code and not the project or person it runs
     beside ("colony": the daily check, R210)."""
+    if idea:
+        own = board.dev_mode()
+        if not own or resolve(to) != own:
+            raise ValueError("Ideas go to Colony with Dev mode on.")
+        if dev or not text.strip():
+            raise ValueError("Send a concrete observation with --idea alone. Use --dev for a problem.")
+        if not sender()[0]:
+            raise ValueError("Send an idea from a tracked project so Colony can answer it.")
+        next_turn = True
     if next_turn and (ask or urgent):
         raise ValueError("Next-turn mail cannot also request a reply or interrupt a turn.")
     if not board.registry()["settings"]["messaging"]:
@@ -164,6 +174,8 @@ def send(to, text, ask=False, re=None, urgent=False, dev=False, quiet=False, by=
         dest, msg, src_root = _compose(to, text, ask, re, urgent, dev, quiet or next_turn, by, ident=ident)
         if next_turn:
             msg["low"] = True  # like a next-turn note, never start a turn at the idle mark or on a sleeper
+        if idea:
+            msg["idea"] = True  # Separate from dev reports, which count as friction and keep replay snapshots.
     except (KeyError, PermissionError, OSError):
         raise
     except Exception as err:
@@ -231,7 +243,7 @@ def messages(root):
             if not out[e['of']]['delivered_at']:
                 out[e['of']]['delivered_at'] = e.get('handed_at') or (e['at'] if e['status'] == 'handed' else None)
     for m in out.values():
-        if m["re"] in out:
+        if m["re"] in out and m["delivery"].get("status") != "failed":
             out[m["re"]]["answer"] = m
     return sorted(out.values(), key=lambda m: m["at"])
 
@@ -259,6 +271,11 @@ def _messages_at(root, stamp):
 
 def unanswered(root):
     return [m for m in inbox(root) if m["ask"] and not m["answer"]]
+
+
+def open_ideas(root):
+    """A handoff only means the agent saw the ticket. Its linked reply records the decision."""
+    return [m for m in read_inbox(root) if m.get("idea") and not m["answer"]]
 
 
 def deliver(root, session=False, mark=True):
@@ -446,8 +463,8 @@ def render(ms, heading):
         return ""
     lines = [heading]
     for m in ms:
-        kind = ("asks" if m["ask"] else "writes") + (" (dev report)" if m.get("dev") else
-                                                       " (low priority)" if m.get("quiet") else "")
+        kind = "asks" if m["ask"] else "writes"
+        kind += " (Dev idea)" if m.get("idea") else " (dev report)" if m.get("dev") else " (low priority)" if m.get("quiet") else ""
         lines.append(f"- [{m['id']}] {shown(m['from'])} {kind}: {m['text']}")
     if any(m["ask"] for m in ms):
         lines.append('Answer a question with: colony reply ID "your answer"')
@@ -460,7 +477,10 @@ def reply(msg_id, text):
     for root in roots:
         original = next((m for m in messages(root) if m["id"] == msg_id), None)
         if original:
-            return send(original["from"], text, ask=False, re=msg_id)
+            idea = original.get("idea", False)
+            if idea and (original["to"] != address(root) or not text.strip()):
+                raise ValueError("Answer the idea from the receiving project with a decision and reason.")
+            return send(original["from"], text, ask=False, re=msg_id, next_turn=idea)
     raise KeyError(msg_id)
 
 

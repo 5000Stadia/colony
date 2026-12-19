@@ -495,6 +495,10 @@ def cmd_friction(a):
         raise SystemExit("--since takes a date, as 2026-11-01.")
     everything = own is not None and root.resolve() == own.resolve()
     print(ws.friction_text(ws.friction(None if everything else [root], since), since, None if everything else root.name))
+    if everything:
+        from . import mail
+        if ideas := mail.open_ideas(root):
+            print(mail.render(ideas, "\nOpen Dev ideas (separate from friction). Answer each with colony reply ID:"))
 
 
 def cmd_doctor(a):
@@ -2097,7 +2101,8 @@ def cmd_send(a):
     from . import mail
     try:
         m = mail.send(a.to, mail.read_text(a.text), ask=a.ask, urgent=a.urgent, dev=getattr(a, 'dev', False),
-                      quiet=getattr(a, 'quiet', False), next_turn=getattr(a, 'next_turn', False))
+                      quiet=getattr(a, 'quiet', False), next_turn=getattr(a, 'next_turn', False),
+                      idea=getattr(a, 'idea', False))
     except ValueError as err:
         raise SystemExit(str(err))
     except KeyError:
@@ -2115,7 +2120,7 @@ def cmd_send(a):
     print(f"queued {m['id']} to {m['to']}" + (f" (who leads {a.to} now)" if m['to'] != named else "") + f": {when}" + (" (answer expected via colony reply)" if m["ask"] else "")
           + (" (kept as asking, as you set it, though its words say no reply is needed; if nothing in it needs an"
              " answer, send such mail without --ask)" if m["ask"] and mail.says_no_reply(m["text"]) else "")
-          + (" (dev report)" if m.get("dev") else ""))
+          + (" (Dev idea)" if m.get("idea") else " (dev report)" if m.get("dev") else ""))
     if delivery.get('status') == 'delayed':
         print(f"{'delivery may wait' if delivery.get('code') == 'usage-pause' else 'delivery delayed'}: {delivery['reason']}")
     return 0
@@ -2127,9 +2132,10 @@ def cmd_reply(a):
         m = mail.reply(a.id, mail.read_text(a.text))
     except KeyError:
         raise SystemExit(f"no message {a.id} here; `colony mail` lists them")
-    except OSError as err:
+    except (OSError, ValueError) as err:
         raise SystemExit(str(err))
-    print(f"reply to {a.id}: queued {m['id']} to {m['to']}: it reaches them when their current turn ends")
+    when = "it goes with their next turn and never starts one" if m.get("low") else "it reaches them when their current turn ends"
+    print(f"reply to {a.id}: queued {m['id']} to {m['to']}: {when}")
     if m.get('delivery', {}).get('status') == 'delayed':
         print(f"{'delivery may wait' if m['delivery'].get('code') == 'usage-pause' else 'delivery delayed'}: {m['delivery']['reason']}")
     return 0
@@ -2138,6 +2144,9 @@ def cmd_reply(a):
 def cmd_mail(a):
     from . import board, mail
     root = _project(a.project) if a.project else board.root_of()
+    if getattr(a, "ideas", False):
+        print(mail.render(mail.open_ideas(root), "Open Dev ideas. Answer each with colony reply ID:") or "No open Dev ideas.")
+        return 0
     ms = mail.messages(root)
     if not ms:
         print("no mail")
@@ -2145,6 +2154,8 @@ def cmd_mail(a):
     for m in ms[-a.last:]:
         way = f"from {mail.shown(m['from'])}" if m["to"] == me else f"to {m['to']}"
         flag = ((" [answered]" if m["answer"] else " [asks]") if m["ask"] else "") + (" [dev]" if m.get("dev") else "")
+        if m.get("idea"):
+            flag += f" [idea answered by {m['answer']['id']}]" if m["answer"] else " [open idea]"
         delivery = m.get('delivery', {})
         state = delivery.get('status', 'handed' if m.get('delivered_at') else 'queued')
         detail = f" [{state}" + (f": {delivery['reason']}" if delivery.get('reason') else "") + "]"
@@ -2942,6 +2953,8 @@ def main(argv=None):
     p.add_argument("--urgent", action="store_true", help="deliver even mid-turn, not when the turn ends")
     p.add_argument("--dev", action="store_true", help="a report of where colony's shape got in your way: tagged, and "
                    "quiet (it waits for the recipient's next turn or idle mark; past that, it wakes them only if it needs them)")
+    p.add_argument("--idea", action="store_true", help="Dev mode: tell Colony about an observed improvement other "
+                   "projects could reuse. Goes with its next turn and never starts one.")
     p.add_argument("--next-turn", action="store_true", help="informational only, never start a turn or call a mail reader")
     p.add_argument("--quiet", action="store_true", help="low priority, nothing to act on at once: it waits for the "
                    "recipient's next turn, handed with its prompt, or for 50 minutes of their sitting idle (a turn "
@@ -2951,6 +2964,7 @@ def main(argv=None):
     p = sub.add_parser("reply"); p.add_argument("id"); p.add_argument("text"); p.set_defaults(fn=cmd_reply)
 
     p = sub.add_parser("mail"); p.add_argument("--project"); p.add_argument("--last", type=int, default=20)
+    p.add_argument("--ideas", action="store_true", help="all incoming Dev ideas still awaiting an answer, regardless of age")
     p.set_defaults(fn=cmd_mail)
     p = sub.add_parser("peek"); p.add_argument("name"); p.add_argument("-n", "--lines", type=int, default=30)
     p.set_defaults(fn=cmd_peek)

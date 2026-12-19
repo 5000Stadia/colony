@@ -346,6 +346,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   sits waiting on its mail (on Codex) is handed new mail the moment it arrives. Quiet mail waiting on an agent
   idle about 50 minutes is handed over in a turn of its own; past that, or to a sleeping project, the small model
   decides whether it needs a turn now. Each verdict is in the project's `.board/mail-judged.jsonl`.
+- **Dev mode** lets projects report friction with `colony send colony --dev "…"` and share a promising
+  improvement with `colony send colony --idea "…"`. Use the Colony project's actual address. An idea describes
+  something seen during normal work, who else might benefit and how to check. It gets a mail ID and waits for
+  Colony's next turn. `colony mail --ideas` lists every open ticket, including ones already read. Open ideas
+  also appear separately in Colony's weekly `colony friction` reading. A `colony reply ID "…"` records the
+  decision and reason and closes the ticket. Neither delivery starts a turn or needs a model to route it.
+  Suggestions never add work to the roadmap automatically.
 - **Models chosen from evidence:** Auto picks each role's model and effort from Artificial Analysis's
   Intelligence Index and cost per task (a free key, in Settings), among the models your programs can run; an
   older version a newer one has replaced is left out, and a setting they don't measure isn't weighed. Each role

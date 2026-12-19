@@ -340,6 +340,7 @@ Measure: adopted lessons the mistake came back despite · count: colony lesson -
 - [x] R146 Knowing whether colony's changes helped — a warning system read from what colony already records: outcomes, friction and cost kept apart, labels with evidence, a frozen ruler, exposure marked; shaped with colony-codex; builds after Friday's reset (related: R131, R144)
 - [x] R147 Research in a locked room — one standard way any agent or helper researches the open web: prompt in, text out, a profile per provider, an OS sandbox that sees only its workspace, every call logged, output screened before an agent with tools reads it; Q Branch its first user; builds after Friday's reset (related: R75, R131)
 - [x] R148 Dev mode: projects report where colony's shape gets in their way
+- [x] R347 Dev mode idea tickets for improvements that can benefit another project (related: R148, R146, R105)
 - [x] R171 History kept by section, with a one-line ledger (related: R144, R146)
 - [x] R187 A finished item asks what came to light late — one sentence at an item's end: where something surfaced late, by luck or through someone else, and a few minutes' change to how the work is checked would have shown it at once, the change is made then; a tidying look weighed against it; the person's idea, Nov 23, shaped by a project's answer; trial read Dec 7: kept (two gaps closed in live use, no cost seen) (related: R139, R184)
 

@@ -22458,6 +22458,56 @@ class DevModeTest(BoardBase):
             self.assertNotIn("name='dev_mode'", board.settings_page(board.registry()))
             self.assertEqual(board.dev_line(self.ferns), "", "nor any line: nobody would receive the reports")
 
+    def test_idea_survives_delivery_until_a_quiet_linked_decision(self):
+        from colony import cli, context, warning_signs
+        board.set_setting("messaging", "on")
+        board.set_setting("dev_mode", "on")
+        with patch.object(board, "root_of", return_value=self.ferns), redirect_stdout(io.StringIO()) as sent:
+            cli.main(["send", "plants", "--idea", "Reusing the fixture cut setup time in half."])
+        ticket, = mail.open_ideas(self.root)
+        self.assertIn(ticket["id"], sent.getvalue())
+        self.assertTrue(ticket["low"] and ticket["quiet"])
+        self.assertFalse(ticket.get("dev") or ticket["ask"])
+        self.assertFalse(context.quiet_waiting(self.root)[0])
+        self.assertIn("(Dev idea)", mail.render(mail.deliver(self.root)[0], "Mail"))
+        self.assertFalse(mail.deliver(self.root)[0])
+        self.assertIn(ticket["id"], self.cli("mail", "--ideas").stdout)
+        with patch.object(board, "root_of", return_value=self.root), \
+                patch.object(warning_signs, "friction", return_value=[]), redirect_stdout(io.StringIO()) as weekly:
+            cli.main(["friction"])
+        self.assertIn(ticket["id"], weekly.getvalue())
+        with patch.object(board, "root_of", return_value=self.root):
+            def fail_sender_copy(root, name, row):
+                if root == self.ferns and name == mail.FILE:
+                    raise OSError("inbox unavailable")
+                return append(root, name, row)
+            append = board.append
+            with patch.object(board, "append", side_effect=fail_sender_copy), self.assertRaises(OSError):
+                mail.reply(ticket["id"], "A reply that failed to reach the other inbox")
+        self.assertTrue(mail.open_ideas(self.root), "a failed reply leaves the ticket open")
+        self.assertIn("never starts one", self.cli("reply", ticket["id"], "Try it on a second setup first.").stdout)
+        self.assertFalse(mail.open_ideas(self.root))
+        self.assertIn("idea answered by", self.cli("mail").stdout)
+        reply, = mail.inbox(self.ferns)
+        self.assertEqual(reply["re"], ticket["id"])
+        self.assertTrue(reply["low"] and reply["quiet"])
+        self.assertFalse(context.quiet_waiting(self.ferns)[0])
+
+    def test_ideas_only_reach_colony_in_dev_mode_and_cannot_interrupt(self):
+        board.set_setting("messaging", "on")
+        board.set_setting("dev_mode", "off")
+        with self.assertRaises(ValueError):
+            mail.send("plants", "A faster check", idea=True)
+        board.set_setting("dev_mode", "on")
+        with patch.object(board, "root_of", return_value=self.ferns):
+            for key in ("ask", "urgent", "dev"):
+                with self.assertRaises(ValueError):
+                    mail.send("plants", "A faster check", idea=True, **{key: True})
+            with self.assertRaises(ValueError):
+                mail.send("moss", "A faster check", idea=True)
+        self.assertFalse(mail.messages(self.root))
+        self.assertFalse(mail.messages(self.moss))
+
     def test_colony_project_is_found_by_its_source_folder(self):
         source = Path(board.__file__).resolve().parent.parent
         self.assertIsNone(REAL_COLONY_PROJECT([self.root, self.ferns]))
