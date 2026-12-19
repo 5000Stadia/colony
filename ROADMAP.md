@@ -131,7 +131,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R332 Give projects a recognizable picture from their first agent, editable in project Settings (related: R178, R127)
 - [x] R333 Show one continuous wave through active project tabs in each project’s colour (related: R178, R332)
 - [x] R334 Give the shared wave a soft white centre and a faster pulse behind helper icons (related: R333)
-- [~] R335 Weave a few softly glowing trails through the active project strip (related: R333, R334)
+- [x] R335 Weave a few softly glowing trails through the active project strip (related: R333, R334)
 - [x] R329 Keep quiet projects reachable beside the latest activity in the Workspace phone header (related: R178, R135)
 - [x] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
