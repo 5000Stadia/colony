@@ -10,11 +10,10 @@
   };
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, svg('defs',{},source));
-  const lines = [[0,26,.05],[0,17,.075],[0,10,.095],[0,5,.16],
-    [-1,.7,.30],[-.62,.8,.4],[-.3,.7,.35],[0,1.8,.8],[.26,.9,.46],[.62,1,.39],[1,.75,.28]].map(([offset,width,opacity]) =>
-      [offset,svg('path',{'stroke-width':width,opacity},wave)]);
-  const glint = svg('path',{stroke:'white','stroke-width':.7,opacity:.72},wave);
-  const sparks = svg('path',{'stroke-width':2.1,'stroke-linecap':'round',opacity:.86},wave);
+  const lines = [[0,19,.06],[0,10,.12],[0,6,.28],
+    [-1,1.2,.28],[-.5,1.3,.32],[.5,1.3,.32],[1,1.2,.28],
+    [0,5,.22,'white'],[0,2.5,.92,'white']].map(([offset,width,opacity,stroke='currentColor']) =>
+      [offset,svg('path',{'stroke-width':width,opacity,stroke},wave)]);
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const windows = new Map();
   let frame = 0, last = -Infinity, visible = true;
@@ -36,10 +35,10 @@
       end = Math.max(end, x + r.width);
     }
     if (!end) return;
-    const t = still.matches ? 0 : ms / 1100;
-    // A luminous spine with filaments that cross it and fan out. All curves share the same clock.
-    const y = (x,k) => 37 + 5.8*Math.sin(x*.023-t) + 3.1*Math.sin(x*.037+t*.71)
-      + k*(7*Math.cos(x*.021+t*.78) + 3*Math.sin(x*.044-t*.57));
+    const t = still.matches ? 0 : ms / 340;
+    // A travelling sine wave swells and subsides under a slower envelope.
+    const y = (x,k) => 37 + (6 + 2.8*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
+      + 1.7*Math.sin(x*.086-t*1.25) + k*7.5*Math.cos(x*.039+t*.7);
     const paths = new Map();
     for (const [k,line] of lines) {
       if (!paths.has(k)) {
@@ -52,11 +51,6 @@
       }
       line.setAttribute('d',paths.get(k));
     }
-    glint.setAttribute('d',paths.get(0));
-    let flecks = '';
-    for (let x=(t*58)%103; x<end; x+=103)
-      flecks += 'M'+x.toFixed(2)+' '+y(x,0).toFixed(2)+'h.5';
-    sparks.setAttribute('d',flecks);
     if (!still.matches) schedule();
   }
   function schedule() {

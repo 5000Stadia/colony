@@ -18756,8 +18756,9 @@ nav .navrow .proj { position:relative; isolation:isolate }
 nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pc,var(--board-accent)) 13%,var(--sunk)) }
 nav .wave-window { position:absolute; inset:0; width:100%; height:100%; pointer-events:none;
   z-index:-1; border-radius:inherit; overflow:hidden; color:var(--pc,var(--board-accent));
-  mask-image:linear-gradient(transparent 20%,#0004 45%,#0009 64%,#000 87%) }
-@media (min-width:701px) { nav .wave-window { opacity:.6 } }
+  filter:blur(.75px); opacity:.6;
+  mask-image:linear-gradient(transparent 28%,#0003 48%,#0007 66%,#000 92%) }
+@media (min-width:701px) { nav .wave-window { opacity:.4 } }
 @media (prefers-color-scheme:dark) {
   nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pcd,var(--board-accent)) 17%,var(--sunk)) }
   nav .wave-window { color:var(--pcd,var(--board-accent)) }
