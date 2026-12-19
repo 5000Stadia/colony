@@ -265,8 +265,9 @@ def overview(name):
     lines = leadership_lines(n)
     lines.append("What can someone now do at the promised quality? If the standard is unclear, a strong "
                  "example of the same task can clarify it without expanding scope. A number that can improve "
-                 "while the result worsens is only a clue. For surprising time or cost, distinguish necessary "
-                 "work from waiting, repetition or added scope. Leave healthy work alone.")
+                 "while the result worsens is only a clue. If time or cost stands out, check for added scope, "
+                 "avoidable waits or repeated work. Could a different sequence or existing evidence save time "
+                 "at the same quality? Leave healthy work alone.")
     waits = {}
     snapshots = reckoning.kept()
     now = time.time()
