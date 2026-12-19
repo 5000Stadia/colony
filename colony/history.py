@@ -284,7 +284,7 @@ def clean_title(text):
 def title_pending(root, limit=6, ask=None):
     """Titles up to limit closed sections, newest first, each by the rote helper of the program it ran on; a
     section whose program can't be asked now keeps waiting. Returns how many were titled."""
-    from . import selection, usage
+    from . import selection, tokens, usage
     led = scan(root)
     if str(root) in usage.paused():
         return 0
@@ -300,8 +300,9 @@ def title_pending(root, limit=6, ask=None):
                                      if sec["program"] == providers.key(providers.of(root)) else None, root)
         except Exception:
             continue
-        said = (ask or prov.consult)(TITLE_BRIEF + digest(root, sec), pick["model"], pick.get("effort") or "low",
-                                     board.workdir(root))
+        with tokens.for_project(root):
+            said = (ask or prov.consult)(TITLE_BRIEF + digest(root, sec), pick["model"], pick.get("effort") or "low",
+                                         board.workdir(root))
         line = clean_title(said.get("text") or "")
         if said.get("error") or not line:
             continue

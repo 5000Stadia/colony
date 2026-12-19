@@ -180,7 +180,9 @@ def judged(root, at, w):
              f"Measure: {w['name']}" + (f" (target {w['target']:g})" if w["target"] is not None else "") + "\n"
              f"Judge: {w['what']}\n"
              "Reply with one line only: the number, then ' — ' and one short reason.")
-    said = p.consult(brief, pick["model"], pick.get("effort") or "low", at)
+    from . import tokens
+    with tokens.for_project(root):
+        said = p.consult(brief, pick["model"], pick.get("effort") or "low", at)
     if said.get("error"):
         return None, None, said["error"]
     text = (said.get("text") or "").strip().splitlines()

@@ -11,6 +11,8 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -148,8 +150,31 @@ def price(prog, model, counts, *, missing=0.0):
     return (fresh * pin + read * pin * r + write * pin * w + out * pout) / 1e6
 
 
+# Keep the triggering project separate from the working folder (which may be shared,
+# temporary or empty). Concurrent calls and subsequent global checks must stay independent.
+_trigger = ContextVar("overhead_project", default=None)
+
+
+@contextmanager
+def for_project(root):
+    """Attribute this Colony call to one project. The outer request (e.g. the mail sender) wins."""
+    previous = _trigger.set(_trigger.get() or (board.ident(root, make=False) if root else None))
+    try:
+        yield
+    finally:
+        _trigger.reset(previous)
+
+
+def consult_prefix():
+    """A persisted consult carries its attribution to the later transcript scan."""
+    pid = _trigger.get()
+    return f"colony-consult-p{pid}-" if pid else "colony-consult-"
+
+
 def _where(cwd):
     """A session's folder as kept: colony's one-off asks by their kind (each runs in a fresh temporary folder)."""
+    if match := re.match(r"colony-consult-p([a-f0-9]{12})-", os.path.basename(cwd or "")):
+        return f"colony:consult:{match[1]}"
     m = TMP.match(cwd or "")
     return f"colony:{m[1]}" if m else cwd or ""
 
@@ -426,15 +451,16 @@ def note(prog, usage, kind="scout"):
     """An ask that keeps no transcript notes what it spent."""
     if not usage:
         return
+    place = f"colony:{kind}" + (f":{pid}" if (pid := _trigger.get()) else "")
     with _lock, board.board_lock("tokens"):           # the board's reader, in another process, writes it too
         state = load()
         hour = int(time.time()) // 3600 * 3600
         if prog == "claude":
-            _add(state, hour, prog, f"colony:{kind}", usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
+            _add(state, hour, prog, place, usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
                  usage.get("cache_creation_input_tokens"), usage.get("output_tokens"))
         else:                                         # Codex counts cached input inside input_tokens, as _codex reads it
             cached = usage.get("cached_input_tokens") or 0
-            _add(state, hour, prog, f"colony:{kind}", (usage.get("input_tokens") or 0) - cached, cached, 0,
+            _add(state, hour, prog, place, (usage.get("input_tokens") or 0) - cached, cached, 0,
                  usage.get("output_tokens"))
         _save(state)
 
@@ -460,7 +486,7 @@ def owner(cwd, roots, steward):
 
 def _owner(cwd, roots, steward):
     if cwd.startswith("colony:"):
-        return ("colony", ASKS.get(cwd[7:], "Other asks"))
+        return ("colony", ASKS.get(cwd.split(":", 2)[1], "Other asks"))
     if cwd == str(steward) or cwd.startswith(str(steward) + "/"):
         return ("colony", "Steward")
     twin = re.match(re.escape(str(board.agents_home())) + r"/([^/]+?)(?:-codex)?(?:/|$)", cwd)
@@ -521,25 +547,39 @@ def project_dollars(roots, since, now):
             for root, row in weights.items()}
 
 
+def _attribution(roots):
+    """Only a known project gets a shaded share. Old, shared and orphaned usage stays under Colony."""
+    projects = {pid: r.name for r in roots if (pid := board.ident(r, make=False))}
+
+    def linked(cwd):
+        if cwd.startswith("colony:") and (name := projects.get(cwd[7:].partition(":")[2])):
+            return ("overhead", name)
+    return linked
+
+
 def spent(prog, since, now=None):
-    """What each owner (project, colony itself, outside) spent of a program since a time, weighed as its limits weigh
+    """What each owner (project, linked overhead, shared Colony, outside) spent of a program since a time, weighed as its limits weigh
     tokens: {owner: weight}. A window's start falls within an hour: the hour it falls in counts whole."""
     roots = [Path(p) for p in board.projects(board.registry())]
+    linked = _attribution(roots)
     w, out, steward, mine = WEIGHTS.get(prog, (1, 0.1, 1, 5)), {}, old_steward(), {}
     for k, v in _reading()["hours"].items():
         hour, p, cwd = k.split("|", 2)
         if p == prog and int(hour) + 3600 > since:
             who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))   # each folder asked once
-            who = ("colony", "Colony itself") if who[0] == "colony" else who
+            if who[0] == "colony":
+                who = linked(cwd) or ("colony", "Colony itself")
             out[who] = out.get(who, 0) + sum(a * b for a, b in zip(w, v))
     return out
 
 
-def windows(now=None, prog=None):
+def windows(now=None, prog=None, *, by_project=False):
     """{program: {window: total}, ("project", name): {...}, ("colony", what): {...}, ...} and the share that is cache
-    reads; for one program, prog."""
+    reads; for one program, prog. In the project view, re-key linked Colony work to ("overhead", name)
+    instead of its kind so each token still occurs just once among the owners."""
     now = now or time.time()
-    roots = [Path(p) for p in board.projects(board.registry())]
+    roots = [Path(p) for p in board.projects(board.registry(), adopt=False)]
+    linked = _attribution(roots) if by_project else None
     steward, mine = old_steward(), {}
     rows, reads, totals = {}, {w: 0 for w, _ in WINDOWS}, {w: 0 for w, _ in WINDOWS}
     for k, v in _reading()["hours"].items():
@@ -548,6 +588,8 @@ def windows(now=None, prog=None):
             continue
         prog_key, age, n = prog_, now - int(hour), sum(v)
         who = mine.get(cwd) or mine.setdefault(cwd, owner(cwd, roots, steward))      # each folder asked once
+        if linked and who[0] == "colony":
+            who = linked(cwd) or who
         for w, span in WINDOWS:
             if age <= span:
                 for key in (("program", prog_key), who):

@@ -471,6 +471,18 @@ class NestTest(BoardBase):
         self.assertNotIn("coordinates mix", nest.session_text(c))
         self.assertNotIn("Leadership</h2>", board.nest_page(board.registry(), "studio"))
 
+    def test_leadership_sees_the_direct_and_linked_token_cost_once(self):
+        from colony import nest, tokens
+        board.track(self.root)
+        nest.join(self.root, "studio")
+        hour = int(time.time()) // 3600 * 3600
+        tokens._save(dict(hours={f"{hour}|codex|{self.root}": [90, 900, 0, 10],
+                                 f"{hour}|claude|colony:consult": [100, 0, 0, 0]}))
+        with tokens.for_project(self.root):
+            tokens.note("claude", {"input_tokens": 75}, "consult")
+        view = "\n".join(nest.overview("studio")[0])
+        self.assertIn("7 days · 1,075 total (1,000 direct + 75 linked Colony overhead)", view)
+
     def test_overview_pairs_success_with_activity_without_starting_work(self):
         from colony import measures, nest, reckoning
         board.track(self.root)

@@ -822,8 +822,10 @@ def cmd_room(a):
     if not prompt.strip():
         raise SystemExit("colony room < prompt (the prompt on stdin); see colony room -h")
     try:
-        out = room.research(prompt, family=a.provider, model=a.model, effort=a.effort, timeout=a.timeout,
-                            screen=not a.no_screen)
+        from . import tokens
+        with tokens.for_project(board.root_of()):
+            out = room.research(prompt, family=a.provider, model=a.model, effort=a.effort, timeout=a.timeout,
+                                screen=not a.no_screen)
     except (ValueError, OSError) as err:
         print(f"colony room: {err}", file=sys.stderr)
         return 2

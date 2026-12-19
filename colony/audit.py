@@ -337,7 +337,9 @@ def run(name, opener=None, asker=None):
         if record["state"] == "done" and "safe" not in record:
             text = brief(name, c, root, folder, about, marks, hosts)
             for key in reviewer(root):
-                out, model = (asker or ask)(key, text, folder or Path(tmp))     # keys only: an empty folder
+                from . import tokens
+                with tokens.for_project(root):
+                    out, model = (asker or ask)(key, text, folder or Path(tmp))     # keys only: an empty folder
                 v = verdict(out.get("text"))
                 if v:
                     record.update(v, by=f"{key} {model}", family=key, report=(out.get("text") or "")[:6000])

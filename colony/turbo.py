@@ -500,7 +500,7 @@ def advice(root, key, now):
     try:
         model, effort, _ = consult.auto(key)
         out.update(model=model, effort=effort)
-        got = consult.ask(key, advice_brief(root), model, effort, board.workdir(root))
+        got = consult.ask(key, advice_brief(root), model, effort, root)
         text = (got.get("text") or "").strip()
         out.update(cost=got.get("cost"), error=got.get("error") or (None if text else "no answer"))
         if not out["error"] and text.strip(" .*_`'\"").upper() != "NONE":          # NONE: nothing stood out

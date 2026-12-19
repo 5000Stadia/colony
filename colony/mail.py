@@ -542,7 +542,10 @@ def judge(root, m, original=None, ask=None):
             earlier = original["text"] if len(original["text"]) <= 3000 else original["text"][:3000] + " […]"
             brief += f"\nEarlier message FROM the recipient (context only):\n{earlier}\n"
         brief += f"\nNew message to classify, from {shown(m['from'])} to {m['to']}:\n{text}\n"
-        said = (ask or consult.ask)(family, brief, model, pick.get("effort") or "low", root, tools=False)
+        from . import tokens
+        source = m.get("source_root")
+        with tokens.for_project(source if source and Path(source) in names() else root):
+            said = (ask or consult.ask)(family, brief, model, pick.get("effort") or "low", root, tools=False)
         cost, error = said.get("cost"), said.get("error")
         line = " ".join((said.get("text") or "").strip().splitlines()[:1]).strip(" *#\"'")
         if not error and _re.fullmatch(r"HOLD(?:\s+—\s+.+)?", line, _re.IGNORECASE):

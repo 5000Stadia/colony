@@ -36,10 +36,12 @@ def check(name, family):
         return facts
 
 
-def _run(key, name, family):
+def _run(key, name, family, project):
     try:
         try:
-            facts = check(name, family)
+            from . import tokens
+            with tokens.for_project(project):
+                facts = check(name, family)
         except Exception:
             facts = None  # Do not expose runner messages or unscreened web content.
         def finish(data):
@@ -66,7 +68,7 @@ def start(rows):
             if not current or current.get("searching") != name or current["project"] not in map(str, board.projects()):
                 _lock.release()
                 continue
-            threading.Thread(target=_run, args=(key, name, family), daemon=True).start()
+            threading.Thread(target=_run, args=(key, name, family, current["project"]), daemon=True).start()
         except Exception:
             _lock.release()
             raise

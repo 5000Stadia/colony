@@ -259,7 +259,7 @@ def _outlook(root, road, snapshot):
 
 def overview(name):
     """Existing plan records only. A hold naming another member is evidence to read, not a diagnosis."""
-    from . import jobs, reckoning
+    from . import jobs, reckoning, tokens
     n = nests()[name]
     members = [Path(p) for p in n["members"] if Path(p).is_dir()]
     lines = leadership_lines(n)
@@ -272,6 +272,7 @@ def overview(name):
     snapshots = reckoning.kept()
     now = time.time()
     since = now - 14 * 86400
+    usage = tokens.windows(now, by_project=True)[0]
     for root in members:
         road = board.roadmap(root)
         plan = board.items(road)
@@ -289,6 +290,12 @@ def overview(name):
         lines.append(f"  Whole plan · 14 days · {added} added, {len(recent) - ready} finished, {ready} ready to try, "
                      f"{reopened} reopened" + (f", highest recorded estimate {max(costs, key=costs.get)} "
                      f"${max(costs.values()):.2f}" if costs else ""))
+        direct = usage.get(("project", root.name), {}).get("7 d", 0)
+        linked = usage.get(("overhead", root.name), {}).get("7 d", 0)
+        if direct or linked:
+            lines.append(f"  Recorded tokens · 7 days · {direct + linked:,} total "
+                         f"({direct:,} direct + {linked:,} linked Colony overhead), including cache reads. "
+                         "Shared and unattributed work excluded.")
         active.sort(key=lambda i: times.get(i["id"], {}).get("at") or now)
         for i in active[:3]:
             start = times.get(i["id"], {}).get("at")

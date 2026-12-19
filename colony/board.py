@@ -10750,12 +10750,48 @@ def usage_paint():
 
 
 def window_parts(key, used, since):
-    """A limit window's used share split by who spent it since its start: [(owner, % of the limit, share of the
-    used)], projects first, the biggest first; nothing seen from this machine, none."""
+    """One entry per colour, biggest project first. The final figure is the part of its width spent by Colony."""
     from . import tokens
-    got = sorted(tokens.spent(key, since).items(), key=lambda x: (USAGE_RANK[x[0][0]], -x[1]))
-    whole = sum(x for _, x in got)
-    return [(who, used * x / whole, x / whole) for who, x in got] if whole else []
+    got = tokens.spent(key, since)
+    whole = sum(got.values())
+    if not whole:
+        return []
+    combined, tails = {}, {}
+    for who, weight in got.items():
+        if who[0] == "overhead":
+            who = ("project", who[1])
+            tails[who] = used * weight / whole
+        combined[who] = combined.get(who, 0) + weight
+    ranked = sorted(combined.items(), key=lambda x: (USAGE_RANK[x[0][0]], -x[1]))
+    return [(who, used * x / whole, x / whole, tails.get(who, 0)) for who, x in ranked]
+
+
+def _limit_pct(value):
+    return "&lt;0.01%" if 0 < value < .01 else f"{value:.2f}".rstrip("0").rstrip(".") + "%"
+
+
+def usage_segments(parts, paint, say):
+    """The header, usage windows and work notices share one split, with no minimum width added to small shares."""
+    pieces = []
+    for who, width, _, tail in parts:
+        light, dark = paint(who)
+        tint = f"--c:{light};--cd:{dark}"
+        label = e(say(who))
+        if width > tail:
+            pieces.append(f"<span style='width:{width-tail:.2f}%;{tint}' "
+                          f"title='{label} · {_limit_pct(width-tail)} of the limit'></span>")
+        if tail:
+            pieces.append(f"<span class='u-overhead' style='width:{tail:.2f}%;{tint}' "
+                          f"title='Colony for {label} · {_limit_pct(tail)} of the limit'></span>")
+    return "".join(pieces)
+
+
+def weekly_segments(key, used, reset):
+    """Use the week's project mix with the notice's own snapshot of actual and expected usage."""
+    from . import tokens
+    if not used or not reset or not tokens.looked():
+        return ""
+    return usage_segments(window_parts(key, used, reset - tokens.SPANS["weekly"]), *usage_paint())
 
 
 # The person's design (R177, Nov 19; chosen Nov 26): the thinnest line across the screen for each program, its week
@@ -10802,7 +10838,7 @@ def hair_html(reg=None):
                 continue
             used, r = min(float(w["used"]), 100.0), w.get("resets_at")
             parts = window_parts(k, used, r - tokens.SPANS["weekly"]) if r and looked else []
-            seg = ("".join(f"<span style='width:{p:.2f}%;--c:{paint(who)[0]};--cd:{paint(who)[1]}'></span>" for who, p, _ in parts)
+            seg = (usage_segments(parts, paint, say)
                    or f"<span style='width:{used:.2f}%'></span>")
             when = resets_words(r, now)
             words = f"{prov.label} {used:g}% of the week" + (f", resets {when}" if when else "")
@@ -10813,7 +10849,7 @@ def hair_html(reg=None):
                 pace = f"<i class='hl-tick' style='left:{expected:g}%'></i>"
             seg += f"{pace}<i class='hl-used' style='left:{used:g}%'></i>"
             # Project fills contrast with the empty track. Outside usage comes last, in a track-like grey.
-            filled = used - sum(p for who, p, _ in parts if who[0] == "outside")
+            filled = used - sum(p for who, p, _, _ in parts if who[0] == "outside")
             lines.append(f"<span class='hl' title='{e(words)}' data-program='{e(prov.label)}' data-used='{used:g}%' "
                          f"style='--filled:{filled:g}%;--actual:{used:g}%;--pace:{expected if expected is not None else used:g}%'>"
                          f"<span class='hl-track'>{seg}</span></span>")
@@ -10856,7 +10892,7 @@ def tokens_html(brief=False, *, heading=None):
                                      + "".join(f"<td>{num(v.get(w, 0))}</td>" for w in ws) + "</tr>")
     clock = lambda ts: time.strftime("%-I:%M %p" if time.localtime(ts)[:3] == time.localtime()[:3] else "%a %-I:%M %p", time.localtime(ts))
     out, (_, every, cached) = [], tokens.windows()
-    now, has_pace = time.time(), False
+    now, has_pace, has_tails = time.time(), False, False
     for key, prov in pv.PROVIDERS.items():
         limits = usage.read(key)
         rows, totals, reads = tokens.windows(prog=key)
@@ -10867,16 +10903,22 @@ def tokens_html(brief=False, *, heading=None):
                 continue
             used = float(v["used"])
             parts = window_parts(key, used, reset - span) if looked and reset and used else []
-            seg = "".join(f"<span style='width:{p:.2f}%;{dot(paint(who))}' title='{e(say(who))}: {p:.1f}% of the limit'></span>"
-                          for who, p, _ in parts)
+            seg = usage_segments(parts, paint, say)
             if not seg and used:
                 seg = f"<span class='unattributed' style='width:{used:.2f}%'></span>"
-            shown = [x for x in parts if x[1] >= 0.5] or parts[:3]
-            rest = sum(p for who, p, _ in parts if (who, p, _) not in shown)
-            legend = ("".join(f"<span class='uk'><i style='{dot(paint(who))}'></i>{e(say(who))} <b>{p:.0f}%</b>"
-                              f"<span class='muted'> · {sh:.0%} of the used</span></span>" for who, p, sh in shown)
-                      + (f"<span class='uk muted'>others {rest:.1f}%</span>" if rest >= 0.05 else "")
-                      if parts else "")
+            linked = any(x[3] for x in parts)
+            has_tails |= linked
+            shown = [x for x in parts if x[1] >= 0.5 or x[3]] or parts[:3]
+            rest = sum(x[1] for x in parts if x not in shown)
+            labels = []
+            for who, p, sh, tail in shown:
+                label = "Shared Colony" if who[0] == "colony" and linked else say(who)
+                shade = (f" · <span class='u-included'><i class='u-overhead' style='{dot(paint(who))}'></i>"
+                         f"includes {_limit_pct(tail)} for Colony</span>" if tail else "")
+                amount = _limit_pct(p) if tail or p < 0.5 else f"{p:.0f}%"
+                labels.append(f"<span class='uk'><i style='{dot(paint(who))}'></i>{e(label)} <b>{amount}</b>"
+                              f"<span class='muted'> · {sh:.0%} of the used{shade}</span></span>")
+            legend = "".join(labels) + (f"<span class='uk muted'>others {rest:.1f}%</span>" if rest >= 0.05 else "")
             if used and looked and reset and not parts:
                 legend = "<span class='muted'>No tokens recorded from this machine in this window.</span>"
             if not brief and reset and reset > now:
@@ -10907,6 +10949,9 @@ def tokens_html(brief=False, *, heading=None):
     if has_pace:
         start += ("<p class='muted u-explain'>Black marks actual usage. White shows the even pace "
                   "to reach 100% at reset.</p>")
+    if has_tails and not brief:
+        start += ("<p class='muted u-explain'>Shaded ends show Colony work for each project. "
+                  "The tables count it once under Colony itself.</p>")
     out = ["<div class='usage-program'>" + "".join(parts) + "</div>" for parts in out]
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
@@ -10964,20 +11009,25 @@ def project_usage(root):
     if not tokens.looked():
         return ""
     me = ("project", Path(root).name)
-    rows = tokens.windows()[0].get(me)
-    if not rows or not rows["7 d"]:
+    view = tokens.windows(by_project=True)[0]
+    overhead = ("overhead", me[1])
+    rows = {w: sum(view.get(k, {}).get(w, 0) for k in (me, overhead)) for w, _ in tokens.WINDOWS}
+    if not rows["7 d"]:
         return ""
+    tail = view.get(overhead, {}).get("7 d", 0)
     shares = []
     for key, prov in pv.PROVIDERS.items():
         for name, v in sorted(usage.read(key).items(), key=lambda x: x[0] != "5-hour"):
             span = tokens.SPANS.get(name)
             if span and v.get("resets_at") and v.get("used"):
                 got = tokens.spent(key, v["resets_at"] - span)
-                whole, mine = sum(got.values()), got.get(me, 0)
+                whole, mine = sum(got.values()), got.get(me, 0) + got.get(overhead, 0)
                 if whole and mine:
                     shares.append(f"{v['used'] * mine / whole:.0f}% of {prov.label}'s {name} limit")
-    return ("<p class='muted'><a href='/usage'>Tokens</a>: " + " · ".join(f"{w} {tokens.short(rows[w])}" for w, _ in tokens.WINDOWS
-                                                                     if rows[w]) + "".join(f" · {x}" for x in shares) + "</p>")
+    amounts = " · ".join(f"{w} {tokens.short(rows[w])}" for w, _ in tokens.WINDOWS if rows[w])
+    if tail:
+        amounts += f" including {tokens.short(tail)} for Colony"
+    return f"<p class='muted'><a href='/usage'>Tokens</a>: {amounts}" + "".join(f" · {x}" for x in shares) + "</p>"
 
 
 FOLD_SHOWN = 10          # entries of a folded record shown when it is opened, before "Show all"
@@ -18269,14 +18319,17 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
 .hair .hl-track { position:relative }
 .hair :is(.hl-tick,.hl-used) { inset-block:0 }
 /* Halve both the usage markers and their outlines without moving their centres. */
-.hair :is(.hl-tick,.hl-used), .u-pace .u-track .g-tick, .u-track .u-used {
+.hair :is(.hl-tick,.hl-used), :is(.u-track,.g-bar) :is(.g-tick,.u-used) {
   position:absolute; transform:translateX(-50%) scaleX(.5) }
-.hair .hl-tick, .u-pace .u-track .g-tick { width:2px; background:#fff; box-shadow:0 0 0 1px #0006 }
+.hair .hl-tick, :is(.u-track,.g-bar) .g-tick { width:2px; background:#fff; box-shadow:0 0 0 1px #0006 }
 /* Actual usage paints last and covers the pace mark where they coincide. */
-.hair .hl-used, .u-track .u-used { width:3px; background:#000; box-shadow:0 0 0 1px #8889 }
+.hair .hl-used, :is(.u-track,.g-bar) .u-used { width:3px; background:#000; box-shadow:0 0 0 1px #8889 }
 @media (prefers-color-scheme: dark) { .hair .hl span { background:var(--cd, var(--muted)) } }
 .ubar { display:flex; height:14px; border-radius:7px; background:var(--sunk); box-shadow:inset 0 0 0 1px var(--line); overflow:hidden }
 .ubar span { display:block; height:100%; background:var(--c) } .ubar span + span { box-shadow:inset 1px 0 0 var(--card) }
+.hair .hl span.u-overhead, .ubar span.u-overhead, .ulegend i.u-overhead {
+  background-image:repeating-linear-gradient(125deg,#0004 0 2px,#fff5 2px 4px); box-shadow:none }
+.ulegend .u-included { display:inline-block }
 .ubar span.unattributed { --c:var(--muted); --cd:var(--muted) }
 .u-explain { font-size:14px; margin:0 0 12px }
 .u-track { position:relative }
@@ -18507,13 +18560,13 @@ nav .proj.on .pace-mark.turbo, .project-picture:not(:empty) + .sdot .pace-mark.t
   gap:4px 8px; font-size:12.5px; color:var(--ink) }
 .work-notice .g-bar { position:relative; height:12px; border-radius:6px; background:var(--card);
   border:1px solid color-mix(in srgb,var(--notice-ink) 30%,var(--line)); overflow:hidden }
-.work-notice .g-used { position:absolute; inset:0 auto 0 0; background:var(--prov, var(--notice-ink)); opacity:.85 }
+.work-notice .g-used { background:var(--prov, var(--notice-ink)); opacity:.85 }
 :is(.work-notice,.u-pace) .g-gap { position:absolute; inset-block:0;
   background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--prov, var(--notice-ink)) 45%,transparent) 0 3px,transparent 3px 6px);
   animation:notice-shimmer 1.4s ease-in-out infinite alternate }
 :is(.work-notice,.u-pace) .g-gap.over-used {
   background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--card) 75%,transparent) 0 3px,transparent 3px 6px) }
-:is(.work-notice,.u-pace) .g-tick { position:absolute; inset-block:0; width:2px; background:var(--ink); transform:translateX(-50%) }
+.work-notice .g-bar :is(.g-tick,.u-used) { inset-block:0 }
 .work-notice .g-cap { grid-column:2; color:var(--muted); font-size:12px }
 @keyframes notice-shimmer { from { opacity:.35 } to { opacity:1 } }
 @media (prefers-reduced-motion: reduce) { :is(.work-notice,.u-pace) .g-gap { animation:none } }

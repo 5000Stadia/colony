@@ -412,7 +412,9 @@ def tick(root, target, members, now):
                                           if name.casefold() not in history]
         cases = evidence(members, now - WINDOW, now)
         standing = rule_evidence(root, now - WINDOW, now)
-        reading, measure, complete = model_read(target, cases, standing, known, now=now)
+        from . import tokens
+        with tokens.for_project(target if len(members) == 1 else None):
+            reading, measure, complete = model_read(target, cases, standing, known, now=now)
         counts = {k["kind"]: len(k["cases"]) for k in reading["kinds"]} if reading else None
         # each correction's own time and project: the replay bench keeps the take of the turn before it (R300)
         seats = {Path(m).name: str(m) for m in members}

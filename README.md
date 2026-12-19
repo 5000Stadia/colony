@@ -194,7 +194,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   choose **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
-  memory, test slots and disk. The pacing controls show when Throttle or Turbo is active, what each setting does
+  memory, test slots and disk. On the header, Usage, Throttle and Turbo bars, white marks even pace and black
+  marks actual usage. Each project’s colour includes a shaded end for Colony calls it triggered. The token tables
+  count those calls once under **Colony itself**. Shared calls and older usage without a project stay separate.
+  Leadership’s seven-day view shows direct tokens plus linked overhead, including cache reads.
+  The pacing controls show when Throttle or Turbo is active, what each setting does
   and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
   automatic turns using the work of the main agent and its helpers. Current work continues and your messages
   go through immediately. Colony recalculates about once a minute. At zero the next automatic turn waits

@@ -25,7 +25,7 @@ def gauge_marks(used, expected):
 
 
 def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False,
-              accent=None, phase=None, forecast=None, early_hours=None, reset=None):
+              accent=None, phase=None, forecast=None, early_hours=None, reset=None, key=None):
     if used is None or expected is None:
         return ""
     caption = f"{used:g}% used, {expected:.0f}% at even pace"
@@ -48,10 +48,12 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
         caption += f", used up, resets {usage.when(reset)}"
     fill = max(0, min(100, used))
     marks = gauge_marks(used, expected)
-    # the bar takes its provider's colour; the band around it keeps Turbo and Throttle's own
+    segments = board.weekly_segments(key, fill, reset) if key else ""
+    if not segments:
+        segments = f"<span class='g-used' style='width:{fill:g}%'></span>"
     tint = f" style='--prov:{e(accent)}'" if accent else ""
-    return (f"<span class='g-row'{tint}><span>{e(label)}</span><span class='g-bar' aria-hidden='true'>"
-            f"<span class='g-used' style='width:{fill:g}%'></span>{marks}</span>"
+    return (f"<span class='g-row'{tint}><span>{e(label)}</span><span class='g-bar ubar' aria-hidden='true'>"
+            f"{segments}{marks}<i class='u-used' style='left:{fill:g}%'></i></span>"
             f"<span class='g-cap'>{e(caption)}</span></span>")
 
 
@@ -123,7 +125,7 @@ def turbo_band(root, view, settings, now):
     return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
                 gauge_rows=gauge_row(label, pace.get("used"), pace.get("expected"),
                                      ahead_hours=pace.get("ahead_hours"), left_hours=pace.get("left_hours"),
-                                     accent=providers.get(key).accent),
+                                     accent=providers.get(key).accent, key=key, reset=reset),
                 choices_tile=choices_tile, opened=opened)
 
 
@@ -193,7 +195,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
                       ahead_hours=w["ahead_hours"], left_hours=w["left_hours"],
                       position=w["position"], on_schedule=w["on_schedule"],
                       phase=w.get("phase"), forecast=w.get("forecast"), early_hours=w.get("early_hours"), reset=w["reset"],
-                      accent=providers.get(key).accent) for key, w in weeks.items()]
+                      accent=providers.get(key).accent, key=key) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")
     facts.append("Colony checks usage every minute. The wait can shorten or grow.")

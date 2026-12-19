@@ -1134,7 +1134,10 @@ def batch(rep=None, labeller_for=model_labeller, new_only=True, limit=BATCH_MAX,
             pk = clean_packet(k, c["item"], c["text"])
             packets.append(pk)
             meta[pk["case"]] = (k, True)
-        said = lab(packets)
+        from . import tokens
+        sources = {project for project, _ in cases}
+        with tokens.for_project(next(iter(sources)) if len(sources) == 1 else None):
+            said = lab(packets)
         bid = sid(ruler, now)
         if said.get("error") and not said["labels"]:
             row = {"batch": bid, "at": iso(now), "family": ruler[1], "picked": ruler[2], "model": said.get("model"),

@@ -1634,12 +1634,12 @@ class ClaudeCode(Provider):
         try:
             import os
             env = dict(os.environ, **({self.TOKEN_ENV: self.token()} if self.token() else {}))
-            with tempfile.TemporaryDirectory(prefix="colony-consult-") as here:
+            from . import tokens
+            with tempfile.TemporaryDirectory(prefix=tokens.consult_prefix()) as here:
                 out = (run or subprocess.run)(cmd, input=brief, capture_output=True, text=True, cwd=here, env=env,
                                               timeout=1800).stdout
             d = json.loads(out)
             if not tools:  # --no-session-persistence leaves no transcript for the usage reader
-                from . import tokens
                 tokens.note("claude", d.get("usage"), "consult")
         except (ValueError, OSError, subprocess.TimeoutExpired) as err:
             return {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}

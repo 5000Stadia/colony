@@ -16040,6 +16040,30 @@ class UsagePageTest(BoardBase):
         self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
         self.assertNotIn(board.PALETTE["amber"][0], page)
 
+    def test_linked_cost_stays_in_overhead_and_extends_the_same_project_on_every_bar(self):
+        from colony import notices, tokens
+        with tokens.for_project(self.root):
+            tokens.note("claude", {"input_tokens": 4_000_000}, "consult")
+        parts = board.window_parts("claude", 64, self.resets - 604800)
+        self.assertEqual(parts, [(("project", "plants"), 52, 13/16, 16), (("colony", "Colony itself"), 12, 3/16, 0)])
+        self.assertEqual(sum(p[1] for p in parts), 64)
+        split = board.weekly_segments("claude", 64, self.resets)
+        self.assertIn("width:36.00%", split)
+        self.assertIn("class='u-overhead' style='width:16.00%", split)
+        self.assertIn(split, board.hair_html())
+        page = board.tokens_html()
+        self.assertIn(split, page)
+        self.assertIn("plants <b>52%</b>", page)
+        self.assertIn("includes 16% for Colony", page)
+        self.assertIn("Shared Colony <b>12%</b>", page)
+        self.assertIn("Consultants, judges and audits</td><td>7.0M", page)
+        self.assertIn("Overhead, of all</td><td>43.8%", page)
+        self.assertIn("7 d 77.0M including 4.0M for Colony", board.project_usage(self.root))
+        self.assertIn("52% of Claude Code", board.project_usage(self.root))
+        row = notices.gauge_row("Claude Code", 64, 60, key="claude", reset=self.resets)
+        self.assertIn(split, row)
+        self.assertIn("class='g-tick' style='left:60%'></i><i class='u-used' style='left:64%'", row)
+
     def test_usage_marks_even_pace_on_each_window_and_honors_a_week_cut(self):
         from colony import pool
         # A weekly cut to 20% an hour ago with an hour left puts even pace at 60%.
@@ -16740,6 +16764,59 @@ class LessonsTest(BoardBase):
 
 
 class TokensTest(BoardBase):
+    def test_persisted_and_ephemeral_overhead_stays_out_of_direct_work(self):
+        from colony import consult, tokens
+        board.track(self.root)
+        pid = board.ident(self.root)
+        seen = []
+        def run(cmd, **kwargs):
+            seen.append(kwargs["cwd"])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "ok", "usage": {"input_tokens": 20}}))
+        with patch.object(subprocess, "run", side_effect=run):
+            consult.ask("claude", "read", "test", "low", self.root)
+            consult.ask("claude", "classify", "test", "low", self.root, tools=False)
+        self.assertEqual(tokens._where(seen[0]), f"colony:consult:{pid}")
+        source = self.root / "consult.jsonl"
+        row = dict(type="assistant", timestamp=board.now(), cwd=seen[0],
+                   message=dict(id="reply", model="model", usage=dict(input_tokens=500)))
+        source.write_text(json.dumps(row) + "\n")
+        with patch.object(tokens, "sources", return_value=[(source, "claude")]), patch.object(tokens, "price", return_value=2):
+            REAL_COUNT()
+            REAL_COUNT()
+        tokens.note("claude", {"input_tokens": 10}, "consult")
+        with tokens.for_project(self.root):
+            tokens.note("codex", dict(input_tokens=100, cached_input_tokens=60, output_tokens=5), "research")
+        all_rows, totals, reads = tokens.windows()
+        self.assertEqual(all_rows["colony", "Consultants, judges and audits"]["7 d"], 530)
+        linked, total2, reads2 = tokens.windows(by_project=True)
+        self.assertEqual((total2, reads2), (totals, reads))
+        self.assertEqual(totals["7 d"], 635)
+        self.assertEqual(linked["overhead", "plants"]["7 d"], 625)
+        self.assertEqual(linked["colony", "Consultants, judges and audits"]["7 d"], 10)
+        self.assertNotIn(("project", "plants"), linked)
+        self.assertEqual(tokens.recent_spend([self.root], time.time()), {})
+        self.assertEqual(board.window_parts("codex", 50, time.time()-3600), [(("project", "plants"), 50, 1, 50)])
+        self.assertEqual(tokens.spent("codex", time.time()-3600), {("overhead", "plants"): 86})
+        with patch.object(board, "projects", return_value=[]):
+            self.assertEqual(tokens.spent("codex", time.time()-3600), {("colony", "Colony itself"): 86})
+
+    def test_mail_reader_charges_sender_only_and_does_not_leak_into_the_next_ask(self):
+        from colony import mail, pool, tokens
+        sender = self.root.parent / "garden"
+        sender.mkdir()
+        board.track(self.root)
+        board.track(sender)
+        def read(*args, **kwargs):
+            tokens.note("claude", {"input_tokens": 123}, "consult")
+            return dict(text="HOLD")
+        msg = dict(id="m1", text="update", source_root=str(sender), to="plants", **{"from": "garden"})
+        with patch.object(pool, "mail_reader", return_value=dict(program="claude", model="test")), \
+                patch.object(providers.get("claude"), "consult", side_effect=read):
+            self.assertFalse(mail.judge(self.root, msg))
+        tokens.note("claude", {"input_tokens": 30}, "consult")
+        self.assertEqual(tokens.spent("claude", time.time()-3600),
+                         {("overhead", "garden"): 123, ("colony", "Colony itself"): 30})
+
     def test_only_a_complete_scan_advances_throttle_coverage(self):
         from colony import tokens
         source = self.root / "empty.jsonl"
