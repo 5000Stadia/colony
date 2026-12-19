@@ -5,42 +5,33 @@ One board to follow and steer a person's long projects, each driven by its own a
 
 ## Vision
 
-**The aim.** Colony is the person's platform for many projects at once, run from phone or PC, each carried far on a
-long, productive course. Its projects make software for real use: software businesses deploy, or that the person can
-otherwise earn from. At its height colony is productive enough to stand out as a way of building: the most impressive
-work that frontier models' intelligence can reach. It has no finish line: it keeps evolving as each newer model finds
-the upgrades that raise what colony's projects can reach. It is built for the person first, and kept open to becoming
-a tool for others: where the two pull apart, the person's benefit wins. Nothing closes that door, such as work tied to
-this one machine or to the person's own projects.
+**The aim.** From one board on phone or PC, the person steers many long projects whose agents build software
+businesses can use and the person can earn from. Colony helps each project reach its own vision as efficiently
+as possible. What one project learns should help the next succeed more often, reach higher quality or get there
+with less time, fewer tokens and less of the person's attention. Colony keeps evolving as models improve.
+It serves the person first while keeping open the possibility of serving others.
 
-**The bar.** The guidance colony gives its agents yields exemplary outcomes for its projects; this is not traded, even
-to finish twice as fast. It must be exceptional where outcomes are decided (the agents' judgement of what to build
-next, and of when it is finished and good), sound enough elsewhere (the board's look, its machinery). Held to two real
-examples: what a strong small software studio would ship for the same brief (worth paying for, maintained, it doesn't
-break), and the frontier of long-running agent work (the best published builds by agents working for weeks with little
-oversight), a bar that rises as that frontier moves. The first judges what each project ships, the second how far
-colony carries it with little of the person.
+**The bar.** Even twice the speed never warrants lower quality. Aim for the best work frontier models can deliver.
+Excel at deciding what to build and judging when it works well enough. Keep the board and machinery sound.
+Judge the result against what a strong small studio would ship and maintain for the same brief, and autonomy
+against the best published examples of agents working for weeks with little oversight.
 
-**What must stay true** (ranked: where two clash, the higher wins).
+**What must stay true** (ranked).
 1. The bar.
-2. Each project is its own: colony is the harness, never part of a project's product, and builds nothing for one.
-3. The person's word is never lost and never assumed: what is theirs waits for them, and nothing is chosen for them
-   because they did not answer.
-4. Nothing is lost at a pause or a limit: work stops so that it carries on where it stopped.
+2. Each project is its own. Colony provides the harness, stays out of the product and builds nothing for it.
+3. Preserve the person's word. Decisions only they can make wait for their answer.
+4. Preserve work through pauses and usage limits so it resumes where it stopped.
 5. One board for every project, usable on phone or PC.
 
 **How we'll know.**
-1. Some months in, the projects drive themselves and do more than prove they work: each moves forward what a project
-   of its kind can be, and the person sees it without asking an agent.
-2. No project is absorbed in the wrong thing: down a path that improves nothing, or polishing a part that is minor or
-   off its true measures of success. Each finished version is read against those measures, so a stretch off course is
-   caught there.
-3. Colony's projects reach real use: software a business runs, or that earns.
+1. Projects independently advance what their kind of product can do and reach real use in a business or earn income.
+2. Each version is judged against what its users can now accomplish. A measure that improves while their
+   experience worsens prompts a closer look.
+3. On comparable later work, a reused lesson, tool or check improves the outcome or reduces the total effort
+   at equal quality. Count setup, maintenance, coordination, repeat work and the person's interventions.
 
-**Heading for now (set Dec 8, 2026).** Finish more: more work completed well, and more of each project carried
-forward, across the colony each day. Why: the projects are taking far longer than expected on a machine this size.
-Among options that keep everything above, take the one that finishes more, sooner: smaller items, shorter waits on the
-person, no large build without its test, the machine shared for the most finished in a day. It does not lower the bar.
+**Heading for now (Dec 19, 2026).** Deliver more of each project's promised result each day. Learn from real work,
+check the benefit on the next suitable case and retire process that costs more than it returns.
 
 ## Working agreement
 
