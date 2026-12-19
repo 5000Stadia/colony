@@ -83,10 +83,9 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .hair { grid-area:3 / 1 / 4 / -1; padding:1px 2px; gap:4px }
   .workspace .hair .hl { position:relative; display:block; font-size:8px; line-height:11px; font-weight:750 }
   .workspace .hair .hl .hl-track { height:11px }
-  .workspace .hair .hl .g-used { background:color-mix(in srgb,var(--prov) 65%,var(--ink)) }
   .workspace .hair .hl::before, .workspace .hair .hl::after {
     position:absolute; inset:0; z-index:1; padding-inline:6px; pointer-events:none;
-    background:linear-gradient(to right,var(--card) var(--actual),var(--ink) var(--actual));
+    background:linear-gradient(to right,var(--card) var(--filled),var(--ink) var(--filled));
     -webkit-background-clip:text; background-clip:text; color:transparent }
   /* Keep both lines continuous. If a line would cross the label, start the
      label just past it. Check the nearer line first in case both are close. */

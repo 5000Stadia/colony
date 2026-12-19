@@ -16,20 +16,16 @@ def silences(settings, kind, now):
             if end is None or end > now}
 
 
-def gauge_fill(used):
-    return f"<span class='g-used' style='width:{max(0, min(100, used)):g}%'></span>"
-
-
-def gauge_marks(used, expected, *, tick_class="g-tick"):
+def gauge_marks(used, expected):
     """The moving stripe between actual use and the even-pace tick."""
     fill, tick = (max(0, min(100, value)) for value in (used, expected))
     gap_class = "g-gap over-used" if fill > tick else "g-gap"
     return (f"<i class='{gap_class}' style='left:{min(fill, tick):g}%;width:{abs(tick - fill):g}%'></i>"
-            f"<i class='{tick_class}' style='left:{tick:g}%'></i>")
+            f"<i class='g-tick' style='left:{tick:g}%'></i>")
 
 
 def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, position=None, on_schedule=False,
-              accent=None, phase=None, forecast=None, early_hours=None, reset=None):
+              accent=None, phase=None, forecast=None, early_hours=None, reset=None, weekly_key=None):
     if used is None or expected is None:
         return ""
     caption = f"{used:g}% used, {expected:.0f}% at even pace"
@@ -52,9 +48,12 @@ def gauge_row(label, used, expected, *, ahead_hours=None, left_hours=None, posit
         caption += f", used up, resets {usage.when(reset)}"
     fill = max(0, min(100, used))
     marks = gauge_marks(used, expected)
+    segments = board.weekly_segments(weekly_key, fill, reset) if weekly_key else ""
+    if not segments:
+        segments = f"<span class='g-used' style='width:{fill:g}%'></span>"
     tint = f" style='--prov:{e(accent)}'" if accent else ""
     return (f"<span class='g-row'{tint}><span>{e(label)}</span><span class='g-bar ubar' aria-hidden='true'>"
-            f"{gauge_fill(used)}{marks}<i class='u-used' style='left:{fill:g}%'></i></span>"
+            f"{segments}{marks}<i class='u-used' style='left:{fill:g}%'></i></span>"
             f"<span class='g-cap'>{e(caption)}</span></span>")
 
 
@@ -126,7 +125,7 @@ def turbo_band(root, view, settings, now):
     return band("turbo", episode=episode, what=f"{what}: this project is turned up", until=e(f"until {turbo.stamp(reset)}"),
                 gauge_rows=gauge_row(label, pace.get("used"), pace.get("expected"),
                                      ahead_hours=pace.get("ahead_hours"), left_hours=pace.get("left_hours"),
-                                     accent=providers.get(key).accent, reset=reset),
+                                     accent=providers.get(key).accent, weekly_key=key, reset=reset),
                 choices_tile=choices_tile, opened=opened)
 
 
