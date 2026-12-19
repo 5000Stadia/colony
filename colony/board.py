@@ -18765,6 +18765,22 @@ nav .wave-window { position:absolute; inset:0; width:100%; height:100%; pointer-
 }
 nav .proj[style].on .wave-window, .workspace nav .proj.on .wave-window { color:var(--card) }
 @media (max-width:700px) { nav .proj.on .wave-window { color:var(--card) } }
+/* The energy pulses' own layer, brighter than the wave they ride; and below the middle of a working project's tab,
+   where its wave and its helpers' signs run, a quick lift toward its colour's lighter shade (R340). */
+nav .wave-spark { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:-1;
+  border-radius:inherit; overflow:hidden; color:var(--pc,var(--board-accent)); filter:blur(.4px); opacity:.95;
+  mask-image:linear-gradient(transparent 30%,#000 62%) }
+nav .navrow .proj.waving::before { content:''; position:absolute; inset:50% 0 0; z-index:-2; border-radius:inherit;
+  pointer-events:none; background:linear-gradient(transparent,var(--floor) 45%);
+  --floor:color-mix(in srgb,color-mix(in srgb,var(--pcd,var(--board-accent)) 40%,white) 85%,transparent) }
+nav .navrow .proj.waving.on::before { --floor:color-mix(in srgb,var(--pcd,var(--board-accent)) 60%,transparent) }
+@media (prefers-color-scheme:dark) {
+  nav .wave-spark { color:var(--pcd,var(--board-accent)) }
+  nav .navrow .proj.waving::before { --floor:color-mix(in srgb,var(--pcd,var(--board-accent)) 38%,transparent) }
+  nav .navrow .proj.waving.on::before { --floor:rgb(255 255 255 / .3) }
+}
+nav .proj[style].on .wave-spark, .workspace nav .proj.on .wave-spark { color:var(--card) }
+@media (max-width:700px) { nav .proj.on .wave-spark { color:var(--card) } }
 @media (prefers-reduced-motion: reduce) { nav .proj .sdot.working::before { animation:none !important } }
 .sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs); --pulse:var(--needs); animation:beat 1.1s ease-in-out infinite }
 @keyframes spin { to { transform:rotate(360deg) } }

@@ -23068,6 +23068,26 @@ const assert = require('node:assert/strict');
         });
         assert.deepEqual(strip,[3,[1,2,2],[0,-1,0],[2,-1,3]]);
         assert.equal(await page.locator('nav #project-wave').count(),1);
+        // Pulses ride the edge in a layer of their own over a lighter floor, and a crop moves with its tab when the
+        // strip scrolls under a finger (R340).
+        assert.equal(await page.locator('nav .proj.waving .wave-spark use[href="#project-pulse"]').count(),3);
+        assert.deepEqual(await page.locator('nav .navrow').evaluate(async row => {
+          const frames = async () => { await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); };
+          row.style.maxWidth = '140px';
+          await frames();
+          const left = row.getBoundingClientRect().left;
+          // a window in view both before the scroll and after it
+          const pane = [...row.querySelectorAll('.wave-window')].find(p => {
+            const r = p.parentNode.getBoundingClientRect();
+            return r.left < left + 40 && r.right > left + 80;
+          }), before = pane.getAttribute('viewBox');
+          row.scrollLeft = 60;
+          await frames();
+          const kept = [row.scrollLeft, pane.getAttribute('viewBox') === before,
+            pane.nextElementSibling.getAttribute('viewBox') === before];
+          row.scrollLeft = 0; row.style.maxWidth = '';
+          return kept;
+        }),[60,true,true]);
         // The bright edge stays low. Finer lines spread out above it, away from the title.
         await page.waitForFunction(() => {
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
