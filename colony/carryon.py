@@ -152,11 +152,16 @@ def woke(root):
 ON_SCREEN = ("choice", "screen")     # waits drawn in its console: typing in would answer the menu or send their draft
 
 
+def last_spoke(root):
+    last = next((r for r in reversed(board.read(root, "said.jsonl")) if r.get("text")), None)
+    return board.epoch(last["at"]) if last else 0
+
+
 def talking(root, now=None, within=TALKING):
     """The person spoke directly in its console within this window (a quarter hour for carry-on)."""
     now = time.time() if now is None else now
-    last = next((r for r in reversed(board.read(root, "said.jsonl")) if r.get("text")), None)
-    return bool(last and now - board.epoch(last["at"]) < within)
+    last = last_spoke(root)
+    return bool(last and now - last < within)
 
 
 def waits_line(waits, rests=()):

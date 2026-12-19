@@ -1235,8 +1235,8 @@ class ThrottleTest(TurboBase):
             "kind": "throttle", "project": str(self.root), "view": "roadmap",
             "episode": self.status()["episode"], "choice": choice})
 
-    def test_the_first_twelve_hours_early_reset_and_turnover_are_neutral(self):
-        self.resets = self.now + turbo.WEEK - 12 * HOUR + 1
+    def test_the_first_hour_early_reset_and_turnover_are_neutral(self):
+        self.resets = self.now + turbo.WEEK - HOUR + 1
         self.read_at(self.now, used=80)
         self.assertEqual(pool.week_position("claude", self.now)["position"], 0)
         self.assertGreater(pool.week_position("claude", self.now + 1)["position"], 70)
@@ -1264,10 +1264,10 @@ class ThrottleTest(TurboBase):
         self.assertAlmostEqual(blend(6 - 1 / 1440, (0, 0))[1], 1.19, places=2)
         self.assertEqual(blend(6.25, (0, 0)), (None, None, None))
 
-    def test_a_fast_first_day_can_trigger_throttle_from_hour_twelve(self):
+    def test_a_fast_first_day_can_trigger_throttle_after_one_hour(self):
         self.read_at(self.now, used=400 / 7)
         other = self.project("other", "codex")
-        self.readings["codex"] = reading(25, (12 * HOUR - 1) / DAY, self.now)
+        self.readings["codex"] = reading(25, (HOUR - 1) / DAY, self.now)
         self.finish(other, self.now, 600)
         throttle.tick(self.now)
         self.assertFalse(usage.turn_hold(other, now=self.now))
@@ -1276,7 +1276,7 @@ class ThrottleTest(TurboBase):
         self.assertTrue(usage.turn_hold(other, now=self.now + 1))
         self.assertIsNone(self.status(self.now + 1))
         # An in-period cut starts the same clock even if the nominal week is older.
-        with patch.object(pool, "began", return_value=(self.now - 12 * HOUR + 1, 20)):
+        with patch.object(pool, "began", return_value=(self.now - HOUR + 1, 20)):
             self.read_at(self.now, used=80)
             self.assertEqual(pool.week_position("claude", self.now)["position"], 0)
             self.assertGreater(pool.week_position("claude", self.now + 1)["position"], 40)
@@ -1415,7 +1415,7 @@ class ThrottleTest(TurboBase):
         throttle.tick(self.now)
         self.assertTrue(self.status(), "Claude's week alone is over")
         self.alt_available = True
-        self.readings["codex"] = reading(2, (12 * HOUR - 1) / DAY, self.now)
+        self.readings["codex"] = reading(2, (HOUR - 1) / DAY, self.now)
         with patch.object(pool, "holds", side_effect=lambda key, now: 100 if key == "claude" else 1000):
             fresh = pool.week_position("codex", self.now)
             self.assertEqual((fresh["phase"], fresh["position"]), ("settling", 0))
@@ -1454,7 +1454,7 @@ class ThrottleTest(TurboBase):
             self.assertIn(f"pressure {home:.2f}", why)
             self.assertIn(f"has room ({away:.2f})", why)
 
-    def test_dec16_replay_paces_codex_at_hour_twelve_from_its_reset(self):
+    def test_dec16_replay_already_paces_codex_before_hour_twelve(self):
         # Latest logged readings at the checkpoints (Dec 15–16, PST).
         resets = {"claude": 1797634800, "codex": 1797960516}
         capacities = {"claude": 2043.54, "codex": 1971.47}
@@ -1480,9 +1480,9 @@ class ThrottleTest(TurboBase):
                 self.assertTrue(cooler, "the blend is already over the line")
                 mine = throttle.project_status(hot, throttle.load(), board.registry()["settings"], at)
                 observed.append((cooler, mine))
-        self.assertIsNone(observed[0][1])
-        self.assertEqual(observed[0][0]["weeks"]["codex"]["position"], 0)
-        self.assertEqual(observed[1][1]["since"], checkpoints[1][0])
+        self.assertTrue(observed[0][1])
+        self.assertGreater(observed[0][0]["weeks"]["codex"]["position"], 7)
+        self.assertEqual(observed[1][1]["since"], checkpoints[0][0])
         for (cooler, hotter), positions, blend, ratio in (
                 (observed[2], (1.845, 24.700), 13.068, 24.95),
                 (observed[3], (4.488, 24.343), 14.237, 6.79)):
@@ -1491,6 +1491,37 @@ class ThrottleTest(TurboBase):
                 self.assertAlmostEqual(cooler["weeks"][key]["position"], position, places=2)
             self.assertAlmostEqual((hotter["factor"] - 1) / (cooler["factor"] - 1), ratio, places=2)
         self.assertIsNotNone(observed[-1][1])
+
+    def test_helper_spend_during_a_wait_extends_it_once_and_a_new_turn_starts_clean(self):
+        self.finish(self.root, self.now, 600)
+        start = self.now - 600
+        replies = {"claude": [(start - 1, 500), (start + 100, 1)], "codex": [(start + 200, 1)]}
+        with patch.object(tokens, "recent_spend", return_value={str(self.root): replies}):
+            throttle.tick(self.now)
+            first = self.status()
+            rate = sum(w["capacity"] * (1 - w["used"] / 100) / (w["reset"] - self.now)
+                       for w in first["weeks"].values())
+            self.assertAlmostEqual(first["lift_at"], start + 2 / rate)
+            self.assertIn("its helpers", notices.throttle_band(self.root, "roadmap", board.registry()["settings"],
+                                                              self.now, first))
+            replies["claude"].append((self.now + 30, 1))
+            throttle.tick(self.now + 60)
+            later = self.status(self.now + 60)
+            self.assertEqual(first["episode"], later["episode"])
+            self.assertGreater(later["lift_at"], first["lift_at"] + 3000)
+            throttle.tick(self.now + 60)
+            self.assertEqual(self.status(self.now + 60)["lift_at"], later["lift_at"])
+            self.finish(self.root, self.now + 300, 60)
+            fresh = self.status(self.now + 300)
+            self.assertNotIn("measured", fresh)
+            self.assertEqual(fresh["factor"], later["base_factor"])
+
+    def test_measured_work_excludes_old_weeks_and_providers_with_room(self):
+        pace = {"at": self.now, "weeks": {
+            "hot": dict(pressure=2, capacity=100, used=50, reset=self.now + HOUR, period_hours=2),
+            "cool": dict(pressure=1, capacity=100, used=10, reset=self.now + HOUR, period_hours=2)}}
+        spend = {"hot": [(self.now - HOUR - 1, 99), (self.now - 1, 5)], "cool": [(self.now, 100)]}
+        self.assertAlmostEqual(throttle._work_seconds(pace, self.now - DAY, spend), 360)
 
     def test_finishing_a_turn_installs_its_wait_before_continuation(self):
         from colony import cli, codex_remote, continuation

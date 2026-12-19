@@ -68,12 +68,18 @@ def _save(state):
     tmp.replace(path())
 
 
-def _hour(ts):
+def _reply(state, ts, prog, cwd, model, counts):
+    """Keep one day of priced reply times for automatic turns, alongside the hourly totals."""
     try:
         from datetime import datetime
-        return int(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()) // 3600 * 3600
-    except ValueError:
-        return None
+        at = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return
+    hour = int(at) // 3600 * 3600
+    _add(state, hour, prog, cwd, *counts)
+    _add_model(state, hour, prog, model, *counts)
+    if at >= time.time() - 86400 and model and (cost := price(prog, model, counts)) > 0:
+        state.setdefault("recent", {}).setdefault(f"{prog}|{cwd}", []).append([at, cost])
 
 
 def _add(state, hour, prog, cwd, fresh, read, write, out):
@@ -197,6 +203,7 @@ class _Places:
 
     def __init__(self, roots, steward):
         self.roots, self.steward, self.held = roots, steward, None
+        self.sessions = None
 
     def outside(self, cwd):
         return owner(cwd, self.roots, self.steward)[0] == "outside"
@@ -206,9 +213,30 @@ class _Places:
         if st.get("where_of") != cwd or "where" not in st:
             where = _where(cwd)
             if where and self.outside(where):
-                where = _home_repo(cwd) or self._started_by(f) or where
+                where = self._handed(f) or _home_repo(cwd) or self._started_by(f) or where
             st["where_of"], st["where"] = cwd, where
         return st["where"]
+
+    def _handed(self, f):
+        """Temporary helper folders can outlive their writer. Match the recorded session, never a folder prefix."""
+        from . import hand, providers
+        if self.sessions is None:
+            self.sessions = {}
+            since = time.time() - KEEP
+            for root in self.roots:
+                for log in hand.folder(root).glob("h*.progress.log"):
+                    try:
+                        if log.stat().st_mtime < since:
+                            continue
+                        with log.open(errors="replace") as src:
+                            header = src.read(20000)
+                    except OSError:
+                        continue
+                    for provider in providers.PROVIDERS.values():
+                        if session := provider.hand_session(header):
+                            self.sessions[session] = str(root)
+                            break
+        return self.sessions.get(f.stem[-36:])
 
     def _started_by(self, f):
         if self.held is None:
@@ -243,8 +271,7 @@ def _claude(state, f, st, place=lambda st, f: _where(st.get("cwd")), stop=None):
             st["seen"] = (st["seen"] + [mid])[-20:]
             counts = (u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"),
                       u.get("output_tokens"))
-            _add(state, _hour(d.get("timestamp")), "claude", place(st, f), *counts)
-            _add_model(state, _hour(d.get("timestamp")), "claude", m.get("model"), *counts)
+            _reply(state, d.get("timestamp"), "claude", place(st, f), m.get("model"), counts)
 
 
 def _codex(state, f, st, place=lambda st, f: _where(st.get("cwd")), stop=None):
@@ -280,8 +307,7 @@ def _codex(state, f, st, place=lambda st, f: _where(st.get("cwd")), stop=None):
             if u:
                 cached = u.get("cached_input_tokens") or 0
                 counts = ((u.get("input_tokens") or 0) - cached, cached, u.get("cache_write_input_tokens"), u.get("output_tokens"))
-                _add(state, _hour(d.get("timestamp")), "codex", place(st, f), *counts)
-                _add_model(state, _hour(d.get("timestamp")), "codex", st.get("model"), *counts)
+                _reply(state, d.get("timestamp"), "codex", place(st, f), st.get("model"), counts)
 
 
 def sources(keep=KEEP):
@@ -361,6 +387,9 @@ def update(budget=BUDGET):
         old = time.time() - KEEP
         state["hours"] = {k: v for k, v in state["hours"].items() if int(k.split("|", 1)[0]) >= old}
         state["models"] = {k: v for k, v in state.get("models", {}).items() if int(k.split("|", 1)[0]) >= old}
+        since = time.time() - 86400
+        state["recent"] = {k: kept for k, rows in state.get("recent", {}).items()
+                           if (kept := [r for r in rows if r[0] >= since])}
         state["files"] = {k: v for k, v in files.items() if os.path.exists(k)}
         state["looked"] = time.time()
         _save(state)
@@ -445,6 +474,17 @@ def _owner(cwd, roots, steward):
 WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.1, 1, 8)}
 # a limit window's length, by the name its program reports it under
 SPANS = {"5-hour": 5 * 3600, "weekly": 7 * 24 * 3600}
+
+
+def recent_spend(roots, now):
+    """Priced lead and helper replies by project and program, without rounding a turn to the hour."""
+    out, steward = {}, old_steward()
+    for key, rows in _reading().get("recent", {}).items():
+        prog, cwd = key.split("|", 1)
+        kind, root = _owner(cwd, roots, steward)
+        if kind == "project":
+            out.setdefault(str(root), {}).setdefault(prog, []).extend((t, c) for t, c in rows if t <= now)
+    return out
 
 
 def project_dollars(roots, since, now):

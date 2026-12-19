@@ -48,10 +48,12 @@ def project_enabled(root):
 
 
 def engaged(root, now):
-    if carryon.talking(root, now, ENGAGED):
-        return True
-    last = conversing.said(root)
-    return last is not None and now - last < ENGAGED
+    last = _last_message(root)
+    return bool(last and now - last < ENGAGED)
+
+
+def _last_message(root):
+    return max(conversing.said(root) or 0, carryon.last_spoke(root))
 
 
 def _fresh(pace, now):
@@ -93,13 +95,36 @@ def let_run(root, episode, now):
     return True
 
 
-def _cooldown(pace, turn, old, now):
+def _work_seconds(pace, started, replies):
+    """Time the project's measured work needs at the remaining pool rate.
+
+    The usual pressure wait paces projects together. Also keep one busy project from consuming
+    more than the entire available rate by continuing to run helpers between automatic turns.
+    Count only providers applying pressure, and never carry a charge across their resets.
+    """
+    rate, cost = 0.0, 0.0
+    for key, week in pace["weeks"].items():
+        if (week.get("pressure") or 0) <= 1 or week["reset"] <= pace["at"]:
+            continue
+        rate += week["capacity"] * (1 - week["used"] / 100) / (week["reset"] - pace["at"])
+        since = max(started, week["reset"] - week["period_hours"] * turbo.HOUR)
+        cost += sum(value for at, value in replies.get(key, ()) if at >= since)
+    return cost / rate if rate > 0 else 0
+
+
+def _cooldown(pace, turn, old, now, replies=None):
     """Keep the pace available for the next Stop hook, even when the project is ready to start."""
     if not turn:
         return pace
     started, ended = turn
     factor = pace["factor"]
-    lift_at = pace["reset"] if factor is None else min(pace["reset"], ended + (factor - 1) * (ended - started))
+    duration = ended - started
+    # Don't bill a later conversation to an old automatic turn after the person's grace hour.
+    seconds = _work_seconds(pace, started, replies) if replies and pace.get("said", 0) < started else 0
+    if factor is not None and seconds > factor * duration:
+        pace = dict(pace, measured=True, base_factor=factor, factor=seconds / duration)
+        factor = pace["factor"]
+    lift_at = pace["reset"] if factor is None else min(pace["reset"], started + factor * duration)
     if lift_at <= now:
         return pace
     if _fresh(old, now) and old.get("episode") and now < old["lift_at"]:
@@ -125,7 +150,7 @@ def _log_change(root, old, new, now):
 
 
 def record_turn(root, started, ended):
-    """An automatic turn earns a wait of (factor − 1) times its duration, starting at its end."""
+    """Install the automatic turn's wait before its next continuation, then reprice on each tick."""
     if not 0 < started < ended or engaged(root, started) or board.paused(root) or not project_enabled(root):
         return
     with board.board_lock("throttle"):
@@ -142,8 +167,10 @@ def record_turn(root, started, ended):
         projects = state.setdefault("projects", {})
         old = projects.get(scope)
         if _fresh(old, ended) and "blend" in old:
-            pace = {k: v for k, v in old.items() if k not in ("episode", "since", "lift_at", "reason")}
-            projects[scope] = _cooldown(pace, turns[scope], old, ended)
+            pace = {k: v for k, v in old.items() if k not in ("episode", "since", "lift_at", "reason", "measured", "base_factor")}
+            pace["factor"] = old.get("base_factor", old["factor"])
+            replies = tokens.recent_spend(board.projects(board.registry(), adopt=False), ended)
+            projects[scope] = _cooldown(pace, turns[scope], old, ended, replies.get(scope))
         board.save_json(path(), state)
         _log_change(root, old, projects.get(scope), ended)
 
@@ -153,7 +180,7 @@ def tick(now=None):
     now = time.time() if now is None else now
     reg = board.registry()
     roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
-    weeks, pressures, paces = {}, {}, {}
+    weeks, pressures, paces, replies = {}, {}, {}, {}
     if enabled(reg["settings"], now):
         state = turbo.load()
         for key, provider in providers.PROVIDERS.items():
@@ -172,6 +199,7 @@ def tick(now=None):
     if pressures:
         limited = usage.paused()
         spend = tokens.project_dollars(roots, now - turbo.DAY, now)
+        replies = tokens.recent_spend(roots, now)
         reset = min(weeks[key]["reset"] for key in pressures)
         shown = {key: dict(w, pressure=pressures.get(key, 1) if math.isfinite(pressures.get(key, 1)) else None)
                  for key, w in weeks.items()}
@@ -182,7 +210,7 @@ def tick(now=None):
                 home = providers.key(providers.of(root))
                 factor = project_factor(spend.get(str(root), {}), home, pressures)
                 if factor > 1 + PROJECT_MARGIN:
-                    paces[str(root)] = dict(at=now, reset=reset, weeks=shown, blend=blend,
+                    paces[str(root)] = dict(at=now, reset=reset, weeks=shown, blend=blend, said=_last_message(root),
                                             tolerance=tolerance, tolerance_hours=hours,
                                             factor=factor if math.isfinite(factor) else None)
             except Exception as err:
@@ -194,7 +222,7 @@ def tick(now=None):
         tracked = {str(root) for root in roots}
         turns = {root: turn for root, turn in state.get("turns", {}).items()
                  if root in tracked and now - turn[1] < turbo.DAY}
-        projects = {root: _cooldown(pace, turns.get(root), previous.get(root), now)
+        projects = {root: _cooldown(pace, turns.get(root), previous.get(root), now, replies.get(root))
                     for root, pace in paces.items() if root not in grace}
         if projects or grace or turns or state:
             updated = dict(projects=projects, run_until=grace, turns=turns)

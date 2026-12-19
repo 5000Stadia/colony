@@ -36,7 +36,7 @@ FLOOR = 10                          # percent of a week used before what it hold
 WEEK = 7 * 24 * 3600
 SMOOTH = 5                          # prior points at even pace, to temper the first days' measured rate
 LAST_DAY_RECENT = True              # use the recent rate on a week's last day
-JUDGE_AFTER = 12 * 3600             # a reset or cut gets 12 hours before its use counts against the pool
+JUDGE_AFTER = 3600                  # let the first hour settle, then use the pool's ordinary tolerance
 CEILING = 98                        # percent of a week past which no helper goes to a program that, past its limit, runs
                                     # on the person's credits: what it runs lands below usage.CREDIT_STOP and the limit
 ENDING = 0.01                       # how dear a week the person resets once it is used up weighs: nearly nothing
@@ -673,7 +673,7 @@ def routing_zones(weeks, state, settings, now, *, helpers=False):
     """Helpers compare actual gaps immediately. Plan readings keep their forecast and tolerance."""
     from . import turbo
     tolerance = 0 if helpers else blend(weeks.values())[1]
-    # The forecast deliberately flattens the first twelve hours. A new helper can balance those hours too.
+    # The forecast flattens the first hour. Helpers can balance it immediately.
     positions = {k: w["used"] - w["expected"] if helpers else w["position"] for k, w in weeks.items() if w}
     lowest = min(positions.values(), default=0)
     zones = {}

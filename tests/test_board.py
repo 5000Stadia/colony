@@ -16660,6 +16660,25 @@ class LessonsTest(BoardBase):
 
 
 class TokensTest(BoardBase):
+    def test_temporary_helper_spend_follows_its_session_even_after_exit(self):
+        from colony import hand, tokens
+        board.track(self.root)
+        ident = "01234567-89ab-4cde-a123-456789abcdef"
+        hand.folder(self.root).mkdir(exist_ok=True)
+        (hand.folder(self.root) / "h1.progress.log").write_text(json.dumps({"session_id": ident}) + "\n")
+        source = self.root / (ident + ".jsonl")
+        now = board.now()
+        row = dict(type="assistant", timestamp=now, cwd="/tmp/independent-review",
+                   message=dict(id="reply", model="model", usage=dict(input_tokens=500)))
+        source.write_text((json.dumps(row) + "\n") * 2)
+        with patch.object(tokens, "sources", return_value=[(source, "claude")]), \
+                patch.object(tokens, "_holders", return_value={}), patch.object(tokens, "price", return_value=2):
+            REAL_COUNT()
+            REAL_COUNT()
+            recent = tokens.recent_spend([self.root], time.time())
+            self.assertEqual(recent, {str(self.root): {"claude": [(board.epoch(now), 2)]}})
+            self.assertEqual(tokens.windows()[0][("project", "plants")]["4 h"], 500)
+
     def test_tokens_are_counted_once_by_the_hour_for_projects_and_colony_itself(self):
         from unittest.mock import patch
         from colony import tokens

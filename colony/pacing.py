@@ -217,7 +217,8 @@ def html(settings, roots, now):
     days = maintenance.allowed()
     throttle_resume = throttle.off_until(settings, now) and settings["throttle_enabled"]
     rows = [row("throttle", "Throttle", throttle_line(settings, now, notices.active_holds(roots, settings, now)),
-                "On by default. If usage is running ahead, projects wait between automatic turns. Your messages still go through.",
+                "On by default. If usage is running ahead, projects wait between automatic turns. "
+                "The wait counts helper usage too. Your messages still go through.",
                 switch("throttle_enabled", throttle.enabled(settings, now), "Throttle", "/usage#throttle",
                        resume="/throttle/resume" if throttle_resume else ""))]
     for key, prov in programs.items():

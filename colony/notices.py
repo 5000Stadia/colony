@@ -175,6 +175,9 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     project_line = f"this project {factor:.1f}×" if factor is not None else "this project waits for weekly room"
     if factor is None:
         project_fact = "A week this project spends on has no room left. It waits while that pace holds."
+    elif hold.get("measured"):
+        project_fact = ("This wait counts usage by the main agent and its helpers since the automatic turn began. "
+                        "Helpers can finish, and their usage can extend the wait.")
     else:
         extra = factor - 1
         wait = f"{extra * 60:.0f} seconds" if extra < 1 else f"{extra:.2g} minutes"

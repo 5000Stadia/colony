@@ -195,7 +195,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
   memory, test slots and disk. The pacing controls show when Throttle or Turbo is active, what each setting does
-  and how to change it. From colony flags a week marked for an early reset when it is spent. The Inbox
+  and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
+  automatic turns using the work of the main agent and its helpers. Helpers can finish during a wait, and
+  their usage can extend it. Your messages still go through immediately.
+  From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
   showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
   Remove; a console's pairing with the ChatGPT app, Pair now or Not now. In the Inbox one item fills the page, with what you

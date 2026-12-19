@@ -421,7 +421,7 @@ SETTING_HELP = {
     "repair_provider": "one optional native repair connection for this Colony installation, independent of project cards (codex, or off)",
     "safe_pause_session": "% of a 5-hour session window at which projects wind down until it resets; never later than safe_pause (off: as safe_pause)",
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
-    "throttle_enabled": "hold projects between automatic turns when every week their work can go to would run out early (on by default)",
+    "throttle_enabled": "pace automatic turns when weekly usage runs ahead, including helper usage (on by default)",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
     "hairline": "a hairline per program at the foot of the board's top bar (on a desk, across the window's top): its week used, split by project as Usage splits it (off: none)",
@@ -15193,8 +15193,8 @@ def settings_page(reg):
             section("usage", "Usage", "Turbo · Throttle · Weekly resets",
                     card("<p><a href='/usage'>Open Usage →</a></p><h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
                          "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
-                         "<h3>Throttle</h3><p class='muted'>Projects wait between turns when every week their work can go to "
-                         "would run out early. Your own messages still go through.</p>" + throttle_fields,
+                         "<h3>Throttle</h3><p class='muted'>Projects wait between automatic turns when weekly usage runs ahead. "
+                         "The wait counts helper usage too. Your own messages still go through.</p>" + throttle_fields,
                          early_fields, "<h3>Scratch clearing</h3>" + scratch_fields)),
             section("pause", "Safe pause", e(f"{str(s['safe_pause']) + '%' if s['safe_pause'] else 'off'} · "
                                               + ("Use credits past the limit" if s.get('credits') == 'use' else "Stop before credits")),
