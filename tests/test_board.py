@@ -15819,27 +15819,27 @@ class FrontPageTest(BoardBase):
     """The front page says what each project is on in plain words, what waits on the person from everywhere, and
     folds the projects at rest (R200)."""
 
-    def test_a_hairline_for_each_programs_week_split_by_project_and_off_in_settings(self):
+    def test_a_hairline_for_each_week_without_project_splits_and_off_in_settings(self):
         from colony import providers, tokens, usage
         board.track(self.root)
         weeks = {"claude": {"weekly": {"used": 30, "resets_at": time.time() + 3600}},
                  "codex": {"weekly": {"used": 49, "resets_at": time.time() + 7200}}}
         at = lambda key: {"at": time.time(), "windows": weeks[key]} if key in weeks else None
-        spent = lambda key, since: {("project", "plants"): 3, ("outside", "Outside colony"): 1} if key == "claude" else {}
         board._HAIR.update(at=0)
         self.addCleanup(board._HAIR.update, at=0)
         with patch.object(usage, "reading", side_effect=at), patch.object(providers, "usable", return_value=True), \
-                patch.object(tokens, "load", return_value={"looked": time.time(), "hours": {}}), \
-                patch.object(tokens, "spent", side_effect=spent):
+                patch.object(tokens, "spent") as spent:
             hair = board.hair_html()
+            spent.assert_not_called()
             self.assertEqual(hair.count("class='hl'"), 2, "one line per program whose week is read")
             claude, codex = hair.split("class='hl'")[1:]
             self.assertIn("Claude Code 30% of the week, resets", claude)
-            self.assertIn("width:22.50%", claude, "the project's three quarters of the 30% used")
-            self.assertIn("width:7.50%", claude, "outside quarter")
-            self.assertIn("--filled:22.5%", claude, "outside usage keeps the empty track's text colour")
-            self.assertIn("--filled:49%", codex)
-            self.assertIn("width:49.00%", codex, "nothing seen from here: the week used, in one piece")
+            self.assertIn("class='g-used' style='width:30%'", claude)
+            self.assertIn("class='g-used' style='width:49%'", codex)
+            for line, key in ((claude, "claude"), (codex, "codex")):
+                self.assertIn("--prov:" + providers.get(key).accent, line)
+                self.assertEqual(line.count("class='g-used'"), 1)
+                self.assertIn("class='g-gap", line)
             self.assertIn(hair, board.shell(board.registry(), -2, ""), "on every page")
             board.set_setting("hairline", "off")
             self.assertEqual(board.hair_html(), "", "off in Settings")
@@ -16040,19 +16040,20 @@ class UsagePageTest(BoardBase):
         self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
         self.assertNotIn(board.PALETTE["amber"][0], page)
 
-    def test_linked_cost_stays_in_overhead_and_extends_the_same_project_on_every_bar(self):
+    def test_linked_cost_stays_in_the_project_breakdown_without_splitting_pace_bars(self):
         from colony import notices, tokens
         with tokens.for_project(self.root):
             tokens.note("claude", {"input_tokens": 4_000_000}, "consult")
         parts = board.window_parts("claude", 64, self.resets - 604800)
         self.assertEqual(parts, [(("project", "plants"), 52, 13/16, 16), (("colony", "Colony itself"), 12, 3/16, 0)])
         self.assertEqual(sum(p[1] for p in parts), 64)
-        split = board.weekly_segments("claude", 64, self.resets)
-        self.assertIn("width:36.00%", split)
-        self.assertIn("class='u-overhead' style='width:16.00%", split)
-        self.assertIn(split, board.hair_html())
         page = board.tokens_html()
-        self.assertIn(split, page)
+        row = notices.gauge_row("Claude Code", 64, 60, accent=providers.get("claude").accent)
+        for view in (row, page, board.hair_html()):
+            self.assertIn("class='g-used' style='width:64%'", view)
+            self.assertNotIn("u-overhead", view)
+            self.assertNotIn("--c:", view)
+            self.assertIn("--prov:" + providers.get("claude").accent, view)
         self.assertIn("plants <b>52%</b>", page)
         self.assertIn("includes 16% for Colony", page)
         self.assertIn("Shared Colony <b>12%</b>", page)
@@ -16060,8 +16061,6 @@ class UsagePageTest(BoardBase):
         self.assertIn("Overhead, of all</td><td>43.8%", page)
         self.assertIn("7 d 77.0M including 4.0M for Colony", board.project_usage(self.root))
         self.assertIn("52% of Claude Code", board.project_usage(self.root))
-        row = notices.gauge_row("Claude Code", 64, 60, key="claude", reset=self.resets)
-        self.assertIn(split, row)
         self.assertIn("class='g-tick' style='left:60%'></i><i class='u-used' style='left:64%'", row)
 
     def test_usage_marks_even_pace_on_each_window_and_honors_a_week_cut(self):
@@ -16084,7 +16083,7 @@ class UsagePageTest(BoardBase):
             self.assertNotIn("class='g-tick'", board.tokens_html(brief=True))
         for reset in (None, self.clock - 1, self.clock):
             self.assertIsNone(board.usage_pace("codex", "weekly", reset, self.clock))
-            bar = board.usage_bar("codex", "weekly", 0, reset, "", self.clock)
+            bar = board.usage_bar("codex", "weekly", 0, reset, self.clock)
             self.assertNotIn("Even pace", bar)
             self.assertNotIn("g-tick", bar)
             self.assertIn("class='u-used' style='left:0%'", bar)
@@ -16107,7 +16106,7 @@ class UsagePageTest(BoardBase):
         _tokens.path().unlink()
         page = board.usage_page(board.registry())
         self.assertIn("64% used · resets", page)
-        self.assertIn("class='unattributed' style='width:64.00%'", page)
+        self.assertIn("class='g-used' style='width:64%'", page)
         self.assertIn("Counting tokens in the background", page)
         self.assertNotIn("class='tokens'", page)
 

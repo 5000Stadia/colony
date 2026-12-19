@@ -192,10 +192,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   The board remembers which rows you left open on that device.
   To open **Usage**, tap the list at the left of the project tabs and
   choose **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
-  each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
+  each program showing its weekly usage against even pace. Settings turns them off. A tap on
   them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
   memory, test slots and disk. On the header, Usage, Throttle and Turbo bars, white marks even pace and black
-  marks actual usage. Each project’s colour includes a shaded end for Colony calls it triggered. The token tables
+  marks actual usage. One colour identifies each provider. Stripes mark the gap between the two readings.
+  The breakdown lists project shares including the Colony calls each triggered. The token tables
   count those calls once under **Colony itself**. Shared calls and older usage without a project stay separate.
   Leadership’s seven-day view shows direct tokens plus linked overhead, including cache reads.
   The pacing controls show when Throttle or Turbo is active, what each setting does
