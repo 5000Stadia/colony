@@ -942,7 +942,7 @@ def remember(root, key, to, why, now=None):
         kept = moves()
         record = kept.get(str(root), {})
         left = left_weeks(record)
-        left = {k: reset for k, reset in left.items() if reset > clock}
+        left = {k: reset for k, reset in left.items() if not pool.turned(k, reset, clock)}
         left[key] = until
         auto_at = clock if why == "pace" else record.get("auto_at")
         spent_at = clock if why == "spent" else record.get("spent_at")
@@ -1014,7 +1014,7 @@ def _automatic_move(root, now, *, hold=None):
         return None, f"only {providers.get(key).label} can run this project here"
     label, destination = providers.get(key).label, providers.get(other).label
     record = moves().get(str(root), {})
-    if left_weeks(record).get(other, 0) > now:
+    if not pool.turned(other, left_weeks(record).get(other), now):
         return None, f"the {destination} week it left has not reset"
     if hold is None:
         at = record.get("at", record.get("auto_at"))

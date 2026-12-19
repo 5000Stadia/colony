@@ -332,10 +332,26 @@ class PoolTest(unittest.TestCase):
                 patch.object(selection, "main", return_value=self.home), \
                 patch.object(usage, "reading", return_value={"at": start + 7 * 86400 + 30, "windows": {}}), \
                 patch.object(pool, "pressure", side_effect=lambda key, now: 1.3 if key == "codex" else 0.7):
-            self.weeks["claude"] = (5, start + 7 * 86400)  # a low reading ahead of the known reset
+            self.weeks["claude"] = (5, start + 3600)  # a low reading ahead of the known reset, which it keeps
             self.assertIn("has not reset", usage.pace_move(self.root, start + 60)[1])
+            self.weeks["claude"] = (5, start + 7 * 86400)  # the person's early reset: the reset moved on a week
+            self.assertIn("last 7 days", usage.pace_move(self.root, start + 60)[1])
             self.assertIn("last 7 days", usage.pace_move(self.root, start + 7 * 86400)[1])
             self.assertEqual(usage.pace_move(self.root, start + 7 * 86400 + 30)[0], "claude")
+
+    def test_a_lead_that_left_a_spent_week_may_return_once_the_person_resets_it_early(self):
+        start = self.now
+        self.weeks["codex"] = (99, start + 4 * 86400)
+        usage.remember(self.root, "codex", "claude", "spent", start)
+        self.weeks["claude"] = (100, start + 3 * 86400)
+        hold = {"provider": "claude", "windows": {"weekly": {"used": 100, "resets_at": start + 3 * 86400}}}
+        with patch.object(selection, "main", return_value=self.home), \
+                patch.object(usage, "builds_stop", return_value=None):
+            self.assertIn("has not reset", usage.elsewhere(self.root, hold, start + 120)[1])
+            self.weeks["codex"] = (0, start + 60 + pool.WEEK)  # reset by the person a minute after the lead left
+            self.assertEqual(usage.elsewhere(self.root, hold, start + 120)[0], "codex")
+            usage.remember(self.root, "claude", "codex", "spent", start + 180)
+            self.assertNotIn("codex", usage.left_weeks(usage.moves()[str(self.root)]), "its reset week is let go")
 
     def test_a_shared_folder_seat_is_pinned_by_its_instructions_file(self):
         with patch.object(board, "folder_mates", return_value=[self.root.parent / "other"]), \

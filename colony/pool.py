@@ -114,6 +114,18 @@ def _early_marks():
     return read_dict(_early_path())
 
 
+def turned(key, until, now=None):
+    """Whether a program's week that was to reset at `until` is over: that time has passed, or a reading shows the
+    week after it (the person reset it early, so its reset moved on by over an hour, the early mark's evidence too).
+    Dec 18: two leads left Codex at 99% a minute before the person reset it, and the old reset still barred their way
+    back for four days."""
+    now = time.time() if now is None else now
+    if not until or until <= now:
+        return True
+    resets = week(key)[1]
+    return bool(resets and resets > until + 3600)
+
+
 def _early_reset(key, mark, now):
     used, resets = week(key)
     if used is None:
