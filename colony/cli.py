@@ -2816,7 +2816,7 @@ def main(argv=None):
                      "colony keeps it here, it starts nothing and says so")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
     one.add_argument("--tell", nargs=2, metavar=("JOB", "LINE"),
-                     help="give a running handed helper one more line in its current conversation")
+                     help="amend a running hand. For a completed hand, continue from its report and branch")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")

@@ -384,6 +384,9 @@ def tell(root, ident, line):
     with board.board_lock(f"hand-{ident}"):
         job = json.loads(path.read_text())
         state = job.get("state")
+        if state == "done":
+            return (f"Job {ident} is not running (done). A completed hand cannot resume. Continue from its report "
+                    "and branch yourself or give a new hand the remaining fixes.", False)
         if state != "running":
             return f"Job {ident} is not running ({state}). {restart}", False
         if (directory / f"{ident}.stop").exists() or pause_path(root, ident).exists():

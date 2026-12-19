@@ -1021,7 +1021,8 @@ class PoolTest(unittest.TestCase):
                     board.save_json(path, dict(job, state=state))
                     self.assertEqual(cli.main(["hand", "--tell", target, "Keep going."]), 1)
                     self.assertIn(reason, err.getvalue())
-                    self.assertIn("Stop and restart the helper", err.getvalue())
+                    self.assertIn("Continue from its report" if state == "done" and target == ident else
+                                  "Stop and restart the helper", err.getvalue())
                     if target != ident:
                         self.assertIn("SendMessage", err.getvalue())
                     self.assertEqual(json.loads(path.read_text())["tells"], [])
