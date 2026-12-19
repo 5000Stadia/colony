@@ -1193,13 +1193,36 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(paused["state"], "paused")
             self.assertFalse(paused.get("session"))
             self.assertEqual(hand.hold(reset - 1), [])
+            with patch.object(hand.subprocess, "Popen", side_effect=OSError("launch failed")):
+                self.assertEqual(hand.hold(reset), [])
+            self.assertIn("is paused", board.open_notes(self.root)[0]["text"])
             with patch.object(hand.subprocess, "Popen") as spawn:
                 self.assertEqual(hand.hold(reset), [(ident, "resumed")])
                 self.assertEqual(spawn.call_args.args[0][-1], ident)
+            fresh, _ = board.deliver(self.root)
+            self.assertEqual(len(fresh), 1)
+            self.assertTrue(fresh[0]["quiet"])
+            self.assertIn(ident, fresh[0]["text"])
+            self.assertIn("restarted", fresh[0]["text"])
+            self.assertNotIn("is paused", fresh[0]["text"])
             restarted = MagicMock(returncode=0)
             hand.run(self.root, ident, popen=MagicMock(return_value=restarted))
             restarted.stdin.write.assert_called_once_with(
                 hand.PREAMBLE.format(doc=providers.of(self.root).instructions) + "Build it.")
+
+    def test_a_lead_that_already_recorded_a_pause_hears_of_the_resume(self):
+        notice = board.add_note(self.root, None, "Job h1 is paused.", author="colony", kind="helper", quiet=True)
+        board.deliver(self.root)
+        board.append(self.root, "notes.jsonl", dict(type="addressed", of=notice["id"], at=board.now(),
+                                                   text="Recorded in handoff."))
+        job = dict(id="h1", program="codex", session="original", state="paused", pause_note=notice["id"])
+        board.save_json(hand.folder(self.root) / "h1.json", job)
+        hand.carry_on(self.root, job, popen=MagicMock())
+        self.assertEqual(board.notes(self.root)[0]["reply"], "Recorded in handoff.")
+        fresh, _ = board.deliver(self.root)
+        self.assertEqual(len(fresh), 1)
+        self.assertIn("h1 resumed", fresh[0]["text"])
+        self.assertTrue(fresh[0]["quiet"])
 
     def test_a_run_past_its_time_is_paused_and_asked_for_its_report_not_ended(self):
         # a project's report, Nov 24: a build stopped at four hours had spent two of them waiting for a test slot,

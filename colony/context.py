@@ -1454,9 +1454,9 @@ def open_work(root, cap=1_200):
     return text if len(text.encode()) <= cap else _cut(text, cap - 80) + '… (more: colony notes, and the board)'
 
 
-def move_details(root, written=None):
+def move_details(root, written=None, *, carry=''):
     """Include completed work too: a move can wait hours after the carry was written."""
-    from . import mail, wakes
+    from . import hand, mail, wakes
     gates = board.gates(root)
     lines = []
     if written:
@@ -1478,9 +1478,19 @@ def move_details(root, written=None):
                 lines.append(f'- {label} ({len(entries)}): ' + _short('; '.join(entries), cap))
         if lines:
             lines.insert(0, 'Updates since the carry was written take precedence. Read any shortened records in full before acting.')
+    # A lead can record an obsolete pause even before writing its carry. Include terminal
+    # states too, since a finished helper disappears from the running list.
+    statuses = {}
+    for ident in dict.fromkeys(re.findall(r'\bh[0-9a-f]{8}\b', carry)):
+        record = read(hand.folder(root) / f'{ident}.json')
+        if isinstance(record, dict) and record.get('id') == ident and record.get('state'):
+            statuses[ident] = record['state']
+    if statuses:
+        current = ', '.join(f'{ident} {state}' for ident, state in statuses.items())
+        lines.append('- Helper status at departure overrides earlier descriptions: ' + _short(current, 350))
     groups = [
         ('Running helper jobs', [f"{j['id']} {_short(j.get('description') or j.get('tier', ''))}"
-                                 for j in work.of(root).handed_jobs], 'colony jobs'),
+                                 for j in work.of(root).handed_jobs if j['id'] not in statuses], 'colony jobs'),
         ('Open decisions', [f"{g['id']}: {_short(g['question'])}" for g in gates if board.due(g)], 'board Inbox'),
         ('Pending wakes', [f"{w['id']} {wakes.when(w)} {_short(w['why'], 80)}" for w in wakes.waiting(root)],
          'colony wake --list'),
@@ -1621,8 +1631,8 @@ def _move(root, job, s):
         if current.get('phase') != 'moving' or current.get('id') != job['id'] or current.get('move_to') != to:
             return
         job = current
-        details = move_details(root, job.get('saved_at') or job.get('written'))
         original = carry = job.get('carry') or ''
+        details = move_details(root, job.get('saved_at') or job.get('written'), carry=carry)
         saved = carries(st).get(s['id'], {}).get('topics') or {}
         if not job.get('unasked') and saved.get('closed'):
             opened, _, closed = carry.partition('\n' + CLOSED_HEADING + '\n')

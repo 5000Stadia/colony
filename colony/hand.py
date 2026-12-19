@@ -651,6 +651,15 @@ def carry_on(root, job, popen=None):
             board.save_json(path, job)  # still paused, with the same session, for the next check
             raise
     job.update(updated)
+    # A limit can reset before the lead's next prompt. Retire the old notice only after
+    # launch succeeds, and correct it even if the lead already copied it into a handoff.
+    action = "resumed in its original conversation" if job.get("session") else "restarted with its original brief"
+    message = f"Helper job {job['id']} {action} on {providers.get(job['program']).label} at {job['resumed']}."
+    notice = job.get("pause_note")
+    if notice and any(n["id"] == notice and not n["addressed_at"] for n in board.notes(root)):
+        board.append(root, "notes.jsonl", dict(type="addressed", of=notice, at=board.now(), text=message))
+    board.add_note(root, None, message + " This supersedes its earlier usage pause. Check its report before repeating work.",
+                   author="colony", kind="helper", quiet=True)
 
 
 def settle(proc):
@@ -855,16 +864,21 @@ def run(root, ident, popen=None, resume=False):
     if paused:
         # Dec 10: an interrupt before the startup session ID left the job stopped forever. Keep its original
         # brief for the reset when startup was interrupted before a conversation could be recovered.
-        save(state="paused", session=session, paused=board.now(), paused_why=paused)
+        at = board.now()
         what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
         kept = "conversation and work so far" if session else "original brief and any work so far"
         next_run = "carries it on where it stopped" if session else "restarts it with that brief"
-        board.add_note(root, None, f"{what}, which colony runs on {p.label} as job {ident}, is paused: {paused}. Its "
-                       f"{kept} are kept, in {job['cwd']}"
-                       + (f" (branch {job['branch']})" if job.get("branch") else "")
-                       + f"; colony {next_run} once {p.label}'s limit resets, and its report comes "
-                       "to you then. Don't start it again; carry on with other work meanwhile.",
-                       author="colony", kind="helper", quiet=True)
+        message = (f"{what}, which colony runs on {p.label} as job {ident}, is paused: {paused}. Its "
+                   f"{kept} are kept, in {job['cwd']}"
+                   + (f" (branch {job['branch']})" if job.get("branch") else "")
+                   + f"; colony {next_run} once {p.label}'s limit resets, and its report comes "
+                   "to you then. Don't start it again; carry on with other work meanwhile.")
+        # Publish the notice before the watcher can resume this job, even on an immediate reset.
+        notice = None
+        try:
+            notice = board.add_note(root, None, message, author="colony", kind="helper", quiet=True)
+        finally:
+            save(state="paused", session=session, paused=at, paused_why=paused, pause_note=(notice or {}).get("id"))
         return job
     if late and not stopped:
         stopped = error = f"it ran past {LONGEST // 3600} hours, so colony stopped it there and asked for its report"

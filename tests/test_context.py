@@ -974,6 +974,16 @@ class ContextTest(unittest.TestCase):
         for phrase in (gate['id'], 'n123', 'm123'):
             self.assertNotIn(phrase, later)
 
+    def test_departure_corrects_old_helper_status_even_if_the_report_has_arrived(self):
+        from colony import hand
+        for ident, state in [('ha1234567', 'running'), ('hb1234567', 'done'), ('hc1234567', 'failed')]:
+            board.save_json(hand.folder(self.root) / f'{ident}.json',
+                            dict(id=ident, state=state, at=board.now(), resumed=board.now(), tier='routine'))
+        updates = context.move_details(self.root, carry='Paused helpers ha1234567 and hb1234567.')
+        self.assertIn('ha1234567 running', updates)
+        self.assertIn('hb1234567 done', updates)
+        self.assertNotIn('hc1234567', updates)
+
     def test_incoming_handoff_survives_compaction_before_and_after_its_first_prompt(self):
         for before in (True, False):
             with self.subTest(compact_first=before):

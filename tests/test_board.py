@@ -10723,7 +10723,12 @@ class UsageTest(BoardBase):
                 self.assertEqual([s for _, s in usage.check()], ["resumed"])
             self.assertEqual(started.call_args[0][0][-3:], [str(self.root), "h1", "--resume"], "the build carries on")
             self.assertEqual(json.loads((hand.folder(self.root) / "h1.json").read_text())["state"], "running")
-            self.assertIn("run it again if you still need it", board.notes(self.root)[-1]["text"])
+            lead, helper = board.notes(self.root)[-2:]
+            self.assertEqual(lead["kind"], "resume")
+            self.assertIn("run it again if you still need it", lead["text"])
+            self.assertEqual(helper["kind"], "helper")
+            self.assertIn("h1 resumed in its original conversation", helper["text"])
+            self.assertTrue(helper["quiet"])
             self.assertFalse(usage.word_path(self.root).exists())
 
     def test_a_handed_helper_paused_at_a_limit_carries_on_in_its_own_conversation(self):
