@@ -24,12 +24,10 @@
   ];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const windows = new Map();
-  let frame = 0, last = -Infinity, visible = true;
+  let frame = 0, visible = true;
   function draw(ms) {
     frame = 0;
     if (!visible || document.hidden || !windows.size) return;
-    if (ms - last < 32) { schedule(); return; }
-    last = ms;
     const strip = row.getBoundingClientRect();
     const boxes = [...windows].map(([tab, pane]) => [pane,tab.getBoundingClientRect()]);
     let end = 0;

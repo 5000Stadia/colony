@@ -23075,6 +23075,17 @@ const assert = require('node:assert/strict');
           return height && new Set(paths.map(p=>p.getAttribute('d'))).size===3 &&
             paths.every(p=>p.getBBox().height>height*.7);
         });
+        // Follow the browser's actual refresh cadence, even when frames are close together.
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        assert.equal(await page.evaluate(async () => {
+          const path = document.querySelector('nav #project-wave path');
+          const samples = new Set();
+          for (let i=0; i<5; i++) {
+            await new Promise(requestAnimationFrame);
+            samples.add(path.getAttribute('d'));
+          }
+          return samples.size;
+        }),5);
       }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
