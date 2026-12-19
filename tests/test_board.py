@@ -2063,7 +2063,7 @@ class ChatTest(BoardBase):
         self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
         self.assertIn("row.querySelectorAll('.pname > .sdot.working')", board.PROJECT_WAVE)
         self.assertIn("href:'#project-wave'", board.PROJECT_WAVE)
-        self.assertRegex(board.PROJECT_WAVE, r"if \(!still\.matches\)\s*\{[^}]*schedule\(\)")
+        self.assertIn("if (!still.matches) schedule()", board.PROJECT_WAVE)
         self.assertIn("nav .proj .sdot.working::before { animation:none !important }", board.CSS)
         # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
         # board's green where it chose none
@@ -23075,8 +23075,7 @@ const assert = require('node:assert/strict');
         assert.deepEqual(await page.locator('nav .proj.waving .wave-window').evaluateAll(panes =>
           panes.map(p => [...p.querySelectorAll('use[href="#project-wave"]')].map(u => u.y.baseVal.value))
         ),[[0,12],[0,12],[0,12]]);
-        assert.equal(await page.locator('nav .wave-spark circle').count(),0);
-        assert.equal(await page.locator('nav .proj.waving .wave-spark use[href="#project-arcs"]').count(),3);
+        assert.equal(await page.locator('nav .wave-spark, nav #project-wire, nav #project-arcs').count(),0);
         // A crop moves with its tab when the strip scrolls under a finger (R340).
         assert.deepEqual(await page.locator('nav .navrow').evaluate(async row => {
           const frames = async () => { await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); };
@@ -23090,11 +23089,10 @@ const assert = require('node:assert/strict');
           }), before = pane.getAttribute('viewBox');
           row.scrollLeft = 60;
           await frames();
-          const kept = [row.scrollLeft, pane.getAttribute('viewBox') === before,
-            pane.nextElementSibling.getAttribute('viewBox') === before];
+          const kept = [row.scrollLeft, pane.getAttribute('viewBox') === before];
           row.scrollLeft = 0; row.style.maxWidth = '';
           return kept;
-        }),[60,true,true]);
+        }),[60,true]);
         // The bright edge stays low. Finer lines spread out above it, away from the title.
         await page.waitForFunction(() => {
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
@@ -23112,28 +23110,21 @@ const assert = require('node:assert/strict');
             paths.some(p=>p.getBBox().y<height*.55) &&
             paths.filter(p=>Number(p.getAttribute('stroke-width'))<1).length>1;
         });
-        // Follow the browser's actual refresh cadence, even when frames are close together.
-        await page.emulateMedia({reducedMotion:'no-preference'});
-        assert.deepEqual(await page.evaluate(async () => {
+        // Only the wave moves, once per display frame, and it rests under reduced motion.
+        const waveSamples = () => page.evaluate(async () => {
           const path = document.querySelector('nav #project-wave path');
-          const wire = document.querySelector('nav #project-wire');
-          const samples = new Set(), arcs = new Set();
+          const samples = new Set();
           for (let i=0; i<5; i++) {
             await new Promise(requestAnimationFrame);
             samples.add(path.getAttribute('d'));
-            arcs.add(wire.getAttribute('d'));
           }
-          return [samples.size, arcs.size];
-        }),[5,5]);
+          return samples.size;
+        });
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        assert.equal(await waveSamples(),5);
         await page.emulateMedia({reducedMotion:'reduce'});
-        await page.waitForFunction(() => document.querySelector('nav #project-arcs').getAttribute('visibility')==='hidden');
-        assert.ok(await page.evaluate(async () => {
-          const path = document.querySelector('nav #project-wave path');
-          const still = path.getAttribute('d');
-          await new Promise(requestAnimationFrame);
-          await new Promise(requestAnimationFrame);
-          return path.getAttribute('d') === still;
-        }));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        assert.equal(await waveSamples(),1);
         await page.emulateMedia({reducedMotion:'no-preference'});
       }
       assert.equal(await text.inputValue(),'first draft');

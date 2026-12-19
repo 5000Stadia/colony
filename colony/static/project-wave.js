@@ -23,31 +23,7 @@
   const edge = (x,t) => 36 + (4.8 + 2.2*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
     + 1.35*Math.sin(x*.086-t*1.25);
   const crest = (x,t) => 29 + 6.4*Math.sin(x*.036+t*.54) + 2.4*Math.sin(x*.071-t*.31);
-  // Tiny discharges run on two strands independently of the wave's phase.
-  const waveSpeed = 1 / (.055 * 340);
-  const arcs = svg('g', {id:'project-arcs',fill:'none','stroke-linecap':'round','stroke-linejoin':'round'}, defs);
-  const wire = svg('path', {id:'project-wire'}, defs);
-  svg('use', {href:'#project-wire',stroke:'currentColor','stroke-width':2.7,opacity:.61}, arcs);
-  svg('use', {href:'#project-wire',stroke:'white','stroke-width':1.2}, arcs);
   const strand = f => (x,t) => (1-f)*edge(x,t) + f*crest(x,t);
-  const inner = strand(.4);
-  function electricity(ms,t,first,end) {
-    const interval = 312, lead = ms * waveSpeed * 2.25 % interval;
-    let d = '';
-    for (let x = lead + Math.ceil((first-lead)/interval)*interval; x <= end+interval; x += interval) {
-      for (const [at,y,length] of [[x,edge,24],[x-127,inner,17]]) {
-        if (at < first || at-length > end) continue;
-        const point = (back,dy) => {
-          const u = at - back*length;
-          return u.toFixed(1)+' '+(y(u,t)+dy).toFixed(2);
-        };
-        const bend = 1.6 + .65*Math.sin(at*.28);
-        d += 'M'+point(1,0)+'L'+point(.78,.3)+'L'+point(.53,-bend)+'L'+point(.6,bend)
-          +'L'+point(.26,-.45)+'L'+point(0,0)+'M'+point(.53,-bend)+'L'+point(.69,-bend-1.6);
-      }
-    }
-    wire.setAttribute('d',d);
-  }
   const trails = [
     ...[.2,.4,.6,.8].map(f => trail(strand(f), [[.85,.16]])),
     trail(crest, [[12,.08],[4,.15],[1.3,.4,'white']]),
@@ -71,14 +47,14 @@
     // windows vertically, in the sidebar's coordinates.
     const origin = across ? strip.left - row.scrollLeft : nav.getBoundingClientRect().top - nav.scrollTop;
     let first = Infinity, end = -Infinity;
-    for (const [tab, {pane, layer}] of windows) {
+    for (const [tab, pane] of windows) {
       const r = tab.getBoundingClientRect();
       if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight ||
           (across && (r.right <= strip.left || r.left >= strip.right))) continue;
       const x = (across ? r.left : r.top) - origin;
       // Lower the light by two CSS pixels within the 48-unit drawing.
       const crop = x.toFixed(1) + ' ' + (-2 * 48 / r.height) + ' ' + r.width + ' 48';
-      if (pane.getAttribute('viewBox') !== crop) { pane.setAttribute('viewBox',crop); layer.setAttribute('viewBox',crop); }
+      if (pane.getAttribute('viewBox') !== crop) pane.setAttribute('viewBox',crop);
       first = Math.min(first, x);
       end = Math.max(end, x + r.width);
     }
@@ -94,19 +70,15 @@
       }
       for (const path of paths) path.setAttribute('d',d);
     }
-    arcs.setAttribute('visibility', still.matches ? 'hidden' : 'visible');
-    if (!still.matches) {
-      electricity(ms,t,first,end);
-      schedule();
-    }
+    if (!still.matches) schedule();
   }
   function schedule() {
     if (!frame && !document.hidden && visible && windows.size) frame = requestAnimationFrame(draw);
   }
   function sync() {
     const tabs = new Set([...row.querySelectorAll('.pname > .sdot.working')].map(dot => dot.closest('.proj')));
-    for (const [tab,{pane,layer}] of windows) if (!tabs.has(tab)) {
-      pane.remove(); layer.remove(); tab.classList.remove('waving'); windows.delete(tab);
+    for (const [tab, pane] of windows) if (!tabs.has(tab)) {
+      pane.remove(); tab.classList.remove('waving'); windows.delete(tab);
     }
     for (const tab of tabs) if (!windows.has(tab)) {
       const pane = svg('svg', {class:'wave-window',preserveAspectRatio:'none','aria-hidden':true}, tab);
@@ -114,10 +86,8 @@
       // The wave band fills roughly the lower 24 units of the 48-unit view. Repeat it
       // half a band lower in the same crop, so its bright edge rolls off the tab.
       svg('use',{href:'#project-wave',y:12},pane);
-      const layer = svg('svg', {class:'wave-spark',preserveAspectRatio:'none','aria-hidden':true}, tab);
-      svg('use',{href:'#project-arcs'},layer);
       tab.classList.add('waving');
-      windows.set(tab,{pane, layer});
+      windows.set(tab,pane);
     }
     schedule();
   }
