@@ -32,7 +32,7 @@ COOLDOWN = 3600
 # end (a transcript that missed its end) stops holding after this long, and the size's refresh waits COOLDOWN.
 TURN_WAIT = 3600
 LIVE = ('due', 'requested', 'ready', 'compacting', 'prepared', 'emitted', 'unknown', 'moved')
-TRANSCRIPT_VERSION = 5
+TRANSCRIPT_VERSION = 6
 # R144: the agent closes a topic when it ends (colony topic-closed). Below the floor a closed topic's detail costs
 # little to keep, and clearing it costs about what it saves (measured Nov 25: a refreshed conversation starts at 63-77k,
 # and is written back to the cache at twice the price); the conversation is reminded once as it passes each reminder
@@ -217,6 +217,8 @@ def _transcript(s, cache_file):
                         cached['turn_ended_at'] = event.get('timestamp')
                 if event.get('type') in ('user', 'assistant') and not event.get('isMeta') and not event.get('isCompactSummary'):
                     role, text = event['type'], _text(message.get('content'))
+                elif event.get('type') == 'attachment':
+                    role, text = 'user', providers.get('claude').delivered_prompt(event)
                 # PROVIDER: local command records can start with command-message, and can follow the raw invocation.
                 command = text
                 if event.get('type') == 'user' and event.get('isMeta') and '<command-name>' in line:

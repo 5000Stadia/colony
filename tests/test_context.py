@@ -1596,6 +1596,31 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(context.transcript(self.s)['offset'], snap['offset'])
         self.assertEqual(context.tail(context.transcript(self.s))[0]['text'], 'Preserve  two spaces.')
 
+    def test_claude_move_keeps_a_personal_correction_delivered_during_a_notice(self):
+        self.s['provider'] = 'claude'
+        def append(*events):
+            with self.path.open('a') as stream:
+                for event in events:
+                    stream.write(json.dumps(event) + '\n')
+
+        def delivered(text, kind='human', mode='prompt'):
+            return dict(type='attachment', attachment=dict(type='queued_command', prompt=text,
+                        origin=dict(kind=kind), commandMode=mode))
+
+        append(dict(type='user', message=dict(content='[colony] Mail arrived.')),
+               dict(type='queue-operation', operation='enqueue', content='Only queued.'),
+               delivered('A job ended.', 'task-notification', 'task-notification'),
+               delivered('Output from another agent.', 'agent'),
+               delivered('echo hello', mode='bash'))
+        self.assertEqual(context.tail(context.transcript(self.s)), [])
+        append(delivered('<pasted_content id="abc">\nKeep  both copies.\n</pasted_content>'))
+        self.assertRaisesRegex(ValueError, 'personal exchange', context.tail, context.transcript(self.s))
+        context._cache.clear()
+        append(delivered('[colony] Another notice.'),
+               dict(type='assistant', message=dict(content='Both saved.', stop_reason='end_turn')))
+        self.assertEqual(context.tail(context.transcript(self.s)), [
+            dict(role='user', text='Keep  both copies.'), dict(role='assistant', text='Both saved.')])
+
     def test_claude_native_command_records_do_not_leave_an_unanswered_exchange(self):
         self.claude(130_000)
         expected = context.tail(context.transcript(self.s))

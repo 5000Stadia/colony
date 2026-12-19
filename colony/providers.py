@@ -825,6 +825,20 @@ def shapes(provider):
 
 
 class ClaudeCode(Provider):
+    @staticmethod
+    def delivered_prompt(event):
+        """PROVIDER: a prompt taken up mid-turn appears as an attachment, without a user record."""
+        from . import chat
+        entry = event.get("attachment") or {}
+        origin = entry.get("origin") or {}
+        if (entry.get("type") != "queued_command" or event.get("isMeta") or event.get("isSidechain")
+                or entry.get("commandMode", "prompt") != "prompt" or not isinstance(origin, dict)
+                or origin.get("kind") != "human" or entry.get("humanTurn") is False):
+            return None
+        text = chat._typed(entry.get("prompt"))
+        if isinstance(text, str) and not text.lstrip().startswith("[colony]"):
+            return text
+
     def metered_turns(self, path, effort=None, model=None):
         from . import turn_usage
         return turn_usage.claude(path, effort, model)
