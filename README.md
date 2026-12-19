@@ -276,13 +276,17 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   items go into those items' descriptions or specs.
 - **Nests:** projects that share a purpose share a nest (a business and its departments, a holodeck and its
   parts, D&D and its campaigns). A nest has its own page (its shared vision, projects, links, demos and the
-  standards you set for it). Under **Leadership**, an existing member can settle scheduling conflicts for
-  named shared outcomes. Builders make technical decisions and work directly. Before adding an item they flag
+  standards you set for it). Under **Leadership**, name a member and the responsibility you entrust to it.
+  For a delivery, the lead coordinates shared priorities until the outcome is delivered. For ongoing direction,
+  the lead can shape a project's vision and set priorities within the purpose you specify. Each project owns
+  its methods and findings and can bring disagreements directly to you. You have the final say. Before adding an item they flag
   only changes to shared commitments or another project's work. Information sent with `colony send NAME --next-turn`
   waits for a real turn without waking anyone or calling a reader. A decision that needs the lead goes by `--ask`.
-  A milestone close brings the direct coordinator a quiet progress summary. Each assignment ends at delivery.
+  A milestone close brings the direct lead a quiet progress summary.
   For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
-  within Studio. `colony nest Studio --overview` puts an excerpt from each project's success criteria or vision
+  within Studio. `colony nest Studio Audio --lead Production --direction "sound design"` delegates ongoing
+  direction until withdrawn with `colony nest Studio --finish "sound design"`.
+  `colony nest Studio --overview` puts an excerpt from each project's success criteria or vision
   and its recorded measures beside weekly changes in open milestone items, time in progress, cost and shared waits.
   The lead chooses evidence for the actual task. Counts alone trigger no action. When time or cost stands
   out, the lead can look for avoidable waits or checks that repeat valid evidence. A strong example can help

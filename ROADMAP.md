@@ -406,6 +406,7 @@ n6d9352bd).
 - [x] R249 The Roadmap tab as milestone cards
 - [x] R283 A win in the person's own terms, settled early: the vision's "how we'll know" comes from their ranking of contrasting pictures of a win, before the first milestone, not from the agent's reading — from R282; approved Dec 14 (related: R240, R282)
 - [x] R346 Scoped leadership in a nest, with a milestone glance, next-turn information and progress judged against the vision (related: R246, R244, R301)
+- [x] R349 Let a nest leader guide a project's direction within an explicitly delegated scope (related: R346)
 
 ## M14 — Find a service and see what setup requires
 

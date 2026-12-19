@@ -13051,7 +13051,7 @@ def nest_page(reg, name, view=""):
                f" · {e(local_day(r['at']))}</span></div>" for r in n["standards"]) + "</div>"] if n.get("standards") else []),
            *(["<h2>Leadership</h2><div class='card'>" + "".join(
                f"<p>{e(line)}</p>" for line in nest.leadership_lines(n)) +
-               "<p class='muted'>Shared priorities only. Builders own technical decisions and quality.</p></div>"]
+               "<p class='muted'>You have the final say. Each project owns its methods and findings.</p></div>"]
              if n.get("leadership") else []),
            "<h2>Projects</h2><div class='card plist'>"]
     for i, p in members:

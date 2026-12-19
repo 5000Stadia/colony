@@ -118,35 +118,52 @@ def set_flagship(name, root):
 
 
 def leadership_lines(n):
-    return [f"{Path(row['lead']).name} coordinates {', '.join(Path(p).name for p in row['projects'])} "
-            f"on {row['scope']}" for row in n.get("leadership", [])]
+    lines = []
+    for row in n.get("leadership", []):
+        lead = Path(row["lead"]).name
+        members = ", ".join(Path(p).name for p in row["projects"])
+        if row.get("direction"):
+            lines.append(f"{lead} guides {members} · {row['scope']} (ongoing)")
+        else:
+            lines.append(f"{lead} coordinates {members} on {row['scope']}")
+    return lines
 
 
 def _role(n, key):
     lines = []
     leads = [r for r in n.get("leadership", []) if r["lead"] == key]
     follows = [r for r in n.get("leadership", []) if key in r["projects"]]
+    for r in leads:
+        members = ", ".join(Path(p).name for p in r["projects"])
+        lines.append(f"You guide {members} on {r['scope']}." if r.get("direction") else
+                     f"You coordinate {members} on {r['scope']}.")
+    for r in follows:
+        lead = Path(r["lead"]).name
+        lines.append(f"{lead} guides you on {r['scope']}." if r.get("direction") else
+                     f"{lead} coordinates {r['scope']}.")
+    if any(r.get("direction") for r in leads + follows):
+        lines.append("Ongoing guidance lets the lead shape the vision and set priorities within the named purpose "
+                     "until withdrawn. The project chooses methods, owns its findings and may challenge the lead "
+                     "directly with the person.")
+    if any(not r.get("direction") for r in leads + follows):
+        lines.append("Coordination covers only shared priorities until delivery. The lead then ends that scope "
+                     'with `colony nest NAME --finish "scope"`.')
     if leads:
-        lines.append(" ".join(
-            f"You coordinate {', '.join(Path(p).name for p in r['projects'])} on {r['scope']}." for r in leads) +
-            " Use `colony nest --overview` to judge what people can now do at the promised quality. "
-            "Trust one builder per outcome. Intervene only where the wider view helps, counting your own cost. "
-            "On delivery, retire each scope with `colony nest NAME --finish \"scope\"`.")
+        lines.append("Use `colony nest --overview` to judge what people can now do at the promised quality. "
+                     "Trust one builder per outcome. Intervene only where the wider view helps, counting your own cost.")
     if follows:
-        lines.append(" ".join(f"{Path(r['lead']).name} coordinates {r['scope']}." for r in follows) +
-                     " Before adding work that changes another project or a shared commitment, use "
+        lines.append("Before adding work that changes another project or a shared commitment, use "
                      "`colony send NAME --next-turn` for information or `--ask` if their input could change the decision. "
                      "Keep local items local.")
     if lines:
-        lines.append("Work directly. No extra planning, reports or sign-off. For a real conflict, "
-                     "compare the missing facts. The coordinator settles only shared priorities within approved "
-                     "scope, until delivery. Builders own technical choices and quality. Bring consequential "
-                     "tradeoffs and scope changes to the person.")
+        lines.append("Work directly. No extra planning, reports or sign-off. Builders own technical choices and quality. "
+                     "Resolve disagreements using evidence. Bring consequential tradeoffs and changes of purpose "
+                     "to the person. Their word always prevails.")
     return " ".join(lines)
 
 
-def leadership(name, scopes, leader=None, projects=()):
-    """One parent per project. Assign named outcomes together, or retire them on delivery."""
+def leadership(name, scopes, leader=None, projects=(), *, direction=False):
+    """One parent per project. Only explicit delegation grants ongoing direction."""
     scopes = list(dict.fromkeys(s.strip() for s in scopes))
     if not scopes or not all(scopes):
         raise ValueError("Name each shared outcome.")
@@ -168,6 +185,8 @@ def leadership(name, scopes, leader=None, projects=()):
             assigned = {r["scope"]: r for r in old}
             for scope in scopes:
                 row = dict(lead=lead, projects=members, scope=scope)
+                if direction:
+                    row["direction"] = True
                 if assigned.setdefault(scope, row) != row:
                     raise ValueError("That scope already exists. Finish it before changing who leads it.")
             rows = list(assigned.values())

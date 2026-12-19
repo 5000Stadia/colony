@@ -471,6 +471,31 @@ class NestTest(BoardBase):
         self.assertNotIn("coordinates mix", nest.session_text(c))
         self.assertNotIn("Leadership</h2>", board.nest_page(board.registry(), "studio"))
 
+    def test_ongoing_direction_is_explicit_and_independent_of_delivery(self):
+        from colony import nest
+        board.track(self.root)
+        a, b = self.project("audio"), self.project("film")
+        for root in (self.root, a, b):
+            nest.join(root, "studio")
+        nest.leadership("studio", ["cut"], self.root, [a, b])
+        args = ["nest", "studio", "audio", "--lead", "plants", "--direction"]
+        self.assertNotEqual(self.cli(*args, "cut").returncode, 0)
+        self.assertNotEqual(self.cli(*args, "sound", "--scope", "cut").returncode, 0)
+        self.assertEqual(self.cli(*args, "sound").returncode, 0)
+        self.assertIn("unchanged", self.cli(*args, "sound").stdout)
+        for root in (self.root, a):
+            role = nest.session_text(root)
+            self.assertIn("shape the vision", role)
+            self.assertIn("owns its findings", role)
+            self.assertIn("Their word always prevails", role)
+        self.assertNotIn("shape the vision", nest.session_text(b))
+        self.assertIn("plants guides audio · sound (ongoing)", board.nest_page(board.registry(), "studio"))
+        nest.leadership("studio", ["cut"])
+        self.assertIn("plants guides you on sound", nest.session_text(a))
+        self.assertNotIn("until delivery", nest.session_text(self.root))
+        self.assertEqual(self.cli("nest", "studio", "--finish", "sound").returncode, 0)
+        self.assertNotIn("shape the vision", nest.session_text(a))
+
     def test_leadership_sees_the_direct_and_linked_token_cost_once(self):
         from colony import nest, tokens
         board.track(self.root)

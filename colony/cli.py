@@ -2515,13 +2515,13 @@ def cmd_nest(a):
         for member in nest.nests()[name]["members"]:
             print(f"{Path(member).name} · full roadmap · {lead.plan_path(member)}")
         return 0
-    if a.lead or a.scope or a.finish:
-        if not a.name or (a.finish and (a.lead or a.projects or a.scope)) or not (
-                a.finish or (a.lead and a.projects and a.scope)):
-            raise SystemExit('colony nest NAME PROJECT... --lead PROJECT --scope "outcome" or NAME --finish "outcome"')
+    if a.lead or a.scope or a.direction or a.finish:
+        if not a.name or (a.finish and (a.lead or a.projects)) or not (
+                a.finish or (a.lead and a.projects and (a.scope or a.direction))):
+            raise SystemExit('colony nest NAME PROJECT... --lead PROJECT (--scope "outcome" | --direction "purpose") or NAME --finish "scope"')
         try:
-            changed = nest.leadership(a.name, a.finish or a.scope, _project(a.lead) if a.lead else None,
-                                      [_project(n) for n in a.projects])
+            changed = nest.leadership(a.name, a.finish or a.scope or a.direction, _project(a.lead) if a.lead else None,
+                                      [_project(n) for n in a.projects], direction=bool(a.direction))
         except ValueError as e:
             raise SystemExit(str(e))
         print("Leadership updated." if changed else "Leadership unchanged.")
@@ -3158,9 +3158,11 @@ def main(argv=None):
     p.add_argument("--since", metavar="DAY", help="with --answers: look back from a day (2026-11-18); marks nothing read")
     p.add_argument("--flagship", nargs="?", const="", metavar="PROJECT", help="make a member (default: this project) the "
                    "nest's flagship, which holds its whole with the person; one per nest")
-    p.add_argument("--lead", metavar="PROJECT", help="coordinator for the named projects and approved outcomes")
-    p.add_argument("--scope", action="append", help="one approved shared outcome (repeat for more)")
-    p.add_argument("--finish", action="append", help="end leadership of this outcome")
+    p.add_argument("--lead", metavar="PROJECT", help="member entrusted to lead the named projects")
+    assignment = p.add_mutually_exclusive_group()
+    assignment.add_argument("--direction", action="append", help="guide vision and priorities within this approved purpose until withdrawn")
+    assignment.add_argument("--scope", action="append", help="coordinate shared priorities until this outcome is delivered")
+    assignment.add_argument("--finish", action="append", help="end leadership of this outcome or purpose")
     p.add_argument("--overview", action="store_true", help="show progress and shared waits from existing records")
     p.add_argument("--register", metavar="PATH", help="the nest's register of who owns what, a Markdown file its flagship "
                    "keeps: each row's Piece cell starts with its key in backticks, its Home cell with the member that owns it")
