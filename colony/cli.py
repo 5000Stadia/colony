@@ -1866,6 +1866,26 @@ def cmd_connect(a):
     return 0
 
 
+def cmd_picture(a):
+    from . import board, pictures
+    root = board.root_of()
+    try:
+        if a.file:
+            with Path(a.file).expanduser().open("rb") as f:
+                data = f.read(pictures.LIMIT + 1)
+            pictures.finish(root, data, token=a.request)
+            print("Project picture updated.")
+        elif a.unavailable:
+            pictures.finish(root, None, token=a.request)
+            print("Current picture kept.")
+        else:
+            print(pictures.brief(root, a.request))
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_noted(a):
     from . import board
     root = board.root_of()
@@ -2856,6 +2876,12 @@ def main(argv=None):
     p.add_argument("--tool", action="append", default=[], help="offer only these tools (repeat)")
     p.add_argument("--about", default=""); p.add_argument("--service", help="the service it reaches, if not its name (gmail)")
     p.set_defaults(fn=cmd_connect)
+    p = sub.add_parser("picture", help="read or complete a project picture request")
+    p.add_argument("request")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--file")
+    g.add_argument("--unavailable", action="store_true")
+    p.set_defaults(fn=cmd_picture)
     p = sub.add_parser("noted"); p.add_argument("id"); p.add_argument("text"); p.set_defaults(fn=cmd_noted)
     p = sub.add_parser("topic-closed", help="record closed or open topics for the next context refresh")
     g = p.add_mutually_exclusive_group()

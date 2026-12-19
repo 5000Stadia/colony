@@ -7068,6 +7068,99 @@ class ReachTest(BoardBase):
                 self.assertIn("http://127.0.0.1:8791/", said)
 
 
+class ProjectPictureTest(BoardBase):
+    def setUp(self):
+        super().setUp()
+        self.project = self.root.parent / "North Coast"
+        self.project.mkdir()
+        board.track(self.project, described="Ferries by moonlight")
+
+    @staticmethod
+    def image(color="red"):
+        from PIL import Image
+        data = io.BytesIO()
+        Image.new("RGB", (320, 160), color).save(data, "PNG")
+        return data.getvalue()
+
+    def test_first_turn_owns_one_request_and_does_not_replace_an_upload(self):
+        from colony import pictures
+        root = self.project
+        first = pictures.read(root)
+        token = first["request"]
+        [start] = board.open_notes(root)
+        self.assertIn("colony picture " + token, start["text"])
+        self.assertIn("Ferries by moonlight", pictures.brief(root, token))
+        pictures.finish(root, self.image())
+        old = pictures.read(root)
+        board.track(root)
+        self.assertEqual(len(board.notes(root)), 1)
+        with self.assertRaises(ValueError):
+            pictures.finish(root, self.image("blue"), token=token)
+        self.assertEqual(pictures.read(root), old)
+        board.track(self.root)  # an established project is unaffected
+        self.assertEqual(pictures.read(self.root), {})
+
+    def test_latest_prompt_only_and_no_fallback_provider(self):
+        from colony import pictures
+        from PIL import Image
+        root = self.project
+        original = pictures.read(root)["request"]
+        pictures.request(root, 'Sailboat </textarea><script>bad()</script>')
+        current = pictures.read(root)["request"]
+        self.assertIn(current, board.notes(root)[-1]["text"])
+        self.assertIn("Sailboat", pictures.brief(root, current))
+        self.assertNotIn("<script>", pictures.settings(root))
+        with self.assertRaises(ValueError):
+            pictures.brief(root, original)
+        with patch.object(providers, "key", return_value="different"):
+            with self.assertRaises(ValueError):
+                pictures.brief(root, current)
+        pictures.finish(root, self.image(), token=current)
+        saved = pictures.read(root)
+        with Image.open(io.BytesIO(base64.b64decode(saved["image"]))) as img:
+            self.assertEqual(img.size, (112, 112))
+            self.assertEqual(img.format, "WEBP")
+        self.assertIn(saved["version"], pictures.mark(root))
+        pictures.request(root, "Two waves")
+        pictures.finish(root, None, token=pictures.read(root)["request"])
+        self.assertTrue(pictures.read(root)["unavailable"])
+        self.assertEqual(pictures.read(root)["version"], saved["version"])
+        self.assertIn("Two waves", pictures.settings(root))
+
+    def test_settings_regeneration_and_thumbnail_only_reach_the_named_project(self):
+        from colony import pictures
+        base = UsagePageTest.usage_server(self)
+        root = self.project
+        board.track(self.root)
+        prompt = "A ferry at sunset"
+        url = base + "/project/picture"
+        body = urllib.parse.urlencode(dict(id=board.ident(root), prompt=prompt)).encode()
+        with urllib.request.urlopen(url, data=body) as response:
+            self.assertIn(prompt, response.read().decode())
+        state = pictures.read(root)
+        self.assertEqual(state["prompt"], prompt)
+        self.assertEqual(pictures.read(self.root), {})
+        pictures.finish(root, self.image(), token=state["request"])
+        src = base + pictures.url(root, pictures.read(root))
+        with urllib.request.urlopen(src) as response:
+            self.assertEqual(response.getheader("Content-Type"), "image/webp")
+            self.assertEqual(response.read(), base64.b64decode(pictures.read(root)["image"]))
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(src.replace(board.ident(root), board.ident(self.root)))
+        self.assertEqual(err.exception.code, 404)
+
+    def test_bad_upload_keeps_a_pending_request_and_picture(self):
+        from colony import pictures
+        root = self.project
+        before = pictures.read(root)
+        for data in [b"", b"<svg/>", b"\x89PNG\r\n\x1a\n", b"x" * (pictures.LIMIT + 1)]:
+            with self.assertRaises(ValueError):
+                pictures.finish(root, data)
+        self.assertEqual(pictures.read(root), before)
+        with self.assertRaises(ValueError):
+            pictures.request(root, "  ")
+
+
 class ProjectSettingsTest(BoardBase):
     def test_codex_launch_keeps_global_permissions_and_project_overrides(self):
         from colony import selection

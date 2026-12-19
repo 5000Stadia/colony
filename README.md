@@ -21,7 +21,10 @@ appears, or the board itself through Tailscale with HTTPS (see
 every device on your home network instead.
 
 A project's agent starts working in its own console right away (it spends tokens from then on), and the project
-joins the board.
+joins the board. On its first turn the agent is asked to make a project picture with its built-in image
+tool. If it has none, initials identify the project. In **Project Settings → Project picture**, edit the
+description and generate a new picture, or upload a PNG, JPEG or WebP. An upload takes precedence over
+a generation already in progress. Colony keeps a small square copy on the board.
 
 There is no setup interview. What only you can choose stays on the front page under **Left to set up** until you
 set it or skip it: where a nightly copy goes, reaching the board from your phone, and starting with the machine.

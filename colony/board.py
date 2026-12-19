@@ -27,7 +27,7 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import chat, console, hours, pins, providers, showcase
+from . import chat, console, hours, pictures, pins, providers, showcase
 from .project_names import name_of
 
 # A GET shares what it reads for the lifetime of the request.
@@ -2230,8 +2230,10 @@ def track(path, register=True, private=False, described=""):
     join = JOIN.replace("CLAUDE.md", providers.of(root).instructions)      # the file its program reads
     if first_track and not paired and not any(n.get('onboarding') == 'vision' for n in notes(root)):
         said = " ".join(str(described or "").split())[:2000]     # what they wrote in "What is it?" (R125)
+        picture = pictures.request(root, said or name_of(root), initial=True)
         append(root, 'notes.jsonl', dict(type='note', id='n' + random_secrets.token_hex(4), at=now(),
                author='colony', anchor=None, text=(join if joining else BEGIN)
+               + ("\n\n" + picture if picture else "")
                + (f"\n\nThe person described it as they added it: \"{said}\"" if said else ""), onboarding='vision'))
     wire(root)
     from . import bench
@@ -3573,7 +3575,7 @@ def project_row(i, p, sub="", *, marks=""):
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
     return (f"<a class='prow' href='{project_url(p)}'{tint}><span class='prowline'>"
             f"<span class='pace-marks' data-p='{i}'>{marks}</span>"
-            f"<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
+            f"{pictures.mark(p)}<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'></span><b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
             f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
             f"<span class='badge gate pbadge' data-p='{i}' title='waiting on you'{'' if waiting else ' hidden'}>{waiting}</span>"
             f"<span class='pinbtn{' on' if pinned else ''}' role='button' onclick='return pinProject(event, {i}, {0 if pinned else 1})' "
@@ -4474,7 +4476,7 @@ def sidebar(reg, pid):
             marks = f"<span class='pace-marks' data-p='{i}'>{pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))}</span>"
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
                          f"data-stirred='{e(activity.get(str(p.resolve()), ''))}' data-address='{e(addresses[p])}'><span class='pname'>{marks}"
-                         f"<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
+                         f"{pictures.mark(p)}<span class='sdot {dot(snap)}' id='dot-{i}'></span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
                          f"{helper_html(i, helper_dots(p, snap) if p.exists() else [])}"
@@ -4563,7 +4565,7 @@ def band_list(plist, pid, listed):
         here = homes.get(str(p.resolve()), "") if p.exists() else ""
         rows.append(f"<a class='prow bandrow{' on' if i == pid else ''}' href='{project_url(p)}' data-i='{i}' "
                     f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>{marks}"
-                    f"<span class='sdot msdot {st}' data-p='{i}'></span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
+                    f"{pictures.mark(p)}<span class='sdot msdot {st}' data-p='{i}'></span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
                     f"<span class='pwork' data-p='{i}'>{e(work)}</span>"
                     f"<span class='badge gate pbadge' data-p='{i}'{'' if waiting else ' hidden'}>{waiting}</span></span>"
                     + (f"<span class='psub'>{e(here)}</span>" if here else "") + "</a>")
@@ -7531,6 +7533,18 @@ async function poll() {
         if (x.dataset.projectPath !== s.project) return;
         if (x.classList.contains('project-label')) x.textContent = s.name;
         else { x.dataset.name = s.name; x.setAttribute('aria-label', 'Rename ' + s.name); }
+      });
+      document.querySelectorAll('.project-picture').forEach(x => {
+        if (x.dataset.projectPath !== s.project) return;
+        const initial = s.initials || x.dataset.initial;
+        if (x.dataset.initial !== initial) x.dataset.initial = initial;
+        const status = x.closest('#project-picture')?.querySelector('[role=status]');
+        if (s.pictureUnavailable && status && status.textContent !== status.dataset.unavailable)
+          status.textContent = status.dataset.unavailable;
+        if (!s.picture || x.querySelector('img')?.getAttribute('src') === s.picture) return;
+        const img = new Image(); img.alt = ''; img.src = s.picture;
+        x.replaceChildren(img);
+        if (status && !s.pictureUnavailable) status.textContent = 'Picture updated.';
       });
       const dot = document.getElementById('dot-' + i), line = document.getElementById('sline-' + i);
       const dc = s.state.replace(' ', '-') + (s.behind ? ' behind' : '') + (s.shown === 'asleep' ? ' asleep' : '');  // mid-turn, or only background work
@@ -10553,18 +10567,18 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
               else notices.throttle_feedback(root, settings_values, at, throttle_result) if throttle_result else "")
     bands = f"<div class='work-notices'><div id='work-bands'>{pace['work_bands']}</div>{result}</div>"
     if view == "connections":                # reached from its Settings: no tab of its own
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
                      + project_connections(pid, root))
     if view == "chat":
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + chat_page(str(pid), root, throttle_card=pace["chat_throttle"]), chat=True)
     if view == "console":
         message = message_form(pid, plist, "msgbox")
         if not providers.installed(providers.of(root)) and not console.live(root):
-            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
+            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
                          f"<div class='card'><p>{e(providers.missing(providers.of(root)))}, so its console can't start.</p>"
                          f"<p class='muted'>Install it, or choose another provider in this project's Settings.</p></div>")
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + vision_box(root, pid)
                      + console.PAGE.format(label=e(providers.of(root).label), path=e(workdir(root)), name=e(console.session_name(root)), pid=pid, back=project_url(root) + "&view=console", token=console.token(), focus='true', scrolled=e(providers.of(root).scrolled_marker)),
                      wide=True)
@@ -10595,7 +10609,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
                                versions=progress_panel(root, pid), throttle_turn=pace["throttle_turn"],
                                throttle_lift_at=pace["throttle_lift_at"]) if front else "")
     new_entries = view_new_entries(root, view)
-    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
+    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
@@ -12288,7 +12302,7 @@ def settings_panel(pid, root):
     """A project's Settings panel, made as it is opened: its models and effort, its program, its lead, its nest,
     and archiving or deleting it."""
     merged, own = project_settings(root)
-    return (f"{project_settings_form(pid, own, root=root)}"
+    return (f"{pictures.settings(root)}{project_settings_form(pid, own, root=root)}"
                 f"<p class='muted'>Provider, model, effort and remote access apply when its console next starts; helper tiers at once.</p>"
                 f"{also_called(root, settings=True)}<p class='muted'>Folder: <code>{e(workdir(root))}</code></p>{remote_line(root)}<p><a href='{project_url(root)}&view=connections'>Connections →</a></p>{lead_form(root, pid)}<hr>{nest_form(pid, root)}<hr>"
                 + ("" if paused(root) else
@@ -15281,8 +15295,10 @@ def status_payload(reg, plist):
                 snap = console.snapshot(p)
                 current = cards(p, snap)
                 waiting, tries = _card_counts(current)
-                rows.append(dict(seen(snap, p), helpers=helper_dots(p, snap), name=name_of(p), project=str(p), waiting=waiting,
-                                 to_try=tries, work=at_work(p, titles=True)))
+                name, picture = name_of(p), pictures.read(p)
+                rows.append(dict(seen(snap, p), helpers=helper_dots(p, snap), name=name, project=str(p), waiting=waiting,
+                                 to_try=tries, work=at_work(p, titles=True), picture=pictures.url(p, picture),
+                                 initials=pictures.initials(name), pictureUnavailable=bool(picture.get("unavailable"))))
                 for group in current:
                     gate = group[0].get("gate")
                     if gate and gate.get("hold"):
@@ -15906,6 +15922,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, settings_page(reg).encode())
         if url.path == "/pins/add":
             return self._send(200, pin_add_page(reg, pid).encode())
+        if url.path == "/project/picture":
+            import base64
+            key = q.get("id", [""])[0]
+            root = next((r for r in plist if key and ident(r, make=False) == key), None)
+            state = pictures.read(root) if root else {}
+            if not state.get("image") or q.get("v") != [state.get("version")]:
+                return self._send(404, b"Picture unavailable")
+            data = base64.b64decode(state["image"])
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path == "/pins/browse":
             return self._send(200, pin_browse(plist[pid], (q.get("dir") or [""])[0]).encode())
         if url.path == "/open":                       # every file link the person taps on the board (opener.py)
@@ -16495,13 +16527,13 @@ class Handler(BaseHTTPRequestHandler):
             chosen = dict(reg['settings'].get('helper_models') or {})
             for family in pv.PROVIDERS:
                 for role in bench.TIERS:
-                    ident = family + ':' + role
-                    value = form.get('helper_' + ident)
+                    tier_key = family + ':' + role
+                    value = form.get('helper_' + tier_key)
                     if value == 'auto':
-                        chosen.pop(ident, None)
+                        chosen.pop(tier_key, None)
                     elif value:
                         model, _, effort = value.rpartition(':')
-                        chosen[ident] = dict(model=model, effort=effort or None)
+                        chosen[tier_key] = dict(model=model, effort=effort or None)
             reg['settings']['helper_models'] = chosen
             save_registry(reg)
             for root in projects():
@@ -17156,6 +17188,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/project/picture":
+            key = form.get("id")
+            root = next((p for p in projects(reg) if key and ident(p, make=False) == key), None)
+            if not root:
+                return self._send(404, b"No such project")
+            try:
+                if upload:
+                    pictures.finish(root, upload[1])
+                else:
+                    pictures.request(root, form.get("prompt", ""))
+            except ValueError as exc:
+                return self._send(400, e(str(exc)).encode())
+            return self._redirect(project_url(root) + "&view=overview&settings=project#project-picture")
         if path == "/project/color":                    # a colour tapped: the project's at once
             try:
                 project_settings(projects(registry())[int(values.get("p", ["0"])[0])], {"color": values.get("color", [""])[0]})
@@ -17590,6 +17635,27 @@ details.item { border-top:1px solid var(--line); padding:6px 0 } details.item su
   border-radius:7px; color:var(--ink); text-decoration:none } .plist > .prow:first-child { margin-top:0 }
 .prowline { display:flex; align-items:center; gap:8px; min-width:0 } .prowline b { flex:none; max-width:62%; color:var(--accent);
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .prowline .sdot { flex:none }
+.project-picture { display:inline-grid; place-items:center; width:30px; height:30px; flex:none; border-radius:30%;
+  background:color-mix(in srgb,var(--pc,var(--accent)) 14%,var(--card)); color:var(--pc,var(--accent));
+  font-size:12px; font-weight:700; line-height:1; overflow:hidden; vertical-align:middle }
+@media (prefers-color-scheme:dark) { .project-picture { color:var(--pcd,var(--accent));
+  background:color-mix(in srgb,var(--pcd,var(--accent)) 18%,var(--card)) } }
+.project-picture:empty::before { content:attr(data-initial) }
+.project-picture img { width:100%; height:100%; object-fit:cover }
+.pname .project-picture { width:21px; height:21px; font-size:12px }
+.pname .project-picture:empty { display:none }
+.prowline .project-picture + .sdot {
+  margin-left:-15px; align-self:center; top:9px; box-shadow:0 0 0 2px var(--card); background:var(--card) }
+.prowline b.project-label, .bandrow .prowline b { flex:0 1 auto; min-width:0 }
+#project-picture { margin:0 0 14px; border-bottom:1px solid var(--line); padding-bottom:14px; scroll-margin-top:160px }
+#project-picture > div { display:flex; gap:12px; align-items:center }
+#project-picture .project-picture { width:56px; height:56px; font-size:21px }
+#project-picture p { margin:3px 0 0; font-size:13px }
+#project-picture form { margin:12px 0 0; display:flex; gap:8px; align-items:end; flex-wrap:wrap }
+#project-picture label { font-size:14px; min-width:0; flex:1 1 195px }
+#project-picture textarea, #project-picture input { display:block; margin-top:5px; min-height:0; width:100%; box-sizing:border-box }
+#project-picture textarea { font-size:16px; min-height:68px }
+#project-picture button { min-height:42px }
 .project-label { min-width:0; overflow-wrap:anywhere }
 nav .project-label { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .rename-project { display:inline-flex; align-items:center; justify-content:center; flex:none; width:44px; height:44px;
