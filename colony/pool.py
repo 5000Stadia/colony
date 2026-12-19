@@ -700,6 +700,39 @@ def weighted_share(key, cost, week, now):
         return cost / capacity * pace
 
 
+def mail_reader(root, now=None):
+    """Price the same small classification across admitted Auto rote picks, independent of the lead.
+    Compare shares of a week where both capacities are known, otherwise compare task prices directly.
+    No eligible reader means delivery proceeds without a verdict.
+    """
+    from . import selection, usage
+    now = time.time() if now is None else now
+    only = workers_only(root, now)
+    preferred = worker_priority(root, now, tier="rote")
+    choices = []
+    for key, provider in providers.PROVIDERS.items():
+        if (only and key != only) or not providers.supplies(provider, "consult"):
+            continue
+        if not room(root, key, now) or usage.builds_stop(key, now):
+            continue
+        try:
+            pick = selection.auto(key, "rote")
+        except selection.Unavailable:
+            continue
+        score, cost = _measured(pick)
+        if score is None or not cost or pick["model"] in usage.spent(key, now):
+            continue
+        choices.append((key, pick, cost, holds(key, now), score))
+    if not choices:
+        return None
+    by_week = all(capacity for _, _, _, capacity, _ in choices)
+    def price(row):
+        key, _, cost, capacity, score = row
+        return key != preferred, cost / capacity if by_week else cost, -score
+    key, pick, *_ = min(choices, key=price)
+    return dict(program=key, model=pick["model"], effort=pick.get("effort"))
+
+
 def choose(root, tier, now=None):
     """Place a helper on another program's comparable pick by its pace zone, then its pace-weighted cost.
     {program, model, effort, why, passed, zones}; `passed` records reasons for skipping programs, and `zones` records

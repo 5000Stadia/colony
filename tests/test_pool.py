@@ -49,6 +49,31 @@ class PoolTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_mail_uses_the_cheapest_accepted_rote_reader_and_observes_limits(self):
+        choices = {"codex": pick("small-a", "low", 9, .01), "claude": pick("small-b", "low", 17, .10)}
+
+        def auto(key, tier):
+            self.assertEqual(tier, "rote")
+            return choices[key]
+
+        def reader():
+            return pool.mail_reader(self.root, self.now)
+
+        with patch.object(selection, "auto", auto):
+            self.assertEqual(reader(), {"program": "codex", "model": "small-a", "effort": "low"})
+            self.holds["codex"] = 200
+            self.assertEqual(reader()["program"], "claude", "a cheaper task can take more of a smaller week")
+            self.holds.clear()
+            self.assertEqual(reader()["program"], "codex", "compare task prices if capacity is missing")
+            with patch.object(usage, "spent", side_effect=lambda key, now: {"small-a": now + 90}):
+                self.assertEqual(reader()["program"], "claude")
+            with patch.object(usage, "week_limits", return_value={"codex": 45}):
+                self.assertEqual(reader()["program"], "claude")
+                with patch.object(usage, "builds_stop", return_value="stopped"):
+                    self.assertIsNone(reader())
+            with patch.object(pool, "workers_only", return_value="claude"):
+                self.assertEqual(reader()["program"], "claude")
+
     def test_a_routine_helper_goes_where_it_takes_less_of_a_week_at_no_less_intelligence(self):
         got = pool.choose(self.root, "routine", self.now)
         self.assertEqual((got["program"], got["model"], got["effort"]), ("codex", "gpt-6.2-sol", "medium"))

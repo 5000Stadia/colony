@@ -319,8 +319,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   low-priority note that waits for the recipient's next turn instead of starting one), `colony reply`,
   and `colony projects` lists them with their goals, so an agent asks rather than guesses. Sends report
   queued status; known delivery or reply delays return the reason to the sender. Mail stays queued for
-  retry, and a session handoff is recorded separately from an answer. Between turns, plain mail is read first by
-  a small model, and what needs nothing waits for the agent's next turn instead of starting one; an agent that
+  retry, and a session handoff is recorded separately from an answer. Routing and explicit wake requests use
+  no model. When another message or note already starts a turn, the whole inbox comes with it. For uncertain
+  wake decisions, Colony picks the eligible Auto rote reader with the lowest estimated cost in weekly capacity.
+  If no reader is available the message goes through. Otherwise, what needs nothing waits for the next turn. An agent that
   sits waiting on its mail (on Codex) is handed new mail the moment it arrives. Quiet mail waiting on an agent
   idle about 50 minutes is handed over in a turn of its own; past that, or to a sleeping project, the small model
   decides whether it needs a turn now. Each verdict is in the project's `.board/mail-judged.jsonl`.

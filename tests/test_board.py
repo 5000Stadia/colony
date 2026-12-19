@@ -7767,26 +7767,59 @@ class MailWakeTest(BoardBase):
             failing.mail()
         self.assertEqual(len(self.typed), 3, "no verdict: it goes through")
 
+    def test_a_definite_wake_takes_plain_mail_without_a_model(self):
+        for cause in ("ask", "urgent", "note", "verdict"):
+            with self.subTest(cause=cause):
+                w = monitor.Watcher()
+                w.judge = MagicMock()
+                m = mail.send("plants", "The export moved.")
+                if cause == "note":
+                    board.add_note(self.root, None, "Check the export.", author="person")
+                elif cause == "verdict":
+                    board.append(self.root, mail.JUDGED, {"type": "judged", "of": m["id"], "wake": True})
+                    mail.send("plants", "The import moved too.")
+                else:
+                    mail.send("plants", "Please check.", **{cause: True})
+                self.typed.clear()
+                w.mail()
+                self.assertEqual(len(self.typed), 1)
+                self.assertFalse(w.judging)
+                board.deliver(self.root)
+                mail.deliver(self.root)
+
     def test_a_small_models_verdict_on_plain_mail_is_recorded_and_doubt_wakes(self):
-        from colony import selection
+        from colony import pool
         m = mail.send("plants", "Thanks, merged.")
         answers = iter([{"text": "HOLD — only thanks", "cost": 0.001, "error": None},
                         {"text": "WAKE — asks for a check", "cost": 0.001, "error": None},
                         {"text": "", "cost": None, "error": "TimeoutExpired"},
-                        {"text": "Maybe", "cost": 0.001, "error": None}])
+                        {"text": "HOLD or WAKE", "cost": 0.001, "error": None}])
         briefs = []
-        def ask(brief, model, effort, project):
+        def ask(program, brief, model, effort, project, *, tools):
+            self.assertFalse(tools)
             briefs.append(brief)
             return next(answers)
-        with patch.object(selection, "resolve", return_value={"model": "small", "effort": "low"}):
+        picks = [{"program": key, "model": "small", "effort": "low"} for key in ("codex", "claude")] * 2
+        with patch.object(pool, "mail_reader", side_effect=picks) as choose:
             said = [mail.judge(self.root, m, {"text": "Please merge it."}, ask=ask) for _ in range(4)]
+        choose.assert_called_with(self.root)
         self.assertEqual(said, [False, True, True, True], "only a plain HOLD holds")
         self.assertIn("Thanks, merged.", briefs[0])
         self.assertIn("Please merge it.", briefs[0], "a reply is read with what it answers")
         kept = [e for e in board.read(self.root, mail.JUDGED)]
+        self.assertEqual([e["program"] for e in kept], ["codex", "claude"] * 2)
         self.assertEqual([e["wake"] for e in kept], [False, True, True, True])
         self.assertEqual(kept[0]["why"], "only thanks")
         self.assertEqual(kept[2]["error"], "TimeoutExpired")
+
+    def test_paused_mail_reader_lets_the_message_through_without_a_call(self):
+        from colony import pool
+        m = mail.send("plants", "Please check.")
+        ask = MagicMock()
+        with patch.object(pool, "mail_reader", return_value=None):
+            self.assertTrue(mail.judge(self.root, m, ask=ask))
+        ask.assert_not_called()
+        self.assertTrue(mail.verdicts(self.root)[m["id"]]["error"])
 
     def test_mail_reaches_the_lead_while_background_helpers_are_running(self):
         rule = "─" * 48
@@ -12265,6 +12298,15 @@ class ConsultCallTest(unittest.TestCase):
         [(key, counts)] = [(k, v) for k, v in tokens.load()["hours"].items() if k.endswith("|codex|colony:consult")]
         self.assertEqual(counts, [400, 600, 0, 50])
         self.assertEqual(tokens.windows()[0][("colony", "Consultants, judges and audits")]["4 h"], 1050)
+
+    def test_claude_consult_without_a_transcript_counts_once(self):
+        usage = {"input_tokens": 13, "output_tokens": 7}
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "ok", "usage": usage}), "")
+        with patch.object(_tokens, "note") as note:
+            for tools in (False, True):
+                providers.get("claude").consult("brief", "small", "low", Path("/proj"), run=run, tools=tools)
+        note.assert_called_once_with("claude", usage, "consult")
 
     def test_claude_code_runs_in_an_empty_folder_with_no_settings_and_its_own_cap(self):
         seen = {}

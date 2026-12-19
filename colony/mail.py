@@ -524,28 +524,29 @@ def verdicts(root):
 
 
 def judge(root, m, original=None, ask=None):
-    """Whether mail to an agent between turns should start a turn: a small model reads it (Claude's rote helper
-    while Claude is on, else the project's program's) and its verdict is recorded. Any failure wakes."""
-    from . import providers, selection
-    wake, why, model, cost, error = True, "", "", None, None
+    """Only ambiguous wake decisions need a reader. Any failure lets mail through."""
+    from . import consult, pool
+    wake, why, model, cost, error, family = True, "", "", None, None, None
     try:
-        family = "claude" if providers.usable(providers.get("claude")) else providers.key(providers.of(root))
-        pick = selection.resolve(family, "rote", None, root)
-        model = pick["model"]
+        pick = pool.mail_reader(root)
+        if not pick:
+            raise LookupError("No eligible mail reader")
+        family, model = pick["program"], pick["model"]
         text = m["text"] if len(m["text"]) <= 8000 else m["text"][:8000] + " […]"
-        brief = JUDGE_BRIEF + f"\nFrom {shown(m['from'])} to {m['to']}:\n{text}\n"
+        brief = JUDGE_BRIEF
         if original:
             earlier = original["text"] if len(original["text"]) <= 3000 else original["text"][:3000] + " […]"
-            brief += f"\nIn reply to the recipient's own message:\n{earlier}\n"
-        said = (ask or providers.get(family).consult)(brief, model, pick.get("effort") or "low", str(root))
+            brief += f"\nEarlier message FROM the recipient (context only):\n{earlier}\n"
+        brief += f"\nNew message to classify, from {shown(m['from'])} to {m['to']}:\n{text}\n"
+        said = (ask or consult.ask)(family, brief, model, pick.get("effort") or "low", root, tools=False)
         cost, error = said.get("cost"), said.get("error")
         line = " ".join((said.get("text") or "").strip().splitlines()[:1]).strip(" *#\"'")
-        if not error and line.upper().startswith("HOLD"):
+        if not error and _re.fullmatch(r"HOLD(?:\s+—\s+.+)?", line, _re.IGNORECASE):
             wake = False
         why = line.split("—", 1)[1].strip()[:300] if "—" in line else line[:300]
     except Exception as err:
         error = type(err).__name__
     board.append(root, JUDGED, {"type": "judged", "of": m["id"], "at": board.now(), "wake": wake, "why": why,
-                                "model": model, "cost": cost, **({"error": error} if error else {}),
+                                "program": family, "model": model, "cost": cost, **({"error": error} if error else {}),
                                 **({"quiet": True} if m.get("quiet") else {})})
     return wake

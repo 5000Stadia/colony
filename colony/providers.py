@@ -1638,6 +1638,9 @@ class ClaudeCode(Provider):
                 out = (run or subprocess.run)(cmd, input=brief, capture_output=True, text=True, cwd=here, env=env,
                                               timeout=1800).stdout
             d = json.loads(out)
+            if not tools:  # --no-session-persistence leaves no transcript for the usage reader
+                from . import tokens
+                tokens.note("claude", d.get("usage"), "consult")
         except (ValueError, OSError, subprocess.TimeoutExpired) as err:
             return {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
         if d.get("is_error"):

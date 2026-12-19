@@ -263,7 +263,8 @@ class Watcher:
             more = [m for m in quiet_mail if m['id'] not in waiting]
             coldly = {m['id'] for m in more}
             letters, waiting = letters + more, waiting | coldly
-        if (letters or coldly) and (state != 'working' or snap.get('resting')):
+        waking = (quietly | {n['id'] for n in notes}) - self.nudged
+        if letters and not waking and (state != 'working' or snap.get('resting')):
             # Between turns, plain mail is read first: what needs nothing waits for the next turn, as quiet mail does
             held = self._held(p, [m for m in letters if m['id'] not in quietly], quiet=coldly)
             if held:
@@ -368,7 +369,12 @@ class Watcher:
         plain = [m for m in letters if mail.plain(m, every, quiet=m['id'] in quiet)]
         if not plain:
             return set()
-        known, held, now = mail.verdicts(p), set(), time.time()
+        known, now = mail.verdicts(p), time.time()
+        # A definite wake already brings the whole inbox. Only count the letters that triggered it.
+        pending = {m['id'] for m in plain if not known.get(m['id'], {}).get('wake')}
+        if any(m['id'] not in self.nudged and m['id'] not in pending for m in letters):
+            return pending
+        held = set()
         for m in plain:
             if m['id'] in known:
                 if not known[m['id']].get('wake', True):
