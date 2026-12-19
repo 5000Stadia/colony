@@ -23071,12 +23071,18 @@ const assert = require('node:assert/strict');
         // The bright edge stays low. Finer lines spread out above it, away from the title.
         await page.waitForFunction(() => {
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
-          const height = document.querySelector('.wave-window')?.viewBox.baseVal.height;
+          const pane = document.querySelector('.wave-window');
+          const height = pane?.viewBox.baseVal.height;
           const lights = paths.filter(p=>p.getAttribute('stroke')==='white');
           const edge = lights.find(p=>Number(p.getAttribute('opacity'))>.8);
-          return height && edge && edge.getBBox().y>height*.5 &&
+          const offset = pane && pane.getScreenCTM().f - pane.getBoundingClientRect().top;
+          const echoes = lights.filter(p=>p.hasAttribute('transform'));
+          return height && Math.abs(offset-2)<.1 &&
+            edge && edge.getBBox().y>height*.55 && edge.getBBox().height<height*.36 &&
+            new Set(echoes.map(p=>p.getAttribute('transform'))).size===2 &&
+            echoes.every(p=>p.getAttribute('d')===edge.getAttribute('d')) &&
             new Set(lights.map(p=>p.getAttribute('d'))).size===3 &&
-            paths.some(p=>p.getBBox().y<height*.45) &&
+            paths.some(p=>p.getBBox().y<height*.55) &&
             paths.filter(p=>Number(p.getAttribute('stroke-width'))<1).length>1;
         });
         // Follow the browser's actual refresh cadence, even when frames are close together.

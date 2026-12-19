@@ -11,19 +11,27 @@
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, svg('defs',{},source));
   function trail(y, strokes) {
-    return {y, paths:strokes.map(([width,opacity,stroke='currentColor']) =>
-      svg('path',{'stroke-width':width,opacity,stroke},wave))};
+    return {y, paths:strokes.map(([width,opacity,stroke='currentColor',offset]) => {
+      const path = svg('path',{'stroke-width':width,opacity,stroke},wave);
+      if (offset) path.setAttribute('transform','translate(0 '+offset+')');
+      return path;
+    })};
   }
   // Fan fine strands out from the low, bright edge, following its rhythm.
-  const edge = (x,t) => 36 + (6 + 2.8*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
-    + 1.7*Math.sin(x*.086-t*1.25);
-  const crest = (x,t) => 29 + 8*Math.sin(x*.036+t*.54) + 3*Math.sin(x*.071-t*.31);
+  const edge = (x,t) => 36 + (4.8 + 2.2*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
+    + 1.35*Math.sin(x*.086-t*1.25);
+  const crest = (x,t) => 29 + 6.4*Math.sin(x*.036+t*.54) + 2.4*Math.sin(x*.071-t*.31);
   const trails = [
     ...[.2,.4,.6,.8].map(f => trail((x,t) => (1-f)*edge(x,t) + f*crest(x,t), [[.85,.16]])),
     trail(crest, [[12,.08],[4,.15],[1.3,.4,'white']]),
-    trail((x,t) => 38 + 6*Math.sin(x*.069-t*.79+2) + 3*Math.cos(x*.026+t*.46),
+    trail((x,t) => 38 + 4.8*Math.sin(x*.069-t*.79+2) + 2.4*Math.cos(x*.026+t*.46),
       [[8,.12],[4,.21],[1.5,.48,'white']]),
-    trail(edge, [[19,.06],[10,.12],[6,.28],[5,.22,'white'],[2.5,.92,'white']])
+    // Two fainter copies of the same edge give depth without independent motion.
+    trail(edge, [
+      [3,.18,'currentColor',-11],[1.5,.38,'white',-11],
+      [4,.22,'currentColor',-5.5],[1.8,.52,'white',-5.5],
+      [19,.06],[10,.12],[6,.28],[5,.22,'white'],[2.5,.92,'white']
+    ])
   ];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const windows = new Map();
@@ -35,11 +43,12 @@
     const boxes = [...windows].map(([tab, pane]) => [pane,tab.getBoundingClientRect()]);
     let end = 0;
     for (const [pane,r] of boxes) {
-      if (!r.width || r.bottom <= 0 || r.top >= innerHeight ||
+      if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight ||
           (strip.width && (r.right <= strip.left || r.left >= strip.right))) continue;
       // The desktop sidebar stacks the same windows vertically.
       const x = strip.width ? r.left : r.top + scrollY - nav.offsetTop;
-      const crop = x + ' 0 ' + r.width + ' 48';
+      // Lower the light by two CSS pixels within the 48-unit drawing.
+      const crop = x + ' ' + (-2 * 48 / r.height) + ' ' + r.width + ' 48';
       if (pane.getAttribute('viewBox') !== crop) pane.setAttribute('viewBox',crop);
       end = Math.max(end, x + r.width);
     }

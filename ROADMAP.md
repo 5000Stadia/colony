@@ -135,6 +135,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R336 Weave three faster waves through the full height of working project tabs (related: R335)
 - [x] R337 Draw the active project waves on every available display frame (related: R336)
 - [x] R338 Restore the low project wave and broaden its glow with fine, flowing lines (related: R335, R337)
+- [x] R339 Lower the shared wave and add two soft layers behind it (related: R338)
 - [x] R329 Keep quiet projects reachable beside the latest activity in the Workspace phone header (related: R178, R135)
 - [x] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
