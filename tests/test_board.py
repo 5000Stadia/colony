@@ -23068,12 +23068,16 @@ const assert = require('node:assert/strict');
         });
         assert.deepEqual(strip,[3,[1,2,2],[0,-1,0],[2,-1,3]]);
         assert.equal(await page.locator('nav #project-wave').count(),1);
-        // Each glowing curve spans most of the strip's height, even on a narrow phone.
+        // The bright edge stays low. Finer lines spread out above it, away from the title.
         await page.waitForFunction(() => {
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
           const height = document.querySelector('.wave-window')?.viewBox.baseVal.height;
-          return height && new Set(paths.map(p=>p.getAttribute('d'))).size===3 &&
-            paths.every(p=>p.getBBox().height>height*.7);
+          const lights = paths.filter(p=>p.getAttribute('stroke')==='white');
+          const edge = lights.find(p=>Number(p.getAttribute('opacity'))>.8);
+          return height && edge && edge.getBBox().y>height*.5 &&
+            new Set(lights.map(p=>p.getAttribute('d'))).size===3 &&
+            paths.some(p=>p.getBBox().y<height*.45) &&
+            paths.filter(p=>Number(p.getAttribute('stroke-width'))<1).length>1;
         });
         // Follow the browser's actual refresh cadence, even when frames are close together.
         await page.emulateMedia({reducedMotion:'no-preference'});
