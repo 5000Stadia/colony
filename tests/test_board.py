@@ -2063,7 +2063,7 @@ class ChatTest(BoardBase):
         self.assertIn("(s.shown === 'asleep' ? ' asleep' : '')", board.POLL, "the poll keeps asleep a mark of its own")
         self.assertIn("row.querySelectorAll('.pname > .sdot.working')", board.PROJECT_WAVE)
         self.assertIn("href:'#project-wave'", board.PROJECT_WAVE)
-        self.assertIn("if (!still.matches) schedule()", board.PROJECT_WAVE)
+        self.assertRegex(board.PROJECT_WAVE, r"if \(!still\.matches\)\s*\{[^}]*schedule\(\)")
         self.assertIn("nav .proj .sdot.working::before { animation:none !important }", board.CSS)
         # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
         # board's green where it chose none
@@ -23061,16 +23061,20 @@ const assert = require('node:assert/strict');
             const order = chips.slice();
             row.arrangeProjects(order);
             row.closest('nav').dispatchEvent(new Event('colony-activity'));
-            const panes = row.querySelectorAll('.wave-window use[href="#project-wave"]');
+            const panes = row.querySelectorAll('.wave-window');
             return [chips.indexOf(order[0]),order.findIndex(a => a.classList.contains('ws-boundary')),panes.length];
           };
           return [aligned,show(2),show(0),show(3)];
         });
         assert.deepEqual(strip,[3,[1,2,2],[0,-1,0],[2,-1,3]]);
         assert.equal(await page.locator('nav #project-wave').count(),1);
-        // Pulses ride the edge in a layer of their own over a lighter floor, and a crop moves with its tab when the
-        // strip scrolls under a finger (R340).
-        assert.equal(await page.locator('nav .proj.waving .wave-spark use[href="#project-pulse"]').count(),3);
+        // Both copies share the same animated paths and crop. Only the lower copy is offset.
+        assert.deepEqual(await page.locator('nav .proj.waving .wave-window').evaluateAll(panes =>
+          panes.map(p => [...p.querySelectorAll('use[href="#project-wave"]')].map(u => u.y.baseVal.value))
+        ),[[0,12],[0,12],[0,12]]);
+        assert.equal(await page.locator('nav .wave-spark circle').count(),0);
+        assert.equal(await page.locator('nav .proj.waving .wave-spark use[href="#project-arcs"]').count(),3);
+        // A crop moves with its tab when the strip scrolls under a finger (R340).
         assert.deepEqual(await page.locator('nav .navrow').evaluate(async row => {
           const frames = async () => { await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); };
           row.style.maxWidth = '140px';
@@ -23110,18 +23114,23 @@ const assert = require('node:assert/strict');
         assert.deepEqual(await page.evaluate(async () => {
           const path = document.querySelector('nav #project-wave path');
           const wire = document.querySelector('nav #project-wire');
-          const pulse = document.querySelector('nav #project-pulse');
-          const samples = new Set(), arcs = new Set(), fades = new Set();
+          const samples = new Set(), arcs = new Set();
           for (let i=0; i<5; i++) {
             await new Promise(requestAnimationFrame);
             samples.add(path.getAttribute('d'));
             arcs.add(wire.getAttribute('d'));
-            fades.add(pulse.querySelector('path').getAttribute('opacity'));
           }
-          return [samples.size, arcs.size, fades.size > 1];
-        }),[5,5,true]);
+          return [samples.size, arcs.size];
+        }),[5,5]);
         await page.emulateMedia({reducedMotion:'reduce'});
-        await page.waitForFunction(() => document.querySelector('nav #project-pulse').getAttribute('visibility')==='hidden');
+        await page.waitForFunction(() => document.querySelector('nav #project-arcs').getAttribute('visibility')==='hidden');
+        assert.ok(await page.evaluate(async () => {
+          const path = document.querySelector('nav #project-wave path');
+          const still = path.getAttribute('d');
+          await new Promise(requestAnimationFrame);
+          await new Promise(requestAnimationFrame);
+          return path.getAttribute('d') === still;
+        }));
         await page.emulateMedia({reducedMotion:'no-preference'});
       }
       assert.equal(await text.inputValue(),'first draft');

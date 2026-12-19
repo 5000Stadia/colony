@@ -18765,7 +18765,7 @@ nav .wave-window { position:absolute; inset:0; width:100%; height:100%; pointer-
 }
 nav .proj[style].on .wave-window, .workspace nav .proj.on .wave-window { color:var(--card) }
 @media (max-width:700px) { nav .proj.on .wave-window { color:var(--card) } }
-/* The energy pulses' own layer, brighter than the wave they ride; and below the middle of a working project's tab,
+/* A brighter layer for the fine electrical strokes; and below the middle of a working project's tab,
    where its wave and its helpers' signs run, a quick lift toward its colour's lighter shade (R340). */
 nav .wave-spark { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:-1;
   border-radius:inherit; overflow:hidden; color:var(--pc,var(--board-accent)); filter:blur(.4px); opacity:.95;

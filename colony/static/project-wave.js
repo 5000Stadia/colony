@@ -9,8 +9,6 @@
     parent.append(node);
     return node;
   };
-  const stops = (gradient, color, list) =>
-    list.forEach(([offset, opacity]) => svg('stop', {offset, 'stop-color':color, 'stop-opacity':opacity}, gradient));
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const defs = svg('defs',{},source);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, defs);
@@ -25,20 +23,9 @@
   const edge = (x,t) => 36 + (4.8 + 2.2*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
     + 1.35*Math.sin(x*.086-t*1.25);
   const crest = (x,t) => 29 + 6.4*Math.sin(x*.036+t*.54) + 2.4*Math.sin(x*.071-t*.31);
-  // Energy pulses ride the bright edge, `spacing` apart and 1.75 times its own pace: a spark at each head, in every
-  // window it crosses, and a glow fading along the line behind it. They have a layer of their own, brighter than the
-  // wave's.
+  // Tiny discharges run on two strands independently of the wave's phase.
   const waveSpeed = 1 / (.055 * 340);
-  const pace = 1.75 * waveSpeed, spacing = 460, tail = 44, halo = 6.5;
-  const glow = svg('linearGradient', {id:'project-pulse-glow',gradientUnits:'userSpaceOnUse',spreadMethod:'repeat',
-    x1:0,y1:0,x2:spacing,y2:0}, defs);
-  stops(glow, 'white', [[0,0],[1-tail/spacing,0],[1-tail/spacing*.45,.2],[1,.8]]);
-  stops(svg('radialGradient',{id:'project-spark'},defs), 'white', [[0,1],[.3,.9],[1,0]]);
-  const pulse = svg('g', {id:'project-pulse',fill:'none','stroke-linecap':'round'}, defs);
-  const streak = svg('path', {stroke:'url(#project-pulse-glow)','stroke-width':2.2}, pulse);
-  // Tiny discharges run on two strands. Trace the moving curves at the current time so the light
-  // can overtake an orb without changing the phase of the wave under it.
-  const arcs = svg('g', {'stroke-linejoin':'round'}, pulse);
+  const arcs = svg('g', {id:'project-arcs',fill:'none','stroke-linecap':'round','stroke-linejoin':'round'}, defs);
   const wire = svg('path', {id:'project-wire'}, defs);
   svg('use', {href:'#project-wire',stroke:'currentColor','stroke-width':2.7,opacity:.61}, arcs);
   svg('use', {href:'#project-wire',stroke:'white','stroke-width':1.2}, arcs);
@@ -73,19 +60,6 @@
       [19,.06],[10,.12],[6,.28],[5,.22,'white'],[2.5,.92,'white']
     ])
   ];
-  const bright = trails.at(-1).paths.at(-1);
-  let sparks = 0;
-  function spark(tab) {
-    const layer = svg('svg', {class:'wave-spark',preserveAspectRatio:'none','aria-hidden':true}, tab);
-    // its halo in the tab's own colour, which a gradient takes from where it is defined
-    const id = 'project-spark-' + (++sparks);
-    stops(svg('radialGradient',{id},svg('defs',{},layer)), 'currentColor', [[0,.85],[.4,.35],[1,0]]);
-    svg('use',{href:'#project-pulse'},layer);
-    const head = svg('g',{visibility:'hidden'},layer);
-    svg('circle',{r:halo,fill:'url(#'+id+')'},head);
-    svg('circle',{r:2.4,fill:'url(#project-spark)'},head);
-    return [layer, head];
-  }
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const windows = new Map();
   let frame = 0, visible = true;
@@ -96,24 +70,19 @@
     // The strip's own coordinates, so a scroll carries each crop with its tab. The desktop sidebar stacks the same
     // windows vertically, in the sidebar's coordinates.
     const origin = across ? strip.left - row.scrollLeft : nav.getBoundingClientRect().top - nav.scrollTop;
-    const shown = [];
     let first = Infinity, end = -Infinity;
-    for (const [tab, {pane, layer, head}] of windows) {
+    for (const [tab, {pane, layer}] of windows) {
       const r = tab.getBoundingClientRect();
       if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight ||
-          (across && (r.right <= strip.left || r.left >= strip.right))) {
-        head.setAttribute('visibility','hidden');
-        continue;
-      }
+          (across && (r.right <= strip.left || r.left >= strip.right))) continue;
       const x = (across ? r.left : r.top) - origin;
       // Lower the light by two CSS pixels within the 48-unit drawing.
       const crop = x.toFixed(1) + ' ' + (-2 * 48 / r.height) + ' ' + r.width + ' 48';
       if (pane.getAttribute('viewBox') !== crop) { pane.setAttribute('viewBox',crop); layer.setAttribute('viewBox',crop); }
-      shown.push([x, r, head]);
       first = Math.min(first, x);
       end = Math.max(end, x + r.width);
     }
-    if (!shown.length) return;
+    if (first === Infinity) return;
     const t = still.matches ? 0 : ms / 340;
     for (const {y,paths} of trails) {
       let x = Math.floor(first / 12) * 12 - 12, here = y(x,t), next = y(x+12,t);
@@ -125,25 +94,11 @@
       }
       for (const path of paths) path.setAttribute('d',d);
     }
-    // The halo and tail breathe together across tab boundaries. The period divides the orb spacing.
-    const intensity = (.65 + .35*Math.cos(2*Math.PI * ms*pace / (spacing/2))).toFixed(3);
-    streak.setAttribute('opacity',intensity);
-    streak.setAttribute('d', bright.getAttribute('d'));
-    const lead = ms * pace % spacing;
-    glow.setAttribute('x1', (lead - spacing).toFixed(1));
-    glow.setAttribute('x2', lead.toFixed(1));
-    pulse.setAttribute('visibility', still.matches ? 'hidden' : 'visible');
-    if (!still.matches) electricity(ms,t,first,end);
-    for (const [x, r, head] of shown) {
-      // the one pulse in or nearest this window: pulses are further apart than any tab is wide
-      const at = lead + Math.floor((x + r.width + halo - lead) / spacing) * spacing;
-      if (still.matches || at < x - halo) { head.setAttribute('visibility','hidden'); continue; }
-      head.setAttribute('transform','translate('+at.toFixed(1)+' '+edge(at,t).toFixed(2)+') scale(1 '+
-        (48 / r.height).toFixed(3)+')');
-      head.setAttribute('opacity',intensity);
-      head.setAttribute('visibility','visible');
+    arcs.setAttribute('visibility', still.matches ? 'hidden' : 'visible');
+    if (!still.matches) {
+      electricity(ms,t,first,end);
+      schedule();
     }
-    if (!still.matches) schedule();
   }
   function schedule() {
     if (!frame && !document.hidden && visible && windows.size) frame = requestAnimationFrame(draw);
@@ -156,10 +111,13 @@
     for (const tab of tabs) if (!windows.has(tab)) {
       const pane = svg('svg', {class:'wave-window',preserveAspectRatio:'none','aria-hidden':true}, tab);
       svg('use',{href:'#project-wave'},pane);
-      // a lighter floor under the name, where the wave and the helpers' signs run
+      // The wave band fills roughly the lower 24 units of the 48-unit view. Repeat it
+      // half a band lower in the same crop, so its bright edge rolls off the tab.
+      svg('use',{href:'#project-wave',y:12},pane);
+      const layer = svg('svg', {class:'wave-spark',preserveAspectRatio:'none','aria-hidden':true}, tab);
+      svg('use',{href:'#project-arcs'},layer);
       tab.classList.add('waving');
-      const [layer, head] = spark(tab);
-      windows.set(tab,{pane, layer, head});
+      windows.set(tab,{pane, layer});
     }
     schedule();
   }
