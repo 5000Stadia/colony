@@ -12,7 +12,7 @@
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const defs = svg('defs',{},source);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, defs);
-  // Vary the transparency along each white ribbon. Pick its rhythm once so the
+  // Vary the transparency along the stronger lower ribbons. Pick each rhythm once so the
   // shading flows across tabs and never flickers as the drawing is updated.
   const ripples = [];
   function ribbon() {
@@ -23,7 +23,7 @@
     // Whole cycles meet smoothly at the seam. The tinted strokes underneath stay continuous.
     for (let i = 0; i <= 48; i++) {
       const offset = i/48, a = offset*2*Math.PI;
-      const light = .63 + .23*Math.cos(3*a) + .17*Math.sin(2*a+phase) + .09*Math.cos(5*a-phase);
+      const light = .65 + .3*Math.cos(3*a) + .2*Math.sin(2*a+phase) + .1*Math.cos(5*a-phase);
       svg('stop',{offset,'stop-color':'white','stop-opacity':Math.min(1,light).toFixed(3)},gradient);
     }
     ripples.push({gradient,span,start:Math.random()*span,speed:20 + Math.random()*18});
@@ -31,7 +31,6 @@
   }
   function trail(y, strokes) {
     return {y, paths:strokes.map(([width,opacity,stroke='currentColor',offset]) => {
-      if (stroke === 'white') stroke = ribbon();
       const path = svg('path',{'stroke-width':width,opacity,stroke},wave);
       if (offset) path.setAttribute('transform','translate(0 '+offset+')');
       return path;
@@ -46,12 +45,12 @@
     ...[.2,.4,.6,.8].map(f => trail(strand(f), [[.85,.16]])),
     trail(crest, [[12,.08],[4,.15],[1.3,.4,'white']]),
     trail((x,t) => 38 + 4.8*Math.sin(x*.069-t*.79+2) + 2.4*Math.cos(x*.026+t*.46),
-      [[8,.12],[4,.21],[1.5,.48,'white']]),
+      [[8,.12],[4,.21],[1.5,.48,ribbon()]]),
     // Two fainter copies of the same edge give depth without independent motion.
     trail(edge, [
       [3,.18,'currentColor',-11],[1.5,.38,'white',-11],
       [4,.22,'currentColor',-5.5],[1.8,.52,'white',-5.5],
-      [19,.06],[10,.12],[6,.28],[5,.22,'white'],[2.5,.92,'white']
+      [19,.06],[10,.12],[6,.28],[5,.22,ribbon()],[2.5,.92,ribbon()]
     ])
   ];
   const still = matchMedia('(prefers-reduced-motion: reduce)');

@@ -23098,15 +23098,18 @@ const assert = require('node:assert/strict');
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
           const pane = document.querySelector('.wave-window');
           const height = pane?.viewBox.baseVal.height;
-          const lights = paths.filter(p=>p.getAttribute('stroke').startsWith('url(#wave-ripple-'));
-          const edge = lights.find(p=>Number(p.getAttribute('opacity'))>.8);
+          const steady = paths.filter(p=>p.getAttribute('stroke')==='white');
+          const ribbons = paths.filter(p=>p.getAttribute('stroke').startsWith('url(#wave-ripple-'));
+          const edge = ribbons.find(p=>Number(p.getAttribute('opacity'))>.8);
           const offset = pane && pane.getScreenCTM().f - pane.getBoundingClientRect().top;
-          const echoes = lights.filter(p=>p.hasAttribute('transform'));
+          const echoes = steady.filter(p=>p.hasAttribute('transform'));
           return height && Math.abs(offset-2)<.1 &&
+            steady.length===3 && ribbons.length===3 &&
+            ribbons.every(p=>!p.hasAttribute('transform') && p.getBBox().y>height*.55) &&
             edge && edge.getBBox().y>height*.55 && edge.getBBox().height<height*.36 &&
             new Set(echoes.map(p=>p.getAttribute('transform'))).size===2 &&
             echoes.every(p=>p.getAttribute('d')===edge.getAttribute('d')) &&
-            new Set(lights.map(p=>p.getAttribute('d'))).size===3 &&
+            new Set([...steady,...ribbons].map(p=>p.getAttribute('d'))).size===3 &&
             paths.some(p=>p.getBBox().y<height*.55) &&
             paths.filter(p=>Number(p.getAttribute('stroke-width'))<1).length>1;
         });
