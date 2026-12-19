@@ -18751,14 +18751,14 @@ nav .proj.on .hd::before, nav .proj.on .hd::after { background:var(--card) }
 nav .proj > .hdots { display:flex; margin:3px 0 1px 18px }
 nav .proj > .hdots:empty { display:none }
 @media (prefers-reduced-motion: reduce) { .hd::after { animation:none !important } }
-/* The strip has one shared trail. Keep each window behind its project's marks and name. */
+/* Let the waves reach both edges, softening the light behind names and helper icons. */
 nav .navrow .proj { position:relative; isolation:isolate }
 nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pc,var(--board-accent)) 13%,var(--sunk)) }
 nav .wave-window { position:absolute; inset:0; width:100%; height:100%; pointer-events:none;
   z-index:-1; border-radius:inherit; overflow:hidden; color:var(--pc,var(--board-accent));
-  filter:blur(.75px); opacity:.6;
-  mask-image:linear-gradient(transparent 28%,#0003 48%,#0007 66%,#000 92%) }
-@media (min-width:701px) { nav .wave-window { opacity:.4 } }
+  filter:blur(.75px); opacity:.56;
+  mask-image:linear-gradient(#000 6%,#0008 35%,#0006 52%,#0008 72%,#000 94%) }
+@media (min-width:701px) { nav .wave-window { opacity:.36 } }
 @media (prefers-color-scheme:dark) {
   nav .navrow .proj:not(.on) { background:color-mix(in srgb,var(--pcd,var(--board-accent)) 17%,var(--sunk)) }
   nav .wave-window { color:var(--pcd,var(--board-accent)) }

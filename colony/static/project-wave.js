@@ -10,19 +10,17 @@
   };
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, svg('defs',{},source));
-  // The two softer trails drift through the main wave at different speeds.
-  function trail(y, strokes) {
+  // Three currents share the full 48-unit height. Vary the balance of tint and white light.
+  function trail(y, tint, light) {
+    const strokes = [[16,tint*.22],[9,tint*.43],[6,tint],[5,light*.24,'white'],[2.6,light,'white']];
     return {y, paths:strokes.map(([width,opacity,stroke='currentColor']) =>
       svg('path',{'stroke-width':width,opacity,stroke},wave))};
   }
   const trails = [
-    trail((x,t) => 35 + 8*Math.sin(x*.036+t*.54) + 3*Math.sin(x*.071-t*.31),
-      [[9,.11],[4,.23],[1.7,.56,'white']]),
-    trail((x,t) => 39 + 6*Math.sin(x*.069-t*.79+2) + 3*Math.cos(x*.026+t*.46),
-      [[8,.12],[4,.21],[1.5,.48,'white']]),
-    trail((x,t) => 37 + (6 + 2.8*Math.sin(x*.021-t*.65))*Math.sin(x*.055-t)
-      + 1.7*Math.sin(x*.086-t*1.25),
-      [[19,.06],[10,.12],[6,.28],[5,.22,'white'],[2.5,.92,'white']])
+    trail((x,t) => 24 + 20*Math.sin(x*.031+t*.76 + .32*Math.sin(t*.93+x*.055)), .44,.72),
+    trail((x,t) => 24 + 21*Math.sin(x*.041-t*.88+2) + 2*Math.cos(x*.073+t*.52), .23,.98),
+    trail((x,t) => 24 + (20 + 2*Math.sin(x*.024-t*.8))*Math.sin(x*.05-t)
+      + 1.6*Math.sin(x*.09-t*1.4), .34,.86)
   ];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const windows = new Map();
@@ -30,7 +28,7 @@
   function draw(ms) {
     frame = 0;
     if (!visible || document.hidden || !windows.size) return;
-    if (ms - last < 40) { schedule(); return; }
+    if (ms - last < 32) { schedule(); return; }
     last = ms;
     const strip = row.getBoundingClientRect();
     const boxes = [...windows].map(([tab, pane]) => [pane,tab.getBoundingClientRect()]);
@@ -45,7 +43,7 @@
       end = Math.max(end, x + r.width);
     }
     if (!end) return;
-    const t = still.matches ? 0 : ms / 340;
+    const t = still.matches ? 0 : ms / 175;
     for (const {y,paths} of trails) {
       let d = 'M-12 '+y(-12,t).toFixed(2), here = y(0,t);
       for (let x=0; x<=end+12; x+=12) {

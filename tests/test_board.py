@@ -23064,10 +23064,17 @@ const assert = require('node:assert/strict');
             const panes = row.querySelectorAll('.wave-window use[href="#project-wave"]');
             return [chips.indexOf(order[0]),order.findIndex(a => a.classList.contains('ws-boundary')),panes.length];
           };
-          return [aligned,show(2),show(3),show(0)];
+          return [aligned,show(2),show(0),show(3)];
         });
-        assert.deepEqual(strip,[3,[1,2,2],[2,-1,3],[0,-1,0]]);
+        assert.deepEqual(strip,[3,[1,2,2],[0,-1,0],[2,-1,3]]);
         assert.equal(await page.locator('nav #project-wave').count(),1);
+        // Each glowing curve spans most of the strip's height, even on a narrow phone.
+        await page.waitForFunction(() => {
+          const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
+          const height = document.querySelector('.wave-window')?.viewBox.baseVal.height;
+          return height && new Set(paths.map(p=>p.getAttribute('d'))).size===3 &&
+            paths.every(p=>p.getBBox().height>height*.7);
+        });
       }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
