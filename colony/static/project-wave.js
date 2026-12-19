@@ -12,8 +12,26 @@
   const source = svg('svg', {width:0,height:0,'aria-hidden':true,style:'position:absolute;pointer-events:none'}, nav);
   const defs = svg('defs',{},source);
   const wave = svg('g', {id:'project-wave',fill:'none',stroke:'currentColor'}, defs);
+  // Vary the transparency along each white ribbon. Pick its rhythm once so the
+  // shading flows across tabs and never flickers as the drawing is updated.
+  const ripples = [];
+  function ribbon() {
+    const id = 'wave-ripple-' + ripples.length, span = 320 + Math.random()*100;
+    const gradient = svg('linearGradient', {id,gradientUnits:'userSpaceOnUse',spreadMethod:'repeat',
+      x1:0,y1:0,x2:span,y2:0}, defs);
+    const phase = Math.random()*2*Math.PI;
+    // Whole cycles meet smoothly at the seam. The tinted strokes underneath stay continuous.
+    for (let i = 0; i <= 48; i++) {
+      const offset = i/48, a = offset*2*Math.PI;
+      const light = .63 + .23*Math.cos(3*a) + .17*Math.sin(2*a+phase) + .09*Math.cos(5*a-phase);
+      svg('stop',{offset,'stop-color':'white','stop-opacity':Math.min(1,light).toFixed(3)},gradient);
+    }
+    ripples.push({gradient,span,start:Math.random()*span,speed:20 + Math.random()*18});
+    return 'url(#'+id+')';
+  }
   function trail(y, strokes) {
     return {y, paths:strokes.map(([width,opacity,stroke='currentColor',offset]) => {
+      if (stroke === 'white') stroke = ribbon();
       const path = svg('path',{'stroke-width':width,opacity,stroke},wave);
       if (offset) path.setAttribute('transform','translate(0 '+offset+')');
       return path;
@@ -59,7 +77,12 @@
       end = Math.max(end, x + r.width);
     }
     if (first === Infinity) return;
-    const t = still.matches ? 0 : ms / 340;
+    if (still.matches) ms = 0;
+    const t = ms / 340;
+    for (const {gradient,span,start,speed} of ripples) {
+      const shift = (start + ms*speed/1000) % span;
+      gradient.setAttribute('gradientTransform','translate('+shift.toFixed(2)+' 0)');
+    }
     for (const {y,paths} of trails) {
       let x = Math.floor(first / 12) * 12 - 12, here = y(x,t), next = y(x+12,t);
       let d = 'M'+(x+6)+' '+((here+next)/2).toFixed(2);

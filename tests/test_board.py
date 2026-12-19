@@ -23098,7 +23098,7 @@ const assert = require('node:assert/strict');
           const paths = [...document.querySelectorAll('nav #project-wave path[d]')];
           const pane = document.querySelector('.wave-window');
           const height = pane?.viewBox.baseVal.height;
-          const lights = paths.filter(p=>p.getAttribute('stroke')==='white');
+          const lights = paths.filter(p=>p.getAttribute('stroke').startsWith('url(#wave-ripple-'));
           const edge = lights.find(p=>Number(p.getAttribute('opacity'))>.8);
           const offset = pane && pane.getScreenCTM().f - pane.getBoundingClientRect().top;
           const echoes = lights.filter(p=>p.hasAttribute('transform'));
@@ -23113,18 +23113,20 @@ const assert = require('node:assert/strict');
         // Only the wave moves, once per display frame, and it rests under reduced motion.
         const waveSamples = () => page.evaluate(async () => {
           const path = document.querySelector('nav #project-wave path');
-          const samples = new Set();
+          const gradients = [...document.querySelectorAll('nav linearGradient[id^="wave-ripple-"]')];
+          const samples = new Set(), shades = new Set();
           for (let i=0; i<5; i++) {
             await new Promise(requestAnimationFrame);
             samples.add(path.getAttribute('d'));
+            shades.add(gradients.map(g=>g.getAttribute('gradientTransform')).join());
           }
-          return samples.size;
+          return [samples.size, shades.size];
         });
         await page.emulateMedia({reducedMotion:'no-preference'});
-        assert.equal(await waveSamples(),5);
+        assert.deepEqual(await waveSamples(),[5,5]);
         await page.emulateMedia({reducedMotion:'reduce'});
         await page.evaluate(() => new Promise(requestAnimationFrame));
-        assert.equal(await waveSamples(),1);
+        assert.deepEqual(await waveSamples(),[1,1]);
         await page.emulateMedia({reducedMotion:'no-preference'});
       }
       assert.equal(await text.inputValue(),'first draft');
