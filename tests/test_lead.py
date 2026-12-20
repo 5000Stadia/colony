@@ -675,6 +675,55 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(continuation.status(self.root)['thread'], 'old-thread')
         sent.assert_not_called()
 
+    def test_lead_pause_surfaces_same_milestone_options_once_without_changing_scope(self):
+        path = self.root / 'ROADMAP.md'
+        path.write_text(PLAN.replace('## M2', '''- [ ] R5 Delivery (after R1)
+- [ ] R6 Compost (after R1)
+- [ ] R7 Shed (after R5)
+- [ ] R8 Tools (after R1)
+- [ ] R10 Soil (after R1)
+- [ ] R11 Plants (after R1)
+- [ ] R12 Bulbs (after R1)
+
+## M2'''))
+        scope = ['R5', 'R2', 'R3']
+        c = progress.define(self.root, 'M1', 'Garden', 'Delivered', items=scope)
+        progress.start(self.root, c['id'], source=self.root)
+        path.write_text(path.read_text().replace('[ ] R2', '[x] R2').replace('[ ] R3', '[x] R3')
+                        .replace('[ ] R5 Delivery', '[~] R5 Delivery. On hold: waiting for supplier')
+                        .replace('R10 Soil', 'R10 Soil. On hold: frost'))
+        board.add_gate(self.root, 'Which tools?', item='R8')
+        lead.update(self.root, lambda g: g['checkpoints'].append(dict(id='other', state='review', items=['R12'])))
+
+        def pause():
+            with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+                  patch('colony.work.of') as work, patch.object(console, 'type_into') as sent,
+                  redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+                work.return_value.helper_items = {'R11'}
+                self.assertEqual(cli.main(['progress', '--pause', '--text', 'waiting for supplier']), 0)
+                sent.assert_not_called()
+            self.assertEqual(json.loads(out.getvalue())['current']['items'], scope)
+            return err.getvalue()
+
+        message = pause()
+        self.assertIn('R6', message)
+        self.assertIn('--define M1 --items R5,R2,R3,', message)
+        self.assertIn('--words', message)
+        self.assertIn('approved', message)
+        for other in ('R4', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'):
+            self.assertNotIn(other, message)
+        self.assertEqual(pause(), '')
+        self.assertIn('waiting for supplier', progress.hold(self.root, self.root))
+        self.assertEqual(progress.current(self.root)['items'], scope)
+        self.assertEqual(len(lead.info(self.root)['checkpoints']), 2)
+
+        progress.pause(self.root, False)
+        with patch('colony.work.held', return_value='usage pause'):
+            self.assertEqual(pause(), '')
+        progress.pause(self.root, True)
+        self.assertEqual(pause(), '')
+        self.assertEqual(progress.hold(self.root, self.root), 'person paused')
+
     def test_quiet_mail_can_be_delivered_with_the_next_goal_turn(self):
         with (patch.object(console, 'running', return_value=True), patch.object(console, 'snapshot', return_value={'state': 'idle'}),
               patch.object(console, 'drafting', return_value=False), patch.object(console, 'attached', return_value=False),

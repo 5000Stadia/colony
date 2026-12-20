@@ -570,11 +570,39 @@ def pause(root, on, by=None, why=''):
     """The version paused (on) or going again. by: the agent that paused it (its lead, holding it on what it waits
     for), with why; without it the person paused it, from their page."""
     def change(g):
+        if on and by and g.get('paused') and not g.get('paused_by'):
+            return  # A lead's wait cannot replace the person's pause.
         g['paused'] = on
         g.pop('paused_by', None)
         if on and by:
             g['paused_by'] = dict(by=Path(by).name, why=(why or '').strip())
     return lead.update(root, change)
+
+
+def pause_advice(root, group, checkpoint):
+    """A lead's wait parks the entire checkpoint. Show alternatives only when its last work is held."""
+    from . import carryon, work
+    me = str(Path(root).resolve())
+    goal = group['goals'].get(me, {})
+    if (not checkpoint or checkpoint['state'] != 'active' or group['lead'] != me or group.get('handoff')
+            or not group.get('paused_by') or not group.get('paused')
+            or any(goal.get(k) for k in ('manual_stop', 'native_stop', 'foreign', 'pending'))
+            or work.held(root) or board.fenced(root) or board.asks(root)):
+        return
+    milestone, scope = checkpoint['milestone'], checkpoint['items']
+    items = {i['id']: i for m in board.roadmap(root)['milestones'] if m['id'] == milestone for i in m['items']}
+    remaining = [items.get(i) for i in scope if items.get(i, {}).get('state') != 'done']
+    if not remaining or not all(i and i['state'] in ('todo', 'doing') and i['held'] for i in remaining):
+        return
+    excluded = held_items(root) | work.of(root).helper_items
+    candidates = [i for i in carryon.startable(root) if i in items and i not in excluded]
+    if candidates:
+        return (f"Paused the whole checkpoint. {len(candidates)} other {milestone} candidates to check "
+                f"({', '.join(candidates[:6])}{', …' if len(candidates) > 6 else ''}). "
+                "Only if independent and the person already approved adding work, use "
+                f"colony progress --define {milestone} --items {','.join(scope)},NEW --words \"their direction\". "
+                "Keep existing item holds. Resume only your own wait with colony progress --resume. "
+                "Otherwise stay paused and record why.")
 
 
 def ask_again(root, c, changed):

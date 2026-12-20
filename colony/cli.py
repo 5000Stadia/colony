@@ -2262,6 +2262,7 @@ def cmd_progress(a):
                             text=a.text or '', next_checkpoint=a.next, source=source)
             if a.approve and not a.next:
                 print('After this approval: ' + progress.CARRY_ON, file=sys.stderr)
+        first_pause = a.pause and not a.resume and not lead.info(root).get('paused')
         if a.pause:
             progress.pause(root, True, by=root, why=a.text or '')
         if a.adopt_goal:
@@ -2275,6 +2276,8 @@ def cmd_progress(a):
         current = progress.current(root)
         receipt = continuation.status(root)
         group = lead.info(root)
+        if first_pause and (advice := progress.pause_advice(root, group, current)):
+            print(advice, file=sys.stderr)
         report = dict(checkpoints=group['checkpoints'], current=current, continuation=receipt)
         if current and (warnings := progress.dependency_warnings(root, current)):
             report['dependency_warnings'] = warnings
