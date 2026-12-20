@@ -2095,8 +2095,7 @@ def _notes_at(root, version):
 def send_now(root, ident):
     """The person's Send now on an answer they left for the agent's next turn (R214): no longer quiet, so the watcher
     hands it over now. Whether it was still waiting."""
-    n = next((n for n in notes(root) if n["id"] == ident), None)
-    if not n or not n.get("low") or n["delivered_at"] or n["addressed_at"]:
+    if not any(n["id"] == ident for n in left_answers(root)):
         return False
     append(root, "notes.jsonl", {"type": "now", "of": ident, "at": now()})
     return True
@@ -2104,7 +2103,10 @@ def send_now(root, ident):
 
 def left_answers(root):
     """The person's answers left for the agent's next turn (R214) and not yet handed over, oldest first."""
-    return [n for n in notes(root) if n.get("low") and not n["delivered_at"] and not n["addressed_at"]]
+    # Internal updates share the delivery timing. Only the person's replies and decisions belong
+    # in their chat queue. A tap without a comment leaves the wording of the decision to Colony.
+    return [n for n in notes(root) if n.get("low") and not n["delivered_at"] and not n["addressed_at"]
+            and (n["author"] == "person" or n.get("kind") in ("approved", "not-yet", "checkpoint-decision"))]
 
 
 def delivered(root, handed, own=()):
@@ -2716,7 +2718,7 @@ def said_reply(root, text):
 def add_note(root, anchor, text, *, author, quiet=False, kind=None, source=None, words=None, ident=None, low=False,
              urgent=False):
     """A note for the agent. A quiet one reaches it on its next turn like any other, but does not wake it; a low one is
-    quiet by the person's choice (With its next turn, R214), and wakes no one, a sleeping console included. An `agent`
+    held for the next turn (a person's choice or an internal update) and wakes no one, even a sleeping console. An `agent`
     note names its source: who sent it, never the person. `words`: what the person typed, where the note's text
     wraps it in colony's own (a verdict on an item, which nestmates read apart: nest.answers). `ident`: its id, chosen
     by a caller whose text names it (the architect's asks for `colony noted ID`). `urgent`: worth nothing once the turn
@@ -17225,7 +17227,7 @@ class Handler(BaseHTTPRequestHandler):
             if form.get("note"):                       # an answer on Needs you left for the next turn: it wakes now
                 if send_now(root, form["note"]):
                     return self._send(204, b"")
-                return self._send(409, b"It is no longer waiting: it has gone in already.")
+                return self._send(409, b"This note is no longer available to send from Chat.")
             held_ = next((m for m in parked.waiting(root) if m["id"] == form.get("id", "")), None)
             if held_ is None:
                 return self._send(409, b"It is no longer waiting: it has gone in, or was removed.")

@@ -25055,6 +25055,18 @@ class StrongestChoiceTest(BoardBase):
         numbered = board.decisions(self.root)
         self.assertIn(choice + "<button>Send answers</button></form>", board.answer_box("0", self.root, numbered, "/"))
 
+    def test_internal_next_turn_notes_are_not_the_persons_pending_answers(self):
+        note = board.add_note(self.root, None, "A shared assignment ended.", author="colony", low=True)
+        reply = board.add_note(self.root, None, "Plant more.", author="person", low=True)
+        feed = board.chat_feed("0", self.root)
+        self.assertNotIn(note["text"], feed)
+        self.assertIn(f"data-note='{reply['id']}'", feed)
+        # A Send now button still open from an older board cannot turn an internal update into a wake.
+        self.assertEqual(self.post("/chat/parked", {"p": "0", "note": note["id"], "do": "now"})[0], 409)
+        fresh, _ = board.deliver(self.root)
+        self.assertEqual([n["id"] for n in fresh if n.get("low")], [note["id"], reply["id"]])
+        self.assertFalse(board.left_answers(self.root))
+
     def test_a_decision_answered_with_its_next_turn_leaves_the_list_and_its_note_waits_until_send_now(self):
         g = board.add_gate(self.root, "Which pot?", options=["blue", "red"])
         status, _ = self.post("/answer", {"p": "0", "gate": g["id"], "back": "/", "text": "blue", "how": "next"})
@@ -25102,6 +25114,7 @@ class StrongestChoiceTest(BoardBase):
         sent_back = board.open_notes(self.root)[-1]
         self.assertTrue(sent_back.get("low") and sent_back["kind"] == "not-yet", "Send back waits the same way")
         self.assertIn("R2 water log", (self.root / "ROADMAP.md").read_text().split("[~] ")[1][:20], "back at [~] at once")
+        self.assertIn(sent_back, board.left_answers(self.root))
         board.mark_ready(self.root, "R2", "the water log")
         self.post("/approve", {"p": "0", "back": "/", "item": "R2", "text": "", "how": "now"})
         self.assertFalse(board.open_notes(self.root)[-1].get("low"), "picked Now: it goes in at once")

@@ -602,6 +602,13 @@ class LeadTest(unittest.TestCase):
         self.assertIsNone(board.paused(self.root))
         self.assertIn('canonical plan changed', lead.engage(self.root))
 
+    def test_next_turn_approval_without_a_comment_remains_in_the_persons_queue(self):
+        c = self.completed_candidate()
+        progress.decide(self.root, c['candidate']['id'], 'approve', low=True)
+        [note] = board.left_answers(self.root)
+        self.assertEqual(note['author'], 'colony')
+        self.assertTrue(board.send_now(self.root, note['id']))
+
     def test_the_person_may_pause_after_a_version_and_the_lead_hears_it_quietly(self):
         c = self.completed_candidate()
         before = len(board.notes(self.root))

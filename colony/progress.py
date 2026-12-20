@@ -535,7 +535,7 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
                        + (f" Their words: {text.strip()}" if text.strip() else '')
                        + (f" (Colony, not the person: {after})" if after else ''),
                        author='person' if text.strip() else 'colony', quiet=action == 'approve' and (stop or bool(next_checkpoint)),
-                       low=low)
+                       kind='checkpoint-decision', low=low)
     if stop:
         # the person's own pause of the project, with Resume on its every tab: the idle carry-on wake honours it, where
         # a pause said only in a note was overridden ten minutes later (carryon.py)
