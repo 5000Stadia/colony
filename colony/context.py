@@ -1510,7 +1510,8 @@ def move_details(root, written=None, *, carry=''):
             text = '; '.join(entries)
             more = f' (see {where})' if len(text.encode()) > 300 else ''
             lines.append(f'- {label}: ' + _short(text, 300) + more)
-    lines.append('- The old console closed. Check job status and logs before restarting anything.')
+    lines.append('- The old console closed. Check job status and logs before restarting anything. '
+                 'Honor existing holds and safety stops. A handoff does not clear them.')
     return '\n'.join(lines)
 
 

@@ -414,7 +414,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Room is kept on each week for second opinions until its last day, and then
   the week is used whole. `colony turbo` and the Usage page say where a new build starts now, and why. A project
   that set its own model or weekly limit keeps it. Each project's lead has a separate
-  placement in Settings (Automatic, or pinned to Claude or Codex). After two hours of sustained pressure,
+  placement in Settings (Automatic, or pinned to Claude or Codex). For a one-time change, open the project’s
+  **Settings** and choose **Hand off to** under **Main agent**. The conversation moves at the next break.
+  Existing holds and the placement setting stay in place. This action does not save other edits to the form.
+  After two hours of sustained pressure,
   Automatic considers the eligible lead that used the most in the last four hours. It moves at a break, with a
   handoff for the next program. Colony waits four hours before moving another lead for pace and at least seven
   days before moving the same lead for pace. A program hitting its limit can also trigger a handoff. A pinned

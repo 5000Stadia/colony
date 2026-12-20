@@ -783,6 +783,27 @@ class ContextTest(unittest.TestCase):
         own = board.project_settings(self.root)[1]
         self.assertEqual((own['provider'], own['model'], own['effort']), ('claude', 'destination', 'high'))
 
+    def test_project_settings_queues_one_handoff_and_keeps_existing_holds(self):
+        from colony import lead, pool
+        self.lead_market()
+        self.message('user', 'Finish the catalog.')
+        self.message('assistant', 'Editing done. Review is on hold.')
+        self.usage(30000)
+        body = dict(project=lead.identity(self.root), source='codex', to='claude')
+        with patch.object(board, 'projects', return_value=[self.root]), patch.object(pool, 'agent_room', return_value=None):
+            self.assertIn('Hand off to Claude Code', board.handoff_panel(self.root))
+            self.assertIn('queued', board.request_handoff(board.registry(), body))
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual((job['phase'], job['move_to']), ('due', 'claude'))
+            self.assertNotIn('automatic', job)
+            self.assertIn('Handoff to Claude Code in progress', board.handoff_panel(self.root))
+            self.assertNotIn('<button', board.handoff_panel(self.root))
+            with self.assertRaisesRegex(ValueError, 'already under way'):
+                board.request_handoff(board.registry(), body)
+            self.assertEqual(context.read(context.file(self.root))['job'], job)
+            self.assertEqual(board.program_mode(self.root), 'auto')
+            self.assertIn('Honor existing holds and safety stops', context.move_details(self.root))
+
     def test_a_topic_close_preserves_the_pending_provider_handoff(self):
         self.lead_market()
         from colony import pool

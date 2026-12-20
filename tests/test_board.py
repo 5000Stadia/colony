@@ -15626,7 +15626,7 @@ class PhonePageTest(HoursBase):
             board.render(board.registry(), 0)                      # a look yesterday: nothing has changed since
         with self.clock(14):
             page = board.render(board.registry(), 0)
-        self.assertIn("data-lazy='/project/settings?p=0'><summary>Settings</summary>", page, "its settings, made as they open")
+        self.assertIn(f"data-lazy='/project/settings?{board.project_query(self.root)}'><summary>Settings</summary>", page, "its settings, made as they open")
         panel = board.settings_panel(0, self.root)
         remote = panel.index("Remote Control: off")
         self.assertLess(remote, panel.index("<div class='dangers'>"), "how it is reached is one of its settings")
@@ -23485,6 +23485,8 @@ class RelayTest(HoursBase):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/project/settings?p=0") as r:
             panel = r.read().decode()
         self.assertIn("<input type='checkbox' name='dev_bar' value='on'><input type='hidden' name='dev_bar' value='off'> Point and say", panel)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/project/settings?n=ferns&p=0") as r:
+            self.assertIn(f"<code>{other}</code>", r.read().decode())
 
     def test_the_box_is_the_boards_own_framed_by_the_projects_apps_and_its_note_is_the_persons(self):
         from colony import serving
@@ -24860,6 +24862,30 @@ class StrongestChoiceTest(BoardBase):
 
     def page(self):
         return board.chat_page("0", self.root)
+
+    def test_main_handoff_is_independent_of_other_settings_and_rechecks_the_open_panel(self):
+        from colony import context, lead
+        board.project_settings(self.root, {"program_mode": "claude", "color": "sky"})
+        before = board.project_settings(self.root)[1]
+        body = dict(project=lead.identity(self.root), source="claude", to="codex", color="blue", program_mode="auto")
+        with patch.object(board, "program_choices", return_value={"claude", "codex"}) as choices, \
+                patch.object(context, "session", return_value={"provider": "claude"}), patch.object(context, "move") as move:
+            panel = board.handoff_panel(self.root)
+            self.assertIn("Hand off to Codex", panel)
+            self.assertIn("stays pinned to Claude Code", panel)
+            self.assertIn(body["project"], panel)
+            for stale in (dict(source="codex"), dict(project="other"), dict(to="claude")):
+                self.assertEqual(self.post("/project/handoff", dict(body, **stale))[0], 409)
+            choices.return_value = {"claude"}
+            self.assertEqual(board.handoff_panel(self.root), "")
+            self.assertEqual(self.post("/project/handoff", body)[0], 409)
+            move.assert_not_called()
+            choices.return_value = {"claude", "codex"}
+            self.assertEqual(self.post("/project/handoff", body)[0], 202)
+            move.assert_called_once_with(self.root, "codex")
+            move.side_effect = ValueError("destination below target")
+            self.assertEqual(self.post("/project/handoff", body), (409, "destination below target"))
+        self.assertEqual(board.project_settings(self.root)[1], before)
 
     def test_the_choice_sits_beside_send_with_now_first(self):
         page = self.page()

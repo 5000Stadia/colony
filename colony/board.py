@@ -7496,6 +7496,26 @@ document.addEventListener('submit', async (ev) => {
 
 # A panel made as it is opened (a project's Settings): fetched the first time, its scripts run as they would have been.
 LAZY = """
+document.addEventListener('submit', async ev => {
+  const f = ev.target;
+  if (!f.matches('form.handoff')) return;
+  ev.preventDefault();
+  if (!ev.submitter || ev.submitter.disabled) return;
+  const body = new URLSearchParams(new FormData(f));
+  body.set('to', ev.submitter.value);
+  const status = f.querySelector('[role=status]'), buttons = f.querySelectorAll('button');
+  buttons.forEach(b => b.disabled = true);
+  status.textContent = 'Checking the destination…';
+  try {
+    const r = await fetch(f.action, {method:'POST', body});
+    if (r.status !== 202 && r.status !== 409) throw Error();
+    status.textContent = new DOMParser().parseFromString(await r.text(), 'text/html').body.textContent;
+    buttons.forEach(b => { if (r.ok) b.remove(); else b.disabled = false; });
+  } catch (_) {
+    status.textContent = 'Couldn’t confirm the handoff. Refresh the project to check its status.';
+    buttons.forEach(b => b.disabled = false);
+  }
+});
 document.addEventListener('toggle', async (ev) => {
   const d = ev.target; if (!d.matches || !d.matches('details[data-lazy]') || !d.open || d.dataset.made) return;
   d.dataset.made = '1';
@@ -10671,7 +10691,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     merged, own = project_settings(root)
     # the project's settings tuck into a link on the title's line, opening as a panel, to keep phones' space; what
     # is in it is made as it opens (it took most of a second, every page, folded away)
-    settings = (f"<details class='psettings' data-lazy='/project/settings?p={pid}'><summary>Settings</summary>"
+    settings = (f"<details class='psettings' data-lazy='/project/settings?{project_query(root)}'><summary>Settings</summary>"
                 "<div class='panel'><p class='muted'>Opening…</p></div></details>")
     if settings_open:
         settings = f"<details class='psettings' open><summary>Settings</summary><div class='panel'>{settings_panel(pid, root)}</div></details>"
@@ -12439,11 +12459,59 @@ def tier_fields(root):
     return "".join(out)
 
 
+def handoff_panel(root):
+    """A one-time move of the main agent, independent of the settings being edited."""
+    from . import context, lead
+    current = providers.key(providers.of(root))
+    group = lead.info(root)
+    if group["lead"] != str(root.resolve()) or group.get("handoff"):
+        return ""
+    job = context.read(context.file(root)).get("job") or {}
+    target = job.get("move_to")
+    label = e(providers.get(current).label)
+    title = f"<b>Main agent · {label}</b>"
+    if target in providers.PROVIDERS and job.get("phase") in context.LIVE + ("moving",):
+        waiting = job.get("waiting") or "The conversation will carry over at the next break."
+        if job["phase"] in ("moving", "moved"):
+            waiting = "Transferring the conversation."
+        return (f"<div class='handoff'>{title}<p role='status'>Handoff to {e(providers.get(target).label)} "
+                f"in progress. {e(waiting)}</p></div>")
+    choices = sorted(program_choices(root) - {current})
+    if not choices:
+        return ""
+    session = context.session(root)
+    if not session or session["provider"] != current:
+        return ""
+    buttons = "".join(f"<button name='to' value='{e(k)}'>Hand off to {e(providers.get(k).label)}</button>"
+                      for k in choices)
+    policy = program_mode(root)
+    kept = "Placement stays automatic." if policy == "auto" else f"Placement stays pinned to {e(providers.get(policy).label)}."
+    return (f"<form class='handoff' method='post' action='/project/handoff'>{title}"
+            f"<input type='hidden' name='project' value='{lead.identity(root)}'>"
+            f"<input type='hidden' name='source' value='{e(current)}'>"
+            f"{buttons}<p class='muted' role='status'>One-time move at the next break. The conversation and "
+            f"holds carry over. {kept}</p></form>")
+
+
+def request_handoff(reg, form):
+    from . import context, lead
+    root = next((p for p in projects(reg) if lead.identity(p) == form.get("project")), None)
+    if not root or not root.is_dir():
+        raise ValueError("This project has moved or closed. Refresh the board.")
+    lead.require_lead(root, root)
+    current = providers.key(providers.of(root))
+    target = form.get("to")
+    if form.get("source") != current or target == current or target not in program_choices(root):
+        raise ValueError("The provider choices changed. Refresh the project to check them.")
+    context.move(root, target)
+    return f"Handoff to {providers.get(target).label} queued for the next break. Existing holds stay in place."
+
+
 def settings_panel(pid, root):
     """A project's Settings panel, made as it is opened: its models and effort, its program, its lead, its nest,
     and archiving or deleting it."""
     merged, own = project_settings(root)
-    return (f"{pictures.settings(root)}{project_settings_form(pid, own, root=root)}"
+    return (f"{handoff_panel(root)}{pictures.settings(root)}{project_settings_form(pid, own, root=root)}"
                 f"<p class='muted'>Provider, model, effort and remote access apply when its console next starts; helper tiers at once.</p>"
                 f"{also_called(root, settings=True)}<p class='muted'>Folder: <code>{e(workdir(root))}</code></p>{remote_line(root)}<p><a href='{project_url(root)}&view=connections'>Connections →</a></p>{lead_form(root, pid)}<hr>{nest_form(pid, root)}<hr>"
                 + ("" if paused(root) else
@@ -16054,7 +16122,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             pid = 0
         project_pages = {"/", "/item", "/open", "/pin/open", "/pin/edit", "/pins/add", "/showcase/open", "/progress/artifact",
-                         "/read-aloud.js", "/point", "/roadmap/milestone"}
+                         "/read-aloud.js", "/point", "/roadmap/milestone", "/project/settings"}
         if url.path in project_pages and "n" in q:
             named = q["n"][0]
             pid = next((i for i, r in enumerate(plist) if r.name == named), next(
@@ -16940,6 +17008,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/project/handoff":
+            try:
+                message = request_handoff(reg, form)
+            except ValueError as err:
+                return self._send(409, e(str(err)).encode())
+            return self._send(202, e(message).encode())
         if path == "/project-settings":
             root = projects(reg)[int(form.get("p", "0"))]
             was = bar_on(root)
@@ -18845,6 +18919,11 @@ textarea.direction { width:100%; min-height:60vh; font:inherit; font-size:14px; 
 .msgbox select, .options select { font:inherit; padding:4px 6px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
 .psettings summary { cursor:pointer; color:var(--accent); list-style:none; font-size:14px; white-space:nowrap }
 .titlerow { flex-wrap:wrap; row-gap:6px }
+.psettings .handoff { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+  margin:0 0 14px; padding:0 0 12px; border-bottom:1px solid var(--line); font-size:14px }
+.psettings .handoff button { min-height:44px; max-width:100%; white-space:normal }
+@media (max-width:450px) { .psettings .handoff button { width:100% } }
+.psettings .handoff p { flex-basis:100%; margin:0; font-size:13px; line-height:1.4; overflow-wrap:anywhere }
 .psettings .panel textarea { width:100%; min-height:90px; font:inherit; padding:7px 9px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
 .psettings summary::-webkit-details-marker { display:none } header.project { position:relative }
 .titlerow { display:flex; align-items:baseline; gap:12px } .titlerow .psettings, .titlerow .exitlink { margin-left:auto } .titlerow .psettings + .psettings { margin-left:0 }
