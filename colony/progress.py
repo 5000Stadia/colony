@@ -330,8 +330,10 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
     if not c or c['state'] not in ('active', 'corrections', 'review'):
         raise ValueError('There is no current version to present.')
     items = board.items(board.roadmap(root))
-    if any(items.get(i, {}).get('state') not in ('done', 'verify') for i in c['items']):
-        raise ValueError('Finish and verify every included item before presenting the version.')
+    unfinished = [i for i in c['items'] if items.get(i, {}).get('state') not in ('done', 'verify')]
+    if unfinished:
+        raise ValueError('Finish and verify every included item before presenting the version. '
+                         'Still missing [x] or [?] in the roadmap: ' + ', '.join(unfinished) + '.')
     if any(a['item'] in c['items'] and a['state'] != 'integrated'
            for a in g['assignments'].values()):
         raise ValueError('Integrate and test the helper hand-ins before this checkpoint.')

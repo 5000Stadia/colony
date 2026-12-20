@@ -2251,6 +2251,8 @@ def cmd_progress(a):
                                 words=a.words or '', actor=root)
             print(('Planned checkpoint: ' if c['state'] == 'planned' else 'Restated what done means for ') + c['id']
                   + ('' if c['state'] == 'planned' else ', its items ' + ', '.join(c['items'])))
+            print('--ready requires every included item to be complete ([x] or [?] for human review). '
+                  '--done cannot exclude part of an item. Track later work in a separate item.', file=sys.stderr)
         if a.start:
             progress.start(root, a.start, actor=root, source=source)
         if a.ready:
@@ -3055,7 +3057,10 @@ def main(argv=None):
     p.add_argument('--integrate', metavar='TEST_COMMAND'); p.add_argument('--deploy', metavar='COMMAND'); p.add_argument('--push', action='store_true')
     p.set_defaults(fn=cmd_item)
     p = sub.add_parser('progress', help="a completed version: the person's review where an item in it is theirs to try")
-    p.add_argument('--define', metavar='MILESTONE'); p.add_argument('--outcome'); p.add_argument('--done')
+    p.add_argument('--define', metavar='MILESTONE', help='plan a checkpoint of whole roadmap items. '
+                   'Split out later work before starting the checkpoint.')
+    p.add_argument('--outcome')
+    p.add_argument('--done', help='describe success. Every included item must still reach [x] or [?] before --ready.')
     p.add_argument('--items', help="with --define, the version's items (R1,R2); naming the items of the version under way "
                    "and more of its milestone, with --words, adds those: approved means unfinished, in that milestone "
                    "and not on hold")

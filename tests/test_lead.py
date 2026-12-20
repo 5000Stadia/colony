@@ -1775,6 +1775,20 @@ class LeadTest(unittest.TestCase):
                          (['R2', 'R5', 'R8'], 'Water log and compost', 'Both work', 'The barrel too.'),
                          'items added keep what done means unless it is restated')
 
+    def test_define_explains_whole_items_before_start_and_ready_names_only_unfinished_items(self):
+        with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as notice):
+            self.assertEqual(cli.main(['progress', '--define', 'M1', '--items', 'R2,R3',
+                                       '--outcome', 'Watering plan', '--done', 'Decide the log format only']), 0)
+        self.assertIn('--ready requires every included item', notice.getvalue())
+        self.assertIn('--done cannot exclude part of an item', notice.getvalue())
+        self.assertIsNone(progress.current(self.root))
+        progress.start(self.root, 'M1-R2-R3', source=self.root)
+        (self.root / 'ROADMAP.md').write_text(PLAN.replace('[ ] R2', '[?] R2'))
+        with self.assertRaisesRegex(ValueError, r'roadmap: R3\.$'):
+            progress.ready(self.root, 'plan.md', self.initial, 'Format checked')
+        self.assertEqual(progress.current(self.root)['state'], 'active')
+
     def test_a_version_waiting_on_the_persons_review_is_not_restated(self):
         c = self.completed_candidate()
         progress.pause(self.root, True, by=self.root)
