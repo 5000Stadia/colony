@@ -5303,14 +5303,13 @@ PLAYER = """
   };
   // The line (R123): every project's replies not yet heard, as the board keeps them for every device and view (keys,
   // counts and first words; a reply's words are fetched as it is about to be read). Replies you haven't heard wait in
-  // it; Play goes through it, and Auto reads what lands while it is on (the person's pick, B).
-  let L = {line: [], projects: {}, total: 0, since: '', ready: false}, tag = '', off = 0;
+  // it. Auto starts with the oldest unheard reply from the selected projects, even after a long absence.
+  let L = {line: [], projects: {}, total: 0, since: '', ready: false}, tag = '';
   // parts this page marked, by project and key (two projects' turns can begin in the same millisecond): out of its line
   // at once, before the board's next answer; and parts another device's Auto will read, as the board said: not seen here
   const marked = new Set(), mk = (x, k) => x.p + ' ' + k + (x.q ? ' ' + x.q : '');
   const DEV = (() => { let d = ''; try { d = localStorage.getItem('dev') || ''; if (!d) { d = Math.random().toString(36).slice(2, 8);
     localStorage.setItem('dev', d); } } catch (e) {} return d || 'nodev'; })();
-  const clock = () => Date.now() + off;   // the board's clock, which a part's own time is set by
   const id = (x) => x.p + '|' + x.t;
   // In Chat's order. A notice that lands between two parts of a long reply shows between them in Chat; read after the
   // whole reply, it was heard after the words under it, and those seemed skipped (the person, Dec 13; 13 of 158
@@ -5362,7 +5361,7 @@ PLAYER = """
     put('linepast', past); };
   let startingSound = null;                      // a prepared part, including one whose page or voice is still loading
   let resumeAfterWriting = null;                 // an explicit Play while the box still holds the voice
-  let why = null, stopAt = 0, letGo = null, unlocked = false, said = null, saidAt = 0, sent = -1, hidAt = 0;
+  let why = null, letGo = null, unlocked = false, said = null, saidAt = 0, sent = -1, hidAt = 0;
   const rate = () => { let r = 1; try { r = +localStorage.getItem('pace') || 1; } catch (e) {} return [1, 1.25, 1.5, 1.75].includes(r) ? r : 1; };
   const pace = () => rate() + 0.25;               // the voices read slowly: each speed plays a quarter faster than it says
   // The speed is the board's to keep, so a page's ▷ and the person's other devices read at it too: one changed elsewhere
@@ -5387,12 +5386,8 @@ PLAYER = """
   // settings, is the same as off.
   const followOn = () => get('follow') === true;
   const following = () => mode() !== 'audio' && followOn();
-  // Auto reads what lands while it is on: a part is new when its own time is after Auto was armed (each part's, not its
-  // turn's, as the board judges it). Armed from now when it is turned on, and on a tap after a stop of two hours or
-  // more, so a night's replies wait for Play while the answer that lands a little after the phone is locked is read
+  // Free the phone's audio after two quiet hours. This timeout never expires unheard replies.
   const LONG = 2 * 3600e3;
-  let armed = +(get('armed') || 0);
-  const arm = () => { armed = clock(); put('armed', armed); };
   // able: Auto on and the phone letting this page play (a sound played since it opened, and none refused or let go)
   const able = () => aloud() && !autoPaused() && unlocked && !letGo;
   const listening = () => able() && !paused && !writing();
@@ -5427,7 +5422,7 @@ PLAYER = """
     send(how, {[x.p]: mine}, x.seat);
   }
   // Every page looks at the line: every few seconds while Auto is on or a reply is read, now and then otherwise; as it
-  // looks, a device whose Auto is on and able to play says when it was armed, and the board holds what lands for it
+  // looks, a listening device claims the whole line back to its start so older clients cannot mark it seen
   let looking = false, more = false, nextLook = 0, poked = 0;
   async function look() {
     if (looking) { more = true; return; }
@@ -5435,16 +5430,16 @@ PLAYER = """
     try {
       for (const [how, byP, seat] of owed.splice(0)) await send(how, byP, seat);
       const revision = statusRevision;
-      const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && armed ? '&arm=' + encodeURIComponent(new Date(armed).toISOString()) : '');
+      const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && L.since ? '&arm=' + encodeURIComponent(L.since) : '');
       const r = await fetch(u, {cache: 'no-store', headers: tag ? {'If-None-Match': tag} : {}}).catch(() => null);
-      if (r) { const d = Date.parse(r.headers.get('Date') || ''); if (d) off = d + 500 - Date.now();
-        if (r.status === 200) { const got = await r.json().catch(() => null); if (got && Array.isArray(got.line)) {
+      if (r && r.status === 200) {
+        const got = await r.json().catch(() => null);
+        if (got && Array.isArray(got.line)) {
           if (revision !== statusRevision) got.statusSince = L.statusSince;
-          L = got; tag = r.headers.get('ETag') || ''; queuedIds = new Set(got.line.filter((x) => x.q).map(id)); paced(got.pace); } } }
+          L = got; tag = r.headers.get('ETag') || ''; queuedIds = new Set(got.line.filter((x) => x.q).map(id)); paced(got.pace); } }
       // what the board no longer lists is out for good: this page needn't hold it out any more
       const listed = new Set(); L.line.forEach((x) => x.b.forEach(([k]) => listed.add(mk(x, k))));
       [...marked].forEach((k) => { if (!listed.has(k)) marked.delete(k); });
-      if (able()) put('alive', Date.now());
       if (N && !N.document && !N.tapped && !N.again && !playing &&
           !L.line.some((x) => id(x) === N.id && x.b.some(([k]) => N.blocks.slice(N.j).some((b) => b.k === k)))) { N = null; save(); }   // heard elsewhere meanwhile
       arrivals(); changed();
@@ -5462,18 +5457,17 @@ PLAYER = """
       else button.title = r && r.status === 404 ? 'No reply to read' : 'The board could not be reached';
     });
   };
-  // What lands while Auto is on joins the session, read after what is being read (the backlog waits for Play); held by a
-  // pause or a let-go, it waits there quietly until the tap that resumes
+  // Rebuild Auto from the board's unheard replies. A pause holds the queue until the person resumes.
   const session = () => ({want: new Set(), play: new Set(), auto: new Map(), begun: new Set()});
   let opening = 0, opened = '', replaying = null, documentRequest = null;
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
-    if (!aloud() || !armed) return;
-    const xs = visible(), fresh = xs.filter((x) => !x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed) && autoStatus(x));
-    if (!fresh.length && !xs.some((x) => x.q)) return;
+    if (!aloud()) return;
+    const xs = visible(), eligible = xs.filter((x) => !x.q && inAuto(x) && autoStatus(x));
+    if (!eligible.length && !xs.some((x) => x.q)) return;
     S = S || session();
     const added = [];
-    fresh.forEach((x) => { if (!S.want.has(id(x))) { S.want.add(id(x)); S.auto.set(id(x), Date.now()); added.push(id(x)); } });
+    eligible.forEach((x) => { if (!S.want.has(id(x))) { S.want.add(id(x)); S.auto.set(id(x), Date.now()); added.push(id(x)); } });
     if (!N && !opened && able()) { const x = nextUp(); if (x) start(x); }
     if (added.length) after(() => waits(added), 3000);
   }
@@ -5490,12 +5484,10 @@ PLAYER = """
   };
   // the reply to read next: the first in the line the session asked for (Play, a row, Auto as it landed), by its keys;
   // the one being read comes again only for parts that landed in it since it began
-  const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) ? S.direct === id(x) || playStatus(x) : autoStatus(x)))
+  const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) ? S.direct === id(x) || playStatus(x) : aloud() && inAuto(x) && autoStatus(x)))
     || (aloud() && !!x.q);
-  // A new part can fold away while another reply plays. Order Auto by the parts it can still read.
-  // Earlier parts stay available to Play, even when they are all that is left of the reply.
-  const sessionLine = () => inOrder(unheard().filter(wanted).map((x) => x.q || S.play.has(id(x)) ? x
-    : {...x, b: x.b.filter(([, at]) => Date.parse(at) >= armed)}).filter((x) => x.b.length));
+  // A project may have been deselected or a working note folded since we first saw the reply.
+  const sessionLine = () => visible().filter(wanted);
   const nextUp = () => { if (!S) return null;
     return sessionLine().find((x) => (!autoPaused() || S.play.has(id(x)))
       && !(N && id(x) === N.id && x.b.every(([k]) => N.blocks.some((b) => b.k === k)))) || null; };
@@ -5648,7 +5640,7 @@ PLAYER = """
     sound(hum).then(() => { unlocked = true; claim(); if (mine !== humTries) return; taken(); if (then) then(true); changed(); })
       .catch((err) => { if (mine !== humTries || (err && err.name === 'AbortError')) return;
         if (N) { log('silence', cause, false); if (then) then(false); return; }
-        resting = 0; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
+        resting = 0; letGo = {why: 'refused', at: Date.now()};
         restStop('play() refused: ' + cause); if (then) then(false); changed(); }); };
   // the lock screen and Android's notification as a song is: what is being read, with pause and skip; between replies
   // "Waiting for replies"; and playing, held or nothing, as the pill says
@@ -5674,10 +5666,9 @@ PLAYER = """
     if (N) { if (then) then(false); return; }
     if (!listeningOn(true)) { humSync(cause); if (then) then(false); return; }
     humSync(cause, true, then); tell(); setState(); };
-  // After two quiet hours it lets go (the window a tap resumes in): long enough for a locked phone to keep Auto through a
-  // long piece of work. A pause, or Auto turned off, lets go at once.
+  // Stop the silent audio after two quiet hours. A pause or switching Auto off releases it at once.
   O.si.call(window, () => { if (resting && !N && Date.now() - resting > LONG) {
-    letGo = {why: 'two quiet hours', at: Date.now()}; stopAt = Date.now(); humSync(); restStop('two quiet hours'); changed(); } }, 30e3);
+    letGo = {why: 'two quiet hours', at: Date.now()}; humSync(); restStop('two quiet hours'); changed(); } }, 30e3);
   // a tap lets the phone play: the silent element set going within it where listening is on, and the player, until it
   // has played once, given one moment of silence within it (a phone lets an element sound by itself only after a tap
   // has played it); from then on this page may sound by itself
@@ -5691,7 +5682,7 @@ PLAYER = """
   const reading = (s) => playing && !paused && N && N.blocks[N.j] === s;
   // a play() the phone refused: held where it is, the pill or the bar saying tap to resume, never a silent pause
   let refusals = 0;
-  const refused = (what, cause, err) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
+  const refused = (what, cause, err) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused', at: Date.now()};
     unlocked = false; playerFree = false; log(what, cause, false);
     if (refusals++ < 4) measure({when: 'refused', what, cause, error: (err && err.name) || null, hidden: hidden(), path: location.pathname + location.search});
     humSync(); save(); changed(); };
@@ -5746,7 +5737,7 @@ PLAYER = """
         pending.ready = true;
         log('clip', 'held: not had', false);
         if (!reading(s)) return;   // a pause meanwhile holds it already; its ▶ plays the clip as it can
-        paused = true; why = 'phone'; loading = false; letGo = {why: 'refused', at: Date.now()}; stopAt = stopAt || Date.now();
+        paused = true; why = 'phone'; loading = false; letGo = {why: 'refused', at: Date.now()};
         humSync(); save(); changed(); }); };
     again(); };
   const sayPhone = (j, parts, from) => {
@@ -5829,7 +5820,6 @@ PLAYER = """
     if (writing()) { warm(); quietSoon(); return; } // prepare it in S until the box and its grace period let go
     const mine = ++opening, i = id(x), info = L.projects[x.p] || {};
     opened = i; replaying = null;
-    // what Auto took up as it landed is read from what landed; what Play or a row asked for, all of it that waits
     const ks = wantedKeys(x);
     humSync('a reply opening'); loading = true; changed();
     const blocks = await texts(x.p, i, ks);
@@ -5892,7 +5882,7 @@ PLAYER = """
     // Resume Auto is the person saying go: a reply held by their pause would keep Auto from starting anything, so it
     // goes on too (2026-11-01: "I've unpause the auto, but it did not really unpause and Auto is not Auto
     // triggering"); a document they paused stays theirs to take up, and the tap still lets the phone play
-    else { stopAt = 0; takeUp(); if (automatic || (N && paused && !N.document)) hold(false); else prime(); }
+    else { takeUp(); if (automatic || (N && paused && !N.document)) hold(false); else prime(); }
     changed(); look();
   }
   function hold(want, cause = 'person') {
@@ -5902,12 +5892,12 @@ PLAYER = """
     if (!want && writing()) { resumeAfterWriting = {reply: N, cause}; quietSoon(); return; }
     if (!N) {
       if (!want) return resume(cause);
-      if (aloud()) { letGo = {why: 'paused', at: Date.now()}; stopAt = Date.now(); log('pause', cause); humSync(); }
+      if (aloud()) { letGo = {why: 'paused', at: Date.now()}; log('pause', cause); humSync(); }
       return changed(); }
     if (!playing) { if (!want) { byVoice = false; takeUp(); prime(); begin(N.j, N.piece); }
       else if (cause !== 'dictation') { why = cause; byVoice = false; save(); changed(); } return; }
     if (want) { if (paused) { if (cause !== 'dictation') { why = cause; byVoice = false; save(); changed(); } return; }
-      paused = true; why = cause; stopAt = Date.now(); follow(null); log('pause', cause); save();
+      paused = true; why = cause; follow(null); log('pause', cause); save();
       if (!N.silent) { if (N.kokoro && !(talk && talk.speaking)) { ours = Date.now(); player.pause(); } else if (talk) talk.pause(); }
       humSync(); return changed(); }
     if (!paused) return;
@@ -5945,16 +5935,7 @@ PLAYER = """
       const took = pageSeen !== null && n > pageSeen; pageSeen = n; return took; }).catch(() => false); }
   window.setInterval(() => { if (!(playing && !paused) || pageSeen === null) return;
     pageTook().then((took) => { if (took && playing && !paused) hold(true, 'person'); }); }, 2000);
-  // the tap that resumes: the reading it held goes on, then what landed meanwhile, if the stop began under two hours ago;
-  // past that Auto is armed from now, and what came waits in the line for Play
-  function takeUp() {
-    if (!autoPaused() && stopAt && Date.now() - stopAt >= LONG) {
-      if (S) [...S.auto].forEach(([i, t]) => { if (t >= stopAt && !S.play.has(i) && !(N && N.id === i)) { S.want.delete(i); S.auto.delete(i); } });
-      if (aloud()) arm();
-      log('armed again', Math.round((Date.now() - stopAt) / 60e3) + ' min stopped');
-    }
-    stopAt = 0; letGo = null;
-  }
+  function takeUp() { letGo = null; }
   function resume(cause) {
     if (writing()) { resumeAfterWriting = {reply: N, cause}; quietSoon(); return; }
     takeUp();
@@ -6020,7 +6001,7 @@ PLAYER = """
     if (Date.now() - ours < 600 || player.ended || player.src === SILENT) return;
     if (!playing || paused || !N) return;
     phoneStop(player, 'player');
-    paused = true; loading = false; stopAt = Date.now(); follow(null);
+    paused = true; loading = false; follow(null);
     if (boxed()) { why = 'dictation'; byVoice = true; quietSoon(); log('pause', 'the phone, a box being written in'); }
     else { why = 'phone'; letGo = {why: 'phone', at: Date.now()}; log('pause', 'the phone'); }
     humSync(); save(); changed(); });
@@ -6029,7 +6010,7 @@ PLAYER = """
   hum.addEventListener('pause', () => {
     if (Date.now() - humOurs < 600) return;
     phoneStop(hum, 'hum');
-    humTries += 1; resting = 0; letGo = {why: 'phone', at: Date.now()}; stopAt = stopAt || Date.now();
+    humTries += 1; resting = 0; letGo = {why: 'phone', at: Date.now()};
     restStop('the phone stopped the silence'); save(); changed(); });
   // One page of the board holds a phone's sound. A second page left open behind the one in view (the board opened
   // afresh while an older tab still runs) is kept running by its own silence, and the two take the sound from each
@@ -6045,7 +6026,7 @@ PLAYER = """
     follow(null); hush();
     N = null; S = null; back = null; playing = false; why = null; byVoice = false;
     humTries += 1; if (!hum.paused) { humOurs = Date.now(); hum.pause(); }
-    letGo = {why: 'another page', at: Date.now()}; stopAt = stopAt || Date.now();
+    letGo = {why: 'another page', at: Date.now()};
     log('let go', 'another page has the sound'); changed(); };
   if (pages) pages.onmessage = (ev) => { if (ev && ev.data && ev.data.holds && ev.data.holds !== DOC) aside(); };
   // The phone setting a sound going again by itself (a call over, another page's sound ended), not this page: on a
@@ -6227,7 +6208,7 @@ PLAYER = """
     + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpsum' hidden>Summarize</button>"
     + "<button type='button' class='cpclear'>Clear</button></div><p class='cpsumsay' role='status' hidden></p>"
     + "<div class='cpundo' hidden><span></span><button type='button' class='cpundobtn'>Undo</button></div>"
-    + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads new replies as they land, from every project</span></span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads oldest first, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
     + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Show and read Roadmap, Library and Showcase notices in the player</span></span>"
@@ -6243,7 +6224,7 @@ PLAYER = """
     + "<label class='cpline'>Voice <select class='cpkvoice'></select></label>"
     + "<label class='cpline'>Names said in <select class='cpherald'></select></label></div></div>"
     + "<div class='cpwhich' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Projects in Auto</div>"
-    + "<p>Auto reads new replies from ticked projects and any reply you queue. Other replies wait under their project's name.</p>"
+    + "<p>Auto reads unheard replies from ticked projects, oldest first, and any reply you queue. Other replies wait under their project's name.</p>"
     + "<ul class='cpprojs'></ul></div>"
     + "<div class='cpheard' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>History</div><p>Every project's replies played, read or skipped, by when each was said. Tap one to hear from there to the newest.</p><ol class='cprows cpheardrows'></ol></div></div>";
   const $ = (s) => bar.querySelector(s), pill = $('.cppill'), sheet = $('.cpsheet'), shade = $('.cpshade'), rows = $('.cpmain .cprows');
@@ -6355,7 +6336,7 @@ PLAYER = """
     $('.cpauto').checked = aloud();
     if (!savingStatus) $('.cpstatus').checked = !!L.statusSince;
     const names = L.names || {}, all = Object.keys(names).length, left = (L.out || []).filter((k) => k in names).length;
-    $('.cpautofrom').textContent = 'Reads new replies as they land, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
+    $('.cpautofrom').textContent = 'Reads oldest first, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
     $('.cpwhichn').textContent = left ? (all - left) + ' of ' + all : 'All';
     // Summarize (R255): where three or more wait in what the sheet shows; while one is written, how it goes
     const sum = $('.cpsum'), many = shownLine().length >= SUMMED;
@@ -6488,7 +6469,7 @@ PLAYER = """
     run.forEach((x) => { S.want.add(id(x)); S.play.add(id(x)); });
     back = null; ahead = []; said = null; shutSheet();
     if (N) { remember(N); follow(null); hush(true); playing = false; paused = false; N = null; }
-    why = null; stopAt = 0; letGo = null; prime(); start(run[0]);
+    why = null; letGo = null; prime(); start(run[0]);
   }
   // Clear: rows of the line out of it (all it shows, or what a row's bin took), as one clearing with Undo for ten
   // minutes (only that clearing's own rows come back)
@@ -6619,10 +6600,10 @@ PLAYER = """
     if (!N || !N.document || N.pending || !N.sections.some((s) => s.start === start)) return;
     cancelClips(); hush(!writing()); playing = false; takeUp(); begin(start, 0);
   }
-  // Auto: one switch, every project's; on, what lands from now is read as it lands, and the phone is kept able to
+  // Auto: one switch, shared by the selected projects on this device.
   function setAloud(yes) { try { localStorage.setItem('aloud', yes ? '1' : '0'); } catch (e) {}
     put('autopaused', null);
-    if (yes) { arm(); letGo = null; stopAt = 0; if (L.ready && !N) rest('Auto on'); else prime(); log('Auto on', ''); }
+    if (yes) { letGo = null; if (L.ready && !N) rest('Auto on'); else prime(); log('Auto on', ''); }
     else { if (S) { [...S.auto].forEach(([i]) => { if (!S.play.has(i) && !(N && N.id === i)) S.want.delete(i); }); S.auto.clear(); }
       letGo = null; humSync(); log('Auto off', ''); }
     changed(); heed(); look(); }
@@ -7005,7 +6986,7 @@ PLAYER = """
     preview(v || $('.cpkvoice').dataset.voice, label($('.cpkvoice'))); keepVoice({voice: v}); });
   on($('.cpherald'), 'change', () => { try { localStorage.setItem('announcer', $('.cpherald').value); } catch (e) {}
     preview($('.cpherald').value, label($('.cpherald'))); });
-  // coming back with Auto on: what came since is read at once where the browser lets a page speak by itself; a phone
+  // Coming back with Auto on, the interrupted clip resumes where the browser allows sound. A phone
   // lets it only after a tap, so there it starts with the first touch anywhere on the page
   let allowing = null;
   const whenAllowed = (go) => { if (writing()) { after(() => whenAllowed(go), 2200); return; }
@@ -7015,7 +6996,7 @@ PLAYER = """
       sound(hum).then(() => { unlocked = true; claim(); ok(); }).catch(() => on(document, 'pointerdown', () => { unlocked = true; ok(); }, {once: true, capture: true})); });
     allowing.then(() => { allowing = null; go(); humSync('the page opened'); }); };
   const save = () => { const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {direct: S.direct, want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
-    sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
+    interrupted: why === 'phone', sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, placeSoon: soon, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
@@ -7228,7 +7209,7 @@ PLAYER = """
   // the player as it stands, once a page and again as the page is put away after it held, took up or let go, for the
   // board's log: Auto, the line, whether it can play and what last stopped it, and the pauses with their causes
   const state = (when) => ({when, aloud: aloud(), mode: mode(), line: L.total, waiting: visible().length, able: able(), letGo: letGo && letGo.why,
-    stop: lastStop, armed: armed ? new Date(armed).toISOString().slice(0, 19) : '', reading: N && N.name, playing, paused, why, resting: !!resting, silence: !hum.paused,
+    stop: lastStop, reading: N && N.name, playing, paused, why, resting: !!resting, silence: !hum.paused,
     story: story.slice(), path: location.pathname + location.search});
   after(() => { told = logged; measure(state('player-state')); }, 6000);
   function report() { if (logged <= told) return; told = logged;
@@ -7237,23 +7218,21 @@ PLAYER = """
   try { const was = get('linenow');
     // Don't resume a notice from a continuous queue before the board's current switch is known.
     if (was?.N?.t?.startsWith('notice-') && !was.N.direct) was.N = null;
+    // An interrupted queue can block Auto, or its saved reply may have been heard on another device.
+    // After a break use the board's current line. Preserve a deliberate pause and a short mid-clip reload.
+    if (['auto', 'line'].includes(was?.N?.seat) && aloud() && !autoPaused() &&
+        (was.interrupted || (was.sounding && Date.now() - was.saved >= 90e3))) was.N = null;
     if (was && was.N && Array.isArray(was.N.blocks) && Date.now() - (was.saved || 0) < 12 * 3600e3) { N = was.N;
       if (was.S) S = {direct: was.S.direct, want: new Set(was.S.want), play: new Set(was.S.play), auto: new Map(was.S.auto), begun: new Set(was.S.begun)};
       if (was.rerun && Array.isArray(was.rerun.rest) && N.seat === 'heard') rerun = was.rerun;
       // sounding a moment ago with Auto on (the page refreshed mid-reading): it goes on from the piece it was at, at the
       // first touch where a phone lets a page sound only after one
-      if (was.sounding && aloud() && Date.now() - was.saved < 90e3) { const restored = N, mine = opening; resuming = true;
+      if (was.sounding && aloud() && !autoPaused() && Date.now() - was.saved < 90e3) { const restored = N, mine = opening; resuming = true;
         whenAllowed(() => { if (mine === opening && N === restored && !playing && !paused && !why) begin(N.j, N.piece); }); }
     } else put('linenow', null); } catch (e) {}
-  // Auto on as the page opens: armed again where this device was last able to play two hours ago or more, so a night's
-  // replies wait for Play; its silence started where the phone lets it, and where it doesn't the pill says tap to resume
-  // What Auto had taken up before that stop and never began goes with it, as at the tap that resumes (takeUp): kept
-  // with the reading left here, it was read by itself the next morning (2026-11-14: seven replies from 1 AM, at 11).
-  if (aloud() && !autoPaused() && (!armed || Date.now() - (+(get('alive') || 0)) >= LONG)) {
-    if (S) [...S.auto.keys()].forEach((i) => { if (!S.play.has(i) && !(N && N.id === i)) { S.want.delete(i); S.auto.delete(i); } });
-    arm(); save(); }
+  // Auto on as the page opens: start the queue as soon as the phone permits sound.
   draw();
-  Promise.resolve(look()).then(() => { if (aloud() && !N && !resting) rest('the page opened'); });
+  Promise.resolve(look()).then(() => { if (aloud() && !N && !resting) rest('the page opened', (ok) => { if (ok) arrivals(); }); });
 })();
 """
 
@@ -9378,7 +9357,7 @@ def set_auto_status(on):
 
 
 def auto_reads(root, on=None):
-    """Whether Auto reads this project's new replies as they land (R275, the person's ask, Dec 11): ticked in the player,
+    """Whether Auto reads this project's unheard replies (R275, the person's ask, Dec 11): ticked in the player,
     one choice for every device. One left out keeps its replies waiting in the line under its own name, apart from All,
     and a new project starts in, as the board keeps those left out. With on, set it."""
     v, me = _voices(), str(Path(root).resolve())

@@ -106,8 +106,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   else it names a project, and the receiving agent is told which project and agent is meant and how to reach it.
   Under each reply, copy, reply, play and queue (it puts the reply at the end of what Auto reads, in the order of
   the taps; in All and History too), and beside its time how much context the turn left in use ("58k context"), as the agent's own program
-  counted it, read from the same transcript: play reads everything since your message aloud (Auto-speak reads each new reply as it arrives), at the
-  speed you pick. ⏭ steps to the next part of a reply (the prose between its runs of commands), and past the last
+  counted it, read from the same transcript: play reads everything since your message aloud at the speed you pick.
+  Auto reads the oldest unheard reply from your selected projects first, even after a long break.
+  If your phone blocks sound, tap to resume. ⏭ steps to the next part of a reply (the prose between its runs of commands), and past the last
   to the next reply; ⏮ restarts a part, or early in one goes back a part, across replies too; the phone's lock
   screen does the same. Settings → Reading aloud (or `colony voice --setup`) installs Kokoro, a natural voice made on this machine (about 500 MB, free,
   nothing leaves it), with money, dates, times and units said as a person would ("$100" as "100 dollars");

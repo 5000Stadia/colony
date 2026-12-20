@@ -46,11 +46,11 @@ const program = source.slice(start, end) + '\nlet drawnSheet = "", clearOnly = n
     clearOnly(ts) { clearOnly = ts; },
     line(xs, kokoro, cache = true) {
       L = {line: xs, projects: {'0': {name: 'Plants', href: '/plants', voice: 'am_echo'}}, ready: kokoro, total: xs.length};
-      armed = Date.now() - 1000; unlocked = true; playerFree = true; said = 'Plants'; saidAt = Date.now();
+      unlocked = true; playerFree = true; said = 'Plants'; saidAt = Date.now();
       S = session(); xs.forEach(x => { S.want.add(id(x)); S.play.add(id(x)); });
       if (cache) xs.forEach(x => words.set(id(x), x.b.map(([k, at]) => ({k, at, text: k + ' reply. All done.'}))));
     },
-    state: () => ({document: N && N.document, pending: N && N.pending, voice: N && N.kvoice, piece: N && N.piece, section: N && N.sections && N.sections.findIndex(s => s.start <= N.j && N.j < s.end), back: back && back.N.t, t: N && N.t, j: N && N.j, playing, paused, why, opened, armed, waiting: visible().length, letGo: letGo && letGo.why, loading}),
+    state: () => ({document: N && N.document, pending: N && N.pending, voice: N && N.kvoice, piece: N && N.piece, section: N && N.sections && N.sections.findIndex(s => s.start <= N.j && N.j < s.end), back: back && back.N.t, t: N && N.t, j: N && N.j, playing, paused, why, opened, waiting: visible().length, letGo: letGo && letGo.why, loading}),
     // the silent element and what the pill reads from (aloud and not able: "Auto · tap to resume")
     hear: () => ({silence: !hum.paused, able: able(), letGo: letGo && letGo.why, resting: !!resting, story: story.map(x => x[1] + ': ' + x[2])}),
     // a page just opened on a phone: its sound refused, no element played yet, Auto let go until a tap
@@ -276,18 +276,18 @@ const cases = {
     assert.equal(b.api.autoPaused(), true); assert.equal(b.api.state().waiting, 2);
     assert.equal(b.api.state().t, null); assert.equal(b.sounds.length, 0); assert.equal(b.marks.length, 0);
   },
-  async 'explicit Auto resume after two hours retains queued arrivals and original backlog cutoff'(b) {
-    await b.line([]); const armed = b.api.state().armed, old = b.row('old');
-    old.b[0][1] = new Date(armed - 60000).toISOString(); b.api.append(old);
+  async 'explicit Auto resume after two hours reads the oldest unheard reply before newer arrivals'(b) {
+    await b.line([]); const old = b.row('old');
+    old.b[0][1] = new Date(Date.parse(old.b[0][1]) - 86400e3).toISOString(); b.api.append(old);
     b.api.setAutoPaused(true); b.api.append(b.row('A')); b.api.arrivals(); await flush();
     await b.advance(2 * 3600e3 + 1); b.api.append(b.row('B')); b.api.arrivals(); await flush();
     assert.equal(b.api.state().t, null); assert.equal(b.sounds.length, 0);
     b.api.setAutoPaused(false); await flush();
-    assert.equal(b.api.autoPaused(), false); assert.equal(b.api.state().armed, armed);
+    assert.equal(b.api.autoPaused(), false); assert.equal(b.api.state().t, 'old'); b.api.done(0); await flush();
     assert.equal(b.api.state().t, 'A'); b.api.done(0); await flush();
     assert.equal(b.api.state().t, 'B'); b.api.done(0); await flush();
-    assert.equal(b.api.state().t, null); assert.equal(b.api.state().waiting, 1, 'older backlog still waits for manual Play');
-    assert.equal(b.marks.length, 2);
+    assert.equal(b.api.state().t, null); assert.equal(b.api.state().waiting, 0);
+    assert.equal(b.marks.length, 3);
   },
   async 'pausing Auto invalidates a pending automatic text selection until explicit resume'(b) {
     await b.line(['A'], false); b.api.autoLine(); const pending = b.text('A');

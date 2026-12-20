@@ -2688,29 +2688,32 @@ class ChatTest(BoardBase):
                          "made ahead, a clip is of use only if it is the one Chat's player will ask for")
 
     @unittest.skipUnless(shutil.which('node'), 'node runs the player queue')
-    def test_auto_orders_only_playable_parts_and_does_not_fall_back_when_one_folds(self):
+    def test_auto_orders_unheard_parts_after_folding_and_project_changes(self):
         js = board.player_js()
         order = js[js.index("  const firstAt = (x) =>"):js.index("  // end of the order's helpers")]
         queue = js[js.index('  const wanted = (x) =>'):js.index("  // a reply's words, fetched")]
         script = order + queue + r"""
 const assert = require('node:assert/strict');
 const at = m => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
-const armed = Date.parse(at(10)), id = x => x.t, N = null;
+const id = x => x.t, N = null;
 const autoPaused = () => false, aloud = () => true, playStatus = () => true, autoStatus = () => true;
 const mixed = {t:'mixed', b:[['old', at(1)], ['new', at(15)]]};
 const next = {t:'next', b:[['next', at(12)]]};
-const unheard = () => [mixed, next];
+const visible = () => inOrder([mixed, next].filter(x => x.b.length));
+const inAuto = x => !x.out;
 const S = {want: new Set(['mixed','next']), play: new Set()};
+assert.equal(nextUp().b[0][0], 'old');
+mixed.b.shift(); // The old part was heard elsewhere, leaving a more recent part.
 assert.equal(nextUp().t, 'next');
-assert.deepEqual(sessionLine()[1].b, [['new', at(15)]]);
-mixed.b.pop();  // The working note folded away before it could play.
+mixed.b.pop();   // The working note folded away before it could play.
 assert.deepEqual(sessionLine().map(id), ['next']);
-assert.deepEqual(mixed.b, [['old', at(1)]]);
-S.play.add('mixed');
-assert.equal(nextUp().b[0][0], 'old');
+next.out = true;
+assert.equal(nextUp(), null);
+S.play.add('next');
+assert.equal(nextUp().t, 'next');
 S.play.clear();
-mixed.q = '1';
-assert.equal(nextUp().b[0][0], 'old');
+next.q = '1';
+assert.equal(nextUp().t, 'next');
 """
         out = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -14141,26 +14144,43 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
-    def test_what_auto_took_up_before_a_night_away_waits_for_play_on_the_page_opened_next(self):
-        # the session kept with a reading left on the phone still wanted last night's replies, and read them by itself
+    def test_auto_after_a_night_away_starts_at_the_oldest_unheard_reply(self):
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
+const assert = require('node:assert/strict');
 (async () => {
-  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
-  const context = await browser.newContext({viewport: {width: 390, height: 844}});
-  const assert = (ok, why) => { if (!ok) throw new Error(why); };
-  // a phone last able to play three hours ago, its reading left held and two replies waiting behind it: one Auto took
-  // up as it landed, one a tap on Play asked for
-  await context.addInitScript(() => { const ago = Date.now() - 3 * 3600e3; try {
-    localStorage.setItem('aloud', '1'); localStorage.setItem('alive', String(ago)); localStorage.setItem('armed', String(ago - 3600e3));
-    localStorage.setItem('linenow', JSON.stringify({saved: ago, sounding: false,
-      N: {id: '0|TN', p: '0', t: 'TN', name: 'shop', blocks: [{k: 'kN', at: '', text: 'Held.'}], j: 0, piece: 0, seat: 'auto'},
-      S: {want: ['0|TN', '0|T2', '0|T3'], play: ['0|T3'], auto: [['0|TN', ago], ['0|T2', ago]], begun: ['0|TN']}})); } catch (e) {} });
-  const page = await context.newPage();
-  await page.goto(process.argv[1] + '/inbox');
-  const want = (await page.evaluate(() => window.colonyPlayer.state())).want;
-  assert(!want.includes('0|T2'), 'what Auto took up before the stop is no longer its to read: ' + want);
-  assert(want.includes('0|T3'), 'what Play asked for still is: ' + want);
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  page.setDefaultTimeout(8000);
+  const item = (t, h, p='0') => ({p, t, b:[[t, new Date(Date.now() - h * 3600e3).toISOString()]]});
+  const line = [item('newer', 1), item('oldest', 9), item('muted', 10, '1'), item('notice-library-old', 11)];
+  await page.route('**/chat/line?**', r => r.fulfill({json:{line, total:line.length, ready:true, out:['1'],
+    projects:{0:{name:'shop'},1:{name:'garden'}}}}));
+  await page.route('**/chat/text?**', r => r.fulfill({json:{blocks:new URL(r.request().url()).searchParams.get('k')
+    .split(',').map(k => ({k, text:'Test reply.'}))}}));
+  await page.route('**/voice?**', r => r.fulfill({body:'fixture', contentType:'audio/wav'}));
+  await page.route('**/chat/heard', r => r.fulfill({json:{}}));
+  await page.addInitScript(() => {
+    HTMLMediaElement.prototype.play = async function() {};
+    HTMLMediaElement.prototype.pause = function() {};
+    const ago = Date.now() - 3 * 3600e3;
+    localStorage.setItem('aloud', '1');
+    localStorage.setItem('alive', String(ago));
+    localStorage.setItem('armed', String(ago - 3600e3));
+    if (location.hash === '#stale') localStorage.setItem('linenow', JSON.stringify({saved: ago, sounding: true,
+      N: {id:'0|newer', p:'0', t:'newer', name:'shop', blocks:[{k:'newer', text:'Test reply.'}], j:0, piece:0, seat:'auto'}}));
+  });
+  const reading = k => page.waitForFunction(k => colonyPlayer.state().playing && colonyPlayer.state().reading?.k === k, k);
+  for (const saved of ['empty', 'stale']) {
+    await page.goto(process.argv[1] + '/inbox?case=' + saved + '#' + saved);
+    await reading('oldest');
+    assert.deepEqual(await page.evaluate(() => colonyPlayer.state().want), ['0|oldest', '0|newer']);
+    await page.evaluate(() => colonyPlayer.skip());
+    await reading('newer');
+    await page.evaluate(() => colonyPlayer.skip());
+    await page.waitForFunction(() => !colonyPlayer.state().reading && colonyPlayer.state().waiting === 1);
+  }
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -19150,8 +19170,8 @@ const {chromium} = require('/opt/colony-test-playwright');
         patcher.start()
         self.addCleanup(patcher.stop)
         js = board.player_js()
-        self.assertIn("!x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed)", js,
-                      "ordinary arrivals still need a project in Auto and a fresh part")
+        self.assertIn("!x.q && inAuto(x) && autoStatus(x)", js,
+                      "Auto respects project and status choices")
         script = r"""
 const {chromium} = require('/opt/colony-test-playwright');
 (async () => {
@@ -19494,10 +19514,9 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertIn("const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';", js)
         self.assertIn(".cppill.on { border-color:var(--accent)", css)
         self.assertIn("on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });", js)
-        # Auto is one switch, for the projects ticked in it (R275): a chip filters the rows and Play, and arrivals are
-        # judged by their own time
+        # Auto is one switch, for the projects ticked in it (R275): a chip filters the rows and Play
         self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };", js)
-        self.assertIn("!x.q && inAuto(x) && x.b.some(([, at]) => Date.parse(at) >= armed)", js)
+        self.assertIn("!x.q && inAuto(x) && autoStatus(x)", js)
         self.assertNotIn("chipOf", js.split("function arrivals()")[1].split("\n  }\n")[0], "a chip never narrows Auto")
         # Clear and a row's bin (R212) are one clearing of a set of rows: all shown, the first at once, one, or it and those
         # before it as shown; the bin is the line's alone (History's rows and a document's sections have none)
@@ -19516,10 +19535,11 @@ const {chromium} = require('/opt/colony-test-playwright');
         # the phone's pause while a box has the keyboard is the dictation hold; Send waits for blur and its grace
         self.assertIn("if (boxed()) { why = 'dictation'; byVoice = true; quietSoon();", js)
         self.assertNotIn("goOn('Send')", js)
-        # a refused play() says tap to resume, never a silent pause; and the resume window is two hours
+        # a refused play() says tap to resume, without a time limit on the queue
         self.assertIn("const refused = (what, cause, err) => { if (!N) return; paused = true; why = 'phone'; letGo = {why: 'refused'", js)
         self.assertIn("const LONG = 2 * 3600e3;", js)
-        self.assertIn("if (!autoPaused() && stopAt && Date.now() - stopAt >= LONG) {", js)
+        self.assertNotIn("get('armed')", js)
+        self.assertNotIn("get('alive')", js)
         # a locked phone: the silence between replies lets go only after two quiet hours; the lock screen's stop pauses
         self.assertIn("O.si.call(window, () => { if (resting && !N && Date.now() - resting > LONG) {", js)
         self.assertIn("['stop', () => hold(true, 'lock screen')]", js)
