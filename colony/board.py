@@ -4968,7 +4968,7 @@ THUMB = """
   // stepped aside for a field do not move it. Above what floats (the player, a chat's Needs you), or a
   // chat's own box at the page's end, the row stands a button higher than the room a page's end keeps for them.
   // It asks for that much more (--thumbup), so the last reply's time and context are not left under it.
-  const FLOATS = '#cplayer .cpbar, #cplayer .cppill.held, .chat details.needs, #composer';
+  const FLOATS = '#cplayer .cpbar, #cplayer .cppill.held, .chat details.needs, #composer, .receipt-above #chatheld';
   let still = 0, up = null;
   t.placeThumb = (boxBottom, shift, foot) => {
     // While hidden, keep the room the page already has.
@@ -6648,6 +6648,12 @@ PLAYER = """
     const boardFoot = parseFloat(getComputedStyle(root).getPropertyValue('--board-foot')) || 0;
     let lift = plain ? boardFoot : 0;
     const own = document.querySelector('.composer');
+    // Take the receipt out of either box before measuring it. Keep the controls beside
+    // the box, even when a long confirmation wraps or the keyboard hides the player.
+    const fullBar = !bar.classList.contains('cpidle') && bar.offsetHeight > 0;
+    document.body.classList.toggle('receipt-above', fullBar);
+    const status = fullBar && (gc.hidden ? own?.querySelector('.chatheld') : gsaid);
+    const receiptRoom = status?.offsetHeight ? status.offsetHeight + 4 : 0;
     if (own && gc.hidden && ['fixed', 'sticky'].includes(getComputedStyle(own).position)) {
       const r = own.getBoundingClientRect(), top = r.top + shift, bottom = r.bottom + shift, seat = foot - lift;
       if (r.height && top < seat && bottom > seat - bar.offsetHeight) lift = Math.round(foot - top); }
@@ -6673,7 +6679,7 @@ PLAYER = """
       const top = Math.min(row.top, ...covers.map((q) => q.top));
       overlap = Math.max(0, Math.round(top - gc.getBoundingClientRect().top + parseFloat(getComputedStyle(bar).paddingBottom) - 4)); }
     at(bar, lift - overlap);
-    const playerRoom = Math.max(0, bar.offsetHeight - overlap);
+    const playerRoom = Math.max(0, bar.offsetHeight - overlap) + receiptRoom;
     document.documentElement.style.setProperty('--cph', bar.offsetHeight + 'px');
     // a chat's Needs you floats on the player: placed from the page's foot, so shown only as the page is
     const nd = document.querySelector('.chat details.needs'), ns = nd && nd.querySelector('summary');
@@ -6684,7 +6690,7 @@ PLAYER = """
                                     parseFloat(getComputedStyle(own.closest('main')).paddingBottom) || 0) : 0;
     // on top of the stack: on the player, on the box where the player is at rest, beside the pill where only that shows
     document.documentElement.classList.toggle('apart', !plain); document.documentElement.classList.toggle('cpsmall', mini && !bar.hidden);
-    document.documentElement.style.setProperty('--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : bar.offsetHeight))) + 'px');
+    document.documentElement.style.setProperty('--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : playerRoom))) + 'px');
     document.documentElement.style.setProperty('--pillw', (mini ? pill.offsetWidth : 0) + 'px');
     // opened beside a wide pill it was left half the screen: open, it takes the full width, above the pill
     document.documentElement.style.setProperty('--stko', Math.round(Math.max(ownRoom, lift + playerRoom)) + 'px');
@@ -7065,6 +7071,7 @@ PLAYER = """
     + "<button class='gcsend' aria-label='Send'>↑</button></div></div>";
   document.body.appendChild(gc);
   const gta = gc.querySelector('textarea'), gsaid = gc.querySelector('.gcsaid');
+  if (window.ResizeObserver) new ResizeObserver(soon).observe(gsaid);
   const gfile = gc.querySelector('input[type=file]'), gfiles = gc.querySelector('.gcfiles'), ghow = gc.querySelector('select.how');
   const gnext = gc.querySelector('.gcnext');
   const ghowSet = (v) => { ghow.value = v; ghow.classList.toggle('on', v !== 'now'); ghow.parentElement.classList.toggle('on', v !== 'now');
@@ -9522,6 +9529,11 @@ CHAT = """
   const box = document.getElementById('chat'), key = box.dataset.key, form = document.getElementById('composer');
   const main = box.closest('main'), opening = () => main?.hasAttribute('data-chat-opening');
   const P = window.colonyPlayer, ta = form.querySelector('textarea'), held = document.getElementById('chatheld');
+  if (window.ResizeObserver) {
+    const statusSize = new ResizeObserver(P.placeSoon);
+    statusSize.observe(held);
+    window.addEventListener('colony-leave', () => statusSize.disconnect(), {once: true});
+  }
   const addressChanged = () => {
     const here = toThisChat();
     if (replyTo) replied();                          // another project chosen: a forward of it (R308), not dropped
@@ -18199,8 +18211,10 @@ form.add .howclock { margin-left:auto } form.add .howclock + button, .need form.
   border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom:0; border-radius:10px 10px 0 0;
   position:relative; z-index:1; white-space:nowrap; overflow:hidden }
 .gcsaid:empty { display:none }
-.gcsaid { width:fit-content; max-width:100%; margin:0 auto 4px; padding:5px 10px; border-radius:12px;
+.gcsaid, body.receipt-above .chatheld { width:fit-content; max-width:100%; margin:0 auto 4px; padding:5px 10px; border-radius:12px;
   background:var(--card); border:1px solid var(--line); color:var(--ink); font-size:13px; overflow-wrap:anywhere }
+body.receipt-above :is(.gcsaid, .chatheld) { position:absolute; bottom:calc(100% + var(--cph)); left:0; right:0;
+  max-width:min(740px, 100% - 20px) }
 .gcsaid button, .chatheld button { font-size:inherit; padding:4px 8px; min-height:32px }
 .gc .gcsend:disabled { opacity:.65 }
 .gchead .gcto, .gchead .gccc { border:0; background:transparent; padding:2px; min-height:30px; min-width:28px;

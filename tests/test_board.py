@@ -17293,6 +17293,42 @@ const {chromium} = require('/opt/colony-test-playwright'), assert = require('nod
       await form.getByText('Sent to Plants', {exact:true}).waitFor();
       assert.equal(ids.length, 4);
       assert.notEqual(ids[2], ids[3]);
+      // Playback can begin or end while the same receipt is still showing.
+      const receipt = form.getByText('Sent to Plants', {exact:true});
+      const checkRest = async () => {
+        const r = await receipt.boundingBox(), t = await text.boundingBox();
+        assert(auto ? r.y + r.height < t.y && t.y - r.y - r.height < 60 : r.y > t.y + t.height);
+      };
+      await checkRest();
+      await page.evaluate(() => {
+        colonyPlayer.setMode('text');
+        colonyPlayer.read({key:'0', name:'Plants', kokoro:false},
+          [{t:'fixture', k:'fixture', text:'The greenhouse is ready for planting.'}]);
+        colonyPlayer.hold(true);
+      });
+      const player = page.locator('.cpbar');
+      await player.waitFor();
+      for (const width of [390, 320]) {
+        await page.setViewportSize({width, height:797});
+        await page.waitForFunction(() => {
+          const b = document.querySelector('.cpbar').getBoundingClientRect();
+          const form = document.querySelector('body.gcon #gc, body:not(.gcon) #composer');
+          const r = form.querySelector('[role=status]').getBoundingClientRect();
+          return r.height && r.bottom < b.top && b.bottom < form.querySelector('textarea').getBoundingClientRect().top;
+        });
+      }
+      if (!auto) {
+        await receipt.evaluate(el => el.textContent += ', Cc Garden, Greenhouse, Watering team and deliveries');
+        await page.waitForFunction(() => {
+          const r = document.getElementById('chatheld').getBoundingClientRect();
+          const thumb = document.querySelector('#thumb .thumbbtn').getBoundingClientRect();
+          return thumb.height && thumb.bottom < r.top;
+        });
+        await form.locator('#chatheld').evaluate(el => el.textContent = 'Sent to Plants');
+      }
+      await page.evaluate(() => colonyPlayer.skip());
+      await player.waitFor({state:'hidden'});
+      await checkRest();
       assert.deepEqual(errors, []);
       await page.close();
     }
