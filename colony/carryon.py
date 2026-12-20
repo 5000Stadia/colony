@@ -40,10 +40,10 @@ RUN_OUT = 12 * 60 * 60
 _idle = {}
 
 
-def roadmap_work(root, rests=None):
+def roadmap_work(root, rests=None, *, held=None):
     """Owned items ready now, and those waiting only by their position in a sequence. An item that names a
     prerequisite at the person's try or under their open gate rests on what waits, so it is neither: `rests`, a list
-    given, gets each as (id, the prerequisites it waits with). The wake says "build nothing that rests on it", and
+    given, gets each as (id, the prerequisites it waits with). `held` collects started work on hold in the same pass. The wake says "build nothing that rests on it", and
     offered such an item beside it (R227; the architect's reading, Dec 7: 19 repeat tries on 78 items in two weeks)."""
     from . import progress
     road = board.roadmap(root)
@@ -61,6 +61,8 @@ def roadmap_work(root, rests=None):
             if it["state"] not in ("todo", "doing") or it["id"] in open_gates or it["id"] in later:
                 continue
             if it["held"]:          # its words hold it: its line, its indented lines, or its details file
+                if held is not None and it["state"] == "doing" and it["owner"] == owner:
+                    held.append(it)
                 continue
             if it["owner"] != owner:
                 continue
@@ -188,7 +190,7 @@ def waits_line(waits, rests=()):
             + (f": {rest} {'waits' if len(rests) == 1 else 'wait'} with {'it' if len(said) == 1 else 'them'}." if rests else "."))
 
 
-def wanted(root, *, handoff=False, waits=None):
+def wanted(root, *, handoff=False, waits=None, notify_lead=False):
     """Whether this project may be woken to carry on now, by everything but time. What waits on the person holds only
     its own item (startable leaves it out), except a choice drawn on its screen: typing in would answer it. `waits`:
     board.waiting_items, where the caller has read them."""
@@ -204,7 +206,8 @@ def wanted(root, *, handoff=False, waits=None):
         return False
     if any(w["kind"] in ON_SCREEN for w in (board.waiting_items(root) if waits is None else waits)):
         return False
-    return not talking(root)
+    # A leadership note sends nothing into the builder’s console.
+    return notify_lead or not talking(root)
 
 
 # R201: a version waiting only on the person's review is set aside, and the next starts beside it; the items listed
@@ -217,7 +220,7 @@ def tick(now=None):
     """Called by the watcher: wake each project that has sat idle long enough with work it can start."""
     if board.restore_held():
         return
-    from . import continuation, hibernate, lead, progress
+    from . import continuation, hibernate, lead, nest, progress
     now = time.time() if now is None else now
     for root in board.projects():
         if not root.exists():
@@ -236,6 +239,11 @@ def tick(now=None):
             _idle.pop(key, None)
             continue
         first = _idle.setdefault(key, now)
+        if running and state == "idle":
+            try:
+                nest.stalled(root)
+            except Exception:
+                pass    # a missing leadership record must not interrupt ordinary carry-on
         if now - first < (SOON if just_accepted(root, now) else IDLE):
             continue
         try:

@@ -4254,6 +4254,103 @@ class CarryOnTest(BoardBase):
         carryon._idle.clear()
         return stack
 
+    def stalled_nest(self):
+        from colony import nest
+        board.track(self.root)
+        lead, flagship = [Path(self.tmp.name) / name for name in ("delivery", "studio")]
+        for p in [lead, flagship]:
+            p.mkdir()
+            board.track(p)
+        for p in [self.root, lead, flagship]:
+            nest.join(p, "studio")
+        nest.set_flagship("studio", flagship)
+        nest.leadership("studio", ["mix", "release"], lead, [self.root])
+        plan = self.root / "ROADMAP.md"
+        plan.write_text("## M1 — Build\n- [x] R1 seed\n- [~] R2 mix (on hold: review stopped)\n"
+                        "## Later\n- [~] R3 poster (on hold: next year)\n")
+        self.commit("mix held")
+        return lead, flagship, plan
+
+    def test_stall_reaches_only_the_direct_lead_once_across_scopes_and_restarts(self):
+        from colony import carryon
+        lead, flagship, plan = self.stalled_nest()
+        typed, t = [], time.time()
+        accepted = ["M1-R1", 1, board.now()]
+        with self.carrying_on(typed), patch.object(carryon, "accepted_handoff", return_value=accepted):
+            with patch.object(carryon, "talking", return_value=True):
+                carryon.tick(t)
+            notice, = [n for n in board.notes(lead) if n.get("kind") == "leadership"]
+            self.assertFalse(notice.get("quiet"), "an idle leader needs a turn")
+            for part in ("plants", "M1-R1", "R2", "review stopped", "mix, release", "safety stops"):
+                self.assertIn(part, notice["text"])
+            self.assertNotIn("R3", notice["text"])
+            self.assertFalse([n for n in board.notes(flagship) if n.get("kind") == "leadership"])
+            board.deliver(lead)
+            plan.write_text(plan.read_text().replace("mix (", "sound ("))
+            self.commit("clarify")
+            carryon._idle.clear()
+            carryon.tick(t + 700)
+            carryon.tick(t + 1400)
+            self.assertEqual(len([n for n in board.notes(lead) if n.get("kind") == "leadership"]), 1)
+            accepted[0] = "M1-R4"
+            carryon.tick(t + 1500)
+            self.assertEqual(len([n for n in board.notes(lead) if n.get("kind") == "leadership"]), 2)
+            self.assertEqual(typed, [])
+            self.assertTrue(board.items(board.roadmap(self.root))["R2"]["held"])
+
+    def test_stall_respects_wakes_decisions_pauses_background_work_and_ready_work(self):
+        from colony import carryon, wakes
+        lead, flagship, plan = self.stalled_nest()
+        typed, t = [], time.time()
+        with self.carrying_on(typed):
+            with patch.object(console, "running", return_value=False), \
+                    patch("colony.hibernate.asleep", return_value=True), \
+                    patch.object(carryon.work.Work, "busy", ""):
+                carryon.tick(t + 700)
+            wake = wakes.make(self.root, "compare after three days", within="3d")
+            carryon.tick(t + 800)
+            wakes.cancel(self.root, wake["id"])
+            gate = board.add_gate(self.root, "Which mix?")
+            carryon.tick(t + 900)
+            board.clear_gate(self.root, gate["id"])
+            with patch.object(carryon.work, "held", return_value="throttled"):
+                carryon.tick(t + 1000)
+            board.project_settings(self.root, {"carry_on": "off"})
+            carryon.tick(t + 1100)
+            board.project_settings(self.root, {"carry_on": ""})
+            with patch.object(carryon.work.Work, "behind", "a helper running"):
+                carryon.tick(t + 1200)
+            board.add_note(self.root, None, "Please check the handoff.", author="colony")
+            carryon.tick(t + 1201)
+            board.deliver(self.root)
+            with patch.object(mail, "read_inbox", return_value=[dict(id="m1", delivered_at=None)]):
+                carryon.tick(t + 1202)
+            with patch("colony.outbox.waiting", return_value=[{"text": "new direction"}]):
+                carryon.tick(t + 1203)
+            self.assertEqual(typed, [])
+            plan.write_text(plan.read_text().replace(" (on hold: review stopped)", ""))
+            carryon.tick(t + 1300)
+            self.assertEqual(len(typed), 1)
+            self.assertIn("R2", typed[0])
+            self.assertFalse([n for n in board.notes(lead) if n.get("kind") == "leadership"])
+
+    def test_stall_uses_the_flagship_only_without_an_assignment_and_ignores_later(self):
+        from colony import carryon, nest
+        lead, flagship, plan = self.stalled_nest()
+        nest.leadership("studio", ["mix", "release"])
+        original = plan.read_text()
+        plan.write_text(original.replace("[~] R2", "[ ] R2"))
+        with self.carrying_on([]):
+            carryon.tick(1000)
+            carryon.tick(1700)
+            self.assertFalse([n for n in board.notes(flagship) if n.get("kind") == "leadership"])
+            plan.write_text(original)
+            with patch.object(mail, "read_inbox", return_value=[dict(id="m1", delivered_at=None)]), \
+                    patch.object(mail, "verdicts", return_value={"m1": {"wake": False}}):
+                carryon.tick(1800)
+            self.assertEqual(len([n for n in board.notes(flagship) if n.get("kind") == "leadership"]), 1)
+            self.assertFalse([n for n in board.notes(lead) if n.get("kind") == "leadership"])
+
     def test_a_try_or_question_waiting_on_the_person_holds_only_its_own_item_and_the_wake_names_it(self):
         # R227: Nov 15 - Dec 5, most of ~300 idle hours sat behind one wait on the person while other approved work waited
         from colony import carryon

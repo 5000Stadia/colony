@@ -10,6 +10,7 @@ A nest can have one flagship (R246): the member that holds its whole with the pe
 at each session start (POSTURE); its nestmates hear who it is (MATES). It gathers and relays; it decides nothing that
 is the person's.
 """
+import hashlib
 import json
 import re
 import secrets
@@ -219,12 +220,79 @@ def _role_changes(name, n, before):
                            author="colony", low=True)
 
 
+def _coordinators(root):
+    n = nests().get(nest_of(root), {})
+    keys = _selves(root)
+    return n, [r for r in n.get("leadership", []) if any(p in keys for p in r["projects"])]
+
+
+def stalled(root):
+    """One actionable leadership note across scopes, even after a restart. Called only at
+    a live idle prompt. The delay before prompting a builder is separate."""
+    from . import carryon, context, lead, mail, outbox, progress, vision, wakes, work
+    n, rows = _coordinators(root)
+    parent = rows[0]["lead"] if rows else n.get("flagship")
+    if not parent or parent in _selves(root):
+        return
+    target = Path(lead.info(parent)["lead"])
+    if not target.is_dir() or target == root or lead.info(root)["lead"] != str(root.resolve()):
+        return
+    if progress.under_way(root) or wakes.waiting(root):
+        return
+    accepted = carryon.accepted_handoff(root)
+    held = []
+    ready, ordered = carryon.roadmap_work(root, held=held)
+    if not held or ready or (accepted and ordered):
+        return
+    project = lead.plan_root(root)
+    # Ignore commits, edits to wording, unrelated messages and a second scope for the same lead.
+    key = [str(project), accepted, sorted(i["id"] for i in held)]
+    ident = "n" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
+    if any(note["id"] == ident for note in board._notes_view(target)):
+        return
+    current = work.of(root)
+    if (current.busy or current.items or progress.reviews(root) or context.refreshing(root)
+            or any(not g.get("answer") for g in board.gates(root))
+            or board.waiting_items(root, shelved=True) or not carryon.wanted(root, waits=[], notify_lead=True)):
+        return
+    # A pending turn can settle the hold. A message deliberately left for the next
+    # turn cannot start one, so it must not hide the stall. Never commission a reader.
+    if outbox.waiting(root) or any(not n["delivered_at"] and not n.get("quiet") and not vision.is_update(n)
+                                   for n in board.open_notes(root)):
+        return
+    letters = [m for m in mail.read_inbox(root) if not m["delivered_at"] and not m.get("quiet")]
+    if letters:
+        known = mail.verdicts(root)
+        if any(known.get(m["id"], {}).get("wake", True) for m in letters):
+            return
+    if context.quiet_mark(root) and any(context.quiet_waiting(root)):
+        return
+    # Give the lead a short excerpt from the most recently started work.
+    times = board.item_times(root)
+    held.sort(key=lambda i: times.get(i["id"], {}).get("at") or 0, reverse=True)
+    examples = []
+    for item in held[:2]:
+        text = item["text"] + " " + item["desc"]
+        mark = board.still_held(text)
+        why = text[mark.start():] if mark else board.hold_line(text, board.item_details(root, item["id"]))
+        why = re.split(r"\)\s+\(", why, maxsplit=1)[0].strip(" ().")
+        examples.append(item["id"] + " " + board.short(board.plain(why), 160))
+    scope = ", ".join(r["scope"] for r in rows) or "the shared plan"
+    after = f" after {accepted[0]}" if accepted else ""
+    board.add_note(target, None,
+                   f"{project.name} is idle{after}. No ready step, scheduled wake or visible decision. "
+                   f"Started items on hold · {len(held)}. From the plan · " + " · ".join(examples) +
+                   f". Check {scope} against `colony nest --overview` and the current plan. "
+                   "If the wait has an owner and a way to resume, leave it alone. Otherwise identify who can "
+                   "act and what will bring the builder back. Coordinate only within your scope. Preserve all "
+                   "safety stops and approvals. Surface an unresolved blocker to the person once. No routine check-ins.",
+                   author="colony", kind="leadership", ident=ident)
+
+
 def milestone_glance(root, road, closed):
     """Use the existing close event. One quiet glance for the direct coordinator, across all its scopes."""
     from . import lead, reckoning
-    n = nests().get(nest_of(root), {})
-    keys = _selves(root)
-    rows = [r for r in n.get("leadership", []) if any(p in keys for p in r["projects"])]
+    _, rows = _coordinators(root)
     if not rows:
         return
     milestones = [m for m in road["milestones"] if not reckoning._later(m)]

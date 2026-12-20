@@ -291,7 +291,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   its methods and findings and can bring disagreements directly to you. You have the final say. Before adding an item they flag
   only changes to shared commitments or another project's work. Information sent with `colony send NAME --next-turn`
   waits for a real turn without waking anyone or calling a reader. A decision that needs the lead goes by `--ask`.
-  A milestone close brings the direct lead a quiet progress summary.
+  A milestone close brings the direct lead a quiet progress summary. On the first idle check between
+  versions in a live console, if started work is on hold with no ready step, pending turn, scheduled wake or decision waiting on you,
+  Colony alerts the direct lead once, or the nest flagship if no lead is assigned. The lead checks who
+  can act and how work will resume. Existing holds stay in force.
   For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
   within Studio. `colony nest Studio Audio --lead Production --direction "sound design"` delegates ongoing
   direction until withdrawn with `colony nest Studio --finish "sound design"`.
