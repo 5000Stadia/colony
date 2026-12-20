@@ -504,6 +504,30 @@ class NativeRemoteTest(unittest.TestCase):
             client.close()
             remote.drain(home)
 
+    def test_owned_console_reopens_the_same_goal_locally_with_app_access_off(self):
+        from colony import providers
+        root, settings = self.roots[0], self.settings[0]
+        home = remote.home_for(root)
+        remote.prepare_home(root, home, self.source)
+        config = remote.overrides(root, home, settings)
+        self.addCleanup(remote.stop_host, root)
+        with remote.start(root, home, self.source, config) as client:
+            remote.trust_hooks(client, root, config)
+            tid = remote.attach(client, root, config, None)
+            self.turn(client, tid, 'Start under app access')
+            params = dict(threadId=tid, objective='A' * 4000, status='paused')
+            original = client.call('thread/goal/set', params)['goal']
+        (home / 'colony-owned').touch()
+        with patch.object(remote, 'supported_version', return_value=True), patch.object(remote.os, 'execvpe') as execute:
+            remote.launch(root, dict(settings, remote=False), tid)
+        self.assertTrue(remote.alive(home))
+        self.assertFalse(remote.app_host(home))
+        self.assertEqual(board.remote_line(root), '')
+        self.assertIn('unix://' + str(remote.socket_for(home)), execute.call_args.args[1])
+        with providers.of(root).goal_client(root) as client:
+            self.assertEqual(client.call('remoteControl/status/read')['status'], 'disabled')
+            self.assertEqual(client.call('thread/goal/get', dict(threadId=tid))['goal'], original)
+
     def test_shared_auth_refresh_keeps_links_and_original_home_usable(self):
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import ExitStack

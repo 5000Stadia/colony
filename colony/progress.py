@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import urllib.request
 
-from . import board, builds, lead
+from . import board, builds, lead, providers
 
 LATER = re.compile(r'\blater\b', re.I)
 REVIEW_ID_PREFIX = 'v2-'
@@ -185,13 +185,26 @@ def objective(root, member):
                 "Stop after delivery; do not take another item.")
     coordination = (' Respect assigned helpers; completing item agents integrate, test and deliver their work. '
                     'Wait for assigned hand-ins. ' if len(g['members']) > 1 else ' ')
-    return (f"Colony {g['id']} generation {g['generation']} {c['id']} run {c['run']}: {c['outcome']}. "
-            f"Done means: {c['definition']}. Work only on {', '.join(scope)}." + coordination +
-            'Items at [?] need human review. Respect open decisions and usage resets. '
+    prefix = f"Colony {g['id']} generation {g['generation']} {c['id']} run {c['run']}: "
+    boundary = f"Work only on {', '.join(scope)}."
+    guidance = (coordination + 'Items at [?] need human review. Respect open decisions and usage resets. '
             # Nov 27: a lead waiting on mail was handed this message at each idle, a full turn each time
             'Waiting on news (mail, a reading, another’s step)? colony progress --pause --text "on what" holds this message; '
             '--resume when it comes. '
             'Later waits for the person’s direction. ' + LEAD_HANDOFF)
+    full = prefix + f"{c['outcome']}. Done means: {c['definition']}. " + boundary + guidance
+    limit = providers.of(Path(member)).goal_limit
+    if not limit or len(full) <= limit:
+        return full
+    # Keep the complete checkpoint on the board. A restatement must still change the native objective.
+    revision = hashlib.sha256(full.encode()).hexdigest()[:12]
+    reference = f"Read the current checkpoint in colony progress before working (revision {revision}). "
+    for detail in (f"Done means: {c['definition']}. ", f"{c['outcome']}. ", ""):
+        compact = prefix + reference + detail + boundary + guidance
+        if len(compact) <= limit:
+            return compact
+    return (f"Colony {g['id']} generation {g['generation']} run {c['run']}: " + reference
+            + "Work only on its listed items. Follow the full outcome and definition there." + guidance)
 
 
 def dependency_warnings(root, checkpoint):

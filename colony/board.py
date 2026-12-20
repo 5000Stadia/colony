@@ -14735,9 +14735,9 @@ def remote_line(root):
         home = codex_remote.home_for(root)
         if not on:
             return ("<p class='muted'>Universal Remote turns off when this console next starts.</p>"
-                    if codex_remote.alive(home) else "")
+                    if codex_remote.app_host(home) else "")
         mode = codex_remote.status(root).get('mode') or 'off'
-        if codex_remote.alive(home):
+        if codex_remote.app_host(home):
             try:
                 with Client(codex_remote.socket_for(home), timeout=1) as client:
                     mode = client.call('remoteControl/status/read')['status']
@@ -14746,7 +14746,7 @@ def remote_line(root):
         link = '' if mode == 'connected' else f" (its connection: {e(mode)})"
         if codex_remote.paired(root):
             return f"<p class='muted'>In ChatGPT: paired{link}</p>"
-        if codex_remote.alive(home):
+        if codex_remote.app_host(home):
             return (f"<div class='muted'>In ChatGPT: not paired yet{link} · <form method='post' action='/codex-pair' "
                     f"style='display:inline'><input type='hidden' name='project' value='{e(str(root))}'>"
                     "<button>Connect to ChatGPT</button></form></div>")
@@ -14762,7 +14762,7 @@ def codex_pairing_options(reg):
         return ''
     rows = []
     for root in roots:
-        ready = codex_remote.alive(codex_remote.home_for(root))
+        ready = codex_remote.app_host(codex_remote.home_for(root))
         rows.append(f"<li><b>{e(name_of(root))}</b> "
                     + (f"<form method='post' action='/codex-pair'><input type='hidden' name='project' value='{e(str(root))}'>"
                        "<button>Pair with ChatGPT</button></form>" if ready else

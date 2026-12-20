@@ -238,6 +238,11 @@ def alive(home):
     return bool(record.get('pid') and record.get('start') and process_start(record['pid']) == record['start'])
 
 
+def app_host(home):
+    """Hosts started before local goal control always had app access."""
+    return alive(home) and read_json(home / 'colony-daemon.json').get('remote', True)
+
+
 def status(root):
     home = home_for(root)
     state = read_json(home / 'colony-status.json')
@@ -301,7 +306,7 @@ def pair(root, manual_code=None):
     if not board.project_settings(root)[0].get('remote'):
         raise RemoteError('Turn on Universal Remote in this project’s Settings before pairing.')
     home = home_for(root)
-    if not alive(home):
+    if not app_host(home):
         raise RemoteError('Open this project’s console with Universal Remote on, then return here to pair it.')
     try:
         with Client(socket_for(home), timeout=40) as client:
@@ -595,9 +600,10 @@ def stop_host(root, timeout=15):
     return not alive(home)
 
 
-def start(root, home, source, config, *, cwd=None, project=True):
+def start(root, home, source, config, *, cwd=None, project=True, remote=True):
     from . import board
-    command = ['codex', 'app-server', '--listen', 'unix://' + str(socket_for(home)), '--remote-control', *flags(config)]
+    command = ['codex', 'app-server', '--listen', 'unix://' + str(socket_for(home)),
+               *(['--remote-control'] if remote else []), *flags(config)]
     log = os.open(home / 'colony-daemon.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     env = environment(root, home, source)
     if not project:
@@ -611,7 +617,7 @@ def start(root, home, source, config, *, cwd=None, project=True):
     finally:
         os.close(log)
     atomic_json(home / 'colony-daemon.json', dict(pid=process.pid, start=process_start(process.pid),
-                                                 fingerprint=fingerprint(config, source), project=str(root)))
+                                                 fingerprint=fingerprint(config, source), project=str(root), remote=remote))
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -686,7 +692,9 @@ def launch(root, settings, resume=None):
             if needs_check(version) and check_wanted(remote):
                 start_check()
             raise RemoteError(UNTESTED + ', '.join(TESTED_VERSIONS))
-        if not remote:
+        # A project already in its own home can keep a local goal socket with app access off.
+        # Never transfer a shared-home conversation just to open that socket.
+        if not remote and not owned:
             if not drain(home):
                 raise RemoteError('Remote off is pending until the running app turn finishes')
             report(home, root, 'off')
@@ -694,7 +702,7 @@ def launch(root, settings, resume=None):
         config = overrides(root, home, settings, tiers=tiers)
         if alive(home):
             previous = read_json(home / 'colony-daemon.json')
-            if previous.get('fingerprint') != fingerprint(config, source):
+            if previous.get('remote', True) != remote or previous.get('fingerprint') != fingerprint(config, source):
                 if not drain(home):
                     raise RemoteError('New settings are pending until the app turn finishes')
         # A new conversation is started by the console itself: Codex writes a thread only once it has a turn, so
@@ -707,7 +715,7 @@ def launch(root, settings, resume=None):
             if resume and not owned:
                 transfer(source, home, resume)
                 owned = True
-            with start(root, home, source, config) as client:
+            with start(root, home, source, config, remote=remote) as client:
                 trust_hooks(client, root, config)
                 if not fresh:
                     resume = attach(client, root, config, resume)
@@ -720,10 +728,15 @@ def launch(root, settings, resume=None):
         owned = True
         with Client(socket_for(home)) as client:
             remote_state = client.call('remoteControl/status/read')
-        if remote_state['status'] in ('disabled', 'errored'):
-            raise RemoteError('ChatGPT remote enrollment is unavailable; the conversation remains local')
-        mode = 'connected' if remote_state['status'] == 'connected' else 'connecting'
-        report(home, root, mode, server=remote_state.get('serverName'), thread=resume)
+        if not remote:
+            if remote_state['status'] != 'disabled':
+                raise RemoteError('Could not confirm app access is off')
+            report(home, root, 'off', thread=resume)
+        else:
+            if remote_state['status'] in ('disabled', 'errored'):
+                raise RemoteError('ChatGPT remote enrollment is unavailable; the conversation remains local')
+            mode = 'connected' if remote_state['status'] == 'connected' else 'connecting'
+            report(home, root, mode, server=remote_state.get('serverName'), thread=resume)
         args = ['codex', '--remote', 'unix://' + str(socket_for(home)), '--no-alt-screen',
                 *flags(console_config(config, resume=bool(resume))), *(['resume', resume] if resume else [])]
         os.execvpe(args[0], args, environment(root, home, source))

@@ -798,6 +798,36 @@ class ContinuationTest(unittest.TestCase):
         self.assertEqual(self.client.goals[self.tid]['status'], 'active')
         self.assertEqual(len(self.client.setters()), 2)
 
+    def test_widened_checkpoint_after_refresh_survives_a_failed_read_and_resumes_once(self):
+        self.own('paused', paused_by='context refresh')
+        def widen(g):
+            g['checkpoints'][0].update(outcome='large outcome ' * 100, definition='verify ' * 390)
+        lead.update(self.root, widen)
+        self.socket.unlink()
+        self.assertIn('unavailable', continuation.tick(self.root)['error'])
+        self.socket.touch()
+        with patch.object(continuation, 'safe_arm', return_value=False):
+            continuation.tick(self.root)
+        self.assertFalse(self.client.setters())
+        result = continuation.tick(self.root)
+        continuation.tick(self.root)
+        self.assertEqual(len(self.client.setters()), 1)
+        self.assertEqual(result['last_status'], 'active')
+        self.assertNotIn('pending', result)
+        self.assertLessEqual(len(result['objective']), 4000)
+        self.assertIn('Work only on R1, R2.', result['objective'])
+        self.assertIn(progress.current(self.root)['definition'], result['objective'])
+        self.assertIn('colony progress', result['objective'])
+        for text in ('A', 'B'):
+            lead.update(self.root, lambda g: g['checkpoints'][0].update(definition=text * 5000, outcome='X' * 5000))
+            compact = self.objective()
+            self.assertLessEqual(len(compact), 4000)
+            self.assertIn('Work only on R1, R2.', compact)
+            self.assertIn('colony progress', compact)
+            self.assertEqual(progress.current(self.root)['definition'], text * 5000)
+            self.assertNotEqual(compact, result['objective'])
+            result = dict(objective=compact)
+
     def test_context_refresh_cannot_adopt_foreign_or_lift_person_pause(self):
         self.client.goals[self.tid] = dict(objective='Personal', status='active', createdAt=55)
         self.assertFalse(continuation.hold(self.root))

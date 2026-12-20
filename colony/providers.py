@@ -669,6 +669,8 @@ class Provider:
         """Keep its helper definitions at the project's tiers; returns the files changed."""
         return []
 
+    goal_limit = None
+
     def goal_client(self, root, timeout=15):
         """A client for its own goal per conversation, which bounded continuation pauses and resumes; a program
         without one is continued by a wake typed into its idle console (continuation.py)."""
@@ -3319,6 +3321,8 @@ class Codex(Provider):
     def conversation(self, payload):
         return payload.get("session_id"), payload.get("transcript_path")
 
+    goal_limit = 4000     # PROVIDER: thread/goal/set rejects longer objectives before changing the goal.
+
     @staticmethod
     def goal_client(root, timeout=15):
         """Codex keeps one native goal per thread, read and set over its app-server control socket."""
@@ -3330,7 +3334,7 @@ class Codex(Provider):
             from . import board
             why = codex_remote.remote_problem(root, board.project_settings(root)[0])
             raise FileNotFoundError("Native goal control is unavailable; bounded continuation is not active"
-                                    + (f": {why}" if why else " (its console is not running on app access)")
+                                    + (f": {why}" if why else " (its console has no local goal connection)")
                                     + ". The hold shown is still what holds the project.")
         return Client(socket, timeout=timeout)
 

@@ -1190,7 +1190,7 @@ class LeadTest(unittest.TestCase):
             self.assertNotIn(lead.role_text(member), text, 'who leads reaches the agent fresh at each session start')
             self.assertNotIn('Ownership generation', text)
             self.assertEqual(text.count('A pause point agreed with the person'), 1)
-            self.assertEqual('/goal' in text, key == 'codex', 'only Codex has a native goal')
+            self.assertEqual('(/goal)' in text, key == 'codex', 'only Codex has a native goal')
         self.assertNotIn('A pause point agreed with the person', board.BEGIN + board.JOIN)
         with (patch.object(board, 'root_of', return_value=self.root), patch.object(cli, '_hook_input', return_value={}),
               patch.object(providers, 'discover'), redirect_stdout(io.StringIO()) as out):
