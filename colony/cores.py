@@ -207,6 +207,18 @@ def free():
     return None
 
 
+def headroom():
+    """An advisory snapshot, never a reservation. Load also sees work outside the pool."""
+    memory = free()
+    count = total()
+    if memory is None or memory <= FLOOR or os.getloadavg()[0] >= count:
+        return ""
+    spare = len(set(pool(False, count)) - {i for i, _ in held(cores=count)})
+    if not spare:
+        return ""
+    return f"{spare} unreserved test slot{'s' if spare != 1 else ''} free, {memory >> 30} GiB available"
+
+
 def holders(top=3):
     """[(name, bytes)]: what holds the most memory now, by project (the COLONY_PROJECT its processes run for) or, for
     processes outside any project, by command."""

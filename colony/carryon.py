@@ -81,6 +81,46 @@ def startable(root):
     return roadmap_work(root)[0]
 
 
+def parallel_advice(root):
+    """On an existing lead turn only. Roadmap order can rule work out, never prove independence."""
+    from . import cores, lead, lessons, progress
+    try:
+        version = progress.current(root)
+        if not version or version['state'] != 'active':
+            return ""
+        g = lead.info(root)
+        me = str(root.resolve())
+        if g['lead'] != me or g['goals'].get(me, {}).get('error'):
+            return ""
+        if (not wanted(root, handoff=True, waits=[], notify_lead=True) or progress.hold(root, root)
+                or not (room := cores.headroom())):
+            return ""
+        scope = set(version['items'])
+        milestone = next(m for m in board.roadmap(root)['milestones'] if m['id'] == version['milestone'])
+        ready = set(startable(root)) - {i for c in progress.reviews(root) for i in c['items']}
+        group = [i['id'] for i in milestone['items'] if i['id'] in ready]
+        if len(group) < 2 or not scope.intersection(group):
+            return ""
+        claimed = work.of(root).helper_items
+        inside = [i for i in group if i in scope and i not in claimed][:5]
+        outside = [i for i in group if i not in scope and i not in claimed][:5]
+        # A change in load or a shrinking list is no reason to repeat the same options.
+        keys = [f"{version['id']}/{version['run']}/{i in scope}/{i}" for i in inside + outside]
+        if not keys or len(lessons.seen_in_window(root, "parallel", keys)) == len(keys):
+            return ""
+        parts = [f"At this check, {room}. Keep the priority moving."]
+        if inside:
+            parts.append("Check for independent work in scope (" + ", ".join(inside) +
+                         "). Run it in parallel where faster at equal quality.")
+        if outside:
+            parts.append("Outside this checkpoint (" + ", ".join(outside) +
+                         "), only add independent items if the person already authorized expansion "
+                         "and delivery won't wait. Use colony progress --define with --items and --words first.")
+        return " ".join(parts)
+    except Exception:
+        return ""  # Optional advice must never suppress the person's messages or break a checkpoint.
+
+
 def missing_checkpoint(root, ready):
     """A lead between accepted versions has work marked in progress but no checkpoint for it."""
     if not ready:
@@ -308,7 +348,7 @@ def tick(now=None):
         else:
             gap = missing_checkpoint(root, items) if accepted and not check_order else ""
             text = (f"[colony] {gap + ' ' if gap else ''}Idle, with roadmap items that can start: {', '.join(items[:6])}"
-                    f"{' and more' if len(items) > 6 else ''}. Carry on with the smartest next one toward the vision. "
+                    f"{' and more' if len(items) > 6 else ''}. Start the priority and run independent approved items alongside it where that saves time. "
                     f"The project lead starts the next approved checkpoint with colony progress --start ID, defining it if needed. "
                     # Dec 16 (dev report): "only work already approved to run alongside it" named nothing a lead could check
                     f"{REVIEW_ASIDE if not version and progress.reviews(root) else ''}"

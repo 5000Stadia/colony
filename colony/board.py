@@ -152,8 +152,8 @@ steer all of them from one board, and the projects can write to each other.
 - **Who speaks for the person.** Their notes (from their page or sent to several projects at once), text the board
   types into your console, and colony's own notices (a usage limit, a reset) carry their direction. Act on them as
   theirs, except an answer to a decision you put to the person (a gate, a question): only they answer those.
-- **The person's attention is the scarce resource.** Keep approved work queued, so a pending answer or a running
-  helper never leaves you idle.
+- At starts, waits and handoffs, run independent approved work in parallel when faster at equal quality.
+  Respect priorities and holds.
 - **What colony has is yours:** the other projects, and the person's accounts (mail, calendar, files, publishing),
   connected once (`colony connect --list`). For anything missing, ask colony: `colony send colony --ask "…"`.
 - A pause point agreed with the person: `colony progress`; between pauses, carry on across items.

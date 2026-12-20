@@ -1522,6 +1522,10 @@ def cmd_notes(a):
                     standing = role_text = rules_text = nest_text = ''
             except Exception:
                 pass
+        parallel = ""
+        if registered and not held_back and not goal_line and not os.environ.get("COLONY_HAND"):
+            from . import carryon
+            parallel = carryon.parallel_advice(root)
         def window_shown(ids):          # open decisions already listed in this window go by id only
             try:
                 return lessons.seen_in_window(root, "gates", ids)
@@ -1534,6 +1538,7 @@ def cmd_notes(a):
             _week_limit_line(root),
             board.open_gates_line(root, shown=window_shown) if spoke else "",
             role_text,
+            parallel,
             rules_text,
             lessons.session_text(root, a.session) if not held_back else '',
             nest_text,
@@ -2283,6 +2288,10 @@ def cmd_progress(a):
         group = lead.info(root)
         if first_pause and (advice := progress.pause_advice(root, group, current)):
             print(advice, file=sys.stderr)
+        if (a.start or a.resume) and not a.pause:
+            from . import carryon
+            if advice := carryon.parallel_advice(root):
+                print(advice, file=sys.stderr)
         report = dict(checkpoints=group['checkpoints'], current=current, continuation=receipt)
         if current and (warnings := progress.dependency_warnings(root, current)):
             report['dependency_warnings'] = warnings

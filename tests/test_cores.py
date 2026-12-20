@@ -28,6 +28,23 @@ class Pool(unittest.TestCase):
             self.addCleanup(lambda: [f.close() for f in got])
         return got
 
+    def test_headroom_counts_only_long_slots_and_checks_memory_and_outside_load(self):
+        with (patch.object(cores, 'folder', return_value=self.where),
+              patch.object(cores, 'total', return_value=6),
+              patch.object(cores, 'free', return_value=12 << 30) as memory,
+              patch.object(os, 'getloadavg', return_value=(2, 3, 4)) as load):
+            self.take(2, short=True)
+            self.take(1)
+            self.assertEqual(cores.headroom(), '3 unreserved test slots free, 12 GiB available')
+            for memory.return_value in (None, cores.FLOOR, 1):
+                self.assertFalse(cores.headroom())
+            memory.return_value = 12 << 30
+            load.return_value = (6, 2, 1)
+            self.assertFalse(cores.headroom())
+            load.return_value = (2, 1, 1)
+            self.take(3)
+            self.assertFalse(cores.headroom())
+
     def test_ownership_requires_a_live_matching_process_and_an_active_lock(self):
         with patch.dict(os.environ, COLONY_PROJECT=str(self.where)):
             files = self.take(2)

@@ -772,6 +772,66 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(continuation.status(self.root)['thread'], 'old-thread')
         sent.assert_not_called()
 
+    def test_parallel_advice_only_on_existing_lead_turns_and_once_for_the_same_options(self):
+        from colony import carryon, lessons
+        path = self.root / 'ROADMAP.md'
+        path.write_text(PLAN.replace('## M2', """- [ ] R5 Delivery (after R1)
+- [ ] R6 Compost (after R1)
+- [ ] R7 Shed (after R5)
+- [ ] R8 Tools (after R1)
+- [ ] R10 Soil. On hold: frost (after R1)
+- [ ] R11 Plants (after R1)
+
+## M2"""))
+        c = progress.define(self.root, 'M1', 'Garden', 'Delivered', items=['R2', 'R3'])
+        board.add_gate(self.root, 'Which tools?', item='R8')
+        lessons.new_window(self.root)
+        with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+              patch('colony.work.of') as work, patch.object(console, 'type_into') as sent,
+              patch('colony.cores.headroom', return_value='spare test capacity') as room,
+              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+            work.return_value.helper_items = {'R2', 'R6'}
+            lead.update(self.root, lambda g: g['checkpoints'].append(dict(id='other', state='review', items=['R11'])))
+            self.assertEqual(cli.main(['progress', '--start', c['id']]), 0)
+            self.assertEqual(json.loads(out.getvalue())['current']['items'], ['R2', 'R3'])
+            message = err.getvalue()
+            self.assertIn('spare test capacity', message)
+            self.assertIn('in scope (R3)', message)
+            self.assertIn('Outside this checkpoint (R5)', message)
+            self.assertIn('already authorized', message)
+            for item in ('R2', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11'):
+                self.assertNotIn(item, message)
+            room.return_value = 'more capacity'
+            self.assertFalse(carryon.parallel_advice(self.root))
+            path.write_text(path.read_text().replace('## M2', '- [ ] R12 New (after R1)\n## M2'))
+            self.assertIn('R12', carryon.parallel_advice(self.root))
+            self.assertEqual(progress.current(self.root)['items'], ['R2', 'R3'])
+            sent.assert_not_called()
+
+    def test_parallel_prompt_respects_stops_and_survives_missing_capacity_data(self):
+        from colony import carryon, lessons
+        c = progress.define(self.root, 'M1', 'Garden', 'Delivered', items=['R2', 'R3'])
+        progress.start(self.root, c['id'], source=self.root)
+        lessons.new_window(self.root)
+        with patch('colony.cores.headroom', return_value='room') as room:
+            with patch('colony.work.held', return_value='Throttle'):
+                self.assertFalse(carryon.parallel_advice(self.root))
+            progress.pause(self.root, True)
+            self.assertFalse(carryon.parallel_advice(self.root))
+            progress.pause(self.root, False)
+            room.side_effect = OSError('unavailable')
+            self.assertFalse(carryon.parallel_advice(self.root))
+            room.side_effect = None
+            room.return_value = ''
+            self.assertFalse(carryon.parallel_advice(self.root))
+            room.return_value = 'room'
+            with (patch.object(board, 'root_of', return_value=self.root), patch('colony.context.register', return_value=True),
+                  patch.object(cli, '_take'), patch('sys.stdin', io.StringIO('{}')), redirect_stdout(io.StringIO()) as out):
+                self.assertEqual(cli.main(['notes', '--deliver']), 0)
+            self.assertIn('in scope (R2, R3)', out.getvalue())
+            self.assertNotIn('Outside this checkpoint', out.getvalue())
+            self.assertFalse(carryon.parallel_advice(self.root))
+
     def test_lead_pause_surfaces_same_milestone_options_once_without_changing_scope(self):
         path = self.root / 'ROADMAP.md'
         path.write_text(PLAN.replace('## M2', '''- [ ] R5 Delivery (after R1)

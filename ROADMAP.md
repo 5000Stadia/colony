@@ -411,6 +411,7 @@ n6d9352bd).
 - [x] R346 Scoped leadership in a nest, with a milestone glance, next-turn information and progress judged against the vision (related: R246, R244, R301)
 - [x] R349 Let a nest leader guide a project's direction within an explicitly delegated scope (related: R346)
 - [x] R353 Notify the nearest responsible nest leader once when a project has stalled with unfinished work on hold and no recorded follow-up (related: R346, R349)
+- [x] R354 Start independent approved work in parallel by default and show the lead where capacity could help (related: R228, R239, R353)
 
 ## M14 — Find a service and see what setup requires
 

@@ -1,5 +1,9 @@
 # Running tests
 
+Run independent checks together where faster. Use separate fixtures and ports. For suites that scale, set the
+runner's worker count and request that many cores with `colony run --cpus N -- CMD`. The pool reserves capacity.
+The runner starts the workers. Respect project limits and leave timing-sensitive checks enough room.
+
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
 is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can

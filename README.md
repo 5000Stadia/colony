@@ -425,6 +425,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Colony checks both main models at their selected efforts on the same Intelligence Index. The destination must
   match the current score or reach the low end of the lead's target range. If either score is missing or the
   destination falls short, the lead stays where it is.
+- **Parallel work** is the default. Leads keep the priority moving and start independent approved work
+  alongside it when that saves time at the same quality. During existing turns Colony can point out
+  ready candidates and spare test capacity. The lead checks shared files, test hosts and dependencies.
+  This adds no scheduled model calls, extends no checkpoint and leaves usage limits in force.
 - **Turbo:** when a program's weekly usage runs behind pace by more than 12, 9, 6 and 3 points on days 3 to 6
   of its week (not in the first two days; on the last, by its hourly forecast, aiming for 99% the hour before the
   reset), projects with queued work can go deeper on approved work or research a topic you type.
