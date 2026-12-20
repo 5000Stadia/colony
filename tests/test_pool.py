@@ -1708,6 +1708,43 @@ class CodexLedTest(unittest.TestCase):
         self.assertEqual(record["kept"], "explicit program override")
         self.assertEqual(record["pick"]["effort"], "max")
 
+    def test_a_second_reservation_cannot_overwrite_the_next_native_start(self):
+        from colony import cli
+        self.goes = dict(self.AWAY)
+
+        def reserve(task, tier="routine"):
+            out = io.StringIO()
+            with patch("sys.stdout", out), patch("sys.stderr", out):
+                code = cli.main(["hand", "--start", tier, "--program", "codex", "--description", task, "--why", task])
+            return code, out.getvalue()
+
+        self.assertEqual(reserve("first")[0], 0)
+        original = hand._kept(self.root)["routine"]
+        for task in ("second", "third"):
+            code, said = reserve(task, "colony-routine")
+            self.assertEqual(code, 1)
+            self.assertIn("already reserved", said)
+            self.assertIn("colony-routine", said)
+            self.assertEqual(hand._kept(self.root)["routine"], original)
+        self.assertEqual(reserve("independent", "chores")[0], 0)
+        for task in ("first", "second", "third"):
+            if task != "first":
+                self.assertEqual(reserve(task)[0], 0)
+            out, started = self.hook(self.payload(task_name=task))
+            self.assertEqual(out.strip(), "{}")
+            started.assert_not_called()
+        self.assertIn("chores", hand._kept(self.root))
+        out, _ = self.hook(self.payload(task_name="ordinary"))
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_an_unused_reservation_expires_before_the_next_one(self):
+        def reserve(reason, now):
+            return hand.begin(self.root, "routine", "", str(self.root), program="codex", asked=reason, now=now)[1]
+        self.assertTrue(reserve("first", self.now))
+        self.assertFalse(reserve("too soon", self.now + hand.KEPT_FOR - 1))
+        self.assertTrue(reserve("next", self.now + hand.KEPT_FOR))
+        self.assertEqual(hand._kept(self.root)["routine"]["why"], "next")
+
     def test_an_explicit_home_override_is_used_even_when_the_pool_already_picks_home(self):
         _, ok = hand.begin(self.root, "routine", "", str(self.root), program="codex", asked="Keep one on Codex.")
         self.assertTrue(ok)

@@ -253,9 +253,15 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
             return "Project permissions do not allow a standalone blind review. No helper started.", False
     if program == providers.key(home) and not blind:   # their own program: the next start by name stays here
         with board.board_lock("hand-kept"):
-            board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})
+            kept = _kept(root)
+            when = time.time() if now is None else now
+            if _pending(kept, tier, when):
+                return (f"The next {tier} helper is already reserved. No new reservation was made. "
+                        f"Start the reserved helper by name ({home.helper_name(tier)}) before reserving another.", False)
+            kept[tier] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "why": asked.strip()}
+            board.save_json(folder(root) / KEPT, kept)
         return (f"Colony keeps the next {tier} helper on {home.label}, as the person asked: start it by its name "
-                f"({home.helper_name(tier)}).", True)
+                f"({home.helper_name(tier)}) before reserving another of this tier.", True)
     if not brief.strip():
         return "No brief: give the helper's brief on stdin, word for word.", False
     if program:
@@ -343,6 +349,10 @@ def _kept(root):
 EXPLICIT = "explicit program override"
 
 
+def _pending(kept, tier, now):
+    return tier in kept and now - board.epoch(kept[tier]["at"]) < KEPT_FOR
+
+
 def _explicit_home(root, tier, now=None, use=True):
     """Whether the person asked for the next start of this tier at home, consuming the request on start."""
     now = time.time() if now is None else now
@@ -350,7 +360,7 @@ def _explicit_home(root, tier, now=None, use=True):
         return False
     with board.board_lock("hand-kept"):
         kept = _kept(root)
-        if tier not in kept or now - board.epoch(kept[tier]["at"]) >= KEPT_FOR:
+        if not _pending(kept, tier, now):
             return False
         if use:
             board.save_json(folder(root) / KEPT, {k: v for k, v in kept.items() if k != tier})

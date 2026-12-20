@@ -2867,7 +2867,8 @@ def main(argv=None):
                      help="amend a running hand. For a completed hand, continue from its report and branch")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
-                   "helper, in place of colony's pick (--why: their ask). Without --blind their own program keeps the next start by name here")
+                   "helper, in place of colony's pick (--why: their ask). On the lead's program without --blind, "
+                   "reserve one native start per tier. Start it by name before reserving another of that tier.")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
     p.add_argument("--blind", action="store_true", help="with --start from an empty scratch folder outside the project, "
                    "run independently on the selected program without project startup instructions or shared notes")
