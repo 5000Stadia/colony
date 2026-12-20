@@ -4685,30 +4685,37 @@ class LingeringTest(BoardBase):
         from colony import lingering as L
         if not hasattr(os, "eventfd"):
             self.skipTest("no eventfd here")
-        done = Path(self.tmp.name) / "woke"
+        markers = Path(self.tmp.name)
         child = subprocess.Popen([sys.executable, "-c", (
             "import os, sys\n"
             "e = os.eventfd(0)\n"
             "for line in sys.stdin:\n"
             "    if line.strip() == 'wake':\n"
             "        for _ in range(5): os.eventfd_write(e, 1)\n"
-            "        os.mkdir(sys.argv[1])\n"
             "    else:\n"
-            "        os.write(1, b'x' * 78)\n"), str(done)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            "        os.write(1, b'x' * 78)\n"
+            "    os.mkdir(os.path.join(sys.argv[1], line.strip()))\n"), str(markers)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.communicate)
         self.addCleanup(child.kill)
-        child.stdin.write(b"say\n"); child.stdin.flush()
-        self.assertEqual(len(child.stdout.read(78)), 78)
+
+        # Reading the pipe can wake us before the writer returns and /proc accounts for the write.
+        def step(command):
+            child.stdin.write((command + "\n").encode()); child.stdin.flush()
+            if command != "wake":
+                self.assertEqual(len(child.stdout.read(78)), 78)
+            marker = markers / command
+            for _ in range(500):
+                if marker.exists():
+                    return
+                time.sleep(0.01)
+            self.fail(f"Child did not finish {command}")
+
+        step("first")
         first = L._written(child.pid)
         self.assertGreaterEqual(first, 78, "what it wrote before colony first looked counts")
-        child.stdin.write(b"wake\n"); child.stdin.flush()
-        for _ in range(500):
-            if done.exists():
-                break
-            time.sleep(0.01)
-        self.assertTrue(done.exists())
+        step("wake")
         self.assertEqual(L._written(child.pid), first, "five 8-byte wake-ups are not output")
-        child.stdin.write(b"say\n"); child.stdin.flush()
-        self.assertEqual(len(child.stdout.read(78)), 78)
+        step("second")
         self.assertEqual(L._written(child.pid), first + 78, "progress written to a pipe still is")
         entry = L._entry(child.pid, "codex exec")
         self.assertEqual(entry["wrote"], first + 78)
@@ -15305,8 +15312,9 @@ class PhonePageTest(HoursBase):
         self.assertIn("html.cpsmall .chat details.needs[open] { bottom:calc(var(--stko, 64px) + 4px)", board.CSS,
                       "open, the full width above the pill: beside a wide one it was left half the screen")
         self.assertIn("'--stko', Math.round(Math.max(ownRoom, lift + playerRoom))", board.PLAYER)
-        self.assertIn("'--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : bar.offsetHeight)))", board.PLAYER,
-                      "the panel clears the player and the chat composer")
+        self.assertIn("const playerRoom = Math.max(0, bar.offsetHeight - overlap) + receiptRoom", board.PLAYER)
+        self.assertIn("'--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : playerRoom)))", board.PLAYER,
+                      "the panel clears the receipt, the player and the chat composer")
         # an answer typed in it: the keyboard parts the visible part from the page, which hid it and took the typing
         # (the person: "if I tap it it immediately ejects focus and I can't type anything"); it stays, at the top
         self.assertIn("nd.contains(document.activeElement) && document.activeElement.matches('textarea, input')", board.PLAYER)
