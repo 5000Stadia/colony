@@ -673,7 +673,7 @@ def _colour_at(path, stamp):
     return c if c in PALETTE else None
 
 
-def project_settings(root, changes=None):
+def project_settings(root, changes=None, *, pooled_main=False):
     """A project's own choices, each falling back to the global setting when not made."""
     path = Path(root) / ".board" / "settings.json"
     own = json.loads(path.read_text()) if path.exists() else {}
@@ -733,6 +733,8 @@ def project_settings(root, changes=None):
                 raise KeyError(k)
             else:
                 own[k] = v
+        if pooled_main:
+            own['pooled_main'] = True
         own.pop("preferred", None)                  # R196 returned to this provider before placement was by pace
         path.parent.mkdir(exist_ok=True)
         save_json(path, own, indent=2, newline=True)
@@ -2215,6 +2217,12 @@ def track(path, register=True, private=False, described=""):
                               ((root / ".git").exists() and bool(git(root, "rev-parse", "--verify", "-q", "HEAD").strip())))
     if not shared and not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", str(root)], check=True)
+    first_track = not any((root / '.board' / name).exists() for name in ('vision.jsonl', 'vision-installed'))
+    if first_track and not shared:
+        from . import selection
+        family = selection.first_lead(root, private or is_private(root))
+        if family:
+            project_settings(root, {'provider': family}, pooled_main=True)
     if private:
         if providers.of(root).private_files is None:
             raise ValueError(f"{providers.of(root).label} reads its instructions only from a file the project may "
@@ -2224,7 +2232,6 @@ def track(path, register=True, private=False, described=""):
         own = json.loads(settings.read_text()) if settings.exists() else {}
         settings.write_text(json.dumps(dict(own, private=True), indent=2) + "\n")
     (root / ".board").mkdir(exist_ok=True)
-    first_track = not any((root / '.board' / name).exists() for name in ('vision.jsonl', 'vision-installed'))
     ident(root)                                    # its identity, wherever its folder goes (R127)
     from . import lead
     paired = lead.group(root)
@@ -12330,6 +12337,9 @@ PROVIDER_FIELDS = """
   const box = document.currentScript.previousElementSibling, data = JSON.parse(box.dataset.providers);
   const provider = box.querySelector('[name=provider]'), pick = box.querySelector('[name=model_pick]');
   provider.addEventListener('change', () => {
+    box.querySelectorAll('[data-tiers-for]').forEach(line => {
+      line.hidden = !!provider.value && provider.value !== line.dataset.tiersFor;
+    });
     pick.replaceChildren(...data[provider.value].map(v => {
       const option = document.createElement('option'); option.value = v[0]; option.textContent = v[1]; return option;
     }));
@@ -12343,16 +12353,17 @@ def bench_framing(key):
     return bench.framing(key)
 
 
-def provider_fields(cur, model, effort, blank):
+def provider_fields(cur, model, effort, blank, *, new=False, root=None):
     """An explicit Auto pair: saving unrelated settings cannot create a model pin."""
     from . import providers as pv, selection
-    cur = cur or registry()['settings']['provider']
-    data = {}
+    settings = registry()['settings']
+    pooled = new and not settings.get('model') and settings['auto_balance'] == 3
+    cur = '' if pooled else cur or settings['provider']
+    data = {'': [('auto', 'Highest eligible intelligence')]} if pooled else {}
     for family, provider in pv.PROVIDERS.items():
         if pv.usable(provider):
-            settings = registry()['settings']
             pin = settings if family == settings['provider'] else (settings.get('main_models') or {}).get(family)
-            chosen = selection.resolve(family, 'main', pin if blank == 'global' else None)
+            chosen = selection.resolve(family, 'main', pin if blank == 'global' else None, root if selection.pooled(root) else None)
             label = f"Auto: {chosen['model']}" + (f" at {chosen['effort']}" if chosen['effort'] else '')
         else:
             label = 'Auto'
@@ -12368,14 +12379,18 @@ def provider_fields(cur, model, effort, blank):
             selected = model + ':' + (chosen['effort'] or '')
     if model and selected not in dict(data[cur]):
         data[cur].append((selected, f'{model} at {effort or "unspecified effort"} (current pick)'))
+    framing = ''.join(f"<p class='muted' data-tiers-for='{e(k)}'{' hidden' if cur and cur != k else ''}>"
+                      f"{e(p.label)} · {e(line)}</p>" for k, p in pv.PROVIDERS.items()
+                      if pv.usable(p) and (line := bench_framing(k)))
     return (f"<div class='provider-fields' data-providers='{e(json.dumps(data))}'>"
-            "<label>Provider <select name='provider'>" + ''.join(
+            "<label>Provider <select name='provider'>"
+            + ("<option value='' selected>Auto across programs</option>" if pooled else "") + ''.join(
                 f"<option value='{e(k)}'{' selected' if k == cur else ''}{'' if pv.usable(p) else ' disabled'}>{e(p.label)}{'' if pv.usable(p) else ' (not installed)' if not pv.installed(p) else ' (off in Settings)'}</option>"
                 for k, p in pv.PROVIDERS.items()) + '</select></label>'
             + "<label>Model and effort <select name='model_pick'>" + ''.join(
                 f"<option value='{e(v)}'{' selected' if v == selected else ''}>{e(label)}</option>" for v, label in data[cur])
             + "</select> <a href='/models'>ⓘ benchmarks</a></label>"
-            + f"<p class='muted'>{e(bench_framing(cur))}</p></div>"
+            + framing + "</div>"
             + f"<script>{PROVIDER_FIELDS}</script>")
 
 
@@ -12448,7 +12463,7 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
         placement = (f"<input type='hidden' name='shown_provider' value='{providers.key(prog)}'>"
                      f"<label>Program placement {opt('program_mode', modes, program_mode(root, own))}</label>")
     return (f"<form method='post' action='{action}' class='options'><input type='hidden' name='p' value='{pid}'>"
-            + provider_fields(own.get("provider", ""), own.get("model", ""), own.get("effort", ""), "global")
+            + provider_fields(own.get("provider", ""), own.get("model", ""), own.get("effort", ""), "global", new=not root, root=root)
             + placement +
             (f"<label>Permissions {opt('permissions', [(k, v) for k, v in names.items()], own.get('permissions') or g['permissions'])}</label>"
              if permissions else "")
@@ -12527,6 +12542,11 @@ def auto_balance_fields(root=None, *, preview=False):
         accepted = state['accepted'].get(common)
         blocked = state['blocked'].get(common, [])
         if root:
+            if own.get('pooled_main') and role == 'main' and settings['auto_balance'] == 3:
+                held = state['accepted'].get(common + '@pool') or accepted
+                local = selection.key(family, role, root)
+                return [('default', blocked, held), ('own', state['blocked'].get(local, []),
+                                                     state['accepted'].get(local) or accepted)]
             local = selection.key(family, role, root)
             local_accepted = state['accepted'].get(local) or accepted
             local_blocked = state['blocked'].get(local, [])
@@ -12538,7 +12558,10 @@ def auto_balance_fields(root=None, *, preview=False):
         for family in families:
             for role in roles:
                 for scope, blocked, held in sources(family, role):
-                    pick = selection.recommended(family, role, level, by_role, blocked, held=held)
+                    if scope == 'default' and own.get('pooled_main') and role == 'main' and level == 3:
+                        pick = selection.strongest_main(family, by_role, state)
+                    else:
+                        pick = selection.recommended(family, role, level, by_role, blocked, held=held)
                     waiting = bool(pick and settings['model_adoption'] == 'ask' and pick['model'] not in state['approved'])
                     text = (describe(pick) + (' · approval required' if waiting else '') + '. ' + pick['why']) if pick else 'Missing comparable evidence; retain accepted pick.'
                     dot = dot_ids.get((family, pick['model'], pick['effort']), '') if pick else ''
@@ -17001,7 +17024,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/add" and form.get("path"):
                 folder = Path(form['path']).expanduser().resolve()
                 original = next((p for p in projects() if workdir(p).resolve() == folder), None)
-                family = chosen.get('provider') or reg['settings']['provider']
+                family = chosen.get('provider') or (providers.key(providers.of(original)) if original else reg['settings']['provider'])
                 if original and (providers.of(original) is not providers.get(family) or form.get('role')):
                     if form.get('role') not in ('lead', 'helper'):
                         return self._send(200, duplicate_agent_page(reg, original, chosen).encode())

@@ -158,6 +158,67 @@ def recommended(family, role, balance, by_role, blocked, *, held=None):
     return chosen if chosen and pair(chosen) not in blocked else None
 
 
+def lead_order(point):
+    return -point['score'], point['cost'] if point['cost'] is not None else float('inf'), point['model'], point['effort'] or ''
+
+
+def strongest_main(family, by_role, state):
+    """A separate Auto choice for pooled leads. No two-point discount or incumbent preference."""
+    entries, top, floor = by_role['main']
+    common = key(family, 'main')
+    blocked = state['blocked'].get(common, []) + state['blocked'].get(common + '@pool', [])
+    points = (p for p in intelligence.pairs(entries) if p['family'] == family and pair(p) not in blocked)
+    best = min(points, key=lead_order, default=None)
+    if best:
+        evidence = dict(best, ceiling=top['score'], floor=floor, target=best['score'])
+        return dict(pair(best), policy=intelligence.POLICY, evidence=evidence,
+                    why=f"Highest eligible lead score. Index {best['score']:g} ({best['version']})")
+
+
+def pooled(root):
+    if not root:
+        return False
+    settings, own = board.project_settings(root)
+    return own.get('pooled_main') and 'auto_balance' not in own and settings['auto_balance'] == 3
+
+
+def launch_key(family, role, root):
+    if role == 'main' and pooled(root):
+        return key(family, role) + '@pool'
+    return key(family, role, scope(root))
+
+
+def first_lead(root, private=False):
+    """Choose once, before wiring. Subsequent moves still go through the lead handoff checks."""
+    from . import pool, usage
+    settings, own = board.project_settings(root)
+    if (any(own.get(k) for k in ('provider', 'model', 'effort')) or board.program_mode(root) != 'auto'
+            or settings.get('model') or 'auto_balance' in own or settings['auto_balance'] != 3):
+        return None
+    points = intelligence.pairs(pools(read())['main'][0])
+    families = [k for k, p in providers.PROVIDERS.items() if providers.usable(p)
+                and (not private or p.private_files is not None)]
+    if not points and settings['provider'] in families:
+        return None
+    families = [k for k in families if not usage.builds_stop(k)]
+    # A fresh installation may have no week readings yet. Prefer verified capacity when available.
+    ready = [k for k in families if not pool.agent_room(k, root)]
+    families = ready or [k for k in families if pool.week(k)[0] is None]
+    if not families:
+        return None
+    state = reconcile()
+    choices = []
+    for family in families:
+        pin = pin_of(None, 'main', family) or {}
+        common = key(family, 'main')
+        chosen = pin if pin.get('model') else state['accepted'].get(common + '@pool') or state['accepted'].get(common)
+        if chosen and concrete(family, chosen):
+            choices.extend(p for p in points if p['family'] == family and same(p, chosen))
+    if choices:
+        return min(choices, key=lead_order)['family']
+    return settings['provider'] if settings['provider'] in families else families[0]
+
+
 def recommendations(state):
     """Rank eligible evidence without changing the ledger; a rejection applies to all roles."""
     by_role = pools(state)
@@ -179,6 +240,12 @@ def recommendations(state):
                 chosen = recommended(family, role, balance, by_role, blocked, held=held)
                 if chosen:
                     out[ident] = dict(chosen, scope=str(root)) if root else chosen
+    for family, provider in providers.PROVIDERS.items():
+        if not providers.usable(provider):
+            continue
+        chosen = strongest_main(family, by_role, state)
+        if chosen:
+            out[key(family, 'main') + '@pool'] = chosen
     return out
 
 
@@ -300,7 +367,7 @@ def reconcile():
                 state['accepted'][ident] = dict(chosen)  # refresh evidence without inventing a launch change
                 continue
             model = chosen['model']
-            if model in state['approved'] or policy == 'automatic':
+            if model in state['approved'] or policy == 'automatic' or (initial and ident.endswith('@pool')):
                 if model not in state['approved']:
                     state['approved'].append(model)
                 switch(state, ident, chosen, 'Benchmark recommendation')
@@ -319,7 +386,9 @@ def reconcile():
 
 def auto(family, role, root=None):
     state = read()
-    ident = key(family, role, scope(root))
+    ident = launch_key(family, role, root)
+    if ident.endswith('@pool') and ident not in state['accepted']:
+        ident = key(family, role)
     # Reconcile a new ranking policy once through the same adoption rules as a change in scores.
     if (state.get('recovery') or state.get('policy') != intelligence.POLICY
             or not concrete(family, state['accepted'].get(ident))):
@@ -508,6 +577,8 @@ def project_roots():
 def role_label(ident):
     family, role = ident.split(':', 1)
     role, _, project = role.partition('@')
+    if project == 'pool':
+        return providers.get(family).label + ' · pooled project leads'
     project_name = next((r.name for r in project_roots() if key(family, role, r) == ident), project)
     label = {'main': 'main agents'}.get(role, role)
     if role in bench.TIERS:
@@ -524,7 +595,7 @@ def affected(ident, before, after):
     for root in project_roots():
         if not root.exists() or providers.key(providers.of(root)) != family:
             continue
-        if key(family, role, scope(root)) != ident:
+        if launch_key(family, role, root) != ident:
             continue
         if role == 'main':
             own = board.project_settings(root)[1]

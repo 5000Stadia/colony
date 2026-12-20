@@ -361,9 +361,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Suggestions never add work to the roadmap automatically.
 - **Models chosen from evidence:** Auto picks each role's model and effort from Artificial Analysis's
   Intelligence Index and cost per task (a free key, in Settings), among the models your programs can run; an
-  older version a newer one has replaced is left out, and a setting they don't measure isn't weighed. Each role
-  aims at a score between a ceiling (the top score any program reaches) and a floor (where, across programs, a
-  further point turns sharply dearer): the project's agent halfway, routine helpers a quarter of the way, chores at
+  older version a newer one has replaced is left out, and a setting they don't measure isn't weighed.
+  With the default settings, a new project starts on the highest scoring eligible model and effort across
+  programs. Lower task cost breaks a tie. This is an Auto choice, so a better approved model can take over.
+  Explicit choices still apply. Existing projects keep their leads, and later moves still follow the pace and
+  handoff checks. For the slider and provider-specific choices, each role aims at a score between a ceiling
+  (the top score any program reaches) and a floor (where, across programs, a further point turns sharply dearer).
+  The targets are the project's agent halfway, routine helpers a quarter of the way, chores at
   the floor, step-up and consultants at the ceiling. Each program then takes, from its own best buys (settings no
   cheaper one outscores), the cheapest within two points of the target, else the nearest. The Auto slider
   (Intelligence → Balanced → Economy) moves every target by a sixth of that span a step. The

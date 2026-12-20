@@ -61,6 +61,9 @@ from pathlib import Path
 def _runnable(chosen):
     """Refuse a provider whose program isn't on this machine, before anything is made or wired."""
     from . import board, providers
+    if not any(chosen.get(k) for k in ("provider", "model", "effort")) and any(
+            providers.usable(p) for p in providers.PROVIDERS.values()):
+        return
     p = providers.get(chosen.get("provider") or board.registry()["settings"]["provider"])
     if not providers.usable(p):
         raise SystemExit(f"colony: {providers.unusable(p)}; choose another with --provider"

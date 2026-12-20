@@ -316,6 +316,7 @@ class December14TargetsTest(BoardBase):
                         for family, models in self.market.items() for model, results in models.items()
                         for effort, (score, cost) in zip(levels, results)]
         for obj, name, value in (
+                (usage, 'reading', lambda k: None),
                 (bench, 'standings', lambda: self.entries),
                 (providers, 'available', lambda p: [(m, m) for m in self.market[providers.key(p)]]),
                 (providers, 'efforts_of', lambda p, m: levels),
@@ -324,6 +325,69 @@ class December14TargetsTest(BoardBase):
             patcher = patch.object(obj, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_new_lead_compares_exact_efforts_before_wiring_and_stays_auto(self):
+        from colony import console
+        root = self.root.parent / 'start'
+        root.mkdir()
+        board.track(root)
+        self.assertEqual(providers.key(providers.of(root)), 'codex')
+        self.assertTrue((root / 'AGENTS.md').is_file())
+        self.assertEqual(board.program_mode(root), 'auto')
+        self.assertFalse(board.project_settings(root)[1].get('model'))
+        self.assertEqual(selection.pair(selection.main(root)), {'model': 'gpt-6.3-astra', 'effort': 'max'})
+        self.assertEqual(selection.auto('codex', 'main')['effort'], 'high')
+        self.assertEqual(selection.helper(root, 'routine')['effort'], 'xhigh')
+        with patch.object(console, 'COMMAND', None):
+            command = console.command('start', root)
+            self.assertIn('gpt-6.3-astra', command)
+            self.assertIn('max', command)
+        with patch.object(selection, 'first_lead', side_effect=AssertionError):
+            board.track(root)
+        self.assertEqual(selection.main(root)['effort'], 'max')
+        board.project_settings(root, {'model': 'gpt-6.2-sol', 'effort': 'low'})
+        self.assertEqual(selection.main(root)['effort'], 'low')
+        board.project_settings(root, {'model': '', 'effort': '', 'auto_balance': 4})
+        self.assertEqual(selection.main(root)['model'], 'gpt-6.2-sol')
+
+    def test_new_lead_uses_intelligence_first_cost_only_for_a_tie(self):
+        opus = next(e['pair'] for e in self.entries if e['model'] == 'claude-opus-5-5' and e['pair']['effort'] == 'max')
+        opus.update(score=65, cost=20)
+        self.assertEqual(selection.first_lead(self.root), 'claude')
+        opus['score'] = 64
+        self.assertEqual(selection.first_lead(self.root), 'codex')
+        opus['cost'] = 1
+        self.assertEqual(selection.first_lead(self.root), 'claude')
+
+    def test_new_lead_respects_caps_declines_and_explicit_settings(self):
+        from colony import usage
+        with patch.object(usage, 'builds_stop', side_effect=lambda k: k == 'codex'):
+            self.assertEqual(selection.first_lead(self.root), 'claude')
+        with patch.object(usage, 'spent', side_effect=lambda k: ['gpt-6.3-astra'] if k == 'codex' else []):
+            self.assertEqual(selection.first_lead(self.root), 'claude')
+        with selection.transaction() as state:
+            state['rejected'].append('gpt-6.3-astra')
+        self.assertEqual(selection.first_lead(self.root), 'claude')
+        board.project_settings(self.root, {'provider': 'codex'})
+        self.assertIsNone(selection.first_lead(self.root))
+        self.assertEqual(providers.key(providers.of(self.root)), 'codex')
+
+    def test_new_lead_respects_missing_capacity_and_requires_approval_before_switching(self):
+        from colony import usage
+        with patch.object(usage, 'reading', side_effect=lambda k: None if k == 'codex' else
+                          {'windows': {'weekly': {'used': 25, 'resets_at': None}}}):
+            self.assertEqual(selection.first_lead(self.root), 'claude')
+        selection.reconcile()
+        board.set_setting('model_adoption', 'ask')
+        # A new measured model outranks both accepted leads, but still awaits adoption.
+        with patch.dict(self.market['claude'], {'claude-next': []}):
+            self.entries.append(dict(model='claude-next', pair=dict(model='claude-next', effort='max',
+                                     family='claude', score=69, cost=5, version='v5')))
+            self.assertEqual(selection.first_lead(self.root), 'codex')
+            pending = selection.read()['pending']['claude-next']
+            self.assertIn('claude:main@pool', pending['roles'])
+            selection.decide('claude-next', pending['id'], 'approve')
+            self.assertEqual(selection.first_lead(self.root), 'claude')
 
     def test_balanced_auto_uses_the_shared_knee_and_role_ceilings(self):
         state = selection.reconcile()
@@ -436,8 +500,8 @@ class GoalSliderTest(BoardBase):
         board.project_settings(self.root, {'provider':'codex'})
         self.other=Path(self.tmp.name)/'other'
         self.other.mkdir()
-        board.track(self.other)
         board.project_settings(self.other, {'provider':'codex'})
+        board.track(self.other)
         selection.reconcile()
 
     def test_project_slider_changes_main_helpers_only_for_that_project(self):

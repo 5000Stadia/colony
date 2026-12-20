@@ -826,7 +826,7 @@ class PrivateTest(BoardBase):
         self.assertEqual((self.repo / "CLAUDE.md").read_bytes(), self.own)
 
     def test_track_private_keeps_everything_out_of_git(self):
-        out = self.cli("track", str(self.repo), "--private")
+        out = self.cli("track", str(self.repo), "--private", "--provider", "claude")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("Private:", out.stdout)
         self.assertTrue(board.is_private(self.repo))
@@ -7389,8 +7389,10 @@ class ProjectSettingsTest(BoardBase):
             port = httpd.server_address[1]
             page = urllib.request.urlopen(f"http://127.0.0.1:{port}/add?for=project&dir={self.tmp.name}").read().decode()
             self.assertIn(">Claude Code</option>", page)
-            self.assertIn("<option value='claude-opus-5-5:medium'>Opus 5.5 at medium</option>", page, "exact models are suggested, by name")
-            self.assertIn("<option value='claude' selected>Claude Code</option>", page, "a new project starts filled in")
+            options = json.loads(html.unescape(re.search(r"data-providers='([^']+)'", page).group(1)))
+            self.assertIn(['claude-opus-5-5:medium', 'Opus 5.5 at medium'], options['claude'])
+            self.assertIn("<option value='auto' selected>Highest eligible intelligence</option>", page)
+            self.assertIn("<option value='' selected>Auto across programs</option>", page)
             self.assertNotIn(">global<", page)
             for name, provider in (("seeds", "claude"), ("soil", "other")):
                 data = urllib.parse.urlencode({"within": self.tmp.name, "name": name, "provider": provider, "model_pick": "claude-opus-5-5:medium" if provider == "claude" else "big-1:deep"}).encode()
