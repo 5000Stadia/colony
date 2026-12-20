@@ -1369,10 +1369,17 @@ def _read_roadmap(root, text):
     return dict(got, milestones=milestones)
 
 
-def predecessors_done(item, items):
+def predecessors(item):
     """List order sequences work yet to start. A lead who has taken up an item still observes its named prerequisites."""
-    dependencies = item["links"] if item["state"] == "doing" else item["after"]
-    return all(items.get(previous, {}).get("state") in (None, "done", "verify") for previous in dependencies)
+    return item["links"] if item["state"] == "doing" else item["after"]
+
+
+def unfinished_predecessors(item, items):
+    return [previous for previous in predecessors(item) if items.get(previous, {}).get("state") not in (None, "done", "verify")]
+
+
+def predecessors_done(item, items):
+    return not unfinished_predecessors(item, items)
 
 
 def _roadmap(text, shared, *, order_only=False):

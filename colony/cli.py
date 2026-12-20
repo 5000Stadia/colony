@@ -2276,6 +2276,8 @@ def cmd_progress(a):
         receipt = continuation.status(root)
         group = lead.info(root)
         report = dict(checkpoints=group['checkpoints'], current=current, continuation=receipt)
+        if current and (warnings := progress.dependency_warnings(root, current)):
+            report['dependency_warnings'] = warnings
         scope = continuation.scope(group, root)
         completed = receipt.get('completed_scope')
         if not providers.supplies(providers.of(root), 'goal_client'):

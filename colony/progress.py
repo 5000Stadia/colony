@@ -194,6 +194,21 @@ def objective(root, member):
             'Later waits for the person’s direction. ' + LEAD_HANDOFF)
 
 
+def dependency_warnings(root, checkpoint):
+    """Recognized tags have already been stripped from the item text. Never guess dependencies from prose."""
+    items = board.items(board.roadmap(root))
+    warnings = []
+    for key in checkpoint['items']:
+        item = items.get(key)
+        if item and item['state'] in ('todo', 'doing') and re.search(r'\(after\s+R\d+\b', item['text'], re.I):
+            deps = board.predecessors(item)
+            source = 'named' if item['links'] else 'by list order'
+            actual = f"{', '.join(deps)} ({source})" if deps else 'none'
+            warnings.append(f"{key}: unparsed (after …) tag. Use (after R1, R2) with prose outside. "
+                            f"Effective predecessors: {actual}.")
+    return warnings
+
+
 def hold(root, member, *, include_refresh=True):
     g, c = lead.info(root), current(root)
     member = str(Path(member).resolve())
@@ -241,16 +256,22 @@ def hold(root, member, *, include_refresh=True):
         said = '; '.join(f"{item['id']}: {board.short(line, 90)}" for item in remaining
                          if (line := board.hold_line(item['text'] + '\n' + item['desc'], board.item_details(root, item['id']))))
         return 'roadmap work is on hold' + (f' ({said})' if said else '')
+    waits = []
     for item in remaining:
-        if item['held'] or not board.predecessors_done(item, items):
+        if item['held']:
+            continue
+        if pending := board.unfinished_predecessors(item, items):
+            reason = '' if item['links'] else ' by list order'
+            waits.append(f"{item['id']} waits for {', '.join(pending)}{reason}")
             continue
         if str(lead.owner(root, item['id'])) != member:
             assigned = g['assignments'].get(item['id'])
             if not assigned or assigned['state'] == 'integrated':
                 return None  # The lead can engage/start its helper, without doing the helper's item.
+            waits.append(f"{item['id']} waits for its assigned helper")
             continue
         return None
-    return 'waiting for an assigned helper or predecessor'
+    return '; '.join(waits)
 
 
 def held_items(root):

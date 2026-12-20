@@ -610,6 +610,33 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(report['continuation']['hold'], 'no bounded version selected')
         self.assertEqual(continuation.status(self.root)['hold'], 'blocking decision')
 
+    def test_progress_explains_an_unparsed_dependency_and_the_actual_wait(self):
+        self.pair()
+        version = progress.define(self.root, 'M1', 'Reminders are ready', 'Check R3', items=['R3'])
+        progress.start(self.root, version['id'], source=self.root)
+
+        def report(tag, state=' '):
+            (self.root / 'ROADMAP.md').write_text(PLAN.replace('[ ] R3 Reminders (after R1)', f'[{state}] R3 Reminders {tag}'))
+            with (patch.object(board, 'root_of', return_value=self.root), patch.object(continuation, 'tick'),
+                  patch.object(providers, 'of', return_value=providers.get('claude')), redirect_stdout(io.StringIO()) as out):
+                self.assertEqual(cli.main(['progress']), 0)
+            return json.loads(out.getvalue())
+
+        bad = '(after R1; before the planting season)'
+        data = report(bad)
+        self.assertIn('R3: unparsed', data['dependency_warnings'][0])
+        self.assertIn('R2 (by list order)', data['dependency_warnings'][0])
+        self.assertEqual(data['continuation']['hold'], 'R3 waits for R2 by list order')
+        started = report(bad, '~')
+        self.assertIn('predecessors: none', started['dependency_warnings'][0])
+        self.assertIsNone(started['continuation']['hold'])
+        named = report('(after R1, R2) (piece: watering)')
+        self.assertNotIn('dependency_warnings', named)
+        self.assertEqual(named['continuation']['hold'], 'R3 waits for R2')
+        fixed = report('(after R1) before the planting season')
+        self.assertNotIn('dependency_warnings', fixed)
+        self.assertIsNone(fixed['continuation']['hold'])
+
     def test_progress_identifies_a_finished_goal_from_an_earlier_checkpoint(self):
         self.pair()
         next_version = progress.define(self.root, 'M1', 'Reminders are ready', 'Check R3', items=['R3'])
