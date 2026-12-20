@@ -339,7 +339,9 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         raise ValueError('Integrate and test the helper hand-ins before this checkpoint.')
     if not artifact.strip() or not checks.strip():
         raise ValueError('Provide the usable deliverable and the checks that passed.')
-    source = Path(g.get('integration_root') or board.workdir(Path(g['canonical'])))
+    source = lead.source_of(g)
+    fixed = builds.REF.fullmatch(artifact)
+    url = artifact.startswith(('http://', 'https://'))
     if commit and re.fullmatch(r'[0-9a-fA-F]{4,63}', commit) and commit != g.get('integrated'):
         # Disambiguate against git's objects, including commits other than the one on record.
         matches = lead.git(source, 'rev-parse', '--disambiguate=' + commit.lower(), check=False).splitlines()
@@ -356,32 +358,32 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
         if g.get('active_checkpoint') != c['id'] and c.get('candidate') else set()
     by_lead = actor is None or str(Path(actor).resolve()) == g['lead']
     helpers = [i for i in c['items'] if str(lead.owner(root, i)) != g['lead']]
-    if (commit and commit != g.get('integrated') and commit not in own and by_lead and not helpers
-            and commit == lead.git(source, 'rev-parse', 'HEAD', check=False)):
-        # The lead's own committed work, presented as it stands: its tested integration is recorded here, as colony
-        # lead --tested would record it (the commit checked out, the tree clean), rather than turned back to be recorded
-        # first (the Dec 9 cleaning reading: 27 of 117 presentations were, 25 shown again on the same commit within a
-        # minute; the person's yes, gate g0510370f). A helper's item still comes in through --integrate.
+    if commit and commit != g.get('integrated') and commit not in own:
+        refusal = f"The candidate must be the recorded tested integration ({g.get('integrated') or 'none yet'}). "
+        if helpers or not by_lead:
+            item = helpers[0] if len(helpers) == 1 else c['items'][0] if len(c['items']) == 1 and not by_lead else 'R#'
+            raise ValueError(refusal + f"For a helper's item use colony item {item} --start, then --handback, then "
+                             """--integrate "test command" (run without a shell: sh -c '...' for two steps).""")
+        head = lead.git(source, 'rev-parse', 'HEAD', check=False)
+        if commit != head:
+            message = (refusal + f'The integration checkout at {source} has HEAD {head or "unavailable"}. '
+                       'Only its clean, tested HEAD can be recorded as a new integration.')
+            if not (deployed or url or fixed):
+                message += (' For a report about separate work, pin the reviewed commit in the report, commit and '
+                            'check the report in the integration checkout, then use colony progress --ready FILE '
+                            '--commit REPORT_COMMIT --checks "what passed" without --deployed.')
+            raise ValueError(message)
+        # The lead's own tested HEAD is recorded here (Dec 9 cleaning reading, gate g0510370f).
         lead.tested(root, commit, checks, actor=actor)
         g = lead.info(root)
-    if commit and commit != g.get('integrated') and commit not in own:
-        # The lead's own committed work is recorded as it stands; only a helper's item goes through its worktree's
-        # steps (Nov 27: told only those, a lead reopened its finished item to --start it)
-        item = helpers[0] if len(helpers) == 1 else c['items'][0] if len(c['items']) == 1 and not by_lead else 'R#'
-        ways = ([f"the lead's own work, committed in its checkout: colony lead --tested {commit} --checks \"what passed\""]
-                if by_lead else []) + ([f"a helper's item: colony item {item} --start, then --handback, then --integrate "
-                                        "\"test command\" (run without a shell: sh -c '...' for two steps)"]
-                                       if helpers or not by_lead else [])
-        raise ValueError(f"The candidate must be the recorded tested integration ({g.get('integrated') or 'none yet'}). "
-                         "Record it, for " + '; for '.join(ways) + '.')
+        if commit != g.get('integrated'):
+            raise ValueError('The tested integration changed during presentation. Check it again.')
     if lead.git(source, 'rev-parse', '--is-inside-work-tree', check=False) == 'true' and not commit:
         raise ValueError('Name the exact tested commit for this version.')
-    fixed = builds.REF.fullmatch(artifact)
     if fixed:
         meta = builds.manifest(fixed[1])
         if not meta or meta['project'] != g['id'] or meta['commit'] != commit:
             raise ValueError('Use an intact review build from this project and this exact commit.')
-    url = artifact.startswith(('http://', 'https://'))
     if url and not deployed:
         raise ValueError('Add --deployed: it says the URL runs this exact tested commit.')
     if deployed:
@@ -392,6 +394,9 @@ def ready(root, artifact, commit, checks, *, deployed=False, actor=None, ask='',
             lead.deployed(root, actor=actor)          # --deployed says what colony lead --deployed records (as above)
             receipt = True
         if not receipt:
+            if commit != g.get('integrated') and commit != lead.git(source, 'rev-parse', 'HEAD', check=False):
+                raise ValueError('This earlier version has no deployment receipt for that commit. '
+                                 'Use a verified local artifact without --deployed for a non-deployed review.')
             how = ('colony lead --deployed' if commit == g.get('integrated') else
                    f'colony lead --tested {commit} --checks "what passed" --deployed')
             raise ValueError(f'Record that this exact tested commit is what is deployed, before offering it for '

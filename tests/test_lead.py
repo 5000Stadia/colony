@@ -403,7 +403,8 @@ class LeadTest(unittest.TestCase):
         with self.assertRaises(ValueError) as refused:              # not what its checkout holds: turned back
             progress.ready(self.root, str(artifact), commit, 'fixture passed', actor=self.root)
         said = str(refused.exception)
-        self.assertIn(f'colony lead --tested {commit}', said)
+        self.assertIn(f'HEAD {head}', said)
+        self.assertNotIn('--tested', said)
         self.assertNotIn('--handback', said, 'no helper holds an item in it')
         lead.git(self.root, '-c', 'core.hooksPath=/dev/null', 'reset', '-q', '--hard', commit)
         self.assertNotEqual(head, commit)
@@ -422,6 +423,34 @@ class LeadTest(unittest.TestCase):
         later = self.commit(self.root, 'Reminders')
         with self.assertRaisesRegex(ValueError, r'colony item R3 --start, then --handback'):
             progress.ready(self.root, str(artifact), later, 'fixture passed', actor=self.root)
+
+    def test_review_of_separate_work_pins_its_commit_in_the_report_without_integrating_it(self):
+        self.pair()
+        c = progress.define(self.root, 'M1', 'Review estimates', 'Report checked', items=['R2'], mode='check-in')
+        progress.start(self.root, c['id'], source=self.root)
+        work = self.base / 'estimate'
+        lead.git(self.root, 'worktree', 'add', '-b', 'estimate', str(work))
+        (work / 'private.txt').write_text('Daily totals')
+        reviewed = self.commit(work, 'Estimate')
+        plan = self.root / 'ROADMAP.md'
+        plan.write_text(PLAN.replace('[ ] R2', '[?] R2'))
+        report = self.root / 'estimate.md'
+        report.write_text('Reviewed ' + reviewed)
+        revision = self.commit(self.root, 'Review estimates')
+        with self.assertRaises(ValueError) as refused:
+            progress.ready(self.root, str(report), reviewed, 'Checked totals', actor=self.root)
+        self.assertIn('--ready FILE --commit REPORT_COMMIT', str(refused.exception))
+        self.assertNotIn('--tested', str(refused.exception))
+        self.assertEqual(lead.info(self.root)['integrated'], self.initial)
+        shown = progress.ready(self.root, str(report), revision, 'Checked totals', actor=self.root,
+                               ask='Are the estimates useful?')
+        self.assertEqual(shown['candidate']['commit'], revision)
+        self.assertFalse(shown['candidate']['deployed'])
+        self.assertFalse(lead.info(self.root).get('deployed_commit'))
+        self.assertFalse(lead.contains(self.root, revision, reviewed))
+        self.assertIsNone(progress.stale(self.root, shown))
+        report.write_text('Changed revision')
+        self.assertTrue(progress.stale(self.root, shown))
 
     def test_a_url_version_is_told_how_to_record_its_deployment_and_that_alone_records_it(self):
         # Dec 8 (dev report): the refusal named no command, and lead --deployed without --tested recorded nothing and
@@ -1528,6 +1557,9 @@ class LeadTest(unittest.TestCase):
         lead.tested(self.root, self.commit(self.root, 'Sharing begun'), 'fixture passed')
         Path(c['candidate']['artifact']).write_text('A completed water log, retitled')
         self.assertEqual(progress.waiting(self.root), [], 'stale: it left the Inbox')
+        with self.assertRaisesRegex(ValueError, 'no deployment receipt'):
+            progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed',
+                           deployed=True, ask='Does it work as you expect?', version=c['id'])
         again = progress.ready(self.root, c['candidate']['artifact'], c['candidate']['commit'], 'fixture passed',
                                ask='Does it work as you expect?', version=c['id'])
         self.assertEqual((again['state'], progress.current(self.root)['id']), ('review', following['id']))
