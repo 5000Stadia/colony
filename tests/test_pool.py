@@ -1577,6 +1577,84 @@ class CodexLedTest(unittest.TestCase):
         self.assertIn("Claude Code refused its last brief", said)
         self.assertTrue(hand.excused(self.root, "routine"), "still there for the start by name")
 
+    def test_blind_review_uses_the_scratch_folder_and_only_the_brief_even_on_the_leads_program(self):
+        from colony import cli
+        seat = Path(self.tmp.name) / "seat"
+        seat.mkdir()
+        (self.root / "AGENTS.md").write_text("Read project history first.")
+        brief = "Check the calculations below.\n"
+        for choice, flags in [(self.HOME, []), (self.AWAY, []),
+                              (self.HOME, ["--program", "codex", "--why", "Specific request"])]:
+            self.goes = dict(choice)
+            out = io.StringIO()
+            with patch("os.getcwd", return_value=str(seat)), patch("sys.stdin", io.StringIO(brief)), \
+                    patch("sys.stdout", out), patch("sys.stderr", out), patch("subprocess.Popen") as launcher, \
+                    patch.object(selection, "helper", return_value=self.HOME), patch("colony.worknotes.for_start") as notes:
+                code = cli.main(["hand", "--start", "routine", "--blind", "--description", "r7_check", *flags])
+                self.assertEqual(code, 0, out.getvalue())
+                launcher.assert_called_once()
+                notes.assert_not_called()
+                ident = launcher.call_args.args[0][-1]
+            job = json.loads((hand.folder(self.root) / f"{ident}.json").read_text())
+            self.assertEqual((job["program"], job["model"], job["effort"]), tuple(choice[k] for k in ("program", "model", "effort")))
+            self.assertEqual((job["description"], job["prompt"], job["cwd"]), ("r7_check", brief, str(seat)))
+            self.assertFalse(hand._kept(self.root))
+            runner = MagicMock()
+            runner.return_value.returncode = 0
+            def answer(cmd, **kw):
+                (hand.folder(self.root) / f"{ident}.out.md").write_text("Checked.")
+                return runner.return_value
+            runner.side_effect = answer
+            done = hand.run(self.root, ident, popen=runner)
+            self.assertEqual(done["state"], "done")
+            self.assertEqual(runner.call_args.kwargs["cwd"], str(seat))
+            cmd = runner.call_args.args[0]
+            self.assertIn("colony context --hook wait", " ".join(cmd))
+            if "-C" in cmd:
+                self.assertEqual(cmd[cmd.index("-C") + 1], str(seat))
+            sent = runner.return_value.stdin.write.call_args.args[0]
+            self.assertTrue(sent.endswith(brief))
+            self.assertIn(providers.CHILD_CLEANUP, sent)
+            for leak in ("AGENTS.md", "CLAUDE.md", "r7_check", "worknotes", str(self.root)):
+                self.assertNotIn(leak, sent)
+
+    def test_blind_review_cannot_fall_back_to_a_project_helper(self):
+        seat = Path(self.tmp.name) / "seat"
+        seat.mkdir()
+        launch = MagicMock()
+        def check(cwd, **kw):
+            said, started = hand.begin(self.root, "routine", "Review.", str(cwd), blind=True, popen=launch, **kw)
+            self.assertFalse(started)
+            self.assertNotIn("by its name", said)
+            launch.assert_not_called()
+            return said
+        self.assertIn("scratch", check(self.root))
+        self.assertIn("worktree", check(seat, worktree=True))
+        with patch.object(board, "project_settings", return_value=({"permissions": "edits"}, {})):
+            self.assertIn("permissions", check(seat))
+        with patch.object(usage, "builds_stop", return_value="usage stop"):
+            self.assertEqual(check(seat), "usage stop")
+        for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md"):
+            path = seat.parent / name
+            path.write_text("Read project history first.")
+            self.assertIn("scratch", check(seat))
+            path.unlink()
+
+    def test_blind_review_rechecks_the_folder_when_the_runner_starts(self):
+        seat = Path(self.tmp.name) / "seat"
+        seat.mkdir()
+        launcher = MagicMock()
+        said, started = hand.begin(self.root, "routine", "Review.", str(seat), blind=True, popen=launcher)
+        self.assertTrue(started, said)
+        ident = launcher.call_args.args[0][-1]
+        (seat / "AGENTS.md").write_text("Read earlier findings.")
+        runner = MagicMock()
+        done = hand.run(self.root, ident, popen=runner)
+        runner.assert_not_called()
+        self.assertEqual(done["state"], "failed")
+        self.assertIn("scratch", done["error"])
+        self.assertNotIn("by its name", board.notes(self.root)[-1]["text"])
+
     def test_naming_a_program_cannot_bypass_a_usage_stop_or_an_expired_exception(self):
         from colony import nest
         nest._save({"Suite": {"members": [str(self.root)]}})

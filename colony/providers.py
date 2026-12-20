@@ -383,6 +383,7 @@ class Provider:
     # (relative to the project's folder); None where the program reads its instructions only from a file the project
     # may track, so a private project can't run on it.
     private_files = None
+    other_instruction_paths = ()   # also checked above a blind reader's scratch folder
 
     def classify(self, screen):
         """"working" | "needs you" | "idle" from its terminal screen: the watcher depends on it, so it matches the
@@ -1274,6 +1275,7 @@ class ClaudeCode(Provider):
 
     HEADINGS = ("## This project is part of a colony", "## The board")
     private_files = ("CLAUDE.local.md", ".claude/settings.local.json", ".claude/agents/colony-*.md")
+    other_instruction_paths = ("CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules")
 
     def strip_instructions(self, root):
         # PROVIDER: Claude Code reads both the shared and local files.
@@ -3213,6 +3215,7 @@ class Codex(Provider):
     OVERRIDE_MARK = ("<!-- written by colony for a private project: this folder's AGENTS.md, then colony's section; "
                      "edit AGENTS.md, as this file is replaced -->\n")
     private_files = ("AGENTS.override.md", ".codex/agents/colony-*.toml")
+    other_instruction_paths = ("AGENTS.override.md",)
 
     def wire(self, root, protocol, private=False):
         """Install instructions and retire our old file hooks; launch flags now supply them in every checkout.

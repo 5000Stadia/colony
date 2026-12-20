@@ -381,13 +381,16 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   report, branch and findings. Where the round needs what only that helper remembers (questions about its own
   session), its agent sends the same message again and it goes through, once. Every decision is logged in
   colony's home (`compactions.jsonl`).
-- **An item's running notes:** every routine, step-up and chores helper on a roadmap item reads and adds to
+- **An item's running notes:** ordinary routine, step-up and chores helpers on a roadmap item read and add to
   one shared notes file for it (`.board/worknotes/R#.md`, never committed). Colony starts the file, with a head
   that says what belongs (a line earns its place when reading it costs less than not knowing it), and names it
   to each helper as it starts; the lead condenses it as it grows. When the item is done, colony asks the lead
   once, quietly, to look it over: the little that will matter later goes where it would be found (a comment
   or test beside the code, the item's roadmap file, the project's instructions), and the rest ends with the
-  item.
+  item. For an independent review, run `colony hand --start routine --blind` from an empty scratch folder
+  outside the project with the brief on stdin. On either program the reviewer starts there in a separate
+  session without the project's startup instructions or shared notes. This keeps prior verdicts out of the
+  initial context. File access still follows the project's permissions.
 - **Two subscriptions, one pool:** when you request a helper in any of the four tiers, Colony compares each
   eligible program’s weekly percentage with its expected use at that moment. The program furthest below its
   schedule wins. If both are ahead, the smaller excess wins. A tie goes to the lower projected share of a week.

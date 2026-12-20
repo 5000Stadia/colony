@@ -65,6 +65,21 @@ PREAMBLE = ("You are a helper for this project's agent, which handed you the tas
             "(talking to the person, notes, gates, roadmap, `colony` commands that ask or report): those stay the "
             "agent's. " + providers.CHILD_CLEANUP + " Do the task within its brief. Your final message is your "
             "report to the agent.\n\nThe task:\n\n")
+BLIND_PREAMBLE = ("Review independently. Use only the brief and the material it explicitly identifies. "
+                  "Leave project startup files, shared notes and prior reviews alone. "
+                  + providers.CHILD_CLEANUP + " Return your report in your final message.\n\nThe task:\n\n")
+
+
+def _blind_folder(cwd):
+    """A fresh session still loads instructions from parent directories, even with an empty conversation."""
+    here = Path(cwd).resolve()
+    names = {".board"}
+    for provider in providers.PROVIDERS.values():
+        if provider.instructions:
+            names.add(provider.instructions)
+        names.update(provider.other_instruction_paths)
+    if any((base / name).exists() for base in (here, *here.parents) for name in names):
+        return "Run --blind from an empty scratch folder outside projects and their startup instructions."
 
 
 REVIEW_FIRST = "_paired_review_1"
@@ -208,9 +223,8 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
           blind=False):
     """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
     for a program whose start hands colony no readable brief. (what to tell the agent, whether it started).
-    blind: a reader that must see nothing of the project gets no item's running notes, though its description names
-    the item for its record (Dec 17, a project's report: a blind reader's task name carried the item's number, and its
-    brief was sent to notes headed with the item's title).
+    blind: launch in the scratch folder even on the lead's program. The description stays in the job record.
+    Neither the item's running notes nor the project's startup instructions belong in a blind review.
     program: the one the person named for this helper (asked: their ask, for its record), in place of the pool's pick
     (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one)."""
     from . import pool
@@ -230,7 +244,14 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         if active and active[1].get("all_tiers") and active[1]["program"] == program:
             if not pool.choose(root, tier, now).get("all_tiers"):
                 return "No eligible match under the temporary preference. Start by tier for normal routing.", False
-    if program == providers.key(home):                 # their own program: the next start by name stays here
+    if blind:
+        if worktree:
+            return "--blind cannot use a project --worktree. Name the review material in the brief.", False
+        if why := _blind_folder(cwd):
+            return why, False
+        if not caught(home, root):
+            return "Project permissions do not allow a standalone blind review. No helper started.", False
+    if program == providers.key(home) and not blind:   # their own program: the next start by name stays here
         with board.board_lock("hand-kept"):
             board.save_json(folder(root) / KEPT, {**_kept(root), tier: {"at": board.now(), "why": asked.strip()}})
         return (f"Colony keeps the next {tier} helper on {home.label}, as the person asked: start it by its name "
@@ -240,7 +261,7 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     if program:
         from . import selection
         try:
-            theirs = selection.auto(program, tier)
+            theirs = selection.helper(root, tier) if program == providers.key(home) else selection.auto(program, tier)
         except selection.Unavailable:
             return f"{providers.get(program).label} has no pick for the {tier} tier here.", False
         choice = dict(program=program, model=theirs["model"], effort=theirs.get("effort"),
@@ -248,9 +269,9 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     else:
         choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
     away = choice["program"] != providers.key(home)
-    shut = away and not caught(home, root)
+    shut = away and not blind and not caught(home, root)
     kept = away and not shut and not program and excused(root, tier, now, use=False)
-    if not away or shut or kept:   # the start by name uses it up
+    if not blind and (not away or shut or kept):   # the start by name uses it up
         if stop := _start_stop(root, providers.key(home), tier, now):
             return stop, False
         why = (choice["why"] if not away else
@@ -259,12 +280,27 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
                f"{providers.get(choice['program']).label} refused its last brief")
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
+    # A native helper inherits the lead's project even with a fresh conversation. Keep the selected
+    # program, but run a blind reader through the standalone runner in the caller's scratch folder.
+    if kept:
+        from . import selection
+        try:
+            mine = selection.helper(root, tier)
+        except selection.Unavailable:
+            return f"{home.label} has no pick for the {tier} tier here.", False
+        choice = dict(choice, program=providers.key(home), model=mine["model"], effort=mine.get("effort"), why=kept)
     if stop := _start_stop(root, choice["program"], tier, now):
         return stop, False
     from . import worknotes
     notes = None if blind else worknotes.for_start(root, tier, description, brief)
     brief = worknotes.brief_with(brief, notes) if notes else brief
     given = {"prompt": brief, "description": description or "", "isolation": "worktree" if worktree else None}
+    if blind:
+        given["blind"] = True
+        if kept:
+            excused(root, tier, now)
+        elif not away and not program:
+            _explicit_home(root, tier, now)
     return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
 
 
@@ -568,6 +604,8 @@ def start(root, tier, choice, given, cwd, popen=None):
                model=choice["model"], effort=choice.get("effort"), why=choice["why"],
                passed=choice.get("passed", {}), zones=choice.get("zones", {}),
                description=given.get("description") or "", prompt=given["prompt"], state="running", tells=[])
+    if given.get("blind"):
+        job["blind"] = True
     own = tree(root, job["id"], cwd) if given.get("isolation") == "worktree" else None
     if own:
         job.update(cwd=str(own[0]), branch=own[1], base=own[2])
@@ -701,7 +739,8 @@ def run(root, ident, popen=None, resume=False):
                                            job["session"]), GO_ON
     else:
         cmd = p.hand_command(job["model"], job.get("effort"), job["cwd"], answer, perms)
-        brief = PREAMBLE.format(doc=home.instructions or "instructions file") + job["prompt"]
+        prefix = BLIND_PREAMBLE if job.get("blind") else PREAMBLE.format(doc=home.instructions or "instructions file")
+        brief = prefix + job["prompt"]
     error, stopped, paused, late, told, hushed = None, None, None, False, False, False
     word, progress = folder(root) / f"{ident}.stop", folder(root) / f"{ident}.progress.log"
     hold_word = pause_path(root, ident)
@@ -732,6 +771,8 @@ def run(root, ident, popen=None, resume=False):
 
     def launch(cmd, brief):
         nonlocal report_at, tell_since
+        if job.get("blind") and (why := _blind_folder(job["cwd"])):
+            raise OSError(why)
         current = json.loads(path.read_text())
         batch = [(i, entry["line"]) for i, entry in enumerate(current.get("tells", [])) if "sent" not in entry]
         if batch:
@@ -871,6 +912,8 @@ def run(root, ident, popen=None, resume=False):
             error = f"it ended with exit status {proc.returncode}"
     except OSError as err:
         error = f"it could not start ({err.__class__.__name__})"
+        if job.get("blind") and (why := _blind_folder(job["cwd"])):
+            error = why
     read_usage()
     word.unlink(missing_ok=True)
     hold_word.unlink(missing_ok=True)
@@ -909,7 +952,7 @@ def run(root, ident, popen=None, resume=False):
     # a run that ended with no report names why, in its program's own words (a project's report, Nov 25: the cause, a
     # refusal of the brief, was found only by digging in the run's log); one its program refused runs at home next
     cause = "" if report or stopped else _cause(said)
-    refused = _refusal(cause)
+    refused = not job.get("blind") and _refusal(cause)
     if report:
         text = (f"{what}, which colony ran on {label} ({job['model']}) as job {ident}, "
                 + (f"was stopped: {error}" if stopped else "has finished" + (f", though {error}" if error else ""))
@@ -922,6 +965,8 @@ def run(root, ident, popen=None, resume=False):
         again = (f" {label} refused the brief, so colony runs your next start of the {job['tier']} helper here, on "
                  f"{providers.of(root).label}: start it again by its name if the task still needs doing."
                  if refused else " start the helper again if the task still needs doing.")
+        if job.get("blind"):
+            again = " use --blind from an empty scratch folder for any further review."
         text = (f"{what}, which colony ran on {label} as job {ident}, gave no report: {error or 'it wrote none'}. "
                 + (f"{label} said: \u201c{cause}\u201d " if cause else "") + f"Its brief is kept in {path}; "
                 + (f"see what it changed in {job['cwd']}" if changed else "it changed nothing")

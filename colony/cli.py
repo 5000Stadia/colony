@@ -743,7 +743,7 @@ def cmd_hand(a):
             print("not in a project on the board", file=sys.stderr)
             return 2
         from . import providers
-        mine = a.program and a.program == providers.key(providers.of(root))
+        mine = not a.blind and a.program and a.program == providers.key(providers.of(root))
         said, started = hand.begin(root, a.start, "" if mine else sys.stdin.read(), os.getcwd(), a.worktree,
                                    a.description, program=a.program, asked=a.why or "", blind=a.blind)
         print(said, file=sys.stdout if started else sys.stderr)
@@ -2849,21 +2849,20 @@ def main(argv=None):
     p.add_argument("--reject", action="append", default=[], metavar="POINT", help="with --answered: a point the person rejected, e.g. P2")
     p.set_defaults(fn=cmd_gate)
     sub.add_parser("statusline", help="(Claude Code's status line) record its usage limits").set_defaults(fn=cmd_statusline)
-    p = sub.add_parser("hand", help="start, tell or stop a helper colony runs on another program")
+    p = sub.add_parser("hand", help="start, tell or stop a standalone helper")
     one = p.add_mutually_exclusive_group(required=True)
     one.add_argument("--start", metavar="TIER", help="start a helper of TIER (routine, step-up, ...) on the program "
-                     "colony picks for it, its brief on stdin word for word, in the folder this runs from (run from "
-                     "an empty folder, it never sees the project's instructions; its job stays the project's); where "
-                     "colony keeps it here, it starts nothing and says so")
+                     "colony picks for it, its brief on stdin, in the folder this runs from. On the lead's program "
+                     "it normally recommends a native helper unless you specify --blind")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
     one.add_argument("--tell", nargs=2, metavar=("JOB", "LINE"),
                      help="amend a running hand. For a completed hand, continue from its report and branch")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
-                   "helper, in place of colony's pick (--why: their ask); their own program keeps the next start by name here")
+                   "helper, in place of colony's pick (--why: their ask). Without --blind their own program keeps the next start by name here")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
-    p.add_argument("--blind", action="store_true", help="with --start: a blind reader: no item's running notes in its "
-                   "brief, though its description may name the item for its record")
+    p.add_argument("--blind", action="store_true", help="with --start from an empty scratch folder outside the project, "
+                   "run independently on the selected program without project startup instructions or shared notes")
     p.add_argument("--why", default="", help="with --stop: why, for the job's record; with --program: the person's ask")
     p.set_defaults(fn=cmd_hand)
     p = sub.add_parser("job", help="how a helper job turned out, once you've weighed its work: accepted, corrected or redone")
