@@ -293,8 +293,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   waits for a real turn without waking anyone or calling a reader. A decision that needs the lead goes by `--ask`.
   A milestone close brings the direct lead a quiet progress summary. On the first idle check between
   versions in a live console, if started work is on hold with no ready step, pending turn, scheduled wake or decision waiting on you,
-  Colony alerts the direct lead once, or the nest flagship if no lead is assigned. The lead checks who
-  can act and how work will resume. Existing holds stay in force.
+  Colony puts one notice in **Inbox → From colony**, including for projects without a leader.
+  It also alerts the direct lead or, if none is assigned, the nest flagship. The lead checks who can act
+  and how work will resume. Dismissing the notice leaves all holds in force.
   For example, `colony nest Studio Audio Film --lead Production --scope "festival cut"` assigns one outcome
   within Studio. `colony nest Studio Audio --lead Production --direction "sound design"` delegates ongoing
   direction until withdrawn with `colony nest Studio --finish "sound design"`.

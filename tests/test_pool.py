@@ -1164,9 +1164,7 @@ class PoolTest(unittest.TestCase):
         self.assertIn("not running", hand.stop(self.root, job["id"]))
         self.assertFalse((hand.folder(self.root) / f"{job['id']}.stop").exists())
 
-    def test_a_run_that_ends_with_no_report_names_why_and_a_refused_brief_runs_at_home_next(self):
-        # a project's report, Nov 25: Codex refused a code review's brief as a cybersecurity risk; the note said only
-        # "exit status 1", and a start again by the tier's name would have gone to Codex again
+    def test_a_run_that_ends_with_no_report_separates_service_failures_from_safety_stops(self):
         choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
         given = {"prompt": "Review the permission bypass fix.", "description": "Review"}
 
@@ -1180,25 +1178,27 @@ class PoolTest(unittest.TestCase):
                    "ERROR: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing "
                    "your request. If you're doing authorized security work, apply via https://platform.example before "
                    "retrying.\n2026-11-25T09:52:49Z ERROR codex_core::session: failed to record rollout items\n")
-        payload = {"tool_name": "Agent", "cwd": str(self.root), "tool_input": dict(given, subagent_type="colony-routine")}
         with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})):
             other = hand.start(self.root, "routine", choice, given, str(self.root), popen=MagicMock())
             hand.run(self.root, other["id"], popen=codex("ERROR: Quota exceeded. Check your plan.\n"))
             note = board.notes(self.root)[-1]["text"]
             self.assertIn("gave no report: it ended with exit status 1. Codex said: “Quota exceeded.”", note)
-            self.assertIn("start the helper again if the task still needs doing", note, "any other cause: as before")
+            self.assertIn("confirmed service outage only", note)
+            self.assertIn("usage holds", note)
             job = hand.start(self.root, "routine", choice, given, str(self.root), popen=MagicMock())
             done = hand.run(self.root, job["id"], popen=codex(refusal))
         note = board.notes(self.root)[-1]["text"]
         self.assertIn("Codex said: “This content was flagged for possible cybersecurity risk.”", note)
         self.assertNotIn("platform.example", note, "its first sentence only")
-        self.assertIn("runs your next start of the routine helper here, on Claude", note)
+        self.assertIn("Do not retry or switch providers", note)
+        self.assertIn("Tell the person", note)
         self.assertTrue(done["refused"])
-        for runs_here in (True, False):
-            out = io.StringIO()
-            with patch.object(board, "root_of", lambda path=".": self.root), patch("subprocess.Popen", MagicMock()):
-                hand.hook(io.StringIO(json.dumps(payload)), out)
-            self.assertEqual(out.getvalue() == "", runs_here, "the next start runs at home, once; the one after is placed again")
+        self.assertEqual(done["state"], "failed")
+        blind = hand.start(self.root, "routine", choice, dict(given, blind=True), str(self.root), popen=MagicMock())
+        with patch.object(hand, "_blind_folder", return_value=None):
+            done = hand.run(self.root, blind["id"], popen=codex(refusal + "ERROR: You've hit your limit.\n"))
+        self.assertEqual(done["state"], "failed", "a usage reset cannot restart a refused review")
+        self.assertIn("Do not retry", board.notes(self.root)[-1]["text"])
 
     def test_a_helper_paused_before_its_session_is_printed_restarts_with_its_brief_at_reset(self):
         import subprocess
@@ -1570,12 +1570,12 @@ class CodexLedTest(unittest.TestCase):
         self.assertIn(f"colony hand --stop {job['id']}", said)
         self.assertEqual(started.call_args.args[0][-1], job["id"], "its run started, detached")
         self.assertEqual(start("chores-ish")[0], 1, "no such tier")
-        # a tier whose last brief Claude refused is kept home, and the refusal is left for the start by name to use
+        # A previous safety refusal must not redirect the next unrelated start on the same tier.
         path.write_text(json.dumps(dict(job, refused=True, state="failed", ended=board.now())))
-        code, said, _ = start("routine")
-        self.assertEqual(code, 1)
-        self.assertIn("Claude Code refused its last brief", said)
-        self.assertTrue(hand.excused(self.root, "routine"), "still there for the start by name")
+        code, said, started = start("routine", "--description", "catalog titles")
+        self.assertEqual(code, 0, said)
+        self.assertIn("on Claude Code", said)
+        started.assert_called_once()
 
     def test_blind_review_uses_the_scratch_folder_and_only_the_brief_even_on_the_leads_program(self):
         from colony import cli

@@ -196,7 +196,7 @@ def hook(stdin=None, stdout=None, console=None):
             away = choice["program"] != providers.key(home)
             redirect = away and caught(home, root)
             # Dec 10: when the pool already picked home, short-circuiting left the override for the next helper.
-            kept = excused(root, tier) if redirect else _explicit_home(root, tier)
+            kept = _explicit_home(root, tier)
             local = not redirect or bool(kept)
             why = _start_stop(root, providers.key(home) if local else choice["program"], tier)
             if local and not why:
@@ -276,14 +276,13 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
     away = choice["program"] != providers.key(home)
     shut = away and not blind and not caught(home, root)
-    kept = away and not shut and not program and excused(root, tier, now, use=False)
+    kept = away and not shut and not program and _explicit_home(root, tier, now, use=False)
     if not blind and (not away or shut or kept):   # the start by name uses it up
         if stop := _start_stop(root, providers.key(home), tier, now):
             return stop, False
         why = (choice["why"] if not away else
                "at this project's permissions a run on another program can't be started from here" if shut else
-               kept if kept == EXPLICIT else
-               f"{providers.get(choice['program']).label} refused its last brief")
+               kept)
         return (f"Colony keeps this {tier} helper on {home.label} this time ({why}), so it started nothing: start it "
                 f"as usual, by its name ({home.helper_name(tier)}).", False)
     # A native helper inherits the lead's project even with a fresh conversation. Keep the selected
@@ -303,9 +302,7 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
     given = {"prompt": brief, "description": description or "", "isolation": "worktree" if worktree else None}
     if blind:
         given["blind"] = True
-        if kept:
-            excused(root, tier, now)
-        elif not away and not program:
+        if kept or (not away and not program):
             _explicit_home(root, tier, now)
     return told(tier, choice, start(root, tier, choice, given, cwd, popen=popen), instead=False), True
 
@@ -334,7 +331,6 @@ def noted(root, payload, tier, given, home, choice, notes=None, kept=None):
                                             **({"notes": notes} if notes else {})})
 
 
-REFUSED_FOR = 6 * 3600              # how long a refusal holds the tier's next start at home
 KEPT = "kept-home.json"             # {tier: {at, why}}: the person named this program for the tier's next start
 KEPT_FOR = 3600                     # how long that holds, unused
 
@@ -365,25 +361,6 @@ def _explicit_home(root, tier, now=None, use=True):
         if use:
             board.save_json(folder(root) / KEPT, {k: v for k, v in kept.items() if k != tier})
         return EXPLICIT
-
-
-def excused(root, tier, now=None, use=True):
-    """Why a start would stay at home, or False. By request or because the other program refused its last brief (Nov 25:
-    Codex refused a review and the same start by name would have been handed there again). With use False, only read."""
-    now = time.time() if now is None else now
-    if _explicit_home(root, tier, now, use):
-        return EXPLICIT
-    for path in sorted(folder(root).glob("h*.json"), reverse=True) if folder(root).is_dir() else []:
-        try:
-            job = json.loads(path.read_text())
-            if (job.get("refused") and not job.get("excused") and job.get("tier") == tier
-                    and now - board.epoch(job.get("ended") or job["at"]) < REFUSED_FOR):
-                if use:
-                    path.write_text(json.dumps(dict(job, excused=board.now())))
-                return "the other program refused its last brief"
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return False
 
 
 def _git(cwd, *args):
@@ -829,9 +806,10 @@ def run(root, ident, popen=None, resume=False):
                     with board.board_lock(lock):
                         current = json.loads(path.read_text())
                         if (any("sent" not in entry for entry in current.get("tells", []))
-                                and not word.exists() and not hold_word.exists() and at - began <= limit
-                                and not (proc.returncode and _cut(_since(progress, report_at)))):
-                            again = resume_command()
+                                and not word.exists() and not hold_word.exists() and at - began <= limit):
+                            failure = _since(progress, report_at) if proc.returncode else ""
+                            if not failure or not (_cut(failure) or _refusal(_cause(failure))):
+                                again = resume_command()
                         if not again:
                             current["state"] = "finishing"
                             board.save_json(path, current)
@@ -930,7 +908,12 @@ def run(root, ident, popen=None, resume=False):
     said = _since(progress, report_at)
     p.hand_report(said, answer)                         # its final message, from a program that can't write it itself
     session = job.get("session") or p.hand_session(_since(progress, start_at))
-    if error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
+    report = answer.read_text().strip() if answer.exists() else ""
+    cause = _cause(said) if not stopped and (error or paused or not report) else ""
+    refused = _refusal(cause)
+    if refused:
+        paused = None  # Even a simultaneous usage limit must not schedule a safety stop for retry.
+    elif error and not stopped and session and _cut(said):    # its program's limit stopped it: it waits for the reset
         paused, error = LIMIT_REFUSAL, None
     if paused:
         # Dec 10: an interrupt before the startup session ID left the job stopped forever. Keep its original
@@ -953,17 +936,18 @@ def run(root, ident, popen=None, resume=False):
         return job
     if late and not stopped:
         stopped = error = f"it ran past {LONGEST // 3600} hours, so colony stopped it there and asked for its report"
-    report = answer.read_text().strip() if answer.exists() else ""
     if stopped and not report and tail(progress):
         report = f"(It was stopped before its final message. Its run's last lines, from {progress}:)\n\n{tail(progress)}"
     label = p.label
     what = f"Your {job['tier']} helper" + (f" ({job['description']})" if job.get("description") else "")
     kept = left(job) if job.get("branch") else ""
-    # a run that ended with no report names why, in its program's own words (a project's report, Nov 25: the cause, a
-    # refusal of the brief, was found only by digging in the run's log); one its program refused runs at home next
-    cause = "" if report or stopped else _cause(said)
-    refused = not job.get("blind") and _refusal(cause)
-    if report:
+    if refused:
+        error = f"{error or 'safety stop'}; {label} said: {cause}"
+        text = (f"{what}, which colony ran on {label} as job {ident}, hit a safety stop. "
+                f"{label} said: “{cause}” Keep this task and its dependent work on hold. Do not retry or "
+                "switch providers for it. Tell the person what remains unverified and what could unblock it. "
+                "Continue independent approved work." + kept)
+    elif report:
         text = (f"{what}, which colony ran on {label} ({job['model']}) as job {ident}, "
                 + (f"was stopped: {error}" if stopped else "has finished" + (f", though {error}" if error else ""))
                 + (f" (colony carried it on {'once' if job['carried'] == 1 else str(job['carried']) + ' times'} after "
@@ -972,15 +956,15 @@ def run(root, ident, popen=None, resume=False):
                 "accepted|corrected|redone.")
     else:
         changed = not job.get("branch") or kept
-        again = (f" {label} refused the brief, so colony runs your next start of the {job['tier']} helper here, on "
-                 f"{providers.of(root).label}: start it again by its name if the task still needs doing."
-                 if refused else " start the helper again if the task still needs doing.")
+        again = (" Check the cause and any partial work. For a confirmed service outage only, try another "
+                 "eligible provider once if safe to resume. Respect safety stops, approvals and usage holds. "
+                 "Continue independent work and tell the person if blocked.")
         if job.get("blind"):
-            again = " use --blind from an empty scratch folder for any further review."
+            again += " Use --blind from an empty scratch folder for any further review."
         text = (f"{what}, which colony ran on {label} as job {ident}, gave no report: {error or 'it wrote none'}. "
                 + (f"{label} said: \u201c{cause}\u201d " if cause else "") + f"Its brief is kept in {path}; "
                 + (f"see what it changed in {job['cwd']}" if changed else "it changed nothing")
-                + ("." if refused else ", and" if changed else ";") + again + kept)
+                + "." + again + kept)
         if cause:
             error = f"{error or 'it wrote none'}; {label} said: {cause}"
     save(state="stopped" if stopped else "failed" if error or not report else "done", ended=board.now(), error=error,
@@ -1111,8 +1095,7 @@ def _cause(text):
 
 
 def _refusal(cause):
-    """Whether its program refused the brief itself (Codex 0.172, Nov 25: "This content was flagged for possible
-    cybersecurity risk."), which the same brief may not be on another program."""
+    """A reported safety stop must never drive a retry or a placement change."""
     import re
     return bool(re.search(r"content was flagged|flagged for possible", cause or "", re.I))
 

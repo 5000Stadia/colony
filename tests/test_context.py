@@ -2281,7 +2281,7 @@ class RunningNotesTest(unittest.TestCase):
         real = subprocess.Popen
         only_git = lambda cmd, *a, **kw: real(cmd, *a, **kw) if cmd[0] == "git" else MagicMock()   # the run: not started
         with patch.object(self.hand, "caught", lambda provider, root=None: True), \
-                patch.object(self.hand, "excused", lambda root, tier, now=None, use=True: False), \
+                patch.object(self.hand, "_explicit_home", lambda root, tier, now=None, use=True: False), \
                 patch("subprocess.Popen", only_git):
             said = json.loads(self.start())["hookSpecificOutput"]
         self.assertEqual(said["permissionDecision"], "deny")
@@ -2300,7 +2300,7 @@ class RunningNotesTest(unittest.TestCase):
         empty = Path(self.tmp.name) / "empty"
         empty.mkdir()
         with patch.object(self.hand, "caught", lambda provider, root=None: True), \
-                patch.object(self.hand, "excused", lambda root, tier, now=None, use=False: False), \
+                patch.object(self.hand, "_explicit_home", lambda root, tier, now=None, use=False: False), \
                 patch("subprocess.Popen", only_git):
             for blind in (False, True):
                 said, started = self.hand.begin(self.root, "routine", brief, str(empty), description="r7_read",

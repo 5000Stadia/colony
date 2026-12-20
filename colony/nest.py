@@ -227,17 +227,9 @@ def _coordinators(root):
 
 
 def stalled(root):
-    """One actionable leadership note across scopes, even after a restart. Called only at
-    a live idle prompt. The delay before prompting a builder is separate."""
+    """One Inbox notice and, where assigned, one leadership note per stall at a live idle prompt."""
     from . import carryon, context, lead, mail, outbox, progress, vision, wakes, work
-    n, rows = _coordinators(root)
-    parent = rows[0]["lead"] if rows else n.get("flagship")
-    if not parent or parent in _selves(root):
-        return
-    target = Path(lead.info(parent)["lead"])
-    if not target.is_dir() or target == root or lead.info(root)["lead"] != str(root.resolve()):
-        return
-    if progress.under_way(root) or wakes.waiting(root):
+    if progress.under_way(root) or wakes.waiting(root) or lead.info(root)["lead"] != str(root.resolve()):
         return
     accepted = carryon.accepted_handoff(root)
     held = []
@@ -248,7 +240,12 @@ def stalled(root):
     # Ignore commits, edits to wording, unrelated messages and a second scope for the same lead.
     key = [str(project), accepted, sorted(i["id"] for i in held)]
     ident = "n" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
-    if any(note["id"] == ident for note in board._notes_view(target)):
+    n, rows = _coordinators(root)
+    parent = rows[0]["lead"] if rows else n.get("flagship")
+    target = Path(lead.info(parent)["lead"]) if parent and parent not in _selves(root) else None
+    notify = (target and target.is_dir() and target != root
+              and not any(note["id"] == ident for note in board._notes_view(target)))
+    if not notify and ident in board.stall_notices():
         return
     current = work.of(root)
     if (current.busy or current.items or progress.reviews(root) or context.refreshing(root)
@@ -277,15 +274,21 @@ def stalled(root):
         why = text[mark.start():] if mark else board.hold_line(text, board.item_details(root, item["id"]))
         why = re.split(r"\)\s+\(", why, maxsplit=1)[0].strip(" ().")
         examples.append(item["id"] + " " + board.short(board.plain(why), 160))
-    scope = ", ".join(r["scope"] for r in rows) or "the shared plan"
     after = f" after {accepted[0]}" if accepted else ""
+    board.notice(f"{project.name} went idle{after} with no ready step, scheduled return or pending decision. "
+                 f"{len(held)} started item{'s' if len(held) != 1 else ''} on hold. " + " · ".join(examples),
+                 id=ident, stall=True)
+    if not notify:
+        return
+    scope = ", ".join(r["scope"] for r in rows) or "the shared plan"
     board.add_note(target, None,
                    f"{project.name} is idle{after}. No ready step, scheduled wake or visible decision. "
                    f"Started items on hold · {len(held)}. From the plan · " + " · ".join(examples) +
                    f". Check {scope} against `colony nest --overview` and the current plan. "
                    "If the wait has an owner and a way to resume, leave it alone. Otherwise identify who can "
                    "act and what will bring the builder back. Coordinate only within your scope. Preserve all "
-                   "safety stops and approvals. Surface an unresolved blocker to the person once. No routine check-ins.",
+                   "safety stops and approvals. Colony notified the person in the Inbox. Raise only a decision "
+                   "or a material update. No routine check-ins.",
                    author="colony", kind="leadership", ident=ident)
 
 

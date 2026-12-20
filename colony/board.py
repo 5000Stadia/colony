@@ -4661,25 +4661,42 @@ def notice(text, **about):
 def _notice_row(row):
     with board_lock("notices"):
         path = home() / "notices.jsonl"
+        if row.get("stall") and row["id"] in stall_notices():
+            return
         torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
         with path.open("a") as fh:
             fh.write(("\n" if torn else "") + json.dumps(row) + "\n")   # a line an interrupted write left never swallows this one
+
+
+def _notice_records(path):
+    for line in path.read_text().splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue                                   # a line an interrupted write left is skipped, not the rest
+        if isinstance(r, dict):
+            yield r
+
+
+@lru_cache(maxsize=8)
+def _stall_notices(path, stamp):
+    return frozenset(r["id"] for r in _notice_records(path) if r.get("stall") and r.get("id"))
+
+
+def stall_notices():
+    """Include dismissed and expired alerts so an unchanged hold stays quiet across restarts."""
+    path = home() / "notices.jsonl"
+    return _stall_notices(path, file_stamp(path)) if path.exists() else frozenset()
 
 
 def notices():
     """The notices still to show, oldest first: those of the last NOTICE_DAYS days not dismissed."""
     rows, gone = [], set()
     try:
-        lines = (home() / "notices.jsonl").read_text().splitlines()
+        records = list(_notice_records(home() / "notices.jsonl"))
     except OSError:
         return []
-    for line in lines:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue                                   # a line an interrupted write left is skipped, not the rest
-        if not isinstance(r, dict):
-            continue
+    for r in records:
         if r.get("dismissed"):
             gone.add(r["dismissed"])
         elif r.get("id") and r.get("text"):
@@ -4711,14 +4728,18 @@ def local_path(back, fallback):
     return back if back.startswith("/") and not back.startswith(("//", "/\\")) and "\r" not in back and "\n" not in back else fallback
 
 
-def notices_html(back="/", *, early_reset=False):
+def inbox_notice(row):
+    return bool(row.get("early_reset") or row.get("stall"))
+
+
+def notices_html(back="/", *, inbox_only=False):
     """The notices, each a line with its Dismiss, at the top of the front page and of Needs you."""
     return "".join(
         f"<div class='card notice' role='status'><form method='post' action='/notice/dismiss'>"
         f"<input type='hidden' name='id' value='{e(r['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
         f"<span>{e(r['text'])} <span class='muted'>{e(on_day(r['at']))}</span></span> "
         "<button class='quiet'>Dismiss</button></form></div>"
-        for r in notices() if bool(r.get("early_reset")) == early_reset)
+        for r in notices() if inbox_notice(r) == inbox_only)
 
 
 def signin_notice():
@@ -14159,8 +14180,8 @@ def needs_page(reg):
 
 def own_rows(throttle_unread=False):
     """How many of colony's own decisions and notices wait in the Inbox."""
-    resets = sum(bool(row.get("early_reset")) for row in notices())
-    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread) + resets
+    alerts = sum(inbox_notice(row) for row in notices())
+    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread) + alerts
 
 
 def colony_waits():
