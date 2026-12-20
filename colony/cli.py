@@ -123,7 +123,7 @@ def _lan(a):
 # machine only; the phone through Tailscale or the Claude app".
 # A restart repeats how the running board was started: `colony board --lan` only says it is already running, and the
 # lan setting was never read again. `colony settings lan on` saves the reach that the restart then takes up.
-MACHINE_ONLY = ("this machine only; from your phone, Tailscale (colony remote, with HTTPS) or the Claude app; "
+MACHINE_ONLY = ("this machine only; from your phone, Tailscale (colony remote, with HTTPS); "
                 "colony settings lan on, then colony restart, opens it to your home network")
 
 
@@ -303,12 +303,12 @@ def cmd_urls(a):
     from . import providers
     # PROVIDER: each program's own app: Claude Code's Remote Control, Codex's pairing with ChatGPT (as last recorded:
     # listing addresses never makes a pairing code)
-    used = {providers.key(providers.of(p)) for p in board.projects(board.registry()) if p.exists()}
-    if board.registry()["settings"]["remote"] and "claude" in used and providers.installed(providers.get("claude")):
-        print("From anywhere:        the Claude app, where each Claude Code session appears")
-    if "codex" in used:
+    enabled = [p for p in board.projects(board.registry()) if p.exists() and board.project_settings(p)[0]["remote"]]
+    if any(providers.key(providers.of(p)) == "claude" for p in enabled) and providers.installed(providers.get("claude")):
+        print("From anywhere:        the Claude app for Claude Code projects with Universal Remote on")
+    mine = [p for p in enabled if providers.key(providers.of(p)) == "codex"]
+    if mine:
         from . import codex_remote
-        mine = [p for p in board.projects(board.registry()) if p.exists() and providers.key(providers.of(p)) == "codex"]
         paired = [p.name for p in mine if codex_remote.pairing_choice(p) == "paired"]
         print(f"From anywhere:        the ChatGPT app, for each Codex project paired with it ("
               + (", ".join(paired) if paired else "none paired yet: a project's Settings connects it") + ")")

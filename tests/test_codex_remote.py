@@ -678,6 +678,8 @@ class ConsoleConfigTest(unittest.TestCase):
                                       'a pending live host may still own an active turn')
                 remote.report(remote.home_for(root), root, 'local', remote.UNTESTED + '0.159.3')
                 board.save_registry({'roots': [], 'settings': {}})
+                self.assertIsNone(codex.stale(root), 'local by default even when remote becomes available')
+                board.set_setting('remote', 'on')
                 self.assertIn('available again', codex.stale(root), 'so the watcher reloads it at its next idle moment')
             with patch.object(codex, 'version', return_value='codex-cli 9.9.9'):
                 self.assertIsNone(codex.stale(root), 'still untested: a reload would come back local')
@@ -864,26 +866,15 @@ class CheckWantedTest(unittest.TestCase):
 
 
 class PairingTest(unittest.TestCase):
-    def test_first_connection_has_the_projects_own_agent_ask_once_without_creating_code(self):
-        with tempfile.TemporaryDirectory() as folder, \
-                patch.dict(os.environ, COLONY_BOARD_HOME=folder), patch.object(remote, 'Client') as client:
-            board.save_registry({'roots': [], 'settings': {'provider': 'codex'}})
-            root = Path(folder) / 'codex-project'
-            (root / '.board').mkdir(parents=True)
-            remote.offer_pairing(root)
-            remote.offer_pairing(root)
-            [note] = board.notes(root)
-            self.assertEqual(note['author'], 'colony')
-            self.assertIn('colony pair codex-project', note['text'], 'its agent hands the person a fresh code on yes')
-            self.assertIn('never in a note', note['text'])
-            self.assertEqual(remote.pairing_choice(root), 'offered')
-            remote.pairing_choice(root, 'deferred')
-            remote.offer_pairing(root)
-            self.assertEqual(len(board.notes(root)), 1, 'asked once')
-            self.assertEqual(remote.pairing_choice(root), 'deferred')
+    def test_off_project_cannot_pair_even_while_old_host_is_running(self):
+        with patch.object(board, 'project_settings', return_value=({'remote': False}, {})), \
+                patch.object(remote, 'alive', return_value=True), patch.object(remote, 'Client') as client:
+            with self.assertRaisesRegex(remote.RemoteError, 'Universal Remote'):
+                remote.pair('/project')
             client.assert_not_called()
 
-    def test_pair_and_check_use_existing_project_socket_and_only_return_manual_code(self):
+    @patch.object(board, 'project_settings', return_value=({'remote': True}, {}))
+    def test_pair_and_check_use_existing_project_socket_and_only_return_manual_code(self, settings):
         with patch.object(remote, 'home_for', return_value=Path('/owned/project')), \
                 patch.object(remote, 'alive', return_value=True), patch.object(remote, 'Client') as client:
             rpc = client.return_value.__enter__.return_value
@@ -898,7 +889,8 @@ class PairingTest(unittest.TestCase):
             self.assertEqual(remote.pair('/project', 'TEST-CODE'), {'claimed': True})
             rpc.call.assert_called_once_with('remoteControl/pairing/status', {'manualPairingCode': 'TEST-CODE'})
 
-    def test_unstarted_host_and_bad_results_do_not_create_a_daemon_or_leak_native_errors(self):
+    @patch.object(board, 'project_settings', return_value=({'remote': True}, {}))
+    def test_unstarted_host_and_bad_results_do_not_create_a_daemon_or_leak_native_errors(self, settings):
         own_home(self)
         with patch.object(remote, 'alive', return_value=False), patch.object(remote, 'Client') as client:
             with self.assertRaisesRegex(remote.RemoteError, 'Open this project'):
@@ -946,7 +938,7 @@ class RemoteLaunchTest(unittest.TestCase):
         with patch.dict(os.environ, {console.HELPER_PAIRS_ENV: json.dumps(loaded)}), \
                 patch.object(self.codex, 'version', return_value='codex-cli ' + remote.TESTED_VERSIONS[-1]), \
                 patch.object(bench, 'effective', return_value=newer), patch.object(remote, 'alive', return_value=False), \
-                patch.object(remote, 'trust_hooks'), patch.object(remote, 'offer_pairing'), \
+                patch.object(remote, 'trust_hooks'), \
                 patch.object(remote, 'start'), patch.object(remote, 'Client') as client, \
                 patch.object(remote.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')), \
                 patch.object(remote.os, 'execvpe') as execute:
@@ -973,7 +965,7 @@ class RemoteLaunchTest(unittest.TestCase):
         with patch.object(self.codex, 'version', return_value='codex-cli ' + remote.TESTED_VERSIONS[-1]), \
                 patch.object(bench, 'effective', return_value={}), patch.object(remote, 'alive', return_value=False), \
                 patch.object(remote, 'trust_hooks'), patch.object(remote, 'transfer'), \
-                patch.object(remote, 'offer_pairing'), patch.object(remote, 'start') as start, \
+                patch.object(remote, 'start') as start, \
                 patch.object(remote, 'Client') as client, patch.object(remote.os, 'execvpe', side_effect=Exec) as execute:
             rpc = start.return_value.__enter__.return_value
             rpc.call.return_value = dict(model='fixture', reasoningEffort='high', approvalPolicy='never',
@@ -982,6 +974,8 @@ class RemoteLaunchTest(unittest.TestCase):
             for resume in (None, 'saved-thread'):
                 with self.subTest(resume=resume), self.assertRaises(Exec):
                     remote.launch(self.root, self.settings, resume)
+                self.assertFalse(board.notes(self.root), 'neither launch nor resume asks the agent to pair')
+                self.assertIsNone(remote.pairing_choice(self.root))
                 args = execute.call_args.args[1]
                 self.assertEqual('sandbox_mode="danger-full-access"' in args, resume is None)
                 self.assertEqual('approval_policy="never"' in args, resume is None)

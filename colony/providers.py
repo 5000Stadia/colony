@@ -2605,7 +2605,7 @@ class Codex(Provider):
         from . import board, codex_remote
         status = codex_remote.read_json(codex_remote.home_for(root) / "colony-status.json")
         if (status.get("mode") == "local" and status.get("reason", "").startswith(codex_remote.UNTESTED)
-                and board.project_settings(root)[0].get("remote", True)
+                and board.project_settings(root)[0].get("remote", False)
                 and codex_remote.supported_version(self.version())):
             return "app access is available again on this Codex"
         return None

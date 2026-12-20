@@ -171,7 +171,7 @@ def check_wanted(remote=None):
         return False
     from . import board, providers
     with suppress(Exception):
-        return any(providers.key(providers.of(p)) == 'codex' and board.project_settings(p)[0].get('remote', True)
+        return any(providers.key(providers.of(p)) == 'codex' and board.project_settings(p)[0].get('remote', False)
                    for p in board.projects(adopt=False))
     return False
 
@@ -272,7 +272,7 @@ def remote_problem(root, settings):
     """What keeps a project set to app access off it, for colony doctor: the installed Codex untested (it would fall
     back to local at its next start), or its console already running local for a reason. None when nothing does."""
     from . import providers
-    if not settings.get('remote', True):
+    if not settings.get('remote', False):
         return None
     version = providers.get('codex').version() or ''
     if not supported_version(version):
@@ -297,9 +297,12 @@ def pair(root, manual_code=None):
     Only the human-readable code leaves this function. Nothing is persisted or
     logged by Colony; checking a code never creates a replacement.
     """
+    from . import board
+    if not board.project_settings(root)[0].get('remote'):
+        raise RemoteError('Turn on Universal Remote in this project’s Settings before pairing.')
     home = home_for(root)
     if not alive(home):
-        raise RemoteError('Open this project’s console with Remote Control on, then return here to pair it.')
+        raise RemoteError('Open this project’s console with Universal Remote on, then return here to pair it.')
     try:
         with Client(socket_for(home), timeout=40) as client:
             if manual_code is not None:
@@ -337,30 +340,11 @@ def paired(root):
 
 
 def pairing_choice(root, choice=None):
-    """Remember the offer/answer, never its short-lived code."""
+    """Remember the pairing state, never its short-lived code."""
     path = home_for(root) / 'colony-pairing.json'
     if choice is not None:
         atomic_json(path, {'choice': choice, 'at': time.time()})
     return read_json(path).get('choice')
-
-
-def offer_pairing(root):
-    """A project's first remote connection: its own agent asks the person whether to connect it to ChatGPT and, on
-    yes, hands them a fresh code.
-
-    launch() holds the project lock. A reconnect must not repeat the offer.
-    """
-    from . import board
-    if pairing_choice(root) is not None:
-        return
-    name = Path(root).name
-    ask = (f"Ask the person whether to connect {name} to ChatGPT now. On yes, run `colony pair {name}` and give them "
-           "the code it prints in your reply, with its steps: in the ChatGPT app, signed in to the same account, open "
-           f"Codex → Add manually and enter it before it expires. Then confirm with `colony pair {name} --check CODE`. "
-           "A code goes only in your reply, never in a note or message; on Not now, leave it, as the project page "
-           "keeps a Connect button.")
-    board.add_note(Path(root), None, ask.replace(f"connect {name}", "connect this project"), author="colony")
-    pairing_choice(root, 'offered')
 
 
 def environment(root, home, source):
@@ -694,7 +678,7 @@ def launch(root, settings, resume=None):
     source = Path(os.environ.get('COLONY_CODEX_SOURCE_HOME') or provider.config_home()).resolve()
     home = home_for(root)
     owned = read_json(home / 'colony-transfer.json').get('state') == 'published' or (home / 'colony-owned').exists()
-    remote = settings.get('remote', True)
+    remote = settings.get('remote', False)
     tiers = json.loads(os.environ.get(console.HELPER_PAIRS_ENV, 'null'))
     try:
         version = provider.version()
@@ -740,7 +724,6 @@ def launch(root, settings, resume=None):
             raise RemoteError('ChatGPT remote enrollment is unavailable; the conversation remains local')
         mode = 'connected' if remote_state['status'] == 'connected' else 'connecting'
         report(home, root, mode, server=remote_state.get('serverName'), thread=resume)
-        offer_pairing(root)
         args = ['codex', '--remote', 'unix://' + str(socket_for(home)), '--no-alt-screen',
                 *flags(console_config(config, resume=bool(resume))), *(['resume', resume] if resume else [])]
         os.execvpe(args[0], args, environment(root, home, source))

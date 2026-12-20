@@ -15,8 +15,8 @@ work, new or under way, gets its agent, which starts by shaping the project's vi
 Python 3.10+. With both programs signed in, `start` asks which new projects run on (`colony settings provider`
 changes it later).
 
-The board answers this machine only. From your phone: the Claude or ChatGPT app, where every project's session
-appears, or the board itself through Tailscale with HTTPS (see
+The board answers this machine only. On your phone you can enable app access per project or use the
+board itself through Tailscale with HTTPS (see
 [The board from anywhere](#the-board-from-anywhere-safely-tailscale)). `~/colony/start --lan` opens it to
 every device on your home network instead.
 
@@ -162,6 +162,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Agents can rename their own project with `colony rename "New name"`; those changes are recorded as theirs.
   A project can also have second names (its Settings, or `colony rename --also NAME`): mail sent to one reaches it,
   `colony projects` and its page show it beside the name, and its agent's instructions say it answers to it.
+- **Universal Remote** is off by default. In a project's Settings, choose On and save. The change takes
+  effect when that project's console next starts. Claude Code then uses the Claude app. For Codex, return
+  to the project's Settings and select **Connect to ChatGPT** to get a pairing code. Only you start pairing.
+  Settings → New sessions can change the default for each program. Projects with an explicit choice keep it.
 - **Repair access:** Settings → Agent programs → Colony repair access can keep one native Codex connection
   for the installation, independently of project cards and ordinary project consoles. Enable it,
   then pair once in ChatGPT using the fresh code shown on that page. Its detached host survives board stops
@@ -209,8 +213,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   for this project or all projects and separate notification preferences.
   From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
-  showing that project's alone. From colony answers each in place: a connection's audit with Approve, Deny or
-  Remove; a console's pairing with the ChatGPT app, Pair now or Not now. In the Inbox one item fills the page, with what you
+  showing that project's alone. You can approve, deny or remove a connection right on its audit card. In the Inbox one item fills the page, with what you
   need to judge it (why it is asked, the item it belongs to, what the project showed for it, a demo's address and its
   pictures one tap away) and its answers. A decision's card is its own short report, written by the agent that asks:
   the situation behind it, each answer you can tap with what speaks for it (+) and against it (−), and the agent's
@@ -544,7 +547,7 @@ program with room in its week, within the project's own week limits, and waits r
                              comes off the board; its files and conversation stay, and `colony track` reopens it
     colony settings          global settings; a project's own with `colony settings --project NAME`
 
-**Settings.** Each project can have its own model, effort, permissions and Remote Control; blank keeps
+**Settings.** Each project can have its own model, effort, permissions and Universal Remote setting. A blank keeps
 the global choice. Adding a project asks how much its agent may do without asking. A new colony's default is
 "allow everything" in its own folders, and colony answers the few permission questions a program still asks
 there. "Allow all but the dangerous" lets the program judge what's risky and ask only for that (Claude Code's auto

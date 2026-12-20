@@ -395,7 +395,7 @@ def registry():
 
 
 # The person's global options, with what each means; the board's Settings page and `colony settings` show them.
-DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": True, "lan": False, "messaging": True, "trust": True, "model": "", "effort": "",
+DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": False, "lan": False, "messaging": True, "trust": True, "model": "", "effort": "",
                     "permissions": "all", "consult": True, "consultants": {},
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
@@ -416,8 +416,8 @@ SETTING_HELP = {
     "providers": "the agent programs colony uses: claude, codex (comma-separated; all by default)",
     "provider": "which CLI runs new projects' agents (colony knows: claude, codex)",
     # PROVIDER: Claude uses Remote Control; Codex uses an isolated app-server host.
-    "remote": "new consoles are reachable in their provider's app: Claude or ChatGPT",
-    "remote_by": "each program's default for new projects, as claude=on,codex=on (a project can turn its own off)",
+    "remote": "Universal Remote default for programs without their own setting",
+    "remote_by": "Universal Remote defaults by program, e.g. claude=off,codex=on (projects can override)",
     "repair_provider": "one optional native repair connection for this Colony installation, independent of project cards (codex, or off)",
     "safe_pause_session": "% of a 5-hour session window at which projects wind down until it resets; never later than safe_pause (off: as safe_pause)",
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
@@ -12444,7 +12444,7 @@ def app_reach():
     from . import providers as pv
     used = {pv.key(pv.of(p)) for p in projects(registry()) if p.exists()}
     ways = [w for k, w in (("claude", "Claude Code projects are also in the Claude app when Remote Control is on"),
-                           ("codex", "Codex projects are in the ChatGPT app once each is paired")) if k in used]
+                           ("codex", "Codex projects can use ChatGPT after enabling Universal Remote and pairing")) if k in used]
     return "; ".join(ways) + "." if ways else ""
 
 
@@ -12454,7 +12454,12 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
     opt = lambda name, choices, cur: (f"<select name='{name}'>" + "".join(
         f"<option value='{v}'{' selected' if str(cur) == v else ''}>{label}</option>" for v, label in choices) + "</select>")
     g = registry()["settings"]
-    remote = "on" if own.get("remote", g["remote_by"].get(own.get("provider") or g["provider"], g["remote"])) else "off"
+    default_on = g["remote_by"].get(own.get("provider") or g["provider"], g["remote"])
+    default_label = "Default (on)" if default_on else "Default (off)"
+    if not root and any(g["remote_by"].get(k, g["remote"]) != default_on for k in providers.PROVIDERS):
+        default_label = "Program default"
+    remote = "on" if own.get("remote") else "off" if "remote" in own else ""
+    reach = opt("remote", [("", default_label), ("on", "On"), ("off", "Off")], remote)
     prog = providers.get(own.get("provider") or g["provider"])
     names = dict(PERMISSION_LABELS)
     placement = ""
@@ -12467,8 +12472,8 @@ def project_settings_form(pid, own, action="/project-settings", root=None, permi
             + placement +
             (f"<label>Permissions {opt('permissions', [(k, v) for k, v in names.items()], own.get('permissions') or g['permissions'])}</label>"
              if permissions else "")
-            # each program's own way in from its app (Provider.reach): Claude Code's Remote Control, Codex's ChatGPT pairing
-            + (f"<label>{e(prog.reach)} {opt('remote', [('on', 'on'), ('off', 'off')], remote)}</label>" if prog.reach else "")
+            + (f"<label>Universal Remote {reach}" + (f" <span class='muted'>{e(prog.reach)}</span>" if root else "")
+               + "</label>" if prog.reach else "")
             + "<div class='swatches'><span>Colour</span>" + "".join(
                 f"<label title='{k}' style='--sw:{light};--swd:{dark}'><input type='radio' name='color' value='{'' if k == 'green' else k}'"
                 f"{' checked' if (own.get('color') or 'green') == k else ''}><span></span></label>" for k, (light, dark) in PALETTE.items())
@@ -14151,16 +14156,14 @@ def needs_page(reg):
 
 
 def own_rows(throttle_unread=False):
-    """How many of colony's own things wait on the person (a model change, a connection to approve, a pairing
-    offered): counted with the rest, listed under the Inbox's stack."""
+    """How many of colony's own decisions and notices wait in the Inbox."""
     resets = sum(bool(row.get("early_reset")) for row in notices())
     return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread) + resets
 
 
 def colony_waits():
-    """What waits on the person from colony itself, outside any project's cards (R200): a connection to approve, a
-    console's pairing offered. [(what, where it is answered, (its kind, the connection's name or the project))]"""
-    from . import audit, codex_remote, connections, hosted
+    """Colony decisions outside project cards, as (what, where, (kind, key))."""
+    from . import audit, connections, hosted
     out = hosted.inbox()
     try:
         data = connections.load()["connections"]
@@ -14172,13 +14175,6 @@ def colony_waits():
                 out.append((f"{s['title']}: a connection to approve", "/connections", ("connection", s["colony"])))
     except Exception:
         pass
-    for root in projects(registry()):
-        try:
-            if (root.exists() and providers.of(root) is providers.get("codex")
-                    and codex_remote.pairing_choice(root) == "offered"):
-                out.append((f"Pair {name_of(root)}'s console with your ChatGPT app?", "/settings#set-programs", ("pairing", root)))
-        except Exception:
-            continue
     return out
 
 
@@ -14189,10 +14185,8 @@ def colony_waits_html():
 
 
 def colony_cards(back):
-    """What colony itself asks, each with its answers in place (R200, the person, Nov 26: approve, deny and remove
-    them from the Inbox): a connection with colony's audit of it, Approve, Deny or Remove; a console's pairing, Pair
-    now or Not now; a model change, its own choice. Each answer comes back to back."""
-    from . import codex_remote, connections
+    """Decisions the person can answer in place in the Inbox."""
+    from . import connections
     out = []
     for what, _, (kind, key) in colony_waits():
         if kind == "hosted":
@@ -14203,15 +14197,6 @@ def colony_cards(back):
         elif kind == "connection":
             c = connections.load()["connections"].get(key) or {}
             out.append(f"<div class='card inown'><b>{e(what)}</b>{_audit_card(key, c, back, deny=True)}</div>")
-        else:
-            name, ready = name_of(key), codex_remote.alive(codex_remote.home_for(key))
-            out.append(f"<div class='card inown'><b>{e(what)}</b><p>Pairing lets you follow and write to {e(name)}'s agent "
-                       "from the Codex part of your ChatGPT app, as well as here. Open the app first: the code it gives "
-                       "expires quickly. Not now takes it off your list; Settings keeps a Pair button.</p>"
-                       f"<form method='post' action='/codex-pair' class='answers'><input type='hidden' name='project' value='{e(str(key))}'>"
-                       f"<input type='hidden' name='back' value='{e(back)}'>"
-                       + ("<button>Pair now</button>" if ready else "<span class='muted'>Open its console with Remote Control on to pair it.</span>")
-                       + " <button formaction='/codex-pair/defer' class='quiet'>Not now</button></form></div>")
     changes = model_changes(pending_only=True, back=back)
     return "".join(out) + changes
 
@@ -14652,10 +14637,14 @@ def signed_out():
 def remote_line(root):
     """Whether the project's console is reachable from the person's app, and the one step that connects it."""
     from . import context
+    on = project_settings(root)[0]['remote']
     if context.program(root) is providers.get('codex'):
         from . import codex_remote
         from .codex_rpc import Client, RPCError
         home = codex_remote.home_for(root)
+        if not on:
+            return ("<p class='muted'>Universal Remote turns off when this console next starts.</p>"
+                    if codex_remote.alive(home) else "")
         mode = codex_remote.status(root).get('mode') or 'off'
         if codex_remote.alive(home):
             try:
@@ -14667,31 +14656,27 @@ def remote_line(root):
         if codex_remote.paired(root):
             return f"<p class='muted'>In ChatGPT: paired{link}</p>"
         if codex_remote.alive(home):
-            return (f"<p class='muted'>In ChatGPT: not paired yet{link} · <form method='post' action='/codex-pair' "
+            return (f"<div class='muted'>In ChatGPT: not paired yet{link} · <form method='post' action='/codex-pair' "
                     f"style='display:inline'><input type='hidden' name='project' value='{e(str(root))}'>"
-                    "<button>Connect to ChatGPT</button></form></p>")
-        return "<p class='muted'>In ChatGPT: open its console to connect</p>"
-    on = project_settings(root)[0].get('remote', True)
+                    "<button>Connect to ChatGPT</button></form></div>")
+        return "<p class='muted'>After the console next starts, return here to connect to ChatGPT.</p>"
     return f"<p class='muted'>{e(providers.of(root).reach)}: {'on' if on else 'off'}</p>" if providers.of(root).reach else ""
 
 
 def codex_pairing_options(reg):
     from . import codex_remote
-    roots = [root for root in projects(reg) if root.exists() and providers.of(root) is providers.get('codex')]
+    roots = [root for root in projects(reg) if root.exists() and providers.of(root) is providers.get('codex')
+             and project_settings(root)[0]['remote']]
     if not roots:
         return ''
     rows = []
     for root in roots:
         ready = codex_remote.alive(codex_remote.home_for(root))
-        offered = codex_remote.pairing_choice(root) == 'offered'
         rows.append(f"<li><b>{e(name_of(root))}</b> "
-                    + ("<p>Would you like to pair this console with ChatGPT now? Open the app first; the code expires quickly.</p>" if offered else '')
                     + (f"<form method='post' action='/codex-pair'><input type='hidden' name='project' value='{e(str(root))}'>"
-                       + ("<button>Yes, pair now</button> <button formaction='/codex-pair/defer' class='quiet'>Not now</button>" if offered else
-                          "<button>Pair with ChatGPT</button>") + "</form>" if ready else
-                       "<span class='muted'>Open its console with Remote Control on to pair it.</span>") + '</li>')
-    offered = any(codex_remote.pairing_choice(root) == 'offered' for root in roots)
-    return (f"<details class='more' id='codex-pairing'{' open' if offered else ''}><summary>Codex in ChatGPT "
+                       "<button>Pair with ChatGPT</button></form>" if ready else
+                       "<span class='muted'>Open its console to pair it.</span>") + '</li>')
+    return ("<details class='more' id='codex-pairing'><summary>Codex in ChatGPT "
             f"<span class='muted'>({len(roots)} console{'s' * (len(roots) != 1)})</span></summary><p>Pair each console once with your ChatGPT app. "
             "Sign in to the same account as Codex. When you are ready, get a fresh code and open Codex → Add manually in the app. "
             "You can pair another device here later.</p><ul class='folders'>" + ''.join(rows) + '</ul></details>')
@@ -15165,8 +15150,8 @@ def settings_page(reg):
           f"<span class='muted'>(folder trust, permission mode, Remote Control, hooks: so it runs as set up)</span></label>"
         + "".join(f"<label><input type='checkbox' name='remote_{k}' value='on'"
                   f"{' checked' if s['remote_by'].get(k, s['remote']) else ''}> "
-                  f"New {e(p.label)} projects are reachable from {e(p.app)} "
-                  "<span class='muted'>(each project can turn it off)</span></label>"
+                  f"Universal Remote for {e(p.label)} by default "
+                  f"<span class='muted'>({e(p.app)} · override in project Settings)</span></label>"
                   for k, p in pv.PROVIDERS.items() if pv.usable(p) and p.app)
         + f"<label>New projects go in <input name='new_root' value='{e(reg['new_root'])}'></label>") + save + (
         "<p class='muted'>These apply to new projects' sessions and to consoles started from now on.</p>")
@@ -15345,7 +15330,6 @@ def settings_page(reg):
         group("Agents & models", "#3a66a4", "M4 5h16v14H4z M8 10h1 M15 10h1 M10 15h4 M12 2v3",
             section("intelligence", "Default intelligence", e(intelligence.POSITIONS[s["auto_balance"]]), balance),
             section("programs", "Agent programs", e(", ".join(on) or "none on") + (
-                " · <b class='warn'>ChatGPT pairing waits</b>" if "id='codex-pairing' open" in pairing else "") + (
                 f" · <b class='warn'>{e(', '.join(pv.get(k).label for k in out))} signed out</b>" if out else ""),
                 card(programs + pairing + "<p><a href='/repair'>Colony repair access</a> · one optional connection for repairing the board from ChatGPT</p>", signin)),
             section("models", "Models", "New models switch in automatically" if s.get('model_adoption', 'automatic') == 'automatic'
@@ -16644,18 +16628,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as err:
                 return self._send(400, str(err).encode())
             return self._send(200, b'Saved')
-        if path in ('/codex-pair', '/codex-pair/status', '/codex-pair/defer'):
+        if path in ('/codex-pair', '/codex-pair/status'):
             from . import codex_remote, context
             root = next((r for r in projects(reg) if str(r) == form.get('project')), None)
             if root is None or not root.exists() or context.program(root) is not providers.get('codex'):
                 return self._send(404, b'Codex project not found on this board')
-            if path.endswith('/defer'):
-                codex_remote.pairing_choice(root, 'deferred')
-                self.send_response(303)
-                self.send_header('Location', local_path(form.get('back'), '/settings#codex-pairing'))
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
             try:
                 result = codex_remote.pair(root, form.get('code', '') if path.endswith('/status') else None)
             except codex_remote.RemoteError as err:

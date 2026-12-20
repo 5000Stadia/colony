@@ -283,6 +283,8 @@ class BoardTest(BoardBase):
             board.set_setting("remote_by", "nobody=on")
 
     def test_each_project_shows_whether_its_app_reaches_it(self):
+        self.assertIn("Remote Control: off", board.remote_line(self.root))
+        board.project_settings(self.root, {"remote": "on"})
         self.assertIn("Remote Control: on", board.remote_line(self.root))
         from colony import codex_remote
         with patch.object(providers, 'of', return_value=providers.get('codex')), \
@@ -5082,7 +5084,7 @@ class CodexHelpersTest(BoardBase):
         board.track(self.root)
         board.project_settings(self.root, {"provider": "codex"})
         self.assertIn("Reach it from ChatGPT", board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root))
-        self.assertEqual(board.app_reach(), "Codex projects are in the ChatGPT app once each is paired.",
+        self.assertEqual(board.app_reach(), "Codex projects can use ChatGPT after enabling Universal Remote and pairing.",
                          "no Claude app named where no project runs on Claude Code")
         board.project_settings(self.root, {"provider": "claude"})
         self.assertIn("Remote Control", board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root))
@@ -6715,13 +6717,21 @@ class CodexPairingTest(BoardBase):
         board.track(self.root)
         board.set_setting('provider', 'claude')
         board.project_settings(self.root, {'provider': 'codex'})
-        codex_remote.offer_pairing(self.root)
+        codex_remote.pairing_choice(self.root, 'offered')  # from an older board
+        self.assertFalse(board.project_settings(self.root)[0]['remote'])
+        self.assertFalse(any(kind == 'pairing' for _, _, (kind, _) in board.colony_waits()))
+        self.assertEqual(board.codex_pairing_options(board.registry()), '')
+        form = board.project_settings_form(0, board.project_settings(self.root)[1], root=self.root)
+        self.assertIn("Universal Remote <select name='remote'><option value='' selected>Default (off)", form)
         with patch.object(codex_remote, 'alive', return_value=True), \
                 patch.object(codex_remote, 'pair') as pair:
+            self.assertNotIn('/codex-pair', board.remote_line(self.root))
+            board.project_settings(self.root, {'remote': 'on'})
+            self.assertIn('Connect to ChatGPT', board.remote_line(self.root))
             options = board.codex_pairing_options(board.registry())
-            self.assertIn('Would you like to pair', options)
-            self.assertIn('Yes, pair now', options)
-            self.assertIn('Not now', options)
+            self.assertNotIn('Would you like to pair', options)
+            self.assertIn('Pair with ChatGPT', options)
+            self.assertFalse(any(kind == 'pairing' for _, _, (kind, _) in board.colony_waits()))
             pair.assert_not_called()
             pair.return_value = dict(manualPairingCode='TEST-CODE', expiresAt=int(time.time()) + 180)
             httpd = ThreadingHTTPServer(('127.0.0.1', 0), board.Handler)
@@ -6733,11 +6743,6 @@ class CodexPairingTest(BoardBase):
                 return urllib.request.urlopen(urllib.request.Request(base + path, data=data,
                     headers={'Origin': origin or base}))
             try:
-                post('/codex-pair/defer').close()
-                self.assertEqual(codex_remote.pairing_choice(self.root), 'deferred')
-                self.assertIn('Pair with ChatGPT', board.codex_pairing_options(board.registry()))
-                self.assertNotIn('Would you like to pair', board.codex_pairing_options(board.registry()))
-                pair.assert_not_called()
                 response = post('/codex-pair')
                 page = response.read().decode()
                 self.assertEqual(response.headers['Cache-Control'], 'no-store')
@@ -6896,6 +6901,8 @@ class SettingsTest(BoardBase):
     def test_settings_shape_new_consoles_and_the_monitor_can_read_and_change_them(self):
         saved, console.COMMAND = console.COMMAND, None
         try:
+            self.assertNotIn("--remote-control", console.command("plants"))
+            board.set_setting("remote", "on")
             self.assertEqual(console.command("plants"), "claude --permission-mode bypassPermissions --remote-control plants --model claude-fable-5-1 --effort medium", "Auto resolves both model and effort")
             self.assertIn("--remote-control plants", console.command("- plants"), "a name opening on a dash isn't read as an option")
             run = lambda *a: subprocess.run([sys.executable, "-m", "colony", *a], cwd=self.root, capture_output=True,
@@ -7058,7 +7065,7 @@ class ReachTest(BoardBase):
         said = self.urls()
         # a running board's restart repeats its start, so the advice is the one that takes: the setting, then a restart
         self.assertIn("From your network:    off: this machine only; from your phone, Tailscale (colony remote, with "
-                      "HTTPS) or the Claude app; colony settings lan on, then colony restart, opens it to your home "
+                      "HTTPS); colony settings lan on, then colony restart, opens it to your home "
                       "network", said)
         for text in ((Path(board.__file__).parent.parent / "README.md").read_text(),
                      (Path(board.__file__).parent.parent / "start").read_text()):
@@ -7344,6 +7351,7 @@ class ProjectSettingsTest(BoardBase):
         board.track(self.root)
         saved, console.COMMAND = console.COMMAND, None
         try:
+            board.set_setting("remote", "on")
             self.assertEqual(console.command("plants", self.root), "claude --permission-mode bypassPermissions --remote-control plants --model claude-fable-5-1 --effort medium")
             board.project_settings(self.root, {"permissions": "edits", "remote": "off", "effort": "high"})
             self.assertEqual(console.command("plants", self.root), "claude --permission-mode acceptEdits --model claude-fable-5-1 --effort medium", "Auto selects the whole pair")
@@ -7402,7 +7410,7 @@ class ProjectSettingsTest(BoardBase):
             self.assertIn("Other CLI", settings, "Settings opens with it, its catalog and app left to colony's defaults")
             console.COMMAND = None                         # only to read the command each would start with
             self.assertIn("This project is part of a colony", (seeds / "CLAUDE.md").read_text())
-            self.assertEqual(console.command("seeds", seeds), "claude --permission-mode bypassPermissions --remote-control seeds --model claude-opus-5-5 --effort medium")
+            self.assertEqual(console.command("seeds", seeds), "claude --permission-mode bypassPermissions --model claude-opus-5-5 --effort medium")
             self.assertTrue((soil / "AGENTS.md").exists() and not (soil / "CLAUDE.md").exists(), "wired by its own provider")
             self.assertEqual(console.command("soil", soil), "other --model big-1")
             with self.assertRaises(KeyError):
@@ -15494,10 +15502,10 @@ class PhonePageTest(HoursBase):
             page = board.render(board.registry(), 0)
         self.assertIn("data-lazy='/project/settings?p=0'><summary>Settings</summary>", page, "its settings, made as they open")
         panel = board.settings_panel(0, self.root)
-        remote = panel.index("Remote Control: on")
+        remote = panel.index("Remote Control: off")
         self.assertLess(remote, panel.index("<div class='dangers'>"), "how it is reached is one of its settings")
-        self.assertEqual(panel.count("Remote Control: on"), 1)
-        self.assertNotIn("Remote Control: on", page, "folded away, not made with every page")
+        self.assertEqual(panel.count("Remote Control: off"), 1)
+        self.assertNotIn("Remote Control: off", page, "folded away, not made with every page")
         for empty in ("<h2>Library</h2>", "Nothing pinned yet", "Since you were last here", "Nothing is waiting on you",
                       ">Showcase<", "Completed versions"):
             self.assertNotIn(empty, page)
