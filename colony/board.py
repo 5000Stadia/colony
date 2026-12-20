@@ -5332,7 +5332,8 @@ PLAYER = """
     return (first ? upTo(x, [first].concat(x.b.filter((b) => b !== first)), others) : x.b).map(([k]) => k); };
   // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
-  const visible = () => inOrder(L.line.filter(playStatus).map((x) => Object.assign({}, x, {b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length));
+  const unheard = () => L.line.filter(playStatus).map((x) => ({...x, b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length);
+  const visible = () => inOrder(unheard());
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
   // Hide muted notices throughout the player. Auto also checks arrival time when they come back.
@@ -5491,18 +5492,21 @@ PLAYER = """
   // the one being read comes again only for parts that landed in it since it began
   const wanted = (x) => (S.want.has(id(x)) && (S.play.has(id(x)) ? S.direct === id(x) || playStatus(x) : autoStatus(x)))
     || (aloud() && !!x.q);
+  // A new part can fold away while another reply plays. Order Auto by the parts it can still read.
+  // Earlier parts stay available to Play, even when they are all that is left of the reply.
+  const sessionLine = () => inOrder(unheard().filter(wanted).map((x) => x.q || S.play.has(id(x)) ? x
+    : {...x, b: x.b.filter(([, at]) => Date.parse(at) >= armed)}).filter((x) => x.b.length));
   const nextUp = () => { if (!S) return null;
-    return visible().find((x) => wanted(x) && (!autoPaused() || S.play.has(id(x)))
+    return sessionLine().find((x) => (!autoPaused() || S.play.has(id(x)))
       && !(N && id(x) === N.id && x.b.every(([k]) => N.blocks.some((b) => b.k === k)))) || null; };
-  const nextAfter = () => (S && visible().find((x) => wanted(x) && !(N && id(x) === N.id))) || null;
+  const nextAfter = () => (S && sessionLine().find((x) => !(N && id(x) === N.id))) || null;
   // a reply's words, fetched as it is about to be read (and the next one's, ahead)
   const words = new Map(), wording = new Map();
   const fetched = (u, as) => fetch(u, {cache: 'no-store'}).then((r) => r.ok ? r[as]() : null).catch(() => null);
   const wantedKeys = (x) => {
     if (x.q) return x.b.map(([k]) => k);
-    const fresh = S && S.auto.has(id(x)) && !S.play.has(id(x)) ? x.b.filter(([, at]) => Date.parse(at) >= armed) : [];
-    const others = S ? visible().filter((y) => id(y) !== id(x) && wanted(y)) : [];
-    return upTo(x, fresh.length ? fresh : x.b, others).map(([k]) => k); };
+    const others = S ? sessionLine().filter((y) => id(y) !== id(x)) : [];
+    return upTo(x, x.b, others).map(([k]) => k); };
   async function texts(p, i, ks) {
     const have = words.get(i), find = (k) => have.find((b) => b.k === k);
     if (have && ks.every(find)) return ks.map(find);
@@ -5963,7 +5967,7 @@ PLAYER = """
   function skip() { if (!N) return; if (N.document) { const sec = N.sections.find((x) => x.start > N.j); return sec ? documentSection(sec.start) : replyDone(); }
     log('skip', N.name);
     const turn = L.line.find((x) => id(x) === N.id);
-    const others = S ? visible().filter((y) => id(y) !== N.id && wanted(y)) : [];
+    const others = S ? sessionLine().filter((y) => id(y) !== N.id) : [];
     if (turn) markParts(N, [...new Set(skipping(turn, N.blocks[0] && N.blocks[0].k, others).concat(N.blocks.map((b) => b.k)))], 'skipped');
     if (back && back.N.id === N.id) back = null;
     ahead = ahead.filter((x) => x.id !== N.id);
@@ -6368,7 +6372,7 @@ PLAYER = """
   const comesAfter = (n) => ' · ' + (n ? n + ' more' : 'last one');
   const place = () => { if (N && N.seat === 'heard' && rerun) return comesAfter(rerun.rest.length);
     if (!S || !N || N.tapped || !S.begun.has(N.id)) return '';
-    return comesAfter(ahead.length + visible().filter((x) => wanted(x) && !S.begun.has(id(x))).length); };
+    return comesAfter(ahead.length + sessionLine().filter((x) => !S.begun.has(id(x))).length); };
   const draw = () => {
     bar.hidden = false;
     const n = visible().filter(inAuto).length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;

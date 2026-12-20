@@ -2687,6 +2687,34 @@ class ChatTest(BoardBase):
         self.assertEqual([voice.pieces(t) for t in texts], json.loads(out.stdout),
                          "made ahead, a clip is of use only if it is the one Chat's player will ask for")
 
+    @unittest.skipUnless(shutil.which('node'), 'node runs the player queue')
+    def test_auto_orders_only_playable_parts_and_does_not_fall_back_when_one_folds(self):
+        js = board.player_js()
+        order = js[js.index("  const firstAt = (x) =>"):js.index("  // end of the order's helpers")]
+        queue = js[js.index('  const wanted = (x) =>'):js.index("  // a reply's words, fetched")]
+        script = order + queue + r"""
+const assert = require('node:assert/strict');
+const at = m => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
+const armed = Date.parse(at(10)), id = x => x.t, N = null;
+const autoPaused = () => false, aloud = () => true, playStatus = () => true, autoStatus = () => true;
+const mixed = {t:'mixed', b:[['old', at(1)], ['new', at(15)]]};
+const next = {t:'next', b:[['next', at(12)]]};
+const unheard = () => [mixed, next];
+const S = {want: new Set(['mixed','next']), play: new Set()};
+assert.equal(nextUp().t, 'next');
+assert.deepEqual(sessionLine()[1].b, [['new', at(15)]]);
+mixed.b.pop();  // The working note folded away before it could play.
+assert.deepEqual(sessionLine().map(id), ['next']);
+assert.deepEqual(mixed.b, [['old', at(1)]]);
+S.play.add('mixed');
+assert.equal(nextUp().b[0][0], 'old');
+S.play.clear();
+mixed.q = '1';
+assert.equal(nextUp().b[0][0], 'old');
+"""
+        out = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_the_line_is_read_in_chats_order_a_notice_between_the_parts_it_landed_between(self):
         """A notice that lands mid-reply is heard where Chat shows it, between the parts it landed between, and the words
         under it after it (reported Dec 13: the words under a notice box seemed skipped, since they were heard first)."""
@@ -2695,7 +2723,7 @@ class ChatTest(BoardBase):
             self.skipTest("no node here to run the player's own order")
         js = board.player_js()
         self.assertIn("const visible = () => inOrder(", js)
-        self.assertIn("return upTo(x, fresh.length ? fresh : x.b, others).map(([k]) => k); };", js)
+        self.assertIn("return upTo(x, x.b, others).map(([k]) => k); };", js)
         code = js[js.index("  const firstAt = (x) =>"):js.index("  // end of the order's helpers")]
         node = code + r"""
 const at = (s) => '2026-12-13T17:' + s + 'Z';
