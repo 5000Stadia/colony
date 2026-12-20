@@ -354,7 +354,8 @@ def ensure(root, name=None, settle=0):
                         ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"],
                        check=True)
         subprocess.run(["tmux", "set-option", "-t", name, "status", "off"], capture_output=True)
-        _started(name, fp, providers.key(provider), at=began, models=models, helpers=helpers)
+        _started(name, fp, providers.key(provider), at=began, models=models, helpers=helpers,
+                 main=selection.pair(main))
         scrollable(name, provider)
         from . import hibernate
         hibernate.clear(root)                       # started again for whatever reached it: awake (R142)
@@ -437,12 +438,14 @@ def _record(change):
         tmp.replace(path)
 
 
-def _started(name, fp, program=None, at=None, models=None, helpers=None):
+def _started(name, fp, program=None, at=None, models=None, helpers=None, main=None):
     record = {"fingerprint": fp, "at": at or time.time()}
     if program:
         record["program"] = program
     if models:
         record["models"] = models
+    if main:
+        record["main"] = main
     if helpers is not None:
         record["helpers"] = helpers
     _record(lambda have: have.__setitem__(name, record))

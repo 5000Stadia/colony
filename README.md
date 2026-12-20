@@ -250,6 +250,11 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   later** reaches the agent in a tap. Shape hints, read by rule from the plan and its history, flag drift (a
   sequence often reordered, an item stuck for weeks); the agent hears them as a milestone finishes and can settle
   one with its reasoning until the vision changes.
+  At a milestone close, a different lead model more than two Intelligence Index points above the plan’s
+  reference prompts one check on the lead’s next turn. Smaller gains can accumulate. Colony compares measured
+  launch settings on the same index version. A missing comparison or a release announcement alone prompts nothing.
+  The lead can simplify upcoming work or revisit an idea whose old limitation has lifted. It keeps the quality
+  checks and asks you before changing the promised outcome. No new session starts for this check.
 - **A weakened test is caught:** a commit that takes assertions or tests out, puts a skip or a forced pass in,
   or deletes a test file, and says nothing of it, is put to its agent by rule: restore them or say why. Until it
   answers, it shows with the project's open notes.

@@ -296,6 +296,67 @@ class LeadTest(unittest.TestCase):
         self.assertIn('canonical Vision/roadmap changed', lead.engage(self.root))
         self.assertEqual(lead.git(self.root, 'rev-parse', 'HEAD'), self.initial)
 
+    def test_model_change_waits_for_a_real_milestone_and_leaves_the_route_to_the_lead(self):
+        from colony import context, hints, selection
+        self.pair()
+        name = console.session_name(self.root)
+        old = dict(family="one", model="first", effort="high", score=55, version="v5")
+        new = dict(old, family="two", model="next", score=59)
+        plan = self.root / "ROADMAP.md"
+        def notices():
+            return [n for n in board.notes(self.root) if n.get("kind") == "model-advance"]
+
+        console._started(name, "fp", "one", models="old fingerprint")
+        with patch("colony.intelligence.candidates", return_value=[old, new]) as scores, \
+                patch("colony.console.model_fingerprint", return_value="old fingerprint"):
+            hints.check(self.root)  # an existing launch before the main pair was recorded
+            console._started(name, "fp", "two", main=selection.pair(new))
+            partial = PLAN.replace("[ ] R9", "[x] R9").replace("[ ] R2", "[x] R2")
+            plan.write_text(partial)
+            hints.check(self.root)
+            self.assertEqual(scores.call_count, 1, "no ranking on item progress or Later closing")
+            self.assertFalse(notices())
+            final = partial.replace("[ ] R3", "[x] R3").replace("[ ] R4", "[x] R4")
+            plan.write_text(final)
+            hints.check(self.helper)
+            self.assertFalse(notices())
+            hints.check(self.root)
+            hints.check(self.root)
+            plan.write_text(partial)
+            hints.check(self.root)
+            plan.write_text(final)
+            hints.check(self.root)
+        notice, = notices()
+        self.assertEqual(plan.read_text(), final)
+        self.assertTrue(notice["low"] and notice["quiet"])
+        self.assertNotIn(notice, context.quiet_waiting(self.root)[1])
+        self.assertIn(notice, board.deliver(self.root, mark=False)[0])
+        self.assertFalse(any(n.get("kind") == "model-advance" for n in board.notes(self.helper)))
+        for phrase in ("M1, M2 finished", "first to next", "55 to 59", "vision", "set aside", "project evidence",
+                       "update", "within your authority", "holds", "Ask before changing scope"):
+            self.assertIn(phrase, notice["text"])
+
+    def test_replanning_needs_a_meaningful_gain_on_one_scale(self):
+        from colony import hints, selection
+        name = console.session_name(self.root)
+        base = dict(family="one", model="first", effort="high", score=55, version="v5")
+        state = {}
+        def check(point, other=()):
+            console._started(name, "fp", point["family"], main=selection.pair(point))
+            with patch("colony.intelligence.candidates", return_value=[point, *other]):
+                hints._advance(self.root, state, ["M2"])
+            return len([n for n in board.notes(self.root) if n.get("kind") == "model-advance"])
+
+        self.assertEqual(check(base), 0)
+        self.assertEqual(check(dict(base, model="minor", score=57)), 0)
+        self.assertEqual(check(dict(base, model="unknown", score=72, version=None)), 0)
+        self.assertEqual(check(dict(base, model="major", score=58)), 1, "small gains accumulate")
+        self.assertEqual(check(base), 1)
+        self.assertEqual(check(dict(base, model="major", effort="max", score=62)), 1)
+        self.assertEqual(check(dict(base, model="changed-scale", version="v6", score=85)), 1)
+        self.assertEqual(check(dict(base, model="latest", version="v7", score=63),
+                               [dict(base, model="changed-scale", version="v7", score=59)]), 2)
+
     def test_a_finished_milestone_tells_the_plans_shape_hints_to_the_lead_only(self):
         from colony import hints
         self.pair()

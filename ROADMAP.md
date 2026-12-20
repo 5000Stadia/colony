@@ -278,6 +278,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R327 Check once for overlooked approved work when Turbo finds an empty queue in the final day of a provider week (related: R182, R227, R307)
 - [x] R328 Use expiring capacity first across comparable helper tiers while project leads stay in place (related: R183, R256, R287)
 - [x] R350 Start new projects with the highest scoring eligible lead across programs, keeping explicit choices and helper pacing (related: R288, R341, R189)
+- [x] R352 Reconsider the route to the vision at a milestone after a substantial lead model advance (related: R350, R244, R320)
 - [x] R351 Make remote app access opt-in and keep pairing out of agent startup (related: R66, R302)
 - [x] R341 Balance new helpers across eligible providers by the gap between actual and expected weekly use (related: R183, R189, R328)
 - [x] R183 New work placed on the program with more room

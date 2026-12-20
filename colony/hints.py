@@ -6,14 +6,13 @@ failed or moved away from its target. Shown on the Roadmap tab; when a milestone
 agent judges and keeps (colony hint keep KEY "why") is not raised again, its reasoning kept beside it, until the
 vision changes: the shape that served one vision may not serve the next.
 """
-import json
 import statistics
 import subprocess
 import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import board
+from . import board, jsonfiles
 
 REORDERS = 3                 # a sequence's items reordered this often in the last month: perhaps a menu
 LATER_DONE = 3               # finished items left under Later
@@ -153,28 +152,80 @@ def open_hints(root, every=None):
     return [h for h in (every if every is not None else hints(root)) if h[0] not in kept]
 
 
+def _advance(root, state, closed):
+    """Keep one reference per plan. Compare at a milestone close, never on a release or reload."""
+    from . import bench, console, intelligence, selection
+    previous = state.get("reference")
+    if previous and not closed:
+        return
+    launch = jsonfiles.read_dict(console._started_path()).get(console.session_name(root)) or {}
+    stamp = launch.get("at")
+    if not stamp or not (launch.get("main") or launch.get("models")):
+        return
+    if not closed and stamp == state.get("checked_launch"):
+        return
+    points = intelligence.candidates(bench.records(), bench.runnable())
+    pair = launch.get("main")
+    # Old consoles kept only a fingerprint. Never substitute today's Auto choice for a running model.
+    current = next((p for p in points if p["family"] == launch.get("program") and p.get("version")
+                    and (selection.same(p, pair) if pair else
+                         launch.get("models") == console.model_fingerprint(root, p))), None)
+    state["checked_launch"] = stamp
+    if not current:
+        return
+    mark = {k: current[k] for k in ("family", "model", "effort", "score", "version")}
+    if not previous:
+        state["reference"] = mark
+        return
+    if previous["version"] != mark["version"]:
+        # A new scale is not an advance. Re-score the original pair if both are still measured.
+        old = next((p for p in points if p["family"] == previous["family"] and selection.same(p, previous)), None)
+        if not old:
+            state["reference"] = mark
+            return
+        previous = state["reference"] = dict(previous, score=old["score"], version=old["version"])
+    if current["model"] == previous["model"]:
+        if mark["score"] > previous["score"]:
+            state["reference"] = mark
+        return
+    if current["score"] <= previous["score"] + intelligence.SPREAD:
+        return
+    board.add_note(root, None,
+                   f"{', '.join(closed)} finished. Lead model advanced from {previous['model']} "
+                   f"to {current['model']} (Intelligence Index {mark['version']}, "
+                   f"{previous['score']:g} to {mark['score']:g}). At the next planning choice, reconsider the "
+                   "remaining route against the vision. Could a simpler approach replace future steps, or could a "
+                   "previously out-of-reach idea deliver more? Look in Later and past decisions for what was set aside "
+                   "because of an old limitation. If project evidence "
+                   "supports a better route, update the reversible, unstarted work within your authority and say "
+                   "what changed. Otherwise keep the plan. Preserve active work, holds, quality checks and prior "
+                   "decisions. Ask before changing scope, commitments or anything costly to undo.",
+                   author="colony", low=True, kind="model-advance")
+    state["reference"] = mark
+
+
 def check(root):
-    """Called every few seconds per project: when a milestone has newly finished, the agent hears the plan's open
-    shape hints once, quietly, as plain facts (nothing when there are none, or all are settled). In a shared project
-    only the lead hears: each member keeps its own record of what had finished, so a new lead hears from the next one."""
-    path = Path(root) / ".board" / "hints.json"
+    """Keep the close record with the plan. Only its current lead observes closes and receives hints."""
+    from . import lead, nest, reckoning
+    group = lead.read_group(root)
+    if group and group["lead"] != str(Path(root).resolve()):
+        return
+    path = kept_at(root) / ".board" / "hints.json"
     road = board.roadmap(root)
     finished = sorted(m["id"] for m in road["milestones"] if m["items"] and all(i["state"] == "done" for i in m["items"]))
-    try:
-        told = json.loads(path.read_text())
-    except (OSError, ValueError):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"finished": finished}))      # first look: what was finished before isn't news
-        return
-    new = [m for m in finished if m not in told.get("finished", [])]
-    if told.get("finished") != finished:
-        path.write_text(json.dumps({"finished": finished}))
+    told = jsonfiles.read_dict(path)
+    new = [m for m in finished if m not in told.get("finished", finished)]
+    state = dict(told, finished=finished)
+    if road.get("vision"):
+        closed = [m["id"] for m in road["milestones"] if m["id"] in new and not reckoning._later(m)]
+        try:
+            _advance(root, state, closed)
+        except (OSError, KeyError, ValueError, TypeError):
+            pass  # Missing model evidence must never block the ordinary milestone signals.
+    if state != told:
+        board.save_json(path, state)
     if not new:
         return
-    from . import lead
-    if lead.info(root)["lead"] != str(Path(root).resolve()):
-        return          # a shared project's plan is its lead's to judge: the lead hears, a helper is spared the turn
-    from . import nest
     nest.milestone_glance(root, road, new)
     found = open_hints(root)
     if found:
