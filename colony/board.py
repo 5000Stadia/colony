@@ -13313,10 +13313,17 @@ def pin_row(pid, root, p, *, is_new=False, heading=False, back=""):
               + (f"<input type='hidden' name='back' value='{back}'>" if back else ""))
     title = (f"<a class='pintitle' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}><span class='pt'>{icon} {e(p['title'])}</span></a>"
              if got else f"<span class='pintitle gone'><span class='pt'>{icon} {e(p['title'])}</span></span>")
+    download = ""
+    if got and p["kind"] != "url" and (file := pins.inside(root, p["target"])) and file.is_file():
+        download = (f"<a class='pindownload' href='{e(got[0])}&amp;download=1' download "
+                    f"aria-label='Download {e(p['title'])}' title='Download {e(file.name)}'>"
+                    "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' "
+                    "stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>"
+                    "<path d='M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'/></svg></a>")
     why = e(p.get("why", "") if got else "no longer in the project")
     if heading and p.get("group"):
         why = f"<span class='pingroup'>{e(p['group'])}</span>" + (f" {why}" if why else "")
-    return (f"<div class='pin'>{new_seal(is_new)}<div class='pinline'>{title}<details class='pinmore'><summary>⋯</summary><div class='pinmenu'>"
+    return (f"<div class='pin'>{new_seal(is_new)}<div class='pinline'>{title}{download}<details class='pinmore'><summary>⋯</summary><div class='pinmenu'>"
             f"<form class='add' method='post' action='/pin/comment'>{hidden}"
             f"<textarea name='text' placeholder='Comment to the agent about this'></textarea><button>Send</button></form>"
             f"<form class='add regroup' method='post' action='/unpin'>{hidden}<input name='why' placeholder='Why it is done (optional)'>"
@@ -19108,6 +19115,7 @@ details.fold[open] > summary { margin-bottom:8px }
 .cpdocument{padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:14px}.cpdocrows{max-height:42vh;overflow:auto}.cpdocrows button{border:0;background:transparent;color:inherit;text-align:left;width:100%;padding:8px}.cpdocrows .now{background:var(--sunk)}.cpdocstatus{font-size:13px}
 /* the reading page (opener.py): document actions lead the text; comments and return links follow it */
 .readtop, .readabout, .reader, .readfoot, .readaudio, .sent { max-width:42em; margin-left:auto; margin-right:auto }
+.readtop .readdownload { display:inline-flex; align-items:center; min-height:44px; font-weight:600; font-size:15px }
 .readtop .back { display:inline-block; padding:8px 0; font-size:15px; text-decoration:none } .readabout { margin-top:0; margin-bottom:12px }
 .reader { font-size:16.5px; line-height:1.6; overflow-wrap:anywhere }
 .reader h1, .reader h2, .reader h3, .reader h4, .reader h5, .reader h6 { color:var(--ink); text-transform:none; letter-spacing:0; line-height:1.3 }
@@ -19131,6 +19139,8 @@ details.fold[open] > summary { margin-bottom:8px }
 @media (min-width:900px) { .clash { grid-template-columns:1fr 1fr } }
 .sweep > div { padding:9px 0; border-top:1px solid var(--line) } .sweep > div:first-child { border-top:0 }
 .sweep a { text-decoration:none } .sweep a:visited { color:var(--muted) }
+.pindownload { display:grid; place-items:center; flex:0 0 44px; min-height:44px; border-radius:10px }
+.pindownload:hover, .pindownload:focus-visible { background:var(--line) }
 .pinmore { position:relative } .pinmore summary { list-style:none; cursor:pointer; padding:0 8px; color:var(--muted) }
 .pinmore summary::-webkit-details-marker { display:none }
 .pinmenu { position:absolute; right:0; z-index:10; width:min(360px, calc(100vw - 32px)); padding:10px; border-radius:10px;

@@ -8888,7 +8888,13 @@ class ReaderTest(BoardBase):
         status, headers, page = self.fetch(location + "?option=two")
         self.assertEqual((status, headers["Content-Security-Policy"]), (200, "sandbox allow-scripts"))
         self.assertIn("window.colony={send:", page)
-        for url, original in ((links[0] + "&download=1", report), (location + "?download=1", report),
+        row = board.pin_row(0, project, pin)
+        self.assertIn("aria-label='Download May review'", row)
+        save = html.unescape(re.search(r"class='pindownload' href='([^']+)' download", row)[1])
+        for other in (dict(pin, target="reports"), dict(pin, target="missing.html"),
+                      dict(pin, target="reports/May review/unrelated.txt"), dict(pin, kind="url", target="https://example.org")):
+            self.assertNotIn("pindownload", board.pin_row(0, project, other))
+        for url, original in ((save, report), (links[0] + "&download=1", report), (location + "?download=1", report),
                               (urllib.parse.urljoin(location, "notes.md?download=1"), folder / "notes.md")):
             with urllib.request.urlopen(self.base + url) as attachment:
                 self.assertTrue(attachment.headers["Content-Disposition"].startswith("attachment;"))
@@ -20130,7 +20136,10 @@ class ReaderLookTest(HoursBase):
             links = {html.unescape(h) for page in pages for h in re.findall(r"href='(/open\?[^'#]+)", page)}
             self.assertTrue({f"/open?n=plants&f=brief.md&s={x['id']}", "/open?n=plants&f=gear.md"} <= {l.split("&pin=")[0] for l in links})
             for link in links:
-                self.assertIn("<", get(link, **audit))
+                if "download=1" in link:
+                    self.assertEqual(get(link, **audit), "# Gear\n")
+                else:
+                    self.assertIn("<", get(link, **audit))
         self.assertEqual(records(), before, "their hours and their last looks, as they were")
         with self.clock(9, day=8):                                    # the person's own look, the next day
             look = get("/?p=0")
@@ -21105,7 +21114,9 @@ class ReaderMediaTest(BoardBase):
             self.assertNotIn('viewer=', raw)
             response = urllib.request.urlopen(self.base + raw)
             self.assertEqual(response.headers['Content-Type'], content_type)
-            download = urllib.request.urlopen(self.base + view + '&download=1')
+            link = html.unescape(re.search(r"class='readdownload' href='([^']+)' download", page)[1])
+            self.assertEqual(link, raw + '&download=1')
+            download = urllib.request.urlopen(self.base + link)
             self.assertTrue(download.headers['Content-Disposition'].startswith('attachment;'))
         self.assertIn('&viewer=1', opener.pin_link(0, self.root, self.pin)[0])
         for file in ('../outside.pdf', '/etc/hostname', 'missing.pdf'):

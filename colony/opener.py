@@ -373,7 +373,9 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
     project = return_ref(root)
     exits = (f"<a class='back' href='{e(back)}'>‹ Back to {e(label)}</a>"
              f"<a class='readproject' href='{e(project)}'>Project: {e(board.name_of(root))}</a>")
-    out = (f"<div class='readtop readnav' role='navigation' aria-label='Document navigation'>{exits}</div>"
+    download = (f"<a class='readdownload' href='{e(ref(key, rel))}&amp;download=1' download>Download</a>"
+                if path.is_file() else "")
+    out = (f"<div class='readtop readnav' role='navigation' aria-label='Document navigation'>{exits}{download}</div>"
            f"<p class='who readabout'>{' · '.join(about)}</p>"
            f"{audio}<article class='reader{' plain' if how == 'text' else ''}'>{body}</article>"
            + (f"<p class='sent'>Sent: it reaches {e(to)} as a message.</p>" if sent else "")

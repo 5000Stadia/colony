@@ -170,6 +170,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R222 Estimate slider costs from the last 100 agent turns (related: R221, R191)
 - [x] R224 Compare estimated costs using each provider's last 100 turns (related: R222)
 - [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
+- [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
 - [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)
 - [x] R209 This computer at a glance: CPU, memory and disk, each split by project, colony itself, everything else and free, live

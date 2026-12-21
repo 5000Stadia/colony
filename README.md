@@ -270,7 +270,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   raises a notice only for a concern its thresholds support.
 - **The Library:** what you and the agent keep referring to on purpose (a world's places and people, a policy
   set, research you build on, a page you work on together), each with why it's kept, under headings either of you
-  sets; text opens to edit together, a page runs. The project's live addresses head it by themselves. What's done
+  sets. Tap a title to open it or the download arrow beside a file to save the original from the Library
+  or Overview. The document reader also has Download at the top. A page that uses separate assets needs those files too. The project's live addresses head it by themselves. What's done
   folds into an archive that costs the agent nothing. A page in a project can send back what you did on it (`colony.send`) as a note to the agent.
 - **The shared vision**, above the roadmap: what the finished work is, and also why you want it, where it
   lands (who uses it, how many, how they find it, on what terms), the edge you bring, and what using it should
