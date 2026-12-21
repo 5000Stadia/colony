@@ -424,6 +424,42 @@ def _chrome_here():
     return bool(cfg.get("claudeInChromeDefaultEnabled") or cfg.get("cachedChromeExtensionInstalled"))
 
 
+def session_status(timeout=20):
+    """What a console gets of each server, {name: status}, from the record a session opens with: `claude mcp list` says
+    Connected for one that answers but still wants the person's sign-in, and a console then gets its sign-in tools alone
+    (Google Calendar, Dec 21). The session is ended at that record, before it asks a model anything. {} where it can't
+    be told. PROVIDER: Claude Code."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COLONY_", "CLAUDE")) or k == "CLAUDE_CONFIG_DIR"}
+    try:
+        run = subprocess.Popen(["claude", "-p", "ok", "--model", "haiku", "--output-format", "stream-json", "--verbose",
+                                "--no-session-persistence"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, env=env, cwd=str(board.home()))
+    except OSError:
+        return {}
+    late = threading.Timer(timeout, run.kill)
+    late.start()
+    try:
+        for line in run.stdout:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("subtype") == "init":
+                return {s["name"]: s.get("status") or "" for s in d.get("mcp_servers") or [] if s.get("name")}
+        return {}
+    finally:
+        late.cancel()
+        run.kill()
+        run.wait()
+        run.stdout.close()
+
+
+def _signin(name, c, states):
+    """Whether one of the person's own wants their sign-in, as a session says; as kept where it doesn't."""
+    state = states.get(c.get("server") or CLAUDE_AI + name)
+    return state == "needs-auth" if state in ("needs-auth", "connected") else bool(c.get("signin"))
+
+
 def discover_personal():
     """The servers the person's Claude Code brings to every console, as it lists them: their claude.ai connectors
     (denied by URL), and plugins' and their own (denied by name), with Chrome where it is set up. A new one is off in
@@ -448,6 +484,9 @@ def discover_personal():
         name = n[len(CLAUDE_AI):] if n.startswith(CLAUDE_AI) else n
         if name in found:
             found[name]["signin"] = "needs authentication" in status.lower()
+    states = session_status() if found else {}
+    for name, c in found.items():
+        c["signin"] = _signin(name, c, states)
     if _chrome_here():
         found[CHROME] = {"server": "claude-in-chrome", "signin": False}
 
@@ -790,6 +829,9 @@ def switch(root, name, on):
         if group == "connections":
             return key in granted(root)
         return _loaded(group, key, data[group][key], root, _through(root))
+    if on and group == "personal":           # as it is now: its agent is told whether it can be used
+        states = session_status()
+        change(lambda data: data[group][key].__setitem__("signin", _signin(key, data[group][key], states)))
     before = loaded()
     configure(key, root, personal=group == "personal", chatgpt=group == "chatgpt", on=bool(on))
     after = loaded()
@@ -818,13 +860,19 @@ def settled(root, done):
     change(put)
 
 
+SIGN_IN = "can't be used until the person signs in (type /mcp in this console and choose it)"
+
+
 def notice(done):
     """The one line the agent hears once its console has reloaded with what it switched."""
     def say(names):
         return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    on, off = [k for k, v in done.items() if v], [k for k, v in done.items() if not v]
+    personal = load()["personal"]
+    wants = [k for k, v in done.items() if v and personal.get(k, {}).get("signin")]
+    on, off = [k for k, v in done.items() if v and k not in wants], [k for k, v in done.items() if not v]
     one = len(on) == 1
     parts = ([f"{say(on)} {'is' if one else 'are'} now connected, {'its' if one else 'their'} tools loaded"] if on else []) \
+        + ([f"{say(wants)} {'is' if len(wants) == 1 else 'are'} on here but {SIGN_IN}"] if wants else []) \
         + ([f"{say(off)} {'is' if len(off) == 1 else 'are'} now disconnected"] if off else [])
     return "[colony] " + "; ".join(parts) + ". Carry on."
 

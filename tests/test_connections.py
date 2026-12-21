@@ -327,6 +327,7 @@ class ConnectionsTest(BoardBase):
         self.assertIn("send to x", self.said(self.agent(self.other)("tools/call", name="send", arguments={"to": "x"})))
         self.assertIn("Held", self.said(self.agent()("tools/call", name="send", arguments={"to": "y"})), "still held elsewhere")
 
+    @patch.object(connections, "session_status", new=lambda: {})
     def test_a_service_reached_both_ways_takes_one_path_in_each_project(self):
         listed = ("claude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected\n"
                   "claude.ai alphaXiv: https://api.alphaxiv.org/mcp/v1 - ✔ Connected\nblender: /x - ✔ Connected\n")
@@ -708,6 +709,10 @@ class ConnectorsOffTest(BoardBase):
         configured = patch.object(connections, "_claude_config", side_effect=lambda: self.config)
         configured.start()
         self.addCleanup(configured.stop)
+        self.states, self.session_status = {}, connections.session_status
+        opened = patch.object(connections, "session_status", side_effect=lambda: self.states)
+        opened.start()
+        self.addCleanup(opened.stop)
 
     def discover(self):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, LISTED, "")):
@@ -829,6 +834,41 @@ class ConnectorsOffTest(BoardBase):
         self.assertTrue(lines[-1].startswith("Switch one on here: colony connect --on NAME"))
         self.assertEqual(len(lines), 7)
         self.assertLess(len(out.read_text()), 600, "almost nothing to read")
+
+    def test_one_the_list_calls_connected_but_a_session_wants_signed_in_is_said_to_need_it(self):
+        # Dec 21 (dev report): Google Calendar read Connected, and the reloaded console had its sign-in tools alone
+        from colony import cli
+        self.states = {"claude.ai Gmail": "needs-auth", "blender": "connected", "claude.ai Notion": "pending"}
+        self.discover()
+        personal = connections.load()["personal"]
+        self.assertEqual([personal[n]["signin"] for n in ("Gmail", "blender", "Notion")], [True, False, True],
+                         "a session's word first, the list's where the session has none yet")
+        self.assertIn("Gmail", next(l for l in connections.listing(self.root) if l.startswith("Off, and needing")))
+        out = Path(self.tmp.name) / "out.txt"
+        with patch.object(board, "root_of", return_value=self.root), open(out, "w") as f, patch("sys.stdout", f):
+            self.assertEqual(cli.main(["connect", "--on", "gmail"]), 0)
+        self.assertIn("until the person signs in", out.read_text())
+        self.assertEqual(connections.notice({"Gmail": True, "blender": True}),
+                         "[colony] blender is now connected, its tools loaded; Gmail is on here but can't be used until the "
+                         "person signs in (type /mcp in this console and choose it). Carry on.")
+        self.states = {"claude.ai Gmail": "connected"}
+        connections.switch(self.root, "gmail", True)
+        self.assertEqual(connections.notice({"Gmail": True}), "[colony] Gmail is now connected, its tools loaded. Carry on.",
+                         "signed in since: asked again as it is switched on")
+
+    def test_a_session_is_ended_at_its_opening_record(self):
+        fake = Path(self.tmp.name) / "bin"
+        fake.mkdir()
+        (fake / "claude").write_text("#!/bin/sh\necho 'not json'\necho '" + json.dumps(
+            {"type": "system", "subtype": "init", "mcp_servers": [{"name": "claude.ai Gmail", "status": "needs-auth"}]})
+            + "'\nexec sleep 30\n")
+        (fake / "claude").chmod(0o755)
+        began = time.time()
+        with patch.dict(os.environ, {"PATH": f"{fake}:{os.environ['PATH']}"}):
+            self.assertEqual(self.session_status(), {"claude.ai Gmail": "needs-auth"})
+            (fake / "claude").write_text("#!/bin/sh\nexec sleep 30\n")
+            self.assertEqual(self.session_status(timeout=0.3), {}, "one that never opens is given up on")
+        self.assertLess(time.time() - began, 10)
 
     def test_switching_one_on_reloads_the_idle_console_and_tells_its_agent_in_a_line(self):
         from colony import cli, console, monitor

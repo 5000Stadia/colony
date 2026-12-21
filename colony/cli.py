@@ -1830,7 +1830,8 @@ def cmd_connect(a):
             print(err, file=sys.stderr)
             return 2
         print(f"{key} {'on' if a.on else 'off'} here" + (": your console reloads into this conversation when idle, and you "
-              "hear when it's done." if changed else " already."))
+              "hear when it's done." if changed else " already.")
+              + (f" It {connections.SIGN_IN}." if a.on and connections.load()["personal"].get(key, {}).get("signin") else ""))
         return 0
     if a.remove:
         c = connections.load()["connections"].get(a.remove)
