@@ -604,6 +604,11 @@ class Provider:
         its screen says them)."""
         return None
 
+    def assignments(self, root, name, commands):
+        """What each helper with live work was given, a text each, from its records and the background
+        commands that run (work.py reads them); None where helpers() says it whole."""
+        return None
+
     def resting(self, screen):
         """Whether its own turn is over though helpers it started are still at work, a screen classify() reads as
         working: what is typed now starts a new turn at once, so a refresh need not wait for the helpers (R193)."""
@@ -2040,6 +2045,41 @@ class ClaudeCode(Provider):
     def commands(self, pane):
         from . import lingering
         return lingering.claude_commands(pane)
+
+    def assignments(self, root, name, commands):
+        """PROVIDER: Claude Code cuts a helper's row to the console's width ("waiting on 4 shells · R3…"), and marks a
+        helper finished while commands it left in the background still run and will wake it. So a helper counts while
+        its own record is unfinished in this console, or its transcript started a command that still runs: the reply
+        that put it there names its output file, tasks/ID.output."""
+        from . import context, jobs, lingering
+        s = context.session(root)
+        folders = {Path(s["path"]).with_suffix("")} if s and s.get("path") else set()
+        live = {}
+        for c in commands:
+            out = Path(c["out"] or "")
+            if out.parent.name == "tasks":
+                live[f"tasks/{out.name}".encode()] = lingering._since(c["start"])
+                folders.update(f.parent / out.parent.parent.name for f in tuple(folders))
+        pane = lingering._pane(name)
+        born = lingering._stat(pane) if pane else None
+        born = lingering._since(born[0]) if born else 0
+        found = []
+        for f in (f for d in folders for f in d.glob("subagents/agent-*.jsonl")):
+            meta, wrote = jobs._claude_meta(f), f.stat().st_mtime
+            if wrote < born:
+                continue                  # an earlier console's: it ended with it, whatever its record says
+            if meta.get("finished"):
+                ids = [i for i, at in live.items() if wrote >= at]      # it was told of the command after it started
+                if not ids:
+                    continue
+                text = f.read_bytes()
+                if not any(i in text for i in ids):
+                    continue
+            words = meta.get("description") or ""
+            if not jobs.ITEM.search(words.replace("_", " ")):
+                words += " " + " ".join(jobs.claude_brief_items(f))
+            found.append(words)
+        return found
 
     def background(self, path):
         from . import chat

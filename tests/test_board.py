@@ -4159,6 +4159,42 @@ class CarryOnTest(BoardBase):
             self.assertEqual(len(typed), 2)
             self.assertIn("R4 looks free to start", typed[-1])
 
+    def test_items_of_helpers_whose_rows_are_cut_short_are_not_offered(self):
+        # Dec 21 (dev report): "waiting on 4 shells · R3…" read as R3, and R331 and R332, both being built, were offered
+        from colony import carryon, context, lingering, work
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text(
+            "## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R331 a\n- [~] R332 b\n- [~] R333 c\n- [ ] R33 d\n- [ ] R334 e\n")
+        session = Path(self.tmp.name) / "claude" / "s1"
+        subs = session / "subagents"
+        subs.mkdir(parents=True)
+        def helper(name, said, finished, shell="", age=0):
+            f = subs / f"agent-{name}.jsonl"
+            f.write_text(json.dumps({"type": "user", "message": {"content": "Build it (R332)."}}) + "\n" + shell)
+            f.with_suffix(".meta.json").write_text(json.dumps({"description": said, **({"finished": True} if finished else {})}))
+            os.utime(f, (time.time() - age,) * 2)
+        helper("a", "R331 round 4", True, "Output is being written to: /tmp/x/s1/tasks/b1.output")
+        helper("b", "The billed build", False)
+        helper("c", "R333 over", True, "Output is being written to: /tmp/x/s1/tasks/b0.output")
+        helper("d", "R334 lost with an earlier console", False, age=9000)
+        rows = [{"name": "colony-routine", "what": "waiting on 1 shell · R33…", "stats": ""},
+                {"name": "colony-routine", "what": "", "stats": "47m 10s"}]
+        snap = {"state": "working", "resting": True, "lines": [], "helpers": rows}
+        command = {"pid": 1, "start": 0, "what": "run", "out": "/tmp/x/s1/tasks/b1.output"}
+        with self.carrying_on([], snap), \
+                patch.object(context, "session", return_value={"provider": "claude", "path": f"{session}.jsonl"}), \
+                patch.object(lingering, "commands", return_value=[command]) as commands, \
+                patch.object(lingering, "_pane", return_value=1), patch.object(lingering, "_stat", return_value=(0, 0)), \
+                patch.object(lingering, "_since", return_value=time.time() - 3600):
+            self.assertEqual(work.of(self.root).helper_items, {"R331", "R332"}, "whole IDs, from the helpers' own records")
+            typed = []
+            with self.carrying_on(typed, snap):
+                carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+            self.assertIn("R333, R33, R334 look free to start", typed[0])
+            commands.side_effect = OSError("unreadable")
+            self.assertEqual(work.of(self.root).helper_items, {"R331", "R332", "R333"},
+                             "which is whose can't be told: what is under way is left, what isn't begun stays free")
+
     def test_an_idle_lead_can_carry_on_beside_a_background_command_but_not_a_hidden_turn(self):
         from colony import carryon, lingering
         board.track(self.root)

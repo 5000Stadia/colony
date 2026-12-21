@@ -17,6 +17,7 @@ And the questions they answer, each a few words, or "":
 - with_console: what a restart of its console would cut off (turn, behind): reloads and moves wait for it
 Apart from what runs, held(root): why colony starts nothing of its own there now (the person's pause, a usage limit's).
 """
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
@@ -176,14 +177,26 @@ class Work:
         from . import chat
         return chat.helpers(self.snap) if self.live else []
 
-    @property
+    @cached_property
     def helper_items(self):
         """In-flight assignments and IDs named by running helpers. Helpers in the lead's own programs have no
         formal claim here, so count mentions in their available briefs and labels."""
-        from . import jobs
-        words = [h.get(k) or "" for h in self.screen_helpers for k in ("name", "what")]
+        from . import jobs, lingering, providers
+        rows = [" ".join(h.get(k) or "" for k in ("name", "what")) for h in self.screen_helpers]
+        words = [re.sub(r"\bR\d*…", "", row) for row in rows]      # a cut "R33…" may be R331: not R33
         words.extend(j.get(k) or "" for j in self.handed_jobs for k in ("description", "prompt"))
-        return set(self.items) | {f"R{n}" for text in words for n in jobs.ITEM.findall(text.replace("_", " "))}
+        unsaid = sum(not h.get("what") or h["what"].endswith("…") for h in self.screen_helpers)
+        try:
+            given = (providers.of(self.root).assignments(self.root, self.name, lingering.commands(self.root, self.name))
+                     if self.live else None)
+        except Exception:
+            given = []
+        words.extend(given or ())
+        items = set(self.items) | {f"R{n}" for text in words for n in jobs.ITEM.findall(text.replace("_", " "))}
+        if given is not None and unsaid > len(given):
+            # a helper whose work can't be told: any item under way may be its own; one not begun is still free
+            items |= {i for i, item in board.items(board.roadmap(self.root)).items() if item["state"] == "doing"}
+        return items
 
     @property
     def clear_at_prompt(self):

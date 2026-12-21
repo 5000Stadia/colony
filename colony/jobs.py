@@ -378,6 +378,22 @@ def _claude_meta(path):
     return meta if isinstance(meta, dict) else {}
 
 
+def claude_brief_items(path):
+    """The items a Claude Code helper's brief names (its transcript's first words), for one whose title names none."""
+    with open(path, errors="replace") as fh:
+        for raw in fh:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            if d.get("type") == "user":
+                content = (d.get("message") or {}).get("content")
+                text = content if isinstance(content, str) else " ".join(
+                    c.get("text") or "" for c in content or [] if isinstance(c, dict))
+                return _named(text[:6000])
+    return []
+
+
 def _agent_effort(root, name):
     """The effort a helper of the project's own is defined at (its .claude/agents file), where it says."""
     try:
