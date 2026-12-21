@@ -692,13 +692,13 @@ def launch(root, settings, resume=None):
             if needs_check(version) and check_wanted(remote):
                 start_check()
             raise RemoteError(UNTESTED + ', '.join(TESTED_VERSIONS))
-        # A project already in its own home can keep a local goal socket with app access off.
-        # Never transfer a shared-home conversation just to open that socket.
-        if not remote and not owned:
+        # Fresh consoles need the project's local goal socket even with app access off.
+        # Leave an existing shared-home conversation in place unless app access was requested.
+        if not remote and resume and not owned:
             if not drain(home):
                 raise RemoteError('Remote off is pending until the running app turn finishes')
             report(home, root, 'off')
-            return local(root, settings, resume, home if owned else source, tiers=tiers)
+            return local(root, settings, resume, source, tiers=tiers)
         config = overrides(root, home, settings, tiers=tiers)
         if alive(home):
             previous = read_json(home / 'colony-daemon.json')

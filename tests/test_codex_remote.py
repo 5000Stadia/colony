@@ -234,7 +234,7 @@ class NativeRemoteTest(unittest.TestCase):
         process = None
         output = b''
         try:
-            process = subprocess.Popen([*args, 'Say the probe passed.'], cwd=root,
+            process = subprocess.Popen([*args, 'Say the probe passed.'], cwd=remote.workdir(root),
                         env=dict(remote.environment(root, home, self.source), TERM='xterm-256color'),
                         stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             os.close(slave)
@@ -503,6 +503,31 @@ class NativeRemoteTest(unittest.TestCase):
             self.server.release.set()
             client.close()
             remote.drain(home)
+
+    def test_first_local_console_can_keep_a_goal_without_ever_pairing(self):
+        from colony import providers
+        root, settings = self.roots[0], dict(self.settings[0], remote=False)
+        home = remote.home_for(root)
+        self.addCleanup(remote.stop_host, root)
+        with patch.object(remote, 'supported_version', return_value=True), patch.object(remote.os, 'execvpe') as execute:
+            remote.launch(root, settings)
+            _, args, env = execute.call_args.args
+            self.assertEqual(env['CODEX_HOME'], str(home))
+            self.assertIn('unix://' + str(remote.socket_for(home)), args)
+        rows = self.console_turn(args, root, home)
+        tid = next(row['payload']['id'] for row in rows if row['type'] == 'session_meta')
+        self.assertEqual(remote.read_json(home / 'colony-thread.json'), {'thread': tid})
+        with providers.of(root).goal_client(root) as client:
+            self.assertEqual(client.call('remoteControl/status/read')['status'], 'disabled')
+            params = dict(threadId=tid, objective='Finish the first checkpoint', status='paused')
+            original = client.call('thread/goal/set', params)['goal']
+        self.assertTrue(remote.drain(home))
+        with patch.object(remote, 'supported_version', return_value=True), patch.object(remote.os, 'execvpe'):
+            remote.launch(root, settings, tid)
+        with providers.of(root).goal_client(root) as client:
+            self.assertEqual(client.call('remoteControl/status/read')['status'], 'disabled')
+            self.assertEqual(client.call('thread/goal/get', dict(threadId=tid))['goal'], original)
+        self.assertIsNone(remote.pairing_choice(root))
 
     def test_owned_console_reopens_the_same_goal_locally_with_app_access_off(self):
         from colony import providers
@@ -972,7 +997,9 @@ class RemoteLaunchTest(unittest.TestCase):
                 with self.subTest(mode=mode):
                     rpc.call.return_value = {'status': status}
                     with patch('sys.stderr'):
-                        remote.launch(self.root, dict(self.settings, remote=mode != 'source'))
+                        # A conversation already in the shared home must stay there with app access off.
+                        remote.launch(self.root, dict(self.settings, remote=mode != 'source'),
+                                      'shared-thread' if mode == 'source' else None)
                     _, args, env = execute.call_args.args
                     self.assertEqual(env['CODEX_HOME'], str(expected_home))
                     self.assertEqual('--remote' in args, mode == 'app')
