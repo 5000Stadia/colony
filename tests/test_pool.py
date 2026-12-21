@@ -319,6 +319,19 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(got["program"], "claude")
             self.assertIs(pool.choose_second_review(self.root, got, "claude", self.now), got)
 
+    def test_timed_resets_prioritize_eligible_helpers_until_expiry_without_overriding_limits(self):
+        end = self.now + 3600
+        pool.mark_early("codex", now=self.now, expires=end)
+        for tier in pool.CROSS:
+            self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "codex")
+        with patch.object(selection, "pin_of", return_value={"model": "pinned"}):
+            self.assertIsNone(pool.worker_priority(self.root, self.now, tier="rote"))
+        with patch.object(usage, "week_limits", return_value={"codex": 49}):
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+        with patch.object(usage, "builds_stop", return_value="spent"):
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+        self.assertIsNone(pool.worker_priority(self.root, end))
+
     def test_all_tiers_stop_at_target_or_reset_and_do_not_restart_on_a_lower_reading(self):
         from colony import nest
         nest._save({"Suite": {"members": [str(self.root)]}})

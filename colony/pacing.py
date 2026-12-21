@@ -1,4 +1,5 @@
 """The settings and live state behind the Usage page's pacing dials."""
+from datetime import datetime
 from pathlib import Path
 
 from . import board, maintenance, notices, pool, providers, throttle, turbo, usage
@@ -24,7 +25,17 @@ def save_options(form, *, partial=False):
                 if partial:
                     raise ValueError(f"Enter a valid value for {key.replace('_', ' ')}.") from None
     for key in providers.PROVIDERS:
-        if partial and (choice := form.get(f"early_{key}")) in ("on", "off"):
+        if partial and form.get("reset_plan") == key:
+            try:
+                count = int(form.get("remaining", ""))
+                end = datetime.strptime(form.get("expires", ""), "%Y-%m-%dT%H:%M")
+                expires = end.timestamp()
+                if datetime.fromtimestamp(expires) != end:
+                    raise ValueError
+            except (ValueError, OverflowError, OSError):
+                raise ValueError("Enter the number of resets and a valid local date and time.") from None
+            pool.mark_early(key, count=count, expires=expires)
+        elif partial and (choice := form.get(f"early_{key}")) in ("on", "off"):
             pool.mark_early(key, on=choice == "on")
 
 
@@ -174,9 +185,47 @@ def switch(field, on, label, back, *, resume="", program="", caption=""):
     return option_form(back, button)
 
 
-def early_switches(programs, marks, back):
-    return "".join(switch(f"early_{key}", bool(marks.get(key)), f"Use {prov.label}'s week early", back, caption=prov.label)
-                   for key, prov in programs.items())
+def early_switches(programs, marks, back, now, state):
+    rows = []
+    for key, prov in programs.items():
+        mark = marks.get(key) or {}
+        deadline = mark.get("expires")
+        expires = datetime.fromtimestamp(deadline).strftime("%Y-%m-%dT%H:%M") if deadline else ""
+        zone = datetime.fromtimestamp(deadline or now).astimezone().tzname()
+        rule = ("Each refill starts a new week." if prov.reset_restarts_week
+                else "Refills keep the scheduled renewal date.")
+        toggle = switch(f"early_{key}", bool(mark), f"Use {prov.label}'s week early", back, caption=prov.label)
+        plan = ""
+        if deadline:
+            plan = f"<strong>{mark['remaining']} left until {e(usage.when(deadline))} {e(zone)}</strong>"
+            used, _ = pool.week(key)
+            pace = pool.reset_pace(key, mark, now, used) if used is not None else None
+            if not pace:
+                plan += "<p>Waiting for this week's reading.</p>"
+            elif used >= 100:
+                plan += "<p>Use a reset with your provider now. Colony will detect the refill.</p>"
+            else:
+                total = f", {pace['points'] + 100:g} including the last refill by renewal" if pace["finish"] else ""
+                plan += f"<p>{pace['points']:g} points to use all resets{total}.</p>"
+                rec = state.get(key) or {}
+                recent = rec.get("recent_rate")
+                if recent is not None and rec.get("early") and now - rec.get("at", 0) <= turbo.FRESH:
+                    plan += f"<p>Recent estimate {recent:.2f} points/hour."
+                    if deadline <= mark["resets_at"]:
+                        minimum = pace["points"] * 3600 / (deadline - now)
+                        plan += f" Need {minimum:.2f} to use all resets."
+                    plan += "</p>"
+                plan += f"<p>Target {pace['hourly']:.2f} points/hour. Next 100% by {e(usage.when(pace['next_at']))}.</p>"
+        fields = (f"<input type='hidden' name='reset_plan' value='{e(key)}'>"
+                  f"<label>Resets left<input name='remaining' type='number' min='1' max='999' "
+                  f"value='{mark.get('remaining', 1)}' required></label>"
+                  f"<label>Expires ({e(zone)})<input type='datetime-local' name='expires' value='{expires}' required></label>"
+                  f"<button class='quiet'>{'Update plan' if deadline else 'Use resets'}</button>")
+        rows.append(f"<div class='reset-plan'>{toggle}{plan}<details>"
+                    f"<summary>{'Edit plan' if deadline else 'Set number and expiry'}</summary>"
+                    f"<p>{rule} Redeem each reset with {e(prov.label)} when Colony alerts you.</p>"
+                    f"{option_form(back, fields)}</details></div>")
+    return "".join(rows)
 
 
 def value_form(anchor, fields):
@@ -243,9 +292,9 @@ def html(settings, roots, now):
                     "Stop (default) pauses before spending credits. Chat queues messages during a credit stop. Use allows paid work past the limit.",
                     value_form("credits", f"<select name='credits' aria-label='Credits past a limit'>{options}</select>"),
                     values=True))
-    rows.append(row("early-reset", "Use a week early", early_line(programs, marks),
-                    "Off by default. Turn on if you plan to reset a program early. Colony tries to use its remaining allowance first.",
-                    early_switches(programs, marks, "/usage#early-reset"), values=True))
+    rows.append(row("early-reset", "Manual resets", early_line(programs, marks),
+                    "Turn on for one reset or enter a count and deadline. Colony prioritizes approved work and alerts you when to reset.",
+                    early_switches(programs, marks, "/usage#early-reset", now, state), values=True))
     rows.append(row("scratch-clearing", "Scratch clearing", scratch_line(days, maintenance.running(), maintenance.state()),
                     f"Cleanup runs daily at {maintenance.HOUR[0]}:{maintenance.HOUR[1]:02d} a.m. on this computer. "
                     "Set how many days temporary files can sit untouched. Off counts them without deleting them.",

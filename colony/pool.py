@@ -140,37 +140,76 @@ def _early_reset(key, mark, now):
     return used < high - RESET_DROP and (began(key, now)[0] or 0) >= mark.get("at", now)
 
 
+def _current_early(key, mark, now):
+    """Advance one refill on evidence from the provider. A normal weekly renewal costs no reset."""
+    if not mark or not mark.get("expires"):
+        return None if mark and _early_reset(key, mark, now) else mark
+    if now >= mark["expires"]:
+        return None
+    used, resets = week(key)
+    if used is None or not resets or resets <= now:
+        return mark
+    previous = mark["resets_at"]
+    if resets > previous + 3600:
+        # A new weekly window which began before the old one ended is a rolling refill.
+        spent = providers.get(key).reset_restarts_week and resets - WEEK < previous - 60
+    else:
+        # A single zero is sometimes a bad reading. began waits for confirmation and
+        # gives the time of the first low reading, which cannot spend the next reset too.
+        start, base = began(key, now, resets)
+        if start <= max(mark["at"], resets - WEEK) or base > RESET_DROP:
+            return mark
+        spent = True
+    remaining = mark["remaining"] - int(spent)
+    if remaining:
+        return dict(at=now, used=used, resets_at=resets, full=False, remaining=remaining, expires=mark["expires"])
+
+
 def early(key, now=None):
-    """Whether the person resets a program's week as soon as it is used up (colony turbo --early). The mark goes by
-    itself once a reading shows that reset: its use fallen far below what it was when marked, its reset moved on, or
-    its reset passed before a prompt was posted. A missing reading, or one a few points or minutes off, is no reset:
-    on Nov 24 the mark went at 92%, the week unreset, and builds stopped going there."""
-    m = _early_marks().get(key)
-    if not m:
-        return False
-    now = now or time.time()
-    if _early_reset(key, m, now):
-        if not board.PERSONS_LOOK.get():
-            return False              # a read-only look changes nothing
-        with board.board_lock("early-weeks"):
-            marks = _early_marks()
-            if marks.get(key) == m:
-                _replace_early(marks, key, None)
-                return False
-        return bool(_early_marks().get(key))
-    return True
+    """Whether this program has a manual reset to use."""
+    return bool(early_mark(key, now))
 
 
 def early_mark(key, now=None, *, expire=True):
-    """The mark on a program's week (colony turbo --early), or None once a reading shows its reset; expire=False
-    only reads it, for a page."""
+    """Pages can project the current plan without writing it or dismissing a reminder."""
     now = time.time() if now is None else now
-    m = _early_marks().get(key)
-    if not m:
+    old = _early_marks().get(key)
+    mark = _current_early(key, old, now)
+    if mark != old and expire and board.PERSONS_LOOK.get():
+        with board.board_lock("early-weeks"):
+            marks = _early_marks()
+            if marks.get(key) != old:
+                return _current_early(key, marks.get(key), now)
+            _replace_early(marks, key, mark)
+    return mark
+
+
+def reset_pace(key, mark, now, used=None):
+    """Pace to reach 100% once per refill. A fixed week must also fit the last allowance
+    by renewal. With a rolling reset the final allowance gets its own full week.
+    Keep the marker anchored to the plan, but reprice the work left on every reading."""
+    if not mark or not mark.get("expires") or mark["expires"] <= now:
         return None
-    if not expire:
-        return None if _early_reset(key, m, now) else m
-    return _early_marks().get(key) if early(key, now) else None
+    if used is None:
+        used = week(key)[0]
+    if used is None or mark["resets_at"] <= now:
+        return None
+    expires, renewal = mark["expires"], mark["resets_at"]
+    required = 100 * mark["remaining"]
+    fixed = not providers.get(key).reset_restarts_week
+    # A later deadline can span a normal turnover. Rebase the plan when that week arrives.
+    finish = fixed and expires <= renewal
+    def rate(at, spent):
+        redeem = (required - spent) / (expires - at)
+        finish_week = ((required if finish else 0) + 100 - spent) / (renewal - at)
+        return max(0, redeem, finish_week)
+
+    target = rate(mark["at"], mark["used"])
+    expected = min(100, mark["used"] + target * max(0, now - mark["at"]))
+    live = rate(now, used)
+    return dict(expected=expected, ahead_hours=(used - expected) / (target * 3600) if target else 0,
+                points=max(0, required - used), finish=finish, hourly=live * 3600,
+                next_at=now + max(0, 100 - used) / live if live else now)
 
 
 def full(key, now=None):
@@ -191,7 +230,7 @@ def _replace_early(marks, key, mark):
     board.save_json(_early_path(), marks)
 
 
-def mark_early(key, on=True, now=None, full=False):
+def mark_early(key, on=True, now=None, full=False, *, count=1, expires=None):
     """Mark a program's week to be used up now, for the person's reset of it (on), or take the mark off; full: to
     its very limit, credits or not."""
     with board.board_lock("early-weeks"):
@@ -200,7 +239,16 @@ def mark_early(key, on=True, now=None, full=False):
             used, resets = week(key)
             if used is None:
                 raise ValueError(f"no reading of {providers.get(key).label}'s week yet")
-            mark = dict(at=now or time.time(), used=used, resets_at=resets, full=full)
+            now = time.time() if now is None else now
+            mark = dict(at=now, used=used, resets_at=resets, full=full)
+            if expires is not None:
+                if not resets or resets <= now:
+                    raise ValueError("Wait for a current weekly reading before planning resets.")
+                if not math.isfinite(expires) or expires <= now:
+                    raise ValueError("Choose a reset deadline in the future.")
+                if not isinstance(count, int) or not 1 <= count <= 999:
+                    raise ValueError("Enter a whole number of resets from 1 to 999.")
+                mark.update(remaining=count, expires=expires)
         _replace_early(_early_marks(), key, mark)
 
 
@@ -213,9 +261,12 @@ def remind_early(now=None):
     with board.board_lock("early-weeks"):
         marks = _early_marks()
         for key, mark in list(marks.items()):
-            if _early_reset(key, mark, now):
-                _replace_early(marks, key, None)
-                continue
+            current = _current_early(key, mark, now)
+            if current != mark:
+                _replace_early(marks, key, current)
+                if not current:
+                    continue
+                mark = current
             if mark.get("notice"):
                 continue
             report = usage.reading(key) or {}
@@ -231,6 +282,9 @@ def remind_early(now=None):
                     message += " New helpers pause here to avoid paid credits."
                 if resets:
                     message += f" The scheduled reset is {usage.when(resets)}."
+                if mark.get("expires"):
+                    message += (f" Use a reset with {providers.get(key).label} by {usage.when(mark['expires'])}."
+                                f" {mark['remaining']} left. Colony will pick up the refill automatically.")
                 mark["notice"] = board.notice(message, early_reset=key)
                 mark["notice_used"] = used
                 board.save_json(_early_path(), marks)
@@ -331,11 +385,25 @@ def workers_only(root, now=None):
 
 
 def worker_priority(root, now=None, *, tier=None):
-    """Explicit all-tier window, for new workers only. Never alter a project's saved lead or limits."""
+    """A nest instruction comes first, then the reset needing the most work per hour."""
     from . import selection, turbo, usage
     now = time.time() if now is None else now
     active = _preference(root, now)
-    if not active or not active[1].get("all_tiers"):
+    if not active:
+        plans = {}
+        for key, stored in _early_marks().items():
+            if key not in providers.PROVIDERS or not stored.get("expires"):
+                continue
+            if tier and (selection.pin_of(root, tier) or {}).get("model"):
+                return None
+            mark = _current_early(key, stored, now)
+            pace = reset_pace(key, mark, now)
+            if (pace and now - ((usage.reading(key) or {}).get("at") or 0) <= turbo.STALE
+                    and providers.usable(providers.get(key)) and not _limited(root, key)
+                    and not kept(key, now) and not usage.builds_stop(key, now)):
+                plans[key] = (pace["hourly"], -mark["expires"])
+        return max(plans, key=plans.get, default=None)
+    if not active[1].get("all_tiers"):
         return None
     mark = active[1]
     key = mark["program"]
@@ -515,19 +583,23 @@ def week_position(key, now):
                     period_hours=WEEK / turbo.HOUR, reset=until, capacity=holds(key, now), pressure=1,
                     phase="settling", forecast=None, early_hours=None, on_schedule=False)
     start, base = turbo.window_start(reset, WEEK, began(key, now, reset))
-    expected = turbo.expected(reset, now, began=(start, base))
+    mark = early_mark(key, now)
+    plan = reset_pace(key, mark, now, used)
+    expected = plan["expected"] if plan else turbo.expected(reset, now, began=(start, base))
     left_hours, period_hours = (reset - now) / turbo.HOUR, (reset - start) / turbo.HOUR
     pace = pressure(key, now, details=True) or {"pressure": None, "recent_rate": None}
     recent = pace["recent_rate"]
     if used >= 100:
         phase = "used_up"
-    elif now - start < JUDGE_AFTER or early(key, now):
+    elif now - start < JUDGE_AFTER or mark:
         phase = "settling"
     elif reset - now <= turbo.STRETCH:
         phase = "finishing"
     else:
         phase = "pool"
     position = used - expected if phase != "settling" else 0
+    if plan and phase == "settling":
+        position = min(0, used - expected)  # spare planned capacity offsets pressure elsewhere
     forecast = early_hours = None
     on_schedule = False
     tolerance = tolerance_hours(left_hours)
@@ -543,6 +615,8 @@ def week_position(key, now):
             on_schedule = forecast >= 100
             position = 0 if on_schedule else min(position, 0)
     ahead_hours = position * period_hours / (100 - base) if base < 100 else 0
+    if plan:
+        ahead_hours = min(0, plan["ahead_hours"])
     return dict(used=used, expected=expected, position=position, ahead_hours=ahead_hours, left_hours=left_hours,
                 period_hours=period_hours, reset=reset, capacity=holds(key, now), pressure=pace["pressure"],
                 phase=phase, forecast=forecast, early_hours=early_hours, on_schedule=on_schedule)

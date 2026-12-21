@@ -451,6 +451,13 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
   next idle moment.
+  In **Settings** or **Usage → Manual resets**, turn a provider on for one reset, or set how many
+  you have and when they expire. Colony shows a target for reaching 100%, favors that provider for
+  comparable helpers and alerts you in the Inbox when you need to redeem a reset. You redeem it
+  with your provider. Claude refills keep the scheduled renewal, so the target makes room to use
+  the final refill too. A Codex refill starts a fresh week. Colony recalculates from the reported
+  allowance and renewal date. Normal renewals keep your count. Turning the switch off cancels the plan.
+  Project limits, credit stops and your Automatic Turbo setting still apply.
   When the forecast shows capacity will expire, comparable helpers favor that week ahead of a cheaper
   provider awaiting a manual reset. To extend a temporary preference to every comparable helper tier,
   use `colony turbo --prefer PROGRAM --nest NAME --until HH:MM --all-tiers`. This includes small tasks

@@ -406,9 +406,12 @@ def limits_line(root):
         line += (f" New helpers may use only {providers.get(only).label} until 99%, reset or the deadline. "
                  "Start by tier. Wait if no comparable helper is available. Leave running workers and leads in place.")
     elif preferred:
+        plan = pool.early_mark(preferred, now, expire=False)
+        end = (f"Colony tracks the remaining resets through {when(plan['expires'])}."
+               if plan and plan.get("expires") else "Ends at 99%, reset or the deadline.")
         line += (f" Temporary instruction from the person: prefer {providers.get(preferred).label} for new helpers "
                  "where the tier is comparable and project settings allow. Keep the lead in place. Start by tier "
-                 "so Colony checks pins, exceptions and limits each time. Ends at 99%, reset or the deadline.")
+                 f"so Colony checks pins, exceptions and limits each time. {end}")
     return line.strip()
 
 

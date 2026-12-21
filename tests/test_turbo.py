@@ -389,10 +389,8 @@ class TurboTest(TurboBase):
     def test_a_week_the_person_resets_once_used_up_turns_its_projects_up_now_hourly(self):
         # Nov 24: Codex's week was marked for the person's reset and every build went there, but its own projects,
         # far ahead of pace with two days to go, were not turned up
-        from colony import pool
-        early = {"claude"}
-        self.patch(pool, "early", lambda key, now=None: key in early)
         self.read_at(self.now, used=85)                                       # 30 points ahead of pace, day 4
+        pool.mark_early("claude", now=self.now)
         self.assertEqual(turbo.tick(self.now)[0], ("claude", "on"))
         self.assertIn("turbo on, its week to be used up for the person's reset", turbo.line("claude", self.now))
         [n] = self.turbo_notes()
@@ -402,10 +400,10 @@ class TurboTest(TurboBase):
         self.read_at(self.now + HOUR, used=87)
         turbo.tick(self.now + HOUR)
         self.assertEqual(len(self.turbo_notes()), 2, "an hour on, idle again: told again, three days from its reset")
-        early.clear()                                                         # the person's reset was seen
         self.resets = self.now + 2 * HOUR + turbo.WEEK                        # a new week begins
         self.read_at(self.now + 2 * HOUR, used=2)
         self.assertEqual(turbo.tick(self.now + 2 * HOUR), [("claude", "off")])
+        self.assertFalse(pool.early("claude", self.now + 2 * HOUR))
 
     def test_a_last_stretch_runs_to_the_reset_and_what_it_started_carries_on(self):
         self.resets = self.now + 10 * HOUR
@@ -817,8 +815,9 @@ class ReminderTrialTest(TurboBase):
         self.resets += DAY
         self.read_at(self.now, 50)
         reminders.arm("claude")
-        with patch.object(pool, "early", return_value=True):
-            turbo.tick(self.now)
+        pool.mark_early("claude", now=self.now)
+        turbo.tick(self.now)
+        pool.mark_early("claude", False)
         self.assertFalse(self.checks())
         self.resets -= DAY
         self.read_at(self.now, 80)
@@ -1129,6 +1128,84 @@ class NoticeTest(TurboBase):
 
 
 class EarlyResetNoticeTest(TurboBase):
+    def test_fixed_renewal_prices_the_final_refill_and_recalculates_on_live_use(self):
+        self.read_at(self.now, used=48)
+        pool.mark_early("claude", now=self.now, count=2, expires=self.resets)
+        mark = pool.early_mark("claude", self.now)
+        plan = pool.reset_pace("claude", mark, self.now)
+        self.assertEqual((plan["points"], plan["hourly"]), (152, 252 / 72))
+        self.assertAlmostEqual(plan["next_at"], self.now + 52 / 3.5 * HOUR)
+        later = self.now + 4 * HOUR
+        self.read_at(later, used=55)
+        live = pool.reset_pace("claude", mark, later)
+        self.assertAlmostEqual(live["hourly"], 245 / 68)
+        self.assertEqual(live["expected"], 62)
+        self.assertEqual(board.usage_pace("claude", "weekly", self.resets, later), 62)
+        with patch.object(turbo, "rate", return_value=1.5):
+            pace = turbo.judged("claude", later)
+        self.assertEqual(pace["expected"], 62)
+        from colony import pacing
+        html = pacing.early_switches({"claude": providers.get("claude")}, {"claude": mark}, "/usage", later,
+                                     {"claude": dict(pace, at=later)})
+        self.assertIn("Recent estimate 1.50 points/hour. Need 2.13 to use all resets.", html)
+        week = pool.week_position("claude", later)
+        self.assertEqual((week["expected"], week["position"]), (62, -7))
+        self.assertTrue(turbo.judged("claude", later)["early"])
+
+    def test_two_confirmed_refills_each_spend_one_and_dismiss_one_reminder(self):
+        self.read_at(self.now, used=0)
+        pool.mark_early("claude", now=self.now, count=2, expires=self.resets)
+        for i in range(2):
+            t = self.now + i * HOUR
+            for step, used in enumerate([100, 0, 100, 1, 2], 1):
+                now = t + step * 60
+                self.read_at(now, used)
+                usage.log_weeks(now)
+                mark = pool.early_mark("claude", now+1, expire=False)
+                self.assertEqual(pool._early_marks()["claude"]["remaining"], 2-i)
+                pool.remind_early(now+1)
+                self.assertEqual(mark and mark["remaining"], (2-i if step < 5 else (1-i or None)))
+                if step < 5:
+                    [notice] = board.notices()
+                    self.assertIn(f"{2-i} left", notice["text"])
+                    if used == 100:
+                        self.assertFalse(turbo.judged("claude", now+1)["on"])
+                else:
+                    self.assertEqual(board.notices(), [])
+                    pool.remind_early(now+2)
+                    self.assertEqual(pool.early("claude", now+2), i == 0)
+
+    def test_rolling_refill_keeps_the_last_week_and_natural_renewal_keeps_the_count(self):
+        self.readings["codex"] = reading(48, 4, self.now)
+        pool.mark_early("codex", now=self.now, count=2, expires=self.resets)
+        plan = pool.reset_pace("codex", pool.early_mark("codex", self.now), self.now)
+        self.assertFalse(plan["finish"])
+        self.assertAlmostEqual(plan["hourly"], 152 / 72)
+        later = self.now + HOUR
+        self.readings["codex"] = reading(0, 0, later)
+        pool.remind_early(later)
+        mark = pool.early_mark("codex", later)
+        self.assertEqual((mark["remaining"], mark["resets_at"]), (1, later + turbo.WEEK))
+        self.assertAlmostEqual(pool.reset_pace("codex", mark, later)["hourly"], 100 / 71)
+        pool.mark_early("codex", now=later, expires=later + turbo.WEEK + DAY)
+        self.readings["codex"] = reading(0, 0, later + turbo.WEEK)
+        pool.remind_early(later + turbo.WEEK)
+        self.assertEqual(pool.early_mark("codex", later + turbo.WEEK)["remaining"], 1)
+        self.readings.clear()
+        pool.remind_early(later + turbo.WEEK + DAY)
+        self.assertFalse(pool._early_marks())
+
+    def test_earlier_deadline_and_expiry_with_a_pending_notice(self):
+        self.read_at(self.now, used=50)
+        pool.mark_early("claude", now=self.now, count=2, expires=self.now + 10 * HOUR)
+        self.assertEqual(pool.reset_pace("claude", pool.early_mark("claude", self.now), self.now)["hourly"], 15)
+        self.read_at(self.now + HOUR, 100)
+        pool.remind_early(self.now + HOUR)
+        self.assertEqual(len(board.notices()), 1)
+        pool.remind_early(self.now + 10 * HOUR)
+        self.assertFalse(board.notices())
+        self.assertFalse(pool._early_marks())
+
     def test_one_inbox_reminder_per_mark_at_the_planned_stop(self):
         from colony import inbox
         self.read_at(self.now, used=97)

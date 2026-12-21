@@ -16401,6 +16401,31 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.scratch_line(0, False, {"at": now, "due": {"count": 3}}),
                          ("Counting eligible entries without clearing them. The last check found 3 eligible.", False))
 
+    def test_timed_reset_form_on_both_pages_and_invalid_edits_preserve_the_plan(self):
+        from colony import pool
+        base = self.usage_server()
+        end = time.strftime("%Y-%m-%dT%H:%M", time.localtime(self.clock + 1800))
+        def save(path, count, deadline):
+            fields = dict(pacing_only="1", back=path, reset_plan="claude", remaining=count, expires=deadline)
+            data = urllib.parse.urlencode(fields).encode()
+            with urllib.request.urlopen(base + "/options", data=data) as response:
+                self.assertEqual(response.url, base + path)
+                return response.read().decode()
+        for count, path in [(2, "/usage#early-reset"), (1, "/settings#set-usage")]:
+            page = save(path, count, end)
+            self.assertIn(f"{count} left until", page)
+            self.assertIn(f"{100*count-64} points to use all resets", page)
+            self.assertIn("Each refill starts a new week.", page)
+            self.assertIn("Refills keep the scheduled renewal date.", page)
+            self.assertFalse(pool.early("codex"))
+        for count, date in [(0, end), ("1.5", end), (1, "bad"), (2, "2001-01-01T00:00")]:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                save("/usage#early-reset", count, date)
+            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(pool.early_mark("claude")["remaining"], 1)
+        pool.mark_early("claude", False)
+        self.assertFalse(pool.early("claude"))
+
     def test_usage_forms_save_through_options_without_changing_other_settings(self):
         from colony import pool
         base = self.usage_server()

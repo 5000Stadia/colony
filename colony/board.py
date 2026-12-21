@@ -10925,6 +10925,10 @@ def usage_pace(key, name, reset, now):
     if not reset or reset <= now:
         return None
     from . import pool, tokens, turbo
+    if name == "weekly":
+        mark = pool.early_mark(key, now, expire=False)
+        if plan := pool.reset_pace(key, mark, now):
+            return plan["expected"]
     began = pool.began(key, now, reset) if name == "weekly" else None
     return turbo.expected(reset, now, tokens.SPANS[name], began)
 
@@ -15281,8 +15285,9 @@ def settings_page(reg):
                             "<button class='quiet'>Turn Throttle back on now</button></form>")
     early_programs = {k: p for k, p in pv.PROVIDERS.items() if pv.usable(p)}
     early_marks = {k: pool.early_mark(k, at, expire=False) for k in early_programs}
-    early_fields = ("<h3>Use a week early</h3><div class='pace-control'>"
-                    + pacing.early_switches(early_programs, early_marks, "/settings#set-usage") + "</div>"
+    early_fields = ("<h3>Manual resets</h3><p class='muted'>Turn on for one reset or set a count and deadline. "
+                    "Colony prioritizes approved work and alerts you when to reset.</p><div class='pace-control'>"
+                    + pacing.early_switches(early_programs, early_marks, "/settings#set-usage", at, turbo_state) + "</div>"
                     if early_programs else "")
     scratch_fields = own(f"<label>Scratch clearing <input name='scratch_clear' value='{e(s['scratch_clear'] or 'off')}' size='4'> "
                          "days</label><p class='muted'>Off counts eligible scratch without clearing it.</p>") + save
@@ -18616,6 +18621,14 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .pace-control input[size='4'] { width:3.8em }
 .pace-control input[size='18'] { width:12.5em; max-width:100% }
 .pace-control label { font-size:13px }
+.reset-plan { flex:1 1 240px; min-width:0; padding:6px 0; font-size:14px }
+.reset-plan > form { justify-content:space-between; font-weight:600 }
+.reset-plan p { color:var(--muted); margin:4px 0; font-size:13px }
+.reset-plan summary { color:var(--accent); cursor:pointer; padding:6px 0 }
+.pace-control .reset-plan details form { align-items:flex-end; margin-top:8px }
+.reset-plan label { display:grid; gap:3px; min-width:0; max-width:100% }
+.reset-plan input { min-width:0; max-width:100%; box-sizing:border-box }
+.reset-plan input[type=number] { width:5em }
 .pace-control .pace-switch { display:inline-flex; align-items:center; justify-content:flex-end;
   gap:7px; padding:0 2px 0 8px; border:0; background:none; color:var(--ink); font-size:13px }
 .pace-switch span { display:flex; align-items:center; width:36px; height:21px; padding:2px; border-radius:20px;

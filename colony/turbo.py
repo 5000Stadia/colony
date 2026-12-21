@@ -597,10 +597,17 @@ def judged(key, now, on=False):
         began = pool.began(key, now)
     except Exception:
         began = None
-    p = pace(reading, now, on, rate(key, now), began)
+    recent = rate(key, now)
+    p = pace(reading, now, on, recent, began)
     fresh = bool(reading and reading.get("at") and now - reading["at"] <= STALE)
-    if fresh and p.get("used") is not None and p["used"] < 100 and pool.early(key, now):
-        return dict(p, on=True, stretch=True, hold=False, early=True, why=EARLY_WHY)
+    if fresh and p.get("used") is not None and (p.get("resets_at") or 0) > now:
+        mark = pool.early_mark(key, now)
+        if plan := pool.reset_pace(key, mark, now, p["used"]):
+            p.update(expected=plan["expected"], ahead_hours=plan["ahead_hours"], recent_rate=recent)
+        if mark and p["used"] < 100:
+            return dict(p, on=True, stretch=True, hold=False, early=True, why=EARLY_WHY)
+        if mark:
+            return dict(p, on=False, hold=False, early=False, why="waiting for your reset")
     return dict(p, early=False)
 
 
@@ -642,7 +649,7 @@ def tick(now=None):
         if not rec.get("on"):
             rec = dict(since=now, episode=secrets.token_hex(4), projects={})
             done.append((key, "on"))
-        elif rec.get("hold") and rec.get("resets_at") == p.get("resets_at"):
+        elif rec.get("hold") and not p.get("early") and rec.get("resets_at") == p.get("resets_at"):
             # Dec 10, 2026: a hold lifted as the week's recent rate dipped, but its stronger helpers kept burning.
             # Claude ran out 14 hours early, so once on course to run out, the hold lasts to the reset.
             p = dict(p, hold=True)
@@ -859,7 +866,7 @@ def line(key, now=None, named=True):
            f"{hours_text(p['ahead_hours'], p['left_hours'])}")
     if p["early"]:
         return f"{use} · turbo on, {EARLY_WHY}"
-    if now >= p["resets_at"] or p["why"].startswith("in the first two days"):
+    if now >= p["resets_at"] or p["why"].startswith("in the first two days") or p["why"] == "waiting for your reset":
         return f"{use} · turbo off ({p['why']})"
     if p.get("forecast") is not None:
         return (f"{use} · on course for {min(p['forecast'], 100):.0f}% by its reset. "

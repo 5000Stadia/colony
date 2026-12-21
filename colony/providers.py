@@ -269,6 +269,7 @@ class Provider:
     models, efforts = (), ()           # suggestions, any value can be typed: models as (id, name) pairs
     aliases, efforts_for = {}, {}      # names it takes for models; the efforts a model takes, where they differ
     reports_cost = True                # whether consult() reports dollars, not only tokens
+    reset_restarts_week = True         # a manual refill also starts a new weekly window
     console_env = {}                   # environment a console of this program starts with (PROVIDER:)
     # Waiting costs nothing (colony/waiting.py): a check before each shell command, keyed by event, as (matcher,
     # command); the tool names that run a shell command, the field saying it already runs in the background, what
@@ -832,6 +833,8 @@ def shapes(provider):
 
 
 class ClaudeCode(Provider):
+    reset_restarts_week = False        # PROVIDER: a manual refill keeps the scheduled renewal
+
     @staticmethod
     def transcript_prompt(event, text):
         """PROVIDER: Claude Code records task notices as user messages and wraps long inputs as pastes."""
