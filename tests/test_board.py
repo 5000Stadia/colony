@@ -16226,7 +16226,8 @@ class UsagePageTest(BoardBase):
         self.assertLess(page.index("<h2>Programs</h2>"), page.index("<h2>Pacing dials</h2>"))
         self.assertLess(page.index("<h2>Pacing dials</h2>"), page.index("<h2>This computer</h2>"))
         self.assertIn("Holding 1 project between turns. Claude Code&#x27;s week could run out 4 hours early.", page)
-        self.assertIn("Turning up queued work because the week is behind pace.", page)
+        self.assertIn("Auto Turbo · Codex", page)
+        self.assertIn("Active now because the week is behind pace.", page)
         self.assertIn("<h2>This computer</h2>", page)
         self.assertIn("8.0 of 16 cores busy", page)
         self.assertIn(f"{self.root.name} <b>4.0 cores</b>", page)
@@ -16332,11 +16333,32 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.throttle_line(dict(s, throttle_enabled=False), now, holds),
                          ("Off. Automatic turns start as soon as they can.", False))
         self.assertEqual(pacing.turbo_line("codex", s, now, self.turbo_state),
-                         ("Turning up queued work because the week is behind pace.", True))
+                         ("Active now because the week is behind pace.", True))
         self.assertEqual(pacing.turbo_line("codex", s, now, {"codex": dict(at=now, on=False, why="on pace")}),
                          ("Idle (on pace).", False))
         self.assertEqual(pacing.turbo_line("codex", dict(s, turbo_by={"codex": False}), now, self.turbo_state),
                          ("Off for this program.", False))
+
+    def test_automatic_turbo_permission_and_current_activity_are_separate(self):
+        from colony import turbo
+        turbo.save({"claude": dict(at=self.clock, on=False, why="on pace"),
+                    "codex": dict(self.turbo_state["codex"], early=True)})
+        page = board.settings_page(board.registry())
+        self.assertIn("<h3>Automatic Turbo</h3>", page)
+        for key, label, status in (("claude", "Claude Code", "Idle (on pace)."),
+                                   ("codex", "Codex", "Active now for an early reset.")):
+            self.assertIn(f"aria-describedby='turbo-{key}-status' checked> Allow Turbo for {label}", page)
+            self.assertIn(f"id='turbo-{key}-status'>{status}</p>", page)
+        usage = board.usage_page(board.registry())
+        self.assertIn("Idle (on pace).", usage)
+        self.assertIn("Active now for an early reset.", usage)
+
+    def test_turbo_waits_for_a_fresh_reading_after_reset_or_reenabling(self):
+        from colony import pacing
+        for rec in (dict(at=self.clock, on=True, resets_at=self.clock),
+                    dict(at=self.clock, on=False, disabled=True, why="turned off in Settings")):
+            self.assertEqual(pacing.turbo_line("codex", board.registry()["settings"], self.clock, {"codex": rec}),
+                             ("Idle. Waiting for a new pacing check.", False))
 
     def test_pause_and_week_limit_lines_distinguish_their_windows(self):
         from colony import pacing
@@ -16469,7 +16491,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       const computer = await page.locator('#computer').boundingBox();
       assert(pacing.y >= programs.y + programs.height && computer.y >= pacing.y + pacing.height);
       assert.match(await page.locator('#throttle.pace-acting').innerText(), /Holding 1 project between turns/);
-      assert.match(await page.locator('#turbo-codex.pace-acting').innerText(), /Turning up queued work/);
+      assert.match(await page.locator('#turbo-codex.pace-acting').innerText(), /Active now/);
       await page.screenshot({path: artifacts + '/usage-' + width + '.png', fullPage: true});
       await page.locator("a[href='#intelligence']").click();
       const preview = page.locator('#intelligence');
@@ -16488,7 +16510,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         await page.getByRole('link', {name: 'This computer'}).click();
         assert.equal(new URL(page.url()).hash, '#computer');
       } else {
-        for (const [anchor, name] of [['throttle', 'Throttle'], ['turbo-codex', 'Turbo for Codex']]) {
+        for (const [anchor, name] of [['throttle', 'Throttle'], ['turbo-codex', 'Automatic Turbo for Codex']]) {
           const toggle = page.getByRole('switch', {name, exact: true});
           assert.equal(await toggle.getAttribute('aria-checked'), 'true');
           await Promise.all([page.waitForURL(base + '/usage#' + anchor), toggle.click()]);

@@ -15262,14 +15262,16 @@ def settings_page(reg):
         + f"<label>New projects go in <input name='new_root' value='{e(reg['new_root'])}'></label>") + save + (
         "<p class='muted'>These apply to new projects' sessions and to consoles started from now on.</p>")
     at = time.time()
-    turbo_fields_ = own("".join(f"<label id='turbo-{k}'><input type='checkbox' name='turbo_{k}' value='on'"
-                                f"{' checked' if s['turbo_by'].get(k, True) else ''}> Turbo for {e(p.label)}</label>"
-                                for k, p in pv.PROVIDERS.items() if pv.usable(p))) + save
+    turbo_state = turbo.load()
+    turbo_fields_ = own("".join(
+        f"<label id='turbo-{k}'><input type='checkbox' name='turbo_{k}' value='on' aria-describedby='turbo-{k}-status'"
+        f"{' checked' if s['turbo_by'].get(k, True) else ''}> Allow Turbo for {e(p.label)}</label>"
+        f"<p class='muted' id='turbo-{k}-status'>{e(pacing.turbo_line(k, s, at, turbo_state)[0])}</p>"
+        for k, p in pv.PROVIDERS.items() if pv.usable(p))) + save
     for k, p in pv.PROVIDERS.items():
-        if until := turbo.off_until(k, s, at):
+        if s["turbo_by"].get(k, True) and turbo.off_until(k, s, at):
             turbo_fields_ += (f"<form class='turbo-resume' method='post' action='/turbo/resume'>"
-                              f"<span>Turbo for {e(p.label)} is off until {e(usage.when(until))}.</span> "
-                              f"<button class='quiet' name='program' value='{k}'>Turn Turbo back on now</button></form>")
+                              f"<button class='quiet' name='program' value='{k}'>Resume automatic Turbo for {e(p.label)}</button></form>")
     throttle_fields = own(
         f"<label id='throttle'><input type='checkbox' name='throttle_enabled' value='on'{check('throttle_enabled')}> "
         "Throttle for all projects<input type='hidden' name='throttle_enabled' value='off'></label>") + save
@@ -15414,8 +15416,9 @@ def settings_page(reg):
         ),
         group("Usage & limits", "#54683a", "M3 18a9 9 0 1 1 18 0 M12 16l4-6 M5 20h14",
             section("usage", "Usage", "Turbo · Throttle · Weekly resets",
-                    card("<p><a href='/usage'>Open Usage →</a></p><h3>Turbo</h3><p class='muted'>When a program has spare weekly capacity, "
-                         "Turbo turns up projects according to their Turbo settings.</p>" + turbo_fields_,
+                    card("<p><a href='/usage'>Open Usage →</a></p><h3>Automatic Turbo</h3><p class='muted'>"
+                         "Check a box to let Colony start more approved work when the week has spare capacity "
+                         "or you mark it for an early reset.</p>" + turbo_fields_,
                          "<h3>Throttle</h3><p class='muted'>Projects wait between automatic turns when weekly usage runs ahead. "
                          "The wait counts helper usage too. Your own messages still go through.</p>" + throttle_fields,
                          early_fields, "<h3>Scratch clearing</h3>" + scratch_fields)),
@@ -18820,6 +18823,7 @@ form.inline { display:inline; margin-left:8px } input[name=name] { font:inherit;
 :is(form.options, div.optset) { display:flex; flex-direction:column; gap:10px }
 :is(form.options, div.optset) label { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap }
 .provider-fields { display:contents } div.optset p.muted { margin:-6px 0 0 }
+div.optset label[id^=turbo-] + p.muted { margin:-14px 0 8px 37px; font-size:0.9em }
 .balance-workload { max-width:34rem; box-sizing:border-box; padding:12px; margin:12px 0;
   border:1px solid var(--line); border-radius:10px }
 .balance-workload label { margin-bottom:8px }

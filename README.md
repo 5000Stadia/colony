@@ -446,7 +446,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   their next approved items early (where their own rules allow), and no new work is woken while the week
   would run out well before the reset. A model with a smaller week of its own (Fable) stays with the
   consultants and the step-up helper, turbo or not.
-  `colony turbo` shows each program's pace; Settings turns it off per program. When turbo ends (caught up,
+  `colony turbo` shows each program's pace. The switches in Settings and Usage allow automatic Turbo per
+  program. Each shows separately whether Turbo is active, idle or on hold and why. When Turbo ends (caught up,
   or at the limit), each project it reached gets a note returning it to its usual posture; at the week's
   turn, it is told instead that what it started carries on as ordinary work. Raised models go back at the
   next idle moment.

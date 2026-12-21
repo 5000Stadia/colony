@@ -628,7 +628,7 @@ def tick(now=None):
     for key, prov in providers.PROVIDERS.items():
         rec = state.get(key) or {}
         why = switched_off(key, s, now)
-        p = (dict(on=False, why=why) if why
+        p = (dict(on=False, disabled=True, why=why) if why
              else dict(on=False, why="its program is off in Settings or not installed") if not providers.usable(prov)
              else judged(key, now, rec.get("on")))
         if not p["on"]:

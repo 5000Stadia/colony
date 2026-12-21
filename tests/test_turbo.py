@@ -723,7 +723,7 @@ class TurboTest(TurboBase):
         self.assertTrue(turbo.tick(self.now))
         page = board.settings_page(board.registry())
         self.assertIn("Pace: 20% used, 57% at even pace, 62 h behind pace, 72 h left · turbo on until it resets", page)
-        self.assertIn("name='turbo_claude' value='on' checked", page)
+        self.assertIn("name='turbo_claude' value='on' aria-describedby='turbo-claude-status' checked", page)
         self.assertIn("Turbo: Claude Code: 20% used", board.models_page(board.registry()))
         form = board.project_settings_form(0, {}, root=self.root)
         self.assertIn("name='turbo_models' value='on' checked><input type='hidden' name='turbo_models' value='off'>", form)
@@ -1065,7 +1065,9 @@ class NoticeTest(TurboBase):
         page = visit("/work-notice", self.form("off-until"))
         self.assertIn("Turbo is off for Claude Code until", page)
         self.assertIn("href='/settings#turbo-claude'>Settings › Usage › Turbo", page)
-        self.assertIn("Turn Turbo back on now", visit("/settings#turbo-claude"))
+        page = visit("/settings#turbo-claude")
+        self.assertIn("id='turbo-claude-status'>Off until ", page)
+        self.assertIn("Resume automatic Turbo for Claude Code", page)
         turbo.tick(self.now + 120)
         self.assertFalse(turbo.load()["claude"]["on"])
         self.assertTrue(turbo.load()["codex"]["on"])
@@ -1076,7 +1078,7 @@ class NoticeTest(TurboBase):
         page = visit("/work-notice", self.form("off-program"))
         self.assertIn("Turbo is off for Claude Code on every project.", page)
         self.assertIn("href='/settings#turbo-claude'>Settings › Usage › Turbo", page)
-        self.assertIn("id='turbo-claude'><input form='opts' type='checkbox' name='turbo_claude' value='on'>",
+        self.assertIn("name='turbo_claude' value='on' aria-describedby='turbo-claude-status'> Allow Turbo for Claude Code",
                       visit("/settings#turbo-claude"))
         turbo.tick(self.now + 240)
         self.assertFalse(turbo.load()["claude"]["on"])

@@ -55,15 +55,15 @@ def turbo_line(key, settings, now, state):
         if pace.get("hold"):
             return "Holding new Turbo work until reset because the week could run out early.", True
         if pace.get("early"):
-            return "Turning up queued work for an early reset.", True
+            return "Active now for an early reset.", True
         if pace.get("stretch"):
-            return "Turning up queued work to use the room left before reset.", True
-        return "Turning up queued work because the week is behind pace.", True
+            return "Active now to use spare capacity before reset.", True
+        return "Active now because the week is behind pace.", True
     rec = state.get(key) or {}
-    if rec.get("down") or (rec and now - rec.get("at", 0) > turbo.FRESH):
-        return "Idle. Waiting for a new pacing check.", False
     if not rec:
         return "Idle. Waiting for the first pacing check.", False
+    if rec.get("on") or rec.get("down") or rec.get("disabled") or now - rec.get("at", 0) > turbo.FRESH:
+        return "Idle. Waiting for a new pacing check.", False
     why = rec.get("why")
     return (f"Idle ({why})." if why else "Idle. No extra work is being started."), False
 
@@ -224,9 +224,9 @@ def html(settings, roots, now):
     for key, prov in programs.items():
         anchor = f"turbo-{key}"
         resume = turbo.off_until(key, settings, now) and settings["turbo_by"].get(key, True)
-        rows.append(row(anchor, f"Turbo · {prov.label}", turbo_line(key, settings, now, state),
-                        "On by default. When the week has room to spare, more approved work can run at once.",
-                        switch(f"turbo_{key}", not turbo.switched_off(key, settings, now), f"Turbo for {prov.label}",
+        rows.append(row(anchor, f"Auto Turbo · {prov.label}", turbo_line(key, settings, now, state),
+                        "On by default. Allows Colony to start more approved work when the week has room.",
+                        switch(f"turbo_{key}", not turbo.switched_off(key, settings, now), f"Automatic Turbo for {prov.label}",
                                f"/usage#{anchor}", resume="/turbo/resume" if resume else "", program=key)))
     rows.append(row("safe-pause", "Safe pause", safe_pause_line(settings, now, pauses),
                     safe_pause_help(settings),
