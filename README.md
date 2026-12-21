@@ -207,8 +207,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   The pacing controls show when Throttle or Turbo is active, what each setting does
   and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
   automatic turns using the work of the main agent and its helpers. Current work continues and your messages
-  go through immediately. Colony recalculates about once a minute. At zero the next automatic turn waits
-  for a usage check, so late helper usage can extend the wait. The pause bars overlay the project status
+  go through immediately. Colony recalculates about once a minute. After a full usage scan, gaps between
+  replies within a turn count toward the wait, allowing a minute for each new burst. Task reports during
+  a wait keep earlier usage in the calculation. At zero the next automatic turn waits for a usage check,
+  so late helper usage can extend the wait. The pause bars overlay the project status
   icon and Turbo lines sit just before it. Pacing stays on the board and out of the Inbox.
   **Inbox → From colony** links to each new model when it first appears on the Usage graph.
   Opening the link previews the model without changing Auto.

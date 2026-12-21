@@ -9,6 +9,7 @@ from .jsonfiles import read_dict
 RUN_FOR = 6 * turbo.HOUR
 ENGAGED = turbo.HOUR           # leave room for automatic follow-up turns after the person writes
 PROJECT_MARGIN = 0.05
+INTERVAL = 60                   # the watcher's usage check, in seconds
 LOG = "throttle.jsonl"           # each hold as it began and ended, for the live reading
 
 
@@ -100,21 +101,40 @@ def let_run(root, episode, now):
     return True
 
 
-def _work_seconds(pace, started, replies):
-    """Time the project's measured work needs at the remaining pool rate.
-
-    The usual pressure wait paces projects together. Also keep one busy project from consuming
-    more than the entire available rate by continuing to run helpers between automatic turns.
-    Count only providers applying pressure, and never carry a charge across their resets.
-    """
-    rate, cost = 0.0, 0.0
+def _deadlines(pace, turn, charge_from, replies, scanned):
+    """When the project's work time and its metered spend each allow the next turn."""
+    started, ended = turn
+    rate, since = 0.0, {}
     for key, week in pace["weeks"].items():
         if (week.get("pressure") or 0) <= 1 or week["reset"] <= pace["at"]:
             continue
         rate += week["capacity"] * (1 - week["used"] / 100) / (week["reset"] - pace["at"])
-        since = max(started, week["reset"] - week["period_hours"] * turbo.HOUR)
-        cost += sum(value for at, value in replies.get(key, ()) if at >= since)
-    return cost / rate if rate > 0 else 0
+        since[key] = max(charge_from, week["reset"] - week["period_hours"] * turbo.HOUR)
+
+    # All providers show activity. Only spending on a pressured week since its reset earns a wait.
+    events = [(at, value if at >= since.get(key, math.inf) else 0)
+              for key, rows in replies.items() for at, value in rows if at >= charge_from]
+    factor = pace["factor"]
+    due, segment, last = started, started, None
+    paid, cost = charge_from, 0.0
+    covered = scanned is not None and scanned >= ended
+    if covered:
+        events.sort()
+    for at, value in events:
+        if covered and at <= ended:
+            if last is not None and at - last > INTERVAL:
+                # A turn can wait hours for a command. Keep a minute for the next reply.
+                # Quiet time can clear earlier work, never prepay a later burst.
+                resume = at - INTERVAL
+                if last >= started:
+                    due = max(due + (last - segment) * factor, resume)
+                    segment = resume
+                if rate:
+                    paid = max(paid + cost / rate, resume)
+                    cost = 0.0
+            last = at
+        cost += value                         # includes helper replies after the turn ended
+    return due + (ended - segment) * factor, paid + (cost / rate if rate else 0)
 
 
 def _cooldown(pace, turn, old, now, replies=None, *, scanned=None):
@@ -123,23 +143,32 @@ def _cooldown(pace, turn, old, now, replies=None, *, scanned=None):
         return pace
     started, ended = turn
     factor = pace["factor"]
-    duration = ended - started
-    # Don't bill a later conversation to an old automatic turn after the person's grace hour.
-    seconds = _work_seconds(pace, started, replies) if replies and pace.get("said", 0) < started else 0
-    if factor is not None and seconds > factor * duration:
-        pace = dict(pace, measured=True, base_factor=factor, factor=seconds / duration)
-        factor = pace["factor"]
-    lift_at = pace["reset"] if factor is None else min(pace["reset"], started + factor * duration)
     holding = _holding(old, now)
+    # A native task completion can run the lead while Colony is holding its own starts.
+    # Keep counting the same work until release, without carrying it into a conversation.
+    charge_from = old.get("charge_from", started) if holding else started
+    if pace.get("said", 0) >= charge_from:
+        charge_from = started
+        if pace["said"] >= started:
+            replies = None
+    lift_at = pace["reset"]
+    if factor is not None:
+        due, paid = _deadlines(pace, turn, charge_from, replies or {}, scanned)
+        if paid > due:
+            pace = dict(pace, measured=True, base_factor=factor, factor=(paid - charge_from) / (ended - charge_from))
+        lift_at = min(lift_at, max(due, paid))
+        if charge_from < started and (scanned is None or scanned < ended):
+            # The follow-up's Stop hook can run before the ledger covers its replies.
+            lift_at = min(pace["reset"], max(lift_at, old["lift_at"]))
     # Only the watcher releases an existing wait on elapsed time. Its ledger must cover
     # the estimated end, including work completed between the last scan and the countdown.
-    if lift_at <= now and (not holding or scanned is None or scanned >= lift_at):
+    if lift_at <= now and (not holding or (scanned is not None and scanned >= lift_at)):
         return pace
     if holding:
         episode, since = old["episode"], old["since"]
     else:
         episode, since = secrets.token_hex(4), now
-    return dict(pace, episode=episode, since=since, lift_at=lift_at,
+    return dict(pace, episode=episode, since=since, lift_at=lift_at, charge_from=charge_from,
                 reason="Throttle is holding new automatic turns to keep the pool's spending on pace.")
 
 
@@ -175,7 +204,8 @@ def record_turn(root, started, ended):
         projects = state.setdefault("projects", {})
         old = projects.get(scope)
         if _fresh(old, ended) and "blend" in old:
-            pace = {k: v for k, v in old.items() if k not in ("episode", "since", "lift_at", "reason", "measured", "base_factor")}
+            pace = {k: v for k, v in old.items() if k not in
+                    ("episode", "since", "lift_at", "charge_from", "reason", "measured", "base_factor")}
             pace["factor"] = old.get("base_factor", old["factor"])
             replies = tokens.recent_spend(board.projects(board.registry(), adopt=False), ended)
             projects[scope] = _cooldown(pace, turns[scope], old, ended, replies.get(scope))

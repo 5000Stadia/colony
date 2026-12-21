@@ -181,13 +181,13 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
     if factor is None:
         project_fact = "A week this project spends on has no room left. It waits while that pace holds."
     elif hold.get("measured"):
-        project_fact = ("This wait counts usage by the main agent and its helpers since the automatic turn began. "
-                        "Helpers can finish, and their usage can extend the wait.")
+        project_fact = ("This wait counts usage by the main agent and its helpers. "
+                        "Task reports can extend the wait without clearing earlier usage.")
     else:
         extra = factor - 1
         wait = f"{extra * 60:.0f} seconds" if extra < 1 else f"{extra:.2g} minutes"
         project_fact = f"At this project’s spend mix ({factor:.1f}×), it waits about {wait} for each minute of work."
-    facts = ["Only the next automatic turn waits. Current work can continue. Your messages go through at once.",
+    facts = ["Only the next automatic turn waits. Running tasks can finish and report back. Your messages go through at once.",
              pool_line + ".",
              "The tolerance narrows as the resets approach. It allows one hour of even pace for each day left, plus one hour.",
              project_fact]
@@ -198,7 +198,7 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
                       accent=providers.get(key).accent) for key, w in weeks.items()]
     if not foot and (turn := throttle_turn(hold)):
         facts.append(turn[0].upper() + turn[1:] + ".")
-    facts.append("Colony checks usage every minute. The wait can shorten or grow.")
+    facts.append("Colony checks usage every minute. Quiet gaps can shorten the wait and new usage can extend it.")
     date = time.strftime("%a %b %-d, %-I:%M %p", time.localtime(hold["reset"]))
     episode = hold["episode"]
     tell, opened = notice_state(settings, "throttle", str(root), episode, now)

@@ -1514,10 +1514,58 @@ class ThrottleTest(TurboBase):
             self.assertGreater(later["lift_at"], first["lift_at"] + 3000)
             throttle.tick(self.now + 60)
             self.assertEqual(self.status(self.now + 60)["lift_at"], later["lift_at"])
+            # A provider can report a completed task before Colony releases the next turn.
             self.finish(self.root, self.now + 300, 60)
-            fresh = self.status(self.now + 300)
+            overlap = self.status(self.now + 300)
+            self.assertEqual(overlap["episode"], first["episode"])
+            self.assertAlmostEqual(overlap["lift_at"], later["lift_at"])
+            replies["claude"].append((self.now + 270, 1))
+            throttle.tick(self.now + 360)
+            extended = self.status(self.now + 360)
+            self.assertGreater(extended["lift_at"], overlap["lift_at"])
+            released = extended["lift_at"] + 1
+            self.read_at(released, used=80)
+            self.readings["codex"] = reading(80, 4.1, released)
+            with patch.object(tokens, "scanned_through", return_value=released):
+                throttle.tick(released)
+            self.assertIsNone(self.status(released))
+            self.finish(self.root, released + 120, 60)
+            fresh = self.status(released + 120)
             self.assertNotIn("measured", fresh)
-            self.assertEqual(fresh["factor"], later["base_factor"])
+            self.assertGreater(fresh["factor"], 1)
+            self.assertNotEqual(fresh["episode"], first["episode"])
+
+    def test_quiet_time_inside_a_turn_counts_toward_the_wait_after_a_complete_scan(self):
+        start = self.now - 12 * HOUR
+        pace = dict(at=self.now, factor=1.25, reset=self.now + DAY, blend=6, weeks={
+            "hot": dict(pressure=1.25, capacity=86400, used=0, reset=self.now + DAY, period_hours=168)})
+        # One unit of cost lasts a second. The lead waits on a command between two short bursts.
+        replies = {"hot": [(start + 60, 5), (self.now - 60, 5), (self.now, 5)]}
+        def check(scan, old=None, rows=replies, now=self.now):
+            return throttle._cooldown(pace, (start, self.now), old, now, rows, scanned=scan)
+        first = check(self.now - 1)
+        self.assertEqual(first["lift_at"], self.now + 3 * HOUR)
+        self.assertEqual(check(self.now, rows={})["lift_at"], first["lift_at"])
+        corrected = check(self.now, first)
+        self.assertEqual(corrected["episode"], first["episode"])
+        self.assertEqual(corrected["lift_at"], self.now + 30)
+        # A helper on another provider filled that gap. Pacing applies to the whole project.
+        busy = dict(replies, other=[(t, 1) for t in range(int(start), int(self.now), 60)])
+        self.assertEqual(check(self.now, first, busy)["lift_at"], first["lift_at"])
+        # Earlier quiet time cannot pay for a burst of expensive work that comes later.
+        replies["hot"].append((self.now - 10, 600))
+        metered = check(self.now, first)
+        self.assertGreaterEqual(metered["lift_at"], self.now + 480)
+        self.assertTrue(metered["measured"])
+        replies["hot"].append((self.now + 10, 120))
+        later = check(self.now + 10, metered, now=self.now + 10)
+        self.assertAlmostEqual(later["lift_at"], metered["lift_at"] + 120)
+        # A short follow-up must retain that late burst, even between usage scans.
+        followup = (self.now + 20, self.now + 30)
+        pending = throttle._cooldown(pace, followup, later, followup[1], replies)
+        self.assertEqual(pending["lift_at"], later["lift_at"])
+        covered = throttle._cooldown(pace, followup, pending, followup[1], replies, scanned=followup[1])
+        self.assertEqual(covered["lift_at"], later["lift_at"])
 
     def test_countdown_waits_for_a_usage_check_and_keeps_one_hold_when_spending_rises(self):
         self.finish(self.root, self.now, 30)
@@ -1560,11 +1608,13 @@ class ThrottleTest(TurboBase):
         self.assertFalse(usage.turn_hold(self.root, now=at))
 
     def test_measured_work_excludes_old_weeks_and_providers_with_room(self):
-        pace = {"at": self.now, "weeks": {
+        pace = {"at": self.now, "factor": 2, "weeks": {
             "hot": dict(pressure=2, capacity=100, used=50, reset=self.now + HOUR, period_hours=2),
             "cool": dict(pressure=1, capacity=100, used=10, reset=self.now + HOUR, period_hours=2)}}
         spend = {"hot": [(self.now - HOUR - 1, 99), (self.now - 1, 5)], "cool": [(self.now, 100)]}
-        self.assertAlmostEqual(throttle._work_seconds(pace, self.now - DAY, spend), 360)
+        start = self.now - DAY
+        _, paid = throttle._deadlines(pace, (start, self.now), start, spend, None)
+        self.assertAlmostEqual(paid - start, 360)
 
     def test_finishing_a_turn_installs_its_wait_before_continuation(self):
         from colony import cli, codex_remote, continuation
