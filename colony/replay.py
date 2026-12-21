@@ -820,8 +820,8 @@ def fill(repo, top, index, board):
         try:
             sgit(repo, "add", "-A", top=top, index=index)
             forced = [rel for rel in forced if rel not in out and os.path.lexists(top / rel)]
-            if forced:
-                sgit(repo, "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", top=top, index=index,
+            if forced:                # by exact path: `git add` holds each against every file, over 40 minutes at 170,000
+                sgit(repo, "update-index", "--add", "--remove", "--replace", "-z", "--stdin", top=top, index=index,
                      data=b"\0".join(os.fsencode(p) for p in forced))
             break
         except subprocess.CalledProcessError:
