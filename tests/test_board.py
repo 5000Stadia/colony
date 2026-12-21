@@ -6155,7 +6155,7 @@ const {chromium} = require('/opt/colony-test-playwright');
                     patch("colony.codex_remote.check_version"), patch.object(board, "notice") as notice:
                 monitor.Watcher().models_daily()
             self.assertEqual(refresh.called, fetched, f"{since} days after the last fetch")
-            self.assertIn("New to the lineup: New 7 (no Artificial Analysis scores yet", notice.call_args[0][0])
+            self.assertIn("New to the lineup: New 7 (waiting for a comparable score and task cost", notice.call_args[0][0])
 
     def test_peek_reads_back_past_the_screen(self):
         board.track(self.root)

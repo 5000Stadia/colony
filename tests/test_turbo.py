@@ -947,6 +947,9 @@ class NoticeTest(TurboBase):
         self.assertIn(tag + " open", page)
         self.assertEqual(board.sidebar(reg, 0).count("aria-label='Turbo on'"), 2, "both the chip and All projects")
         self.assertIn("aria-label='Turbo on'", json.loads(board.status_payload(reg, [self.root]))["projects"][0]["pace_marks"])
+        from colony import inbox
+        self.assertNotIn("Turbo", inbox.html(reg, part="colony"))
+        self.assertEqual(board.own_rows(), 0)
         pace = turbo.load()["claude"]
         self.assertEqual(page.count("class='g-row'"), 1)
         self.assertIn("class='g-row' style='--prov:#D97757'><span>Claude Code</span>", page)
@@ -1809,52 +1812,19 @@ class ThrottleTest(TurboBase):
         for field in ("work_bands", "chat_throttle"):
             self.assertIn(f"data-lift-at='{revised}'", after[field])
 
-    def test_colony_inbox_counts_one_entry_for_unanswered_unsilenced_holds(self):
+    def test_holds_stay_on_projects_and_out_of_the_inbox_and_counts(self):
         from colony import inbox
         throttle.tick(self.now)
-        other = self.root.parent / "other"
-        other.mkdir()
-        board.track(other)
-        state = throttle.load()
-        hold = state["projects"][str(self.root)]
-        state["projects"][str(other)] = dict(hold, episode="second", lift_at=hold["lift_at"] - 60)
-        board.save_json(throttle.path(), state)
-
-        def check(count, projects=2):
-            reg = board.registry()
-            page = inbox.html(reg, part="colony")
-            self.assertEqual(page.count("data-k='inbox-throttle'"), 1 if projects else 0)
-            self.assertEqual(page.count("href='/usage#throttle'>Throttle on Usage"), projects)
-            self.assertIn(f"aria-label='From colony: {count}'", board.sidebar(reg, 0))
-            self.assertIn(f"class='badge own'{'' if count else ' hidden'}>{count}", page)
-            self.assertEqual(page.count("name='view' value='inbox'"), projects)
-            return page
-
-        page = check(1)
-        self.assertIn("2 projects wait · " + notices.throttle_turn(state["projects"][str(other)]), page)
-        self.assertIn("data-k='inbox-throttle' data-episode=", page)
-        self.assertIn(" open><summary>Throttle", page)
-        self.assertIn("Skip Throttle here for 6 hours", page)
-        self.assertIn("Disable Throttle for all projects until reset", page)
-        self.assertIn("Disable Throttle for this project</button>", page)
-        self.assertIn("Disable Throttle for all projects</button>", page)
-        self.choose("each")
-        check(1)
-        form = dict(kind="throttle", project=str(other), view="inbox", episode="second", choice="each")
-        self.assertEqual(notices.project_post(board.registry(), form), "/inbox?tab=colony")
-        check(0)
-        state["projects"][str(other)]["episode"] = "third"
-        board.save_json(throttle.path(), state)
-        check(1)
-        notices.project_post(board.registry(), dict(form, episode="third", choice="tell-all"))
-        check(0)
-        state["projects"][str(other)]["episode"] = "fourth"
-        board.save_json(throttle.path(), state)
-        check(0)
-        notices.resume("throttle", "")
-        check(1)
-        board.save_json(throttle.path(), {})
-        check(0, projects=0)
+        self.assertTrue(self.status())
+        reg = board.registry()
+        page = inbox.html(reg, part="colony")
+        self.assertIn("Nothing from colony waits on you.", page)
+        self.assertNotIn("inbox-throttle", page)
+        self.assertNotIn("/usage#throttle", page)
+        self.assertIn("aria-label='From colony: 0'", board.sidebar(reg, 0))
+        self.assertEqual(json.loads(board.status_payload(reg, [self.root]))["own"], 0)
+        self.assertNotIn("class='town'", board.today_html(reg))
+        self.assertIn("Skip Throttle here for 6 hours", board.render(reg, 0, "overview"))
 
 
 class ShortTest(TurboBase):

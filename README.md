@@ -209,8 +209,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   automatic turns using the work of the main agent and its helpers. Current work continues and your messages
   go through immediately. Colony recalculates about once a minute. At zero the next automatic turn waits
   for a usage check, so late helper usage can extend the wait. The pause bars overlay the project status
-  icon and Turbo lines sit just before it. **Inbox → From colony** opens the Throttle card with controls
-  for this project or all projects and separate notification preferences.
+  icon and Turbo lines sit just before it. Pacing stays on the board and out of the Inbox.
+  **Inbox → From colony** links to each new model when it first appears on the Usage graph.
+  Opening the link previews the model without changing Auto.
   From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
   showing that project's alone. You can approve, deny or remove a connection right on its audit card. In the Inbox one item fills the page, with what you

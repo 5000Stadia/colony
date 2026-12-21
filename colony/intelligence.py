@@ -109,6 +109,11 @@ def pairs(entries):
     return [e['pair'] for e in entries if e.get('pair')]
 
 
+def chart_points(entries):
+    """The measured choices that can be plotted on the intelligence vs. cost graph."""
+    return [p for p in pairs(entries) if p['cost'] is not None and p['cost'] > 0]
+
+
 def best_buys(points):
     """Keep priced pairs with no strictly smarter, cheaper pair in the same set."""
     priced = [p for p in points if p['cost'] is not None and p['cost'] > 0]

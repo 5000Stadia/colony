@@ -120,6 +120,55 @@ class WatcherModelsTest(BoardBase):
             refresh.assert_called_once()
             notice.assert_called_once()
 
+    def test_graph_arrivals_wait_for_a_point_and_stay_dismissed_across_restarts(self):
+        from colony import inbox
+        entries = [{"pair": {"model": "old", "cost": 1}}]
+        lineup = [("claude", "old", "Old", [])]
+        with patch.object(providers, "discover", return_value=[]), patch.object(bench, "aa_key", return_value=None), \
+                patch.object(bench, "lineup", return_value=lineup), patch.object(bench, "name", return_value="Test & Co"), \
+                patch.object(bench, "standings", return_value=entries), patch("colony.selection.reconcile"), \
+                patch.object(board, "rewire_projects"), patch.object(board, "model_changes", return_value=""):
+            def poll():
+                monitor.Watcher().models_refresh({})
+            poll()
+            self.assertEqual(board.notices(), [], "no announcements for the existing graph")
+            lineup.append(("codex", "test/new", "Test & Co", ["high", "max"]))
+            entries.append({"pair": {"model": "test/new", "cost": None}})
+            poll()
+            self.assertEqual(board.own_rows(), 0, "discovery alone does not add an Inbox entry")
+            [pending] = board.notices()
+            self.assertEqual(pending["kind"], "lineup")
+            entries[-1]["pair"]["cost"] = 1
+            entries.append({"pair": {"model": "test/new", "cost": 2}})
+            poll()
+            poll()
+            [notice] = board.notices()  # also clears the obsolete waiting banner
+            self.assertEqual(notice["graph_model"], "test/new")
+            self.assertEqual(board.own_rows(), 1)
+            page = inbox.html(board.registry(), part="colony")
+            self.assertIn("Test &amp; Co is now on the intelligence graph.", page)
+            self.assertIn("href='/usage?model=test%2Fnew#intelligence'", page)
+            self.assertNotIn("View graph", inbox.html(board.registry(), part="needs"))
+            self.assertNotIn("View graph", board.notices_html())
+            board.dismiss_notice(notice["id"])
+            missing = entries.pop()
+            entries.pop()
+            poll()
+            entries.append(missing)
+            poll()
+            self.assertEqual(board.own_rows(), 0)
+
+    def test_new_model_already_measured_gets_only_one_graph_notice_on_upgrade(self):
+        board.save_json(board.home() / "bench" / "lineup.json", ["old"])
+        lineup = [("claude", mid, mid, []) for mid in ("old", "new")]
+        entries = [{"pair": {"model": mid, "cost": 1}} for _, mid, _, _ in lineup]
+        with patch.object(providers, "discover", return_value=[]), patch.object(bench, "aa_key", return_value=None), \
+                patch.object(bench, "lineup", return_value=lineup), patch.object(bench, "standings", return_value=entries), \
+                patch("colony.selection.reconcile"), patch.object(board, "rewire_projects"):
+            monitor.Watcher().models_refresh({})
+            [notice] = board.notices()
+            self.assertEqual(notice["graph_model"], "new")
+
     def test_startup_version_is_the_baseline_for_the_first_scheduled_probe(self):
         self._check_model_poll(catalog_changes=False)
 

@@ -207,8 +207,6 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
                          ("off-until", f"Disable Throttle for all projects until reset ({date})"),
                          ("off-project", "Disable Throttle for this project"),
                          ("off-all", "Disable Throttle for all projects")), "throttle")
-    if view == "inbox":
-        return f"<div class='work-notice throttle'>{choices_tile}</div>"
     return band("throttle", episode=episode,
                 what=f"{pool_line} · {project_line}",
                 until=countdown(hold.get("lift_at"), "until the pace allows" if foot else
@@ -238,23 +236,6 @@ def pace_labels(root, state, settings, now, hold):
     if root.is_dir() and turbo.project_status(root, state, settings, now):
         labels["turbo"] = "Turbo on"
     return labels
-
-
-def throttle_unread(holds, settings, now):
-    return any(notice_state(settings, "throttle", str(root), hold["episode"], now)[1]
-               for root, hold in holds.items())
-
-
-def throttle_inbox(holds, settings, now):
-    if not holds:
-        return ""
-    first = min(holds.values(), key=lambda h: h["lift_at"])
-    count = len(holds)
-    summary = f"Throttle · {count} project{'s wait' if count != 1 else ' waits'}"
-    summary += f" · {throttle_turn(first)}"
-    episodes = " ".join(sorted(h["episode"] for h in holds.values()))
-    return (f"<details class='card inown' data-k='inbox-throttle' data-episode='{e(episodes)}' open><summary>{e(summary)}</summary>"
-            + "".join(throttle_band(root, "inbox", settings, now, hold) for root, hold in holds.items()) + "</details>")
 
 
 def throttle_feedback(root, settings, now, result):

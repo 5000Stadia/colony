@@ -75,7 +75,7 @@ def chart(points, families, roles, default):
         model = bench.name(p['model']) + (f" · {p['effort']}" if p['effort'] else '')
         metrics = f"Index {p['score']:g} · ${p['cost']:.4g}/task"
         dots.append(f"<circle cx='{x(p['cost']):.2f}' cy='{y(p['score']):.2f}' r='3.6' "
-                    f"data-dot='{index}' data-family='{escape(p['family'])}' data-model='{escape(model)}' "
+                    f"data-dot='{index}' data-family='{escape(p['family'])}' data-mid='{escape(p['model'])}' data-model='{escape(model)}' "
                     f"data-metrics='{escape(metrics)}'><title>{escape(model)} · {escape(metrics)}</title></circle>")
     programs = ''.join(f"<option value='{escape(f)}'{' selected' if f == default else ''}>{escape(providers.get(f).label)}</option>"
                        for f in families)
@@ -234,7 +234,9 @@ SCRIPT = """<script>
   const role = chart.querySelector('[data-role]'), ring = chart.querySelector('.balance-ring');
   const dots = [...chart.querySelectorAll('[data-dot]')];
   const svg = chart.querySelector('svg'), stops = chart.querySelector('.balance-stops');
-  let inspected;
+  const arrival = preview && new URLSearchParams(location.search).get('model');
+  let inspected = arrival && dots.find(dot => dot.dataset.mid === arrival);
+  if (inspected && program.tagName === 'SELECT') program.value = inspected.dataset.family;
   function draw() {
     const family = program.value || program.dataset.program;
     const scope = slider.disabled ? 'default' : 'own';

@@ -3684,7 +3684,7 @@ def today_html(reg):
     holds = notices.active_holds(plist, reg["settings"], at)
     counts = [card_counts(p) for p in plist]
     need, tries = sum(c[0] for c in counts), sum(c[1] for c in counts)
-    own = own_rows(notices.throttle_unread(holds, reg["settings"], at))
+    own = own_rows()
     tried = f" <span class='ttry'>Ready to try <span class='badge try'>{tries}</span></span>" if tries else ""
     asks = (f"<a class='tneeds' href='/inbox'>Needs you <span class='badge gate'>{need}</span>{tried}</a>" if need else
             f"<a class='tneeds calm' href='/inbox'>Nothing needs you{tried}</a>")
@@ -4516,7 +4516,7 @@ def sidebar(reg, pid):
     # Add project is at the foot of the front page, Connections and Models are rows of Settings (none opened in two weeks)
     # (R200) what colony itself asks has a count of its own, the third, outlined: it doesn't make the Inbox glow
     # (R208) each of the three kinds its own icon, its count in a bubble on it
-    own = own_rows(notices.throttle_unread(holds, settings, at))
+    own = own_rows()
     side.append("<div class='navfoot'>" + inbox_links({"needs": total, "try": to_try, "colony": own})
                 + "<a href='/settings' title='Settings'><span class='long'>Settings</span><span class='short'><svg viewBox='0 0 24 24' width='22' height='22' fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='round' aria-hidden='true'><path d='M10.3 5.1L10.7 2.5L13.3 2.5L13.7 5.1L15.7 5.9L17.8 4.3L19.7 6.2L18.1 8.3L18.9 10.3L21.5 10.7L21.5 13.3L18.9 13.7L18.1 15.7L19.7 17.8L17.8 19.7L15.7 18.1L13.7 18.9L13.3 21.5L10.7 21.5L10.3 18.9L8.3 18.1L6.2 19.7L4.3 17.8L5.9 15.7L5.1 13.7L2.5 13.3L2.5 10.7L5.1 10.3L5.9 8.3L4.3 6.2L6.2 4.3L8.3 5.9z'/><circle cx='12' cy='12' r='3'/></svg></span></a></div>")
     # on a phone the front page's link is a bar of its own above the band: the list button at its left, then the projects' boxes,
@@ -4729,7 +4729,15 @@ def local_path(back, fallback):
 
 
 def inbox_notice(row):
-    return bool(row.get("early_reset") or row.get("stall"))
+    return bool(row.get("early_reset") or row.get("stall") or row.get("graph_model"))
+
+
+def notice_text(row):
+    text = e(row["text"])
+    if row.get("graph_model"):
+        query = urllib.parse.urlencode({"model": row["graph_model"]})
+        return f"{text} <a href='/usage?{e(query)}#intelligence'>View graph →</a>"
+    return text
 
 
 def notices_html(back="/", *, inbox_only=False):
@@ -4737,7 +4745,7 @@ def notices_html(back="/", *, inbox_only=False):
     return "".join(
         f"<div class='card notice' role='status'><form method='post' action='/notice/dismiss'>"
         f"<input type='hidden' name='id' value='{e(r['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
-        f"<span>{e(r['text'])} <span class='muted'>{e(on_day(r['at']))}</span></span> "
+        f"<span>{notice_text(r)} <span class='muted'>{e(on_day(r['at']))}</span></span> "
         "<button class='quiet'>Dismiss</button></form></div>"
         for r in notices() if inbox_notice(r) == inbox_only)
 
@@ -12628,7 +12636,7 @@ def auto_balance_fields(root=None, *, preview=False):
     by_role = selection.pools(state, entries)
     families = [providers.key(providers.of(root))] if root else [k for k, p in providers.PROVIDERS.items() if providers.usable(p)]
     roles = ('main', *bench.TIERS) if root else selection.ROLES
-    points = [p for p in intelligence.pairs(entries) if p['family'] in families and p['cost'] is not None and p['cost'] > 0]
+    points = [p for p in intelligence.chart_points(entries) if p['family'] in families]
     dot_ids = {(p['family'], p['model'], p['effort']): i for i, p in enumerate(points)}
     panels = []
     def describe(value):
@@ -14246,10 +14254,10 @@ def needs_page(reg):
                  f"<script>{KEEP_CURRENT}keepCurrent(document.getElementById('needs'), '/needs');</script>")
 
 
-def own_rows(throttle_unread=False):
+def own_rows():
     """How many of colony's own decisions and notices wait in the Inbox."""
     alerts = sum(inbox_notice(row) for row in notices())
-    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + int(throttle_unread) + alerts
+    return int(bool(model_changes(pending_only=True))) + len(colony_waits()) + alerts
 
 
 def colony_waits():
@@ -15519,7 +15527,7 @@ def status_payload(reg, plist):
         for p, row in zip(plist, rows):
             row["stirred"] = activity.get(str(p.resolve()), "")
             row["pace_marks"] = pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))
-        own = own_rows(notices.throttle_unread(holds, settings, at))
+        own = own_rows()
         body = json.dumps(dict(board=str(home()), projects=rows, nav=nav_order(plist), own=own,
                                recent=[i for i, _ in by_activity(plist, activity)],
                                reconnect=[providers.get(k).label for k, s in signin.states().items()

@@ -577,15 +577,12 @@ def steps(entries, at, part="needs", only=""):
 def html(reg, at=1, part="needs", only=""):
     """The Inbox's own part of its page: its parts, the projects' chips, the count and the way through the one shown,
     the card at that place (the top unless the person moved), and what is set aside; or what colony itself asks."""
-    from . import notices
     e = board.e
     waiting = None if part == "colony" else {}
     everything = stack(reg, waiting=waiting)
     needs = [x for x in everything if not board.trying(x["group"])]
     tries = [x for x in everything if board.trying(x["group"])]
-    settings, now = reg["settings"], time.time()
-    holds = notices.active_holds(board.projects(reg), settings, now)
-    own = board.own_rows(notices.throttle_unread(holds, settings, now))
+    own = board.own_rows()
     key = handle(reg)
     selected = None
     if only and part != "colony":
@@ -599,11 +596,10 @@ def html(reg, at=1, part="needs", only=""):
     if part == "colony":                              # colony's own (R200): its third count, apart from the projects'
         cards = board.colony_cards(base)              # each with its answers in place (the person, Nov 26)
         reminders = board.notices_html(base, inbox_only=True)
-        out.append(notices.throttle_inbox(holds, settings, now))
         out.append(reminders)
         if cards:
             out.append("<p class='muted intry'>Colony itself asks these, apart from any project.</p>" + cards)
-        elif not holds and not reminders:
+        elif not reminders:
             out.append("<p class='muted'>Nothing from colony waits on you.</p>")
         return "".join(out)
     pool = tries if part == "try" else needs

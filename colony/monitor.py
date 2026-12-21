@@ -522,11 +522,11 @@ class Watcher:
         if refresh:
             bench.refresh()
             bench.lineup_fetch_attempted()
-        if joined:
-            scored = set(bench.fetched().get("matched") or [])
-            board.notice("New to the lineup: " + ", ".join(
-                bench.name(m) + ("" if m in scored else " (no Artificial Analysis scores yet: its helper tiers wait for them)")
-                for m in joined) + ".", kind="lineup", models=joined)
+        charted = bench.announce_chart_models(joined)
+        for mid in joined:
+            if mid not in charted:
+                board.notice(f"New to the lineup: {bench.name(mid)} (waiting for a comparable score and task cost).",
+                             kind="lineup", models=[mid])
         if full or changed or refresh or joined:
             from . import selection
             selection.reconcile()

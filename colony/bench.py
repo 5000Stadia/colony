@@ -382,6 +382,30 @@ def lineup_changed():
     return joined, pending
 
 
+def announce_chart_models(joined):
+    """Run on the existing model poll, including when only benchmark data changed.
+    Keep one history across efforts, temporary catalog gaps, restarts and dismissed notices.
+    On upgrade, only genuine newcomers to the saved lineup can be new on the first poll.
+    """
+    from . import intelligence
+    path = board.home() / "bench" / "charted.json"
+    charted = {p["model"] for p in intelligence.chart_points(standings())}
+    try:
+        seen = set(json.loads(path.read_text()))
+    except (OSError, ValueError, TypeError):
+        seen = charted.difference(joined)
+        board.save_json(path, sorted(seen))
+    arrivals = charted - seen
+    if arrivals:
+        for notice in board.notices():
+            if notice.get("kind") == "lineup" and arrivals.intersection(notice.get("models", [])):
+                board.dismiss_notice(notice["id"], by="colony")
+        for mid in sorted(arrivals):
+            board.notice(f"{name(mid)} is now on the intelligence graph.", graph_model=mid)
+        board.save_json(path, sorted(seen | charted))
+    return seen | charted
+
+
 def lineup_fetch_attempted():
     """The next fetch for these models follows the daily schedule, even if this request failed."""
     path = board.home() / "bench" / "lineup.json"
