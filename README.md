@@ -685,6 +685,6 @@ review](https://www.coderabbit.ai/blog/opus-5-5-model-review);
 
 Developing colony itself: `colony friction` prints the friction on record across your projects (their reports to colony, your corrections, questions asked again, agents' own statements of a mistake) in one list, for the agent working on colony to read once a week for shared causes. It is a developer's tool for improving colony, not part of using it: no project is asked to run it.
 
-Tests: `python3 tests/run.py` runs the whole suite in parallel, in under two minutes (`python3 -m unittest` with the modules listed in CLAUDE.md runs the same tests one after another). They start no real agent.
+Tests: `python3 tests/run.py` runs the whole suite in parallel, in under two minutes (`python3 -m unittest` with the modules listed in CLAUDE.md runs the same tests one after another). They start no real agent. Tests that need a browser are skipped there, and its last line says how many: `python3 tests/run.py --browser` runs them, once Playwright and Chrome are named as the top of that file says.
 
 MIT licensed: see [LICENSE](LICENSE).

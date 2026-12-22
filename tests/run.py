@@ -4,13 +4,18 @@
     python3 tests/run.py            # every tests/test_*.py, in parallel
     python3 tests/run.py -j 4       # four workers (default: from the machine's cores and free memory)
     python3 tests/run.py tests.test_lead tests.test_vision   # only these modules
+    python3 tests/run.py --browser  # only the tests that need Chrome and Playwright, which the plain run skips
 
 It runs the same tests as `python3 -m unittest tests.test_board ...`: each module, or each chunk of a long module
 (contiguous runs of its tests, split where its measured time would otherwise set the wall time), runs in its own
 process, longest first. Every test already keeps its state to itself (a temporary board home, tmux sessions named
 from that home or the process id, ports bound to 0), so processes do not meet. One line per part, the failures'
-output in full, and exit status 0 only if every part passed. Successful test times are cached separately for each
-browser and native Codex configuration to balance the next run.
+output in full, then what was skipped, and exit status 0 only if every part passed. Successful test times are cached
+separately for each browser and native Codex configuration to balance the next run.
+
+--browser needs bubblewrap, and says where Playwright (its node package) and Chrome are from COLONY_TEST_PLAYWRIGHT and
+COLONY_TEST_CHROME, or "playwright" and "chrome" in ~/.config/colony/browser-tests.json: two folders, mounted in /opt
+for the run alone.
 """
 import argparse
 import ast
@@ -18,9 +23,11 @@ import fcntl
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -96,10 +103,53 @@ def browser_tests(module):
     }
 
 
-def plan(mods, times, jobs, browser=False, native=False):
-    """Parts to run: each module whole, or split into contiguous chunks when it is long next to the rest."""
+def browser_places():
+    """The Playwright package and Chrome folders this machine names for the browser tests, or what is missing."""
+    try:
+        told = json.loads((Path.home() / ".config/colony/browser-tests.json").read_text())
+    except (OSError, ValueError):
+        told = {}
+    told = told if isinstance(told, dict) else {}
+    playwright = Path(os.environ.get("COLONY_TEST_PLAYWRIGHT") or told.get("playwright") or "/nowhere")
+    chrome = Path(os.environ.get("COLONY_TEST_CHROME") or told.get("chrome") or "/nowhere")
+    if not shutil.which("bwrap"):
+        return None, "bubblewrap (bwrap) is not installed"
+    if not (playwright / "package.json").is_file():
+        return None, f"no Playwright package at {playwright}"
+    if not (chrome / "chrome").is_file():
+        return None, f"no Chrome at {chrome}"
+    return (playwright.resolve(), chrome.resolve()), None
+
+
+def in_browser_mounts(places, cmd):
+    """The command with Playwright and Chrome where the tests look for them, and everything else read-only but /tmp."""
+    playwright, chrome = places
+    CACHE.mkdir(parents=True, exist_ok=True)
+    kept = os.environ.get("COLONY_TEST_ARTIFACTS") or tempfile.mkdtemp(prefix="colony-browser-tests-")
+    return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp",
+            "--bind", kept, kept, "--bind", str(CACHE), str(CACHE), "--tmpfs", "/opt",
+            "--ro-bind", str(playwright.parent), "/opt/node_modules",          # with the packages it needs beside it
+            "--symlink", f"/opt/node_modules/{playwright.name}", "/opt/colony-test-playwright",
+            "--ro-bind", str(chrome), "/opt/colony-test-chrome",
+            "--setenv", "COLONY_BROWSER_TEST", "1", "--setenv", "COLONY_TEST_ARTIFACTS", kept, *cmd]
+
+
+def left_out(skipped, browsers):
+    """The closing line's word on tests that did not run: a pass that skipped the browser tests has not checked them."""
+    if not skipped:
+        return ""
+    waiting = len(set(skipped) & browsers)
+    return (f", {len(skipped)} skipped" +
+            (f" ({waiting} need a browser: python3 tests/run.py --browser)" if waiting else ""))
+
+
+def plan(mods, times, jobs, browser=False, native=False, only=False):
+    """Parts to run: each module whole, or split into contiguous chunks when it is long next to the rest.
+    `only`: just the browser tests, and any module that fails to import, to say why."""
     tests = {m: ids(m) for m in mods}
     browsers = set().union(*(browser_tests(m) for m in mods)) if browser else set()
+    if only:
+        tests = {m: [t for t in ts if t in browsers or not t.startswith(m + ".")] for m, ts in tests.items()}
 
     def cost(test):
         if test in times:
@@ -118,8 +168,9 @@ def plan(mods, times, jobs, browser=False, native=False):
             continue
         span = sum(cost(t) for t in ts)
         k = max(1, min(len(ts), math.ceil(span / target)))
-        if k == 1 or any(not t.startswith(m + ".") for t in ts):     # one that fails to import runs whole, to say why
-            parts.append((m, [m], span))
+        broken = any(not t.startswith(m + ".") for t in ts)          # one that fails to import runs whole, to say why
+        if k == 1 or broken:
+            parts.append((m, ts if only and not broken else [m], span))
             continue
         share, chunks, chunk, acc = min(target, span / k), [], [], 0.0
         for t in ts:                     # a chunk closes before the test that would take it past its share
@@ -161,7 +212,7 @@ def worker(names):
 
     result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1, resultclass=Timed).run(suite)
     event(run=result.testsRun, ok=result.wasSuccessful(), failures=len(result.failures),
-          errors=len(result.errors), skipped=len(result.skipped), unexpected=len(result.unexpectedSuccesses))
+          errors=len(result.errors), skipped=[t.id() for t, _ in result.skipped], unexpected=len(result.unexpectedSuccesses))
     return 0 if result.wasSuccessful() else 1
 
 
@@ -227,12 +278,20 @@ def main(argv=None):
     ap.add_argument("-j", "--jobs", type=int, default=int(os.environ.get("COLONY_TEST_JOBS") or 0) or None,
                     help="worker processes (default: from cores and free memory; or COLONY_TEST_JOBS)")
     ap.add_argument("--timeout", type=int, default=480, help="seconds before a part is ended as failed (default 480)")
+    ap.add_argument("--browser", action="store_true", help="only the tests that need Chrome and Playwright")
+    ap.add_argument("--short", action="store_true", help="a merge waits on it: ahead of long runs in the pool of cores")
     ap.add_argument("--worker", nargs="+", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.worker:
         return worker(args.worker)
     sys.path.insert(0, str(ROOT))
     os.chdir(ROOT)
+    wants_mounts = args.browser and not os.environ.get("COLONY_BROWSER_TEST")
+    if wants_mounts:
+        places, missing = browser_places()
+        if missing:
+            print(f"The browser tests did not run: {missing} (see the top of tests/run.py)")
+            return 2
     jobs = args.jobs or workers()
     if not os.environ.get("COLONY_CPUS"):
         # through the machine's pool of cores (R239), as every project's runs go: run outside it, a suite here (and each
@@ -243,16 +302,20 @@ def main(argv=None):
         except OSError:
             pass
         os.execv(sys.executable, [sys.executable, "-c", "import sys; from colony import cores; sys.exit(cores.main(sys.argv[1:]))",
-                                  "--cpus", str(jobs), "--label", f"colony suite ({ROOT.name})", "--",
+                                  "--cpus", str(jobs), *(["--short"] if args.short else []),
+                                  "--label", f"colony {'browser tests' if args.browser else 'suite'} ({ROOT.name})", "--",
                                   sys.executable, str(Path(__file__).resolve()), "-j", str(jobs),
-                                  "--timeout", str(args.timeout), *args.modules])
+                                  "--timeout", str(args.timeout), *(["--browser"] if args.browser else []), *args.modules])
+    if wants_mounts:
+        cmd = in_browser_mounts(places, [sys.executable, str(Path(__file__).resolve()), "-j", str(jobs),
+                                         "--timeout", str(args.timeout), "--browser", *args.modules])
+        os.execvp(cmd[0], cmd)
     # Nothing of the console it was started from reaches a test: an inherited $TMUX sent console tests to the person's
     # own tmux server (R259's notes), and COLONY_PROJECT points the CLI at a real project. Their tmux servers run in a
     # folder of this run's own.
     for name in ("TMUX", "TMUX_PANE", "COLONY_PROJECT", "COLONY_CONSOLE", "COLONY_HAND"):
         os.environ.pop(name, None)
     if not os.environ.get("TMUX_TMPDIR"):
-        import tempfile
         os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="colony-suite-tmux-")
     # one named but missing sent tmux to the outer server, and process-tree tests lost their fixtures (R259's notes)
     os.makedirs(os.environ["TMUX_TMPDIR"], exist_ok=True)
@@ -263,10 +326,14 @@ def main(argv=None):
     browser = bool(os.environ.get("COLONY_BROWSER_TEST"))
     native = native_case is not None and not getattr(native_case, "__unittest_skip__", False)
     path = CACHE / f"test-times-browser-{int(browser)}-native-{int(native)}.json"
-    parts = plan(args.modules or modules(), read_times(path), jobs, browser=browser, native=native)
+    mods = args.modules or modules()
+    parts = plan(mods, read_times(path), jobs, browser=browser, native=native, only=args.browser)
+    if not parts:
+        print("No tests to run")
+        return 2
     jobs = min(jobs, len(parts)) or 1
     print(f"{len(parts)} parts on {jobs} workers", flush=True)
-    began, failed, ran, seen = time.monotonic(), [], 0, {}
+    began, failed, ran, seen, skipped = time.monotonic(), [], 0, {}, []
     # This checkout's git settings, which no test may touch: on Dec 10 one wrote core.bare and its fixture's name into
     # colony's own, and git stopped working in it. A change is named with the parts that had finished by then.
     config = git_config()
@@ -283,10 +350,11 @@ def main(argv=None):
                 before = None
             if report:
                 ran += report["run"]
+                skipped += report["skipped"]
                 bad = report["failures"] + report["errors"] + report["unexpected"]
                 ok = report["ok"] and p.returncode == 0
                 status = "OK" if ok else f"FAILED ({report['failures']} failures, {report['errors']} errors)"
-                skip = f", {report['skipped']} skipped" if report["skipped"] else ""
+                skip = f", {len(report['skipped'])} skipped" if report["skipped"] else ""
                 print(f"{'ok ' if ok else 'BAD'} {label:<34} {report['run']:4d} tests{skip} {wall:7.1f}s  {status}", flush=True)
             else:
                 ok, bad = False, 1
@@ -304,7 +372,8 @@ def main(argv=None):
             print(f"--- stdout ---\n{out}")
     save_times(path, seen)
     wall = time.monotonic() - began
-    print(f"\nRan {ran} tests in {wall:.1f}s on {jobs} workers: " + ("OK" if not failed else f"FAILED ({len(failed)} parts)"))
+    print(f"\nRan {ran} tests in {wall:.1f}s on {jobs} workers: " + ("OK" if not failed else f"FAILED ({len(failed)} parts)")
+          + left_out(skipped, set() if browser else set().union(*(browser_tests(m) for m in mods))))
     return 1 if failed else 0
 
 

@@ -1,5 +1,6 @@
 """The machine's shared pool of cores for test runs (R239, colony/cores.py)."""
 import fcntl
+import importlib.util
 import json
 import os
 import signal
@@ -14,6 +15,36 @@ from unittest.mock import patch
 from colony import cores
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class SuiteRunner(unittest.TestCase):
+    """tests/run.py says which tests it left out, and can run the ones that need a browser."""
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("colony_suite_runner", ROOT / "tests/run.py")
+        cls.run_py = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.run_py)
+
+    def test_a_pass_says_how_many_tests_were_skipped_and_which_need_a_browser(self):
+        said = self.run_py.left_out(["m.C.a", "m.C.b", "m.C.native"], {"m.C.a", "m.C.b", "m.C.other"})
+        self.assertIn("3 skipped (2 need a browser: python3 tests/run.py --browser)", said)
+        self.assertEqual(self.run_py.left_out(["m.C.native"], {"m.C.a"}), ", 1 skipped")
+        self.assertEqual(self.run_py.left_out([], {"m.C.a"}), "")
+
+    def test_the_browser_run_takes_only_browser_tests_and_keeps_a_module_that_fails_to_import(self):
+        names = {"m1": ["m1.C.page", "m1.C.plain"], "m2": ["m2.C.plain"], "m3": ["unittest.loader._FailedTest.m3"]}
+        with (patch.object(self.run_py, "ids", side_effect=names.get),
+              patch.object(self.run_py, "browser_tests", side_effect=lambda m: {"m1.C.page"} if m == "m1" else set())):
+            parts = {label: tests for label, tests, _ in self.run_py.plan(list(names), {}, 2, browser=True, only=True)}
+        self.assertEqual(parts, {"m1": ["m1.C.page"], "m3": ["m3"]})
+
+    def test_the_browser_run_says_what_is_missing_instead_of_passing(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("COLONY_")}
+            got = subprocess.run([sys.executable, str(ROOT / "tests/run.py"), "--browser"], capture_output=True, text=True,
+                                 env={**env, "HOME": home, "COLONY_CPUS": "1"}, timeout=60)
+        self.assertEqual(got.returncode, 2, got.stdout + got.stderr)
+        self.assertIn("The browser tests did not run", got.stdout)
 
 
 class Pool(unittest.TestCase):
