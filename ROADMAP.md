@@ -492,7 +492,7 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [x] R310 Usage dashboard with program and machine use, pacing controls and live explanations. Approved Dec 17 (ne60e7dfd)
 - [x] R311 Clear eligible temporary files after 24 hours and let agents reserve what they still need (related: R210)
 - [x] R313 Show the agent earlier answers as it prepares a decision card, so a settled question stays settled even when the work moves to a related item; built Dec 21, never switched on, and taken out the same day (g0a49357f): on Opus 5.6 the saved case finds the later answer unaided (related: R186, R300, R302)
-- [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view (related: R234, R239, R302)
+- [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view; set aside Dec 21: about 20 late catches in 27,000 edits that week, so a check would save little (related: R234, R239, R302)
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
 - [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
 - [x] R319 Expand a roadmap status across milestones or on one milestone card (related: R249, R267)
