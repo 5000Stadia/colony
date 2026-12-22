@@ -630,9 +630,11 @@ def sizes(window):
 
 
 def started(job, now):
-    """When a refresh was sent into the conversation: recorded since Nov 8; before that, when its carry was written."""
-    if job.get('asked'):
-        return job['asked']
+    """When a refresh was sent into the conversation, or its program said it began one of its own; for a job that
+    records neither, when its carry was written (for the program's own that is an earlier refresh's: it read
+    "87 minutes ago", Dec 22)."""
+    if at := job.get('asked') or job.get('prepared_at'):
+        return at
     try:
         return board.epoch(job['written'])
     except (KeyError, TypeError, ValueError):
@@ -671,7 +673,10 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
             raise ValueError(f'The handoff to {label} will carry this conversation at the next break. '
                              'Update its topics after the handoff.')
         mine = job.get('session') == s['id']
-        if mine and job.get('phase') in ('compacting', 'prepared', 'emitted', 'unknown'):
+        # PROVIDER: Claude Code prepares its own compaction ahead: its hook comes as it starts, the turn goes on, and
+        # it lands minutes later (up to 32 seen, Dec 22). Topics recorded in between go with it.
+        ahead = mine and job.get('automatic') and job.get('phase') == 'prepared'
+        if mine and not ahead and job.get('phase') in ('compacting', 'prepared', 'emitted', 'unknown'):
             ago = int((time.time() - started(job, time.time())) // 60)
             raise ValueError(f'A refresh of this conversation is under way (started {ago} minutes ago); it finishes at '
                              'your next pause, or gives up 15 minutes after it started. Update its topics then.')
@@ -694,7 +699,16 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
             topics['discussion'] = discussion
         written = save_carry(root, st, s['id'], carry, topics=topics, discussion=discussion)
         pending = mine and job.get('closed') and job.get('phase') in ('ready', 'requested')
-        if pending or note is not None:
+        if ahead:
+            job.update(carry=carry, written=written, discussion=discussion)
+            try:                                             # a longer carry-over leaves less room for the exchanges
+                job['tail'] = tail(snap, restoration_budget(carry), skip_pending=True, source=s['path'])
+                job.pop('tail_deferred', None)
+            except ValueError as err:
+                job.update(tail=[], tail_deferred=str(err))
+            if note is not None:
+                log(root, job, 'topic closed', 'parked' if parked else 'settled')
+        elif pending or note is not None:
             if not pending:
                 job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], closed=True, before=tokens,
                                        reason='topic closed')
@@ -704,7 +718,8 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
         atomic_json(file(root), st)
     if note is None:
         return ('Open topics recorded. ' + small).rstrip()
-    said = f'Closed. Colony refreshes your context at your next pause ({tokens // 1000}k tokens now).'
+    said = ('Closed. Your program is already compacting this conversation; the closing goes with it.' if ahead else
+            f'Closed. Colony refreshes your context at your next pause ({tokens // 1000}k tokens now).')
     if not topics.get('open'):
         said += (' Before ending this reply, run colony topic-closed --open "where each open topic stands and its open '
                  'question", or colony topic-closed --open "nothing open".')
@@ -757,6 +772,13 @@ def on_prompt(root, key, payload):
             return text
         slot = restoration_slot(st, payload['session_id'])
         job = st.get(slot) or {}
+        if (compact_start and job.get('session') == payload['session_id'] and job.get('phase') == 'deferred'
+                and job.pop('unreported', None)):
+            # given up on, and landed after all: prepared ahead, it can take longer than TIMEOUT (five on Dec 22 came
+            # back with nothing restored)
+            job['phase'] = 'prepared'
+            job.pop('reason', None)
+            atomic_json(file(root), st)
         if job.get('session') != payload['session_id'] or job.get('phase') not in ('prepared', 'emitted'):
             return '' if compact_start else reminder(root, st)
         snap = transcript(session(root))
@@ -1210,7 +1232,8 @@ def _tick(root, check):
             if job.get('carry'):
                 kept.setdefault(s['id'], dict(text=job['carry'], at=job.get('written')))
             st['carries'] = kept
-            job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.')
+            job.update(phase='deferred', reason='The compaction never reported back; its carry-over is kept.',
+                       unreported=True)
             st['retry_after'] = now + COOLDOWN
             log(root, job, 'deferred', job['reason'], reason_code='compaction_completion_missing', phase='prepared',
                 prepared_at=_context_time(job.get('prepared_at')), dispatch_at=_context_time(job.get('asked')),

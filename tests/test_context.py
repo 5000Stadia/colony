@@ -875,6 +875,32 @@ class ContextTest(unittest.TestCase):
             context.tick(self.root)
         self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'restored')
 
+    def test_topics_closed_while_the_program_prepares_its_own_compaction_go_with_it_even_when_it_lands_late(self):
+        """Claude Code calls PreCompact as it starts preparing, mid-turn, and lands it up to half an hour later."""
+        with patch.object(context, 'register', return_value=True):
+            self.claude(330_000)
+            context.save_carry(self.root, st := context.read(context.file(self.root)) or {}, self.s['id'], 'An old line.')
+            st['carries'][self.s['id']]['at'] = '2026-01-01T00:00:00Z'
+            atomic_json(context.file(self.root), st)
+            context.before_compact(self.root, 'claude', self.payload)
+            job = context.read(context.file(self.root))['job']
+            self.assertEqual((job['phase'], job['automatic']), ('prepared', True))
+            self.assertLess(time.time() - context.started(job, 0), 60, 'counted from its start, not an old carry-over')
+            said = context.close_topic(self.root, 'The export is finished.', open_text='The import: which format?')
+            self.assertIn('already compacting', said)
+            now = context.read(context.file(self.root))['job']
+            self.assertEqual((now['id'], now['phase']), (job['id'], 'prepared'), 'the same compaction, still awaited')
+            with patch.object(context.time, 'time', return_value=job['prepared_at'] + context.TIMEOUT + 1):
+                context.tick(self.root)
+            self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'deferred')
+            landed = dict(self.payload, hook_event_name='SessionStart', source='compact')
+            text = context.on_prompt(self.root, 'claude', landed)
+            self.assertIn('The export is finished.', text)
+            self.assertIn('The import: which format?', text)
+            self.assertNotIn('An old line.', text)
+            context.delivered(self.root, landed)
+            self.assertEqual(context.read(context.file(self.root))['job']['phase'], 'emitted')
+
     def test_a_small_conversation_has_nothing_to_clear_and_an_empty_line_is_refused(self):
         self.claude(60_000)
         small = context.close_topic(self.root, 'Settled the voice.')
