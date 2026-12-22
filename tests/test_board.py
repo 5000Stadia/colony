@@ -20380,9 +20380,9 @@ const {chromium} = require('/opt/colony-test-playwright');
         for gone in ("class='auto'", "class='cont'", "class='hold'", "class='skip'"):
             self.assertNotIn(gone, feed, "▷ alone under a reply")
         # The ring shows able Auto, the badge only counts waiting replies, and the held state asks for a tap.
-        self.assertIn("const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';", js)
+        self.assertIn("const say = lead ? 'Summarizing ' + lead.n + '…' : held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';", js)
         self.assertIn(".cppill.on { border-color:var(--accent)", css)
-        self.assertIn("on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });", js)
+        self.assertIn("on(pill, 'click', () => { if (missed() && !autoPaused()) return openGap(); if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });", js)
         # Auto is one switch, for the projects ticked in it (R275): a chip filters the rows and Play
         self.assertIn("const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };", js)
         self.assertIn("!x.q && inAuto(x) && autoStatus(x)", js)
