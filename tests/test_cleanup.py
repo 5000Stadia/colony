@@ -1464,7 +1464,7 @@ class ArchitectTest(unittest.TestCase):
         for part in ("one item whose helpers' work keeps needing correction",
                      "said corrected or redone 2 times (the agent's word on each job): corrected (found by review), "
                      "j1 missed the edge; redone (found by review), j4 missed the edge.",
-                     "Why does its work keep needing correction", "What is the next step?", "at most three points"):
+                     "Why does its work keep needing correction", "what would go wrong without it?", "What is the next step?", "at most three points"):
             self.assertIn(part, brief)
         self.assertIn("Helper work on R5 has been said corrected or redone 2 times, so colony's architect read it once",
                       self.notes()[-1]["text"])
@@ -1512,7 +1512,7 @@ class ArchitectTest(unittest.TestCase):
         rec, ask = self.visit(self.t0 + self.a.HOURLY)
         brief = ask.call_args[0][1]
         for part in ("one item costing far more than this project's others", "R5 is in progress and has used $60 in helper work",
-                     "exceeds 4 times the median helper cost of $10", "Why is it costing this much"):
+                     "exceeds 4 times the median helper cost of $10", "Why is it costing this much", "what would go wrong without it?"):
             self.assertIn(part, brief)
         with patch.object(jobs, "jobs", return_value=helpers):
             self.assertIsNone(self.a.due(self.root, self.t0 + 3 * self.a.HOURLY), "once an item for this cause")

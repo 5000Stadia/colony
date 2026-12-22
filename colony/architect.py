@@ -845,6 +845,10 @@ def diagnosis(root, what):
                  + (f", last {_when(last)}" if last else "") + " (the agent's own reopening, a check that failed, or the "
                  "person's Not yet).")
         why = "- Why does this item keep failing its check, as far as the evidence shows?"
+    if kind in ("corrected", "costly"):
+        # on trial from Dec 22 (md24c25ee): three such readings took a failing requirement as given that a
+        # later one found mostly unneeded. Out again if about five readings pass with none dropped or narrowed by it.
+        why += "\n- What does the requirement it keeps failing or spending on protect, and what would go wrong without it?"
     task = ["Diagnose: build nothing, and change no file.", why,
             "- What is the next step?",
             "- What are you unsure of, and what fact would settle it?",
