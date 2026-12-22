@@ -2744,17 +2744,17 @@ def gate_lock(root):
 
 def add_gate(root, question, item=None, why="", *, consultation=None, points=None, when=None, default=None, options=(),
              recommended=None, reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None,
-             link=None, sides=None, because="", rule_review=None):
+             link=None, sides=None, because="", rule_review=None, new=""):
     with gate_lock(root):
         return _add_gate(root, question, item, why, consultation=consultation, points=points, when=when, default=default,
                          options=options, recommended=recommended, reframes=reframes, told=told, hold=hold, rule_review=rule_review,
                          verdict=verdict, by=by, rise=rise, not_before=not_before, link=link, sides=sides,
-                         because=because)
+                         because=because, new=new)
 
 
 def _add_gate(root, question, item, why, *, consultation, points, when=None, default=None, options=(), recommended=None,
               reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None, link=None,
-              sides=None, because="", rule_review=None):
+              sides=None, because="", rule_review=None, new=""):
     """A decision put in the person's hands. It may carry a default: what its agent would take, shown with the
     question for them to take in a tap. It never stands by itself (the person's word, 2026-11-11: no choice is made by
     omission); one with consultant points carries none, since each point needs their decision. Its card is all they
@@ -2816,6 +2816,8 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         gate["verdict"] = verdict
     if rule_review:
         gate["rule_review"] = rule_review
+    if (new or "").strip():                          # what sets it apart from their earlier answers (R313): a record only
+        gate["new"] = new.strip()
     if consultation:
         from . import consult
         gate.update(consult=consultation, points=consult.gate_points(root, consultation, points, item, reframes))
@@ -2823,6 +2825,41 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         raise ValueError("Link the consultation that supplied these points.")
     append(root, "gates.jsonl", gate)
     return gate
+
+
+EARLIER_MOST = 890       # characters an earlier-answers notice may take, whatever it found
+
+
+def earlier_answers(root, item, words, reframes=None):
+    """The person's own answers that may already settle a new card (R313), newest first: those on its item, and those
+    given on the item of an older card it cites (in its words or its item's details file) after that card was settled.
+    Never a withdrawal, a default, a cleared card or a connection's one-time yes, nor the card this one reframes."""
+    every = {g["id"]: g for g in gates(root)}
+    old = every.get(reframes) or {}
+    since = old["at"] if old.get("new") else ""      # its agent said what was new then: only what came after counts
+    cited = [every[i] for i in set(re.findall(r"\bg[0-9a-f]{8}\b", words + "\n" + (item_details(root, item) if item else "")))
+             if i in every]
+    return sorted((g for g in every.values()
+                   if g["answer"] and g["answered_by"] == "person" and not g["cleared"] and not g.get("hold")
+                   and g["id"] != reframes and g["answered_at"] > since and g.get("item")
+                   and (g["item"] == item or any(c.get("item") == g["item"] and c["id"] != g["id"]
+                                                 and g["answered_at"] > (c["answered_at"] or c["at"]) for c in cited))),
+                  key=lambda g: g["answered_at"], reverse=True)
+
+
+def earlier_notice(found):
+    """What the agent reads in place of its card going up: at most three answers, a line each, cut evenly to fit."""
+    found = found[:3]
+    said = lambda g: g["answer"] + (f" ({g['comment']})" if g["comment"] and g["comment"] not in g["answer"] else "")
+    for part in range(20, 0, -1):
+        text = "\n".join(["NOT put up: the person already answered on this. Their answers, newest first:",
+                          *(f"- {g['id']}, {on_day(g['answered_at'])}: {short(g['question'], 8 * part)} -> "
+                            f"{short(said(g), 12 * part)}" for g in found),
+                          "If one settles it, act on it and don't ask. If this asks something new, run the same command "
+                          "again with --new \"what is different\". Whole answers: .board/gates.jsonl."])
+        if len(text) <= EARLIER_MOST:
+            break
+    return text
 
 
 def words_alone(root, form):
