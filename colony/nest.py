@@ -227,7 +227,8 @@ def _coordinators(root):
 
 
 def stalled(root):
-    """One Inbox notice and, where assigned, one leadership note per stall at a live idle prompt."""
+    """One note per stall at a live idle prompt: to the project's lead, or to the project itself where it has none.
+    The person isn't told. Of the first four stalls their Inbox showed (Dec 20-22), three were waits with an owner."""
     from . import carryon, context, lead, mail, outbox, progress, vision, wakes, work
     if progress.under_way(root) or wakes.waiting(root) or lead.info(root)["lead"] != str(root.resolve()):
         return
@@ -242,10 +243,10 @@ def stalled(root):
     ident = "n" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
     n, rows = _coordinators(root)
     parent = rows[0]["lead"] if rows else n.get("flagship")
-    target = Path(lead.info(parent)["lead"]) if parent and parent not in _selves(root) else None
-    notify = (target and target.is_dir() and target != root
-              and not any(note["id"] == ident for note in board._notes_view(target)))
-    if not notify and ident in board.stall_notices():
+    target = Path(lead.info(parent)["lead"]) if parent and parent not in _selves(root) else root
+    if not target.is_dir():
+        target = root
+    if any(note["id"] == ident for note in board._notes_view(target)):
         return
     current = work.of(root)
     if (current.busy or current.items or progress.reviews(root) or context.refreshing(root)
@@ -275,20 +276,19 @@ def stalled(root):
         why = re.split(r"\)\s+\(", why, maxsplit=1)[0].strip(" ().")
         examples.append(item["id"] + " " + board.short(board.plain(why), 160))
     after = f" after {accepted[0]}" if accepted else ""
-    board.notice(f"{project.name} went idle{after} with no ready step, scheduled return or pending decision. "
-                 f"{len(held)} started item{'s' if len(held) != 1 else ''} on hold. " + " · ".join(examples),
-                 id=ident, stall=True)
-    if not notify:
-        return
-    scope = ", ".join(r["scope"] for r in rows) or "the shared plan"
+    if target == root:
+        ask = ("If each wait has an owner and something that will bring you back, leave it alone. Otherwise try "
+               "another safe way, ask whoever can act, or set a wake. ")
+    else:
+        scope = ", ".join(r["scope"] for r in rows) or "the shared plan"
+        ask = (f"Check {scope} against `colony nest --overview` and the current plan. "
+               "If the wait has an owner and a way to resume, leave it alone. Otherwise identify who can "
+               "act and what will bring the builder back. Coordinate only within your scope. ")
     board.add_note(target, None,
                    f"{project.name} is idle{after}. No ready step, scheduled wake or visible decision. "
-                   f"Started items on hold · {len(held)}. From the plan · " + " · ".join(examples) +
-                   f". Check {scope} against `colony nest --overview` and the current plan. "
-                   "If the wait has an owner and a way to resume, leave it alone. Otherwise identify who can "
-                   "act and what will bring the builder back. Coordinate only within your scope. Preserve all "
-                   "safety stops and approvals. Colony notified the person in the Inbox. Raise only a decision "
-                   "or a material update. No routine check-ins.",
+                   f"Started items on hold · {len(held)}. From the plan · " + " · ".join(examples) + ". " + ask +
+                   "Preserve all safety stops and approvals. The person hasn't been told. Put it to them only where "
+                   "it takes their decision, or where nobody here can clear it. No routine check-ins.",
                    author="colony", kind="leadership", ident=ident)
 
 

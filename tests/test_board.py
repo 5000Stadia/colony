@@ -4336,11 +4336,7 @@ class CarryOnTest(BoardBase):
                 carryon.tick(t)
             notice, = [n for n in board.notes(lead) if n.get("kind") == "leadership"]
             self.assertFalse(notice.get("quiet"), "an idle leader needs a turn")
-            alert, = [r for r in board.notices() if r.get("stall")]
-            self.assertIn("review stopped", alert["text"])
-            self.assertIn("plants", alert["text"])
-            self.assertIn("Inbox", notice["text"])
-            self.assertTrue(board.dismiss_notice(alert["id"]))
+            self.assertFalse(board.notices(), "the person isn't told of a wait their agents can judge")
             for part in ("plants", "M1-R1", "R2", "review stopped", "mix, release", "safety stops"):
                 self.assertIn(part, notice["text"])
             self.assertNotIn("R3", notice["text"])
@@ -4352,16 +4348,15 @@ class CarryOnTest(BoardBase):
             carryon.tick(t + 700)
             carryon.tick(t + 1400)
             self.assertEqual(len([n for n in board.notes(lead) if n.get("kind") == "leadership"]), 1)
-            self.assertFalse([r for r in board.notices() if r.get("stall")])
             accepted[0] = "M1-R4"
             carryon.tick(t + 1500)
-            self.assertEqual(len([r for r in board.notices() if r.get("stall")]), 1)
+            self.assertFalse(board.notices())
             self.assertEqual(len([n for n in board.notes(lead) if n.get("kind") == "leadership"]), 2)
             self.assertEqual(typed, [])
             self.assertTrue(board.items(board.roadmap(self.root))["R2"]["held"])
 
-    def test_stall_without_a_leader_reaches_the_inbox_once_and_dismissal_does_not_wake(self):
-        from colony import carryon, inbox
+    def test_stall_without_a_leader_goes_to_the_project_itself_once_and_never_to_the_inbox(self):
+        from colony import carryon
         board.track(self.root)
         (self.root / "ROADMAP.md").write_text("## M1 — Build\n- [~] R2 mix (on hold: missing review)\n")
         self.commit("held")
@@ -4370,16 +4365,16 @@ class CarryOnTest(BoardBase):
         with self.carrying_on(typed):
             carryon.tick(1000)
             carryon.tick(1001)
-            alert, = [r for r in board.notices() if r.get("stall")]
-            self.assertEqual(board.own_rows(), before + 1)
-            self.assertIn("missing review", inbox.html(board.registry(), part="colony"))
-            self.assertTrue(board.dismiss_notice(alert["id"]))
-            board._stall_notices.cache_clear()
+            note, = [n for n in board.notes(self.root) if n.get("kind") == "leadership"]
+            self.assertFalse(note.get("quiet"), "an idle project needs a turn")
+            for part in ("missing review", "try another safe way", "safety stops"):
+                self.assertIn(part, note["text"])
+            board.deliver(self.root)
             carryon._idle.clear()
             carryon.tick(2000)
+            self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "leadership"]), 1)
+            self.assertFalse(board.notices())
             self.assertEqual(board.own_rows(), before)
-            self.assertNotIn("missing review", inbox.html(board.registry(), part="colony"))
-            self.assertFalse(typed)
 
     def test_stall_respects_wakes_decisions_pauses_background_work_and_ready_work(self):
         from colony import carryon, wakes
@@ -4415,7 +4410,6 @@ class CarryOnTest(BoardBase):
             carryon.tick(t + 1300)
             self.assertEqual(len(typed), 1)
             self.assertIn("R2", typed[0])
-            self.assertFalse([r for r in board.notices() if r.get("stall")])
             self.assertFalse([n for n in board.notes(lead) if n.get("kind") == "leadership"])
 
     def test_stall_uses_the_flagship_only_without_an_assignment_and_ignores_later(self):

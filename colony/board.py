@@ -4663,8 +4663,6 @@ def notice(text, **about):
 def _notice_row(row):
     with board_lock("notices"):
         path = home() / "notices.jsonl"
-        if row.get("stall") and row["id"] in stall_notices():
-            return
         torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
         with path.open("a") as fh:
             fh.write(("\n" if torn else "") + json.dumps(row) + "\n")   # a line an interrupted write left never swallows this one
@@ -4678,17 +4676,6 @@ def _notice_records(path):
             continue                                   # a line an interrupted write left is skipped, not the rest
         if isinstance(r, dict):
             yield r
-
-
-@lru_cache(maxsize=8)
-def _stall_notices(path, stamp):
-    return frozenset(r["id"] for r in _notice_records(path) if r.get("stall") and r.get("id"))
-
-
-def stall_notices():
-    """Include dismissed and expired alerts so an unchanged hold stays quiet across restarts."""
-    path = home() / "notices.jsonl"
-    return _stall_notices(path, file_stamp(path)) if path.exists() else frozenset()
 
 
 def notices():
@@ -4731,7 +4718,7 @@ def local_path(back, fallback):
 
 
 def inbox_notice(row):
-    return bool(row.get("early_reset") or row.get("stall") or row.get("graph_model"))
+    return bool(row.get("early_reset") or row.get("graph_model"))
 
 
 def notice_text(row):
