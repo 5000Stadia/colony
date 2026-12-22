@@ -6,22 +6,23 @@ import sys
 import zipfile
 
 import numpy
+import onnxruntime
 import soundfile
 from kokoro_onnx import Kokoro
+from kokoro_onnx.session import resolve_providers
 
 LEAD = 0.2
 PEAK = 0.9                     # louder than this, a clip is brought down to it whole: past 1.0 an MP3 crackles, and
                                # MP3 itself overshoots a few hundredths (at 0.98, Quartz's sample still came back at 1.01)
 folder = sys.argv[1]
+opts = onnxruntime.SessionOptions()
+# its threads sleep while they wait for one another instead of spinning: the same clip for 40-46 seconds of processor
+# time in place of 99-110, no slower, on a machine busy with tests (Dec 22)
+opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
 if len(sys.argv) > 2:          # a thread count: the clips made ahead, on a few of the machine's threads (voice.py)
-    import onnxruntime
-    from kokoro_onnx.session import resolve_providers
-    opts = onnxruntime.SessionOptions()
     opts.intra_op_num_threads, opts.inter_op_num_threads = int(sys.argv[2]), 1
-    kokoro = Kokoro.from_session(onnxruntime.InferenceSession(f"{folder}/kokoro-v1.0.onnx", opts, providers=resolve_providers()),
-                                 f"{folder}/voices-v1.0.bin")
-else:
-    kokoro = Kokoro(f"{folder}/kokoro-v1.0.onnx", f"{folder}/voices-v1.0.bin")
+kokoro = Kokoro.from_session(onnxruntime.InferenceSession(f"{folder}/kokoro-v1.0.onnx", opts, providers=resolve_providers()),
+                             f"{folder}/voices-v1.0.bin")
 added = {}
 
 
