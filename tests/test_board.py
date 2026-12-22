@@ -11309,6 +11309,147 @@ class StayCurrentTest(BoardBase):
         self.assertEqual(len(reloaded), 1, "off: nothing")
 
 
+class HeldReloadTest(BoardBase):
+    """Dec 21: a loop left by a finished helper, waiting for a file that could never come, held a console's reload for
+    hours, and its idle agent was never told."""
+
+    def setUp(self):
+        super().setUp()
+        from colony import context, lingering
+        board.track(self.root)
+        self.name = console.session_name(self.root)
+        lingering._held.clear()
+        self.session = Path(self.tmp.name) / "claude" / "s1"
+        self.out = Path(self.tmp.name) / "s1" / "tasks" / "b1.output"
+        for folder in (self.session / "subagents", self.out.parent):
+            folder.mkdir(parents=True)
+        self.missing = Path(self.tmp.name) / "gone" / "exit"
+        with self.out.open("w") as out:                     # as Claude Code runs a command in the background
+            self.loop = subprocess.Popen(
+                ["bash", "-c", "source /x/shell-snapshots/snapshot-1.sh 2>/dev/null; eval "
+                 f"'until ls {self.missing}; do sleep 0.1; done' < /dev/null && pwd"], stdout=out, stderr=out)
+        self.addCleanup(self.loop.wait)
+        self.addCleanup(self.loop.kill)
+        self.why, self.typed, self.reloaded = "Claude Code 1 → 2", [], []
+        self.snap = {"state": "idle", "lines": [], "helpers": []}
+        for target, name, value in (
+                (context, "session", lambda root: {"provider": "claude", "path": f"{self.session}.jsonl"}),
+                (lingering, "_pane", lambda name: os.getpid()),
+                (console, "running", lambda n: n == self.name), (console, "switching", lambda *a: None),
+                (console, "busy", lambda *a: None), (console, "stale", lambda *a: self.why),
+                (console, "snapshot", lambda *a, **k: dict(self.snap)), (console, "room", lambda: True),
+                (console, "drafting", lambda n: False), (console, "attached", lambda n: False),
+                (console, "type_into", lambda n, text: self.typed.append(text) or True),
+                (console, "reload", lambda root, n=None: self.reloaded.append(root))):
+            patching = patch.object(target, name, value)
+            patching.start()
+            self.addCleanup(patching.stop)
+        for _ in range(100):                                 # a scan of /proc is shared for half a second
+            if lingering.commands(self.root, self.name):
+                break
+            time.sleep(0.05)
+        self.watcher = monitor.Watcher()
+
+    def helper(self, finished, starts=True):
+        f = self.session / "subagents" / "agent-a1.jsonl"
+        said = f"Command running in background with ID: b1. Output is being written to: {self.out}. You will be notified"
+        f.write_text(json.dumps({"type": "user", "message": {"content": said if starts else "Look around."}}) + "\n")
+        f.with_suffix(".meta.json").write_text(json.dumps(
+            {"description": "Run the checks", "agentType": "colony-routine", **({"finished": True} if finished else {})}))
+        os.utime(f, (time.time() + 2,) * 2)                  # written after the command began, to the kernel's second
+        return f
+
+    def passes(self, n=1, later=0):
+        """Passes of the watcher, `later` seconds after the last one."""
+        from colony import lingering
+        for _ in range(n):
+            self.watcher.current_checked = 0
+            self.watcher.idle_since = {k: v - later for k, v in self.watcher.idle_since.items()}
+            for h in lingering._held.values():
+                h["since"] -= later
+            self.watcher.current()
+
+    def held(self):
+        from colony import lingering
+        self.passes()
+        self.passes(later=monitor.RELOAD_AFTER + 1)          # the hold begins to count
+        self.passes(later=lingering.HOLD - 60)
+        self.assertEqual(self.typed, [], "not yet ten minutes")
+        self.passes(later=61)
+
+    def test_a_finished_helpers_loop_is_named_once_and_its_end_lets_the_reload_go_ahead(self):
+        record = self.helper(finished=True)
+        self.held()
+        self.assertEqual(len(self.typed), 1)
+        said = self.typed[0]
+        for part in (self.why, f"until ls {self.missing}; do sleep 0.1; done", f"pid {self.loop.pid}, started ",
+                     'by your helper "Run the checks" (colony-routine), which finished ', str(record), str(self.out),
+                     "Colony will not cut it off", "leave it and the reload waits", "stop it and end your turn"):
+            self.assertIn(part, said)
+        self.assertNotIn("\n", said, "one line")
+        self.passes(3, later=3600)
+        from colony import lingering
+        lingering._held.clear()                              # nor after the board restarts
+        self.passes(3, later=3600)
+        self.assertEqual(len(self.typed), 1, "once for the same processes")
+        self.assertEqual(self.reloaded, [], "and never reloaded over it")
+        self.assertIsNone(self.loop.poll(), "nor stopped by colony")
+        self.loop.kill()
+        self.loop.wait()
+        self.passes()
+        self.assertEqual(self.reloaded, [self.root])
+
+    def test_a_helper_at_work_is_left_alone_and_the_time_counts_from_its_end(self):
+        self.helper(finished=False)
+        self.held()
+        self.passes(3, later=1200)
+        self.assertEqual(self.typed, [], "its record is unfinished")
+        self.helper(finished=True)
+        self.snap["helpers"] = [{"name": "colony-routine", "what": "Run the checks", "stats": "2m 5s"}]
+        self.passes(2, later=1200)
+        self.assertEqual(self.typed, [], "its row says it works")
+        self.snap["helpers"] = [{"name": "colony-routine", "what": "waiting on 1 shell", "stats": ""}]
+        self.passes()
+        self.assertEqual(self.typed, [], "only now is nothing at work")
+        self.passes(later=601)
+        self.assertEqual(len(self.typed), 1)
+
+    def test_a_run_a_finished_helper_waits_on_is_left_alone_while_it_computes(self):
+        from colony import lingering
+        self.helper(finished=True)
+        spent, real = [0.0], lingering._entry
+        def entry(pid, what):
+            spent[0] += lingering.STIR
+            return dict(real(pid, what), cpu=spent[0])
+        with patch.object(lingering, "_entry", entry):
+            self.held()
+            self.passes(3, later=1200)
+        self.assertEqual(self.typed, [])
+
+    def test_no_reload_due_says_nothing(self):
+        self.helper(finished=True)
+        self.why = None
+        self.held()
+        self.passes(3, later=1200)
+        self.assertEqual((self.typed, self.reloaded), ([], []))
+
+    def test_a_command_no_helper_started_says_so(self):
+        self.helper(finished=True, starts=False)
+        self.held()
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("no helper's record shows starting it", self.typed[0])
+
+    def test_the_loop_never_looks_quiet_but_is_not_named_twice_if_it_does(self):
+        from colony import lingering
+        [first] = lingering.commands(self.root, self.name)
+        time.sleep(0.5)
+        [then] = lingering.commands(self.root, self.name)
+        self.assertGreater(then["wrote"], first["wrote"], "each look for the file writes that it isn't there")
+        self.helper(finished=True)
+        self.held()
+        self.assertIn(f"cmd:{first['pid']}:{first['start']}", lingering.told(self.root))
+
+
 class IdentityTest(BoardBase):
     """R127, P1: each project has an identity of its own, in its .board/ and out of git, and the board knows it."""
 

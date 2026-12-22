@@ -609,6 +609,11 @@ class Provider:
         commands that run (work.py reads them); None where helpers() says it whole."""
         return None
 
+    def starters(self, root, name, commands, snap, now):
+        """Which helper started each command that runs, by its pid: {pid: {what, name, ended, record}}, with only
+        those its records tell; None while a helper, or a turn of its own, is still at work (lingering.holds_reload)."""
+        return None if self.helpers(root) or not self.at_rest(root) else {}
+
     def resting(self, screen):
         """Whether its own turn is over though helpers it started are still at work, a screen classify() reads as
         working: what is typed now starts a new turn at once, so a refresh need not wait for the helpers (R193)."""
@@ -2051,23 +2056,10 @@ class ClaudeCode(Provider):
         helper finished while commands it left in the background still run and will wake it. So a helper counts while
         its own record is unfinished in this console, or its transcript started a command that still runs: the reply
         that put it there names its output file, tasks/ID.output."""
-        from . import context, jobs, lingering
-        s = context.session(root)
-        folders = {Path(s["path"]).with_suffix("")} if s and s.get("path") else set()
-        live = {}
-        for c in commands:
-            out = Path(c["out"] or "")
-            if out.parent.name == "tasks":
-                live[f"tasks/{out.name}".encode()] = lingering._since(c["start"])
-                folders.update(f.parent / out.parent.parent.name for f in tuple(folders))
-        pane = lingering._pane(name)
-        born = lingering._stat(pane) if pane else None
-        born = lingering._since(born[0]) if born else 0
+        from . import jobs
+        live, records = self._helper_records(root, name, commands)
         found = []
-        for f in (f for d in folders for f in d.glob("subagents/agent-*.jsonl")):
-            meta, wrote = jobs._claude_meta(f), f.stat().st_mtime
-            if wrote < born:
-                continue                  # an earlier console's: it ended with it, whatever its record says
+        for f, meta, wrote in records:
             if meta.get("finished"):
                 ids = [i for i, at in live.items() if wrote >= at]      # it was told of the command after it started
                 if not ids:
@@ -2080,6 +2072,50 @@ class ClaudeCode(Provider):
                 words += " " + " ".join(jobs.claude_brief_items(f))
             found.append(words)
         return found
+
+    def starters(self, root, name, commands, snap, now):
+        """PROVIDER: Claude Code's helpers' own records. One is at work while its record is unfinished and its
+        transcript still grows (none waits hours on a single step), or while its row under the box says more than what
+        it left running ("waiting on 1 shell"). The reply that put a command in the background says where its output
+        is written, tasks/ID.output: the transcript holding that reply is its starter's."""
+        import re
+        from . import chat, lingering
+        if any(not re.match(r"waiting on \d+ ", h["what"]) for h in chat.helpers(snap)):
+            return None
+        live, records = self._helper_records(root, name, commands)
+        if any(not meta.get("finished") and now - wrote < lingering.QUIET for _, meta, wrote in records):
+            return None
+        found = {}
+        for f, meta, wrote in records:
+            text = f.read_bytes() if any(wrote >= at for at in live.values()) else b""
+            for c in commands:
+                out = Path(c["out"] or "")
+                if out.parent.name == "tasks" and re.search(rb"written to: [^\s\"]*tasks/" + re.escape(out.name.encode()), text):
+                    found[c["pid"]] = {"what": meta.get("description") or "", "name": meta.get("agentType") or "helper",
+                                       "ended": wrote if meta.get("finished") else None, "record": str(f)}
+        return found
+
+    def _helper_records(self, root, name, commands):
+        """The output files of the commands that run, {tasks/ID.output: since when}, and this console's helpers,
+        [(transcript, its record, last written)]."""
+        from . import context, jobs, lingering
+        s = context.session(root)
+        folders = {Path(s["path"]).with_suffix("")} if s and s.get("path") else set()
+        live = {}
+        for c in commands:
+            out = Path(c["out"] or "")
+            if out.parent.name == "tasks":
+                live[f"tasks/{out.name}".encode()] = lingering._since(c["start"])
+                folders.update(f.parent / out.parent.parent.name for f in tuple(folders))
+        pane = lingering._pane(name)
+        born = lingering._stat(pane) if pane else None
+        born = lingering._since(born[0]) if born else 0
+        records = []
+        for f in (f for d in folders for f in d.glob("subagents/agent-*.jsonl")):
+            wrote = f.stat().st_mtime
+            if wrote >= born:             # else an earlier console's: it ended with it, whatever its record says
+                records.append((f, jobs._claude_meta(f), wrote))
+        return live, records
 
     def background(self, path):
         from . import chat

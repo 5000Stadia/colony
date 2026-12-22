@@ -8,7 +8,9 @@ wake-ups to itself are told apart from output); a
 helper is quiet while its own transcript is not written and no command of the project's is stirring. Once something has been quiet two hours and the agent has sat idle half an hour (with
 nothing typed in its box and no one looking at it), colony types one line into its console naming what is quiet,
 so the agent stops what is done and leaves what is meant to stay. Each thing is named once, ever: that memory is the
-project's lingering.jsonl. Reading costs no tokens: /proc and file times, every five minutes.
+project's lingering.jsonl. What holds a due reload of its console is named sooner, quiet or not (holds_reload): a
+loop that looks for a file every two seconds writes each time it looks, even to /dev/null, so it never goes quiet.
+Reading costs no tokens: /proc and file times, every five minutes.
 PROVIDER: each program's commands(pane) and helpers: Claude Code's shell snapshot, its rows under the box and their
 transcripts; Codex's app-server children (on a pipe or a terminal of their own) and its thread store.
 """
@@ -23,9 +25,11 @@ from . import board, console
 QUIET = 2 * 3600             # seconds without CPU or output before it is named
 IDLE = 30 * 60               # the agent idle this long first: one waiting on a run it is watching is not interrupted
 EVERY = 5 * 60               # how often it looks
+HOLD = 10 * 60               # a due reload held this long, by nothing at work, has what holds it named
 STIR = 2.0                   # CPU seconds gained between looks that count as work (a resting server takes less)
 PROC = Path("/proc")
 _seen, _idle, _looked = {}, {}, [0.0]
+_held = {}                   # console -> {since: held with no helper at work, cpu: {key: CPU seconds at the last look}}
 
 
 def _fields(pid):
@@ -474,6 +478,51 @@ def line(items, now):
         (["Left running by consoles of yours that have since ended: " + "; ".join(one(i) for i in gone)] if gone else [])
     return ("[colony] " + ". ".join(said) + ". Stop what is done or forgotten; if one is meant to stay or waits on "
             "work still going elsewhere, leave it: it won't be named again.")
+
+
+def holds_reload(root, name, why, idle, snap, now=None):
+    """Called by the watcher while a reload is due and only what runs behind this console holds it, idle since `idle`:
+    once that has lasted HOLD, one line tells its agent what it is, once for each process. While a helper is at work,
+    or a run one left behind still computes (its end wakes it), nothing is said. Nothing is ever stopped. Found Dec 21:
+    a finished helper's loop, waiting for a file that could never come, held a reload for hours unsaid."""
+    from . import providers, work
+    now = time.time() if now is None else now
+    if work.held(root):
+        return
+    h = _held.setdefault(name, {"since": now, "cpu": {}})
+    h["since"] = max(h["since"], idle)
+    items = [dict(c, key=f"cmd:{c['pid']}:{c['start']}") for c in commands(root, name)]
+    named = {r.get("key") for r in board.read(root, "lingering.jsonl") if r.get("kind") == "reload"}
+    items = [i for i in items if i["key"] not in named]
+    if not items:
+        h["since"] = now
+        return
+    by = providers.of(root).starters(root, name, items, snap, now)
+    was, h["cpu"] = h["cpu"], {i["key"]: i["cpu"] for i in items}
+    if by is None or any(i["pid"] in by and i["cpu"] - was.get(i["key"], i["cpu"]) >= STIR for i in items):
+        h["since"] = now
+        return
+    if now - h["since"] >= HOLD and console.type_into(name, held_line(items, by, why, now - h["since"], now)):
+        for i in items:
+            board.append(root, "lingering.jsonl", {"at": board.now(), "key": i["key"], "kind": "reload", "what": i["what"][:200]})
+
+
+def held_line(items, by, why, held, now):
+    """The one line that says what holds a console's reload, who started it and where to read it."""
+    from . import usage
+
+    def one(i):
+        since, who = _since(i["start"]), by.get(i["pid"])
+        said = f"`{board.short(i['what'], 300)}` (pid {i['pid']}, started {usage.when(since)}, {board.took(now - since)} ago"
+        if who:
+            ended = f"finished {usage.when(who['ended'])}" if who["ended"] else "has gone silent without finishing"
+            said += f", by your helper \"{board.short(who['what'], 60)}\" ({who['name']}), which {ended}; its transcript: {who['record']}"
+        else:
+            said += "; no helper's record shows starting it"
+        return said + (f"; output: {i['out']}" if i["out"] else "") + ")"
+    return (f"[colony] This console is due to reload ({why}), and for {board.took(held)} only this has held it: "
+            + "; ".join(one(i) for i in items) + ". Colony will not cut it off. If it is still useful, leave it and the "
+            "reload waits; if it is left over, stop it and end your turn, and the reload follows. It won't be named again.")
 
 
 def tick(now=None):

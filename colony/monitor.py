@@ -588,6 +588,7 @@ class Watcher:
         it runs with them, its agent is told in one line and carries on. Every two minutes, with no tokens, a console whose program has been updated, or whose settings or helper
         tiers changed, is reloaded the same way into the same conversation, once it has also sat idle a few minutes:
         no one is waiting on that, and a reload under someone reading it is a jolt. Nothing in the middle of work is touched.
+        What runs behind a console holds its reload for as long as it runs; its agent is told once what that is.
         One console a pass, and only with memory to spare: each reads its whole conversation back as it starts, and all
         of them at once ran the machine out (2026-10-28). Each pass also lets go of what a program left running that
         no project needs any more (Provider.let_go)."""
@@ -651,7 +652,16 @@ class Watcher:
                 if not any(connect.values()) or console.type_into(nm, connections.notice(connect)):
                     connections.settled(root, connect)      # one switched off needs no word: nothing is waiting on it
                 continue
-            if not why or reloaded or not console.room() or work.of(root, name=nm).with_console:
+            if not why or reloaded or not console.room():
+                continue
+            now_running = work.of(root, name=nm)
+            if now_running.with_console:
+                if not switch and not refresh_signin and not now_running.turn:
+                    try:
+                        from . import lingering
+                        lingering.holds_reload(root, nm, why, first, now_running.snap)   # what holds it: told once
+                    except Exception:
+                        pass
                 continue
             if refresh_signin and not provider.signin_refresh(root):
                 continue
