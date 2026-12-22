@@ -1881,7 +1881,7 @@ class ChatTest(BoardBase):
         # and that box sends the reply's first words too
         self.assertIn("body.gcon #composer { display:none }", board.CSS)
         self.assertIn("const theirs = !!(P && P.reply && P.reply(key, said, source, rp.dataset.t, all));", board.CHAT)
-        self.assertIn("addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus();", board.CHAT)
+        self.assertIn("addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus({preventScroll: true});", board.CHAT)
         self.assertIn("reply(key, text, source, t, all) { if (gc.hidden) return false;", board.PLAYER)
         self.assertIn("const sent = (re ? '(Replying to: \"' + re.words + '\")\\n' : '') + text;", board.PLAYER)
         self.assertIn("new URLSearchParams(Object.assign({text: sent, cc: keys, how, held}, dest, fwd))", board.PLAYER)
@@ -18230,6 +18230,91 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_reply_being_answered_stays_just_above_the_box_until_the_page_is_scrolled(self):
+        # Dec 21: ↩ on the person's phone left the reply behind the box or off the top as the keyboard came up. The
+        # keyboard is played here with that phone's own numbers: 394px left of 797, the page panned by 403px or not.
+        script = r'''
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const base = process.argv[1], k = JSON.parse(process.argv[2]), shots = process.env.COLONY_TEST_ARTIFACTS;
+  const turn = (n, lines) => `<article class='msg' data-k='m${n}'><div class='say' data-t='t${n}' data-k='s${n}'>${
+    Array.from({length: lines}, (_, i) => `<p>Reply ${n}, line ${i + 1}: the seedlings by the window need water.</p>`).join('')
+    }</div><div class='turnacts'><button class='reply' data-t='t${n}'>Reply</button></div></article>`;
+  const feed = [turn(1, 6), turn(2, 2), turn(3, 40), turn(4, 3), turn(5, 12)].join('');
+  const run = async (aloud, n, pan) => {
+    const why = `box ${aloud === '1' ? 'player' : 'page'}, reply ${n}, pan ${pan}: `;
+    const assert = (ok, what) => { if (!ok) throw new Error(why + what); };
+    const c = await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
+    await c.addInitScript(([a, pan]) => { localStorage.setItem('aloud', a);
+      const v = window.visualViewport, typing = () => document.body && /typing/.test(document.body.className);
+      let up = false;
+      Object.defineProperty(v, 'height', {configurable: true, get: () => up && typing() ? 394 : 797});
+      addEventListener('focusin', (ev) => { if (!ev.target.matches('textarea') || up) return;
+        setTimeout(() => { up = true; scrollBy({top: pan, behavior: 'instant'}); v.dispatchEvent(new Event('resize')); }, 250); });
+      addEventListener('focusout', () => setTimeout(() => { if (typing()) return; up = false; v.dispatchEvent(new Event('resize')); }, 100));
+    }, [aloud, pan]);
+    const page = await c.newPage(); let now = feed;
+    await page.route('**/chat/feed**', (r) => r.fulfill({contentType: 'text/html', headers: {ETag: String(now.length)}, body: now}));
+    await page.goto(base + '/?p=' + k.Plants + '&view=chat');
+    const id = aloud === '1' ? '#gc' : '#composer';
+    await page.waitForFunction((id) => { const b = document.querySelector(id); return b && b.offsetHeight; }, id);
+    await page.waitForFunction(() => document.querySelector('.say[data-t=t5]'), null, {timeout: 10000});
+    await page.waitForTimeout(1500);                          // the page has found its place
+    const at = () => page.evaluate(([id, n]) => { const q = document.querySelector(`.say[data-t=t${n}]`).getBoundingClientRect(),
+      b = document.querySelector(id).getBoundingClientRect(); return {gap: Math.round(b.top - q.bottom), top: q.top, foot: b.bottom, y: scrollY}; }, [id, n]);
+    const button = page.locator(`button.reply[data-t=t${n}]`);
+    await button.evaluate((b) => scrollBy(0, b.getBoundingClientRect().top - 450));
+    await page.waitForTimeout(200);
+    // a finger's tap, as long as a slow one: the page's first touch lets Auto sound, the pill's words go, and the page's end
+    // came up by their height from under the finger, so the tap was lost
+    const cdp = await c.newCDPSession(page), b = await button.boundingBox();
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', {type, touchPoints: type === 'touchEnd' ? [] : [{x, y}]});
+    await touch('touchStart', b.x + 12, b.y + 12); await page.waitForTimeout(250); await touch('touchEnd');
+    await page.waitForTimeout(1000);
+    let q = await at();
+    assert(Math.abs(q.foot - 394) < 3, 'the box sits on the keyboard: ' + JSON.stringify(q));
+    assert(Math.abs(q.gap - 12) <= 5, 'the reply ends just above the box: ' + JSON.stringify(q));
+    if (shots) await page.screenshot({path: `${shots}/reply-${aloud}-${n}-${pan}.png`});
+    // words typed over several lines grow the box; the reply still ends above it
+    await page.locator(id + ' textarea').pressSequentially('Yes, water them all today please. '.repeat(4), {delay: 1});
+    await page.waitForTimeout(200); q = await at();
+    assert(Math.abs(q.gap - 12) <= 5, 'and as the box grows: ' + JSON.stringify(q));
+    // scrolled by hand, it stays where it was put, with a new message come in under it
+    await touch('touchStart', 195, 90); for (let y = 100; y <= 250; y += 10) { await touch('touchMove', 195, y); await page.waitForTimeout(16); }
+    await page.waitForTimeout(100); await touch('touchEnd');
+    await page.waitForTimeout(300); const moved = await at();
+    assert(moved.y < q.y - 80, 'a finger scrolls back through it: ' + JSON.stringify([q, moved]));
+    assert(await page.evaluate(() => document.activeElement.matches('textarea')), 'the keyboard stays');
+    now = feed + turn(6, 5); await page.waitForFunction(() => document.querySelector('.say[data-t=t6]'), null, {timeout: 10000});
+    await page.waitForTimeout(500); q = await at();
+    assert(Math.abs(q.y - moved.y) < 3 && Math.abs(q.gap - moved.gap) < 3, 'and stays there: ' + JSON.stringify([moved, q]));
+    await c.close();
+  };
+  await Promise.all([['1', 5, 403], ['1', 5, 0], ['1', 3, 403], ['1', 2, 0], ['0', 5, 403], ['0', 3, 0]].map((a) => run(...a)));
+  // typing with nothing answered, at the end: a new message shows above the box, not the blank kept for the keyboard
+  const c = await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
+  await c.addInitScript(() => localStorage.setItem('aloud', '1'));
+  const page = await c.newPage(); let now = feed;
+  await page.route('**/chat/feed**', (r) => r.fulfill({contentType: 'text/html', headers: {ETag: String(now.length)}, body: now}));
+  await page.goto(base + '/?p=' + k.Plants + '&view=chat');
+  await page.waitForFunction(() => document.querySelector('.say[data-t=t5]'), null, {timeout: 10000});
+  await page.waitForTimeout(500); await page.locator('#gc textarea').tap(); await page.waitForTimeout(300);
+  now = feed + turn(6, 3); await page.waitForFunction(() => document.querySelector('.say[data-t=t6]'), null, {timeout: 10000});
+  await page.waitForTimeout(500);
+  const q = await page.evaluate(() => [document.querySelector('.say[data-t=t6]').getBoundingClientRect().bottom, document.getElementById('gc').getBoundingClientRect().top]);
+  if (!(q[0] > 0 && q[0] <= q[1])) throw new Error('the new message shows above the box: ' + q);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+'''
+        (self.roots[0] / "ROADMAP.md").write_text("# Plants\n\n## Vision\nA useful garden.\n")
+        with patch('colony.voice.ready', return_value=False):
+            self.serve()
+            result = subprocess.run(['node', '-e', script, self.base, json.dumps(self.keys())], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_on_a_phone_a_reply_goes_on_to_another_project_from_either_box(self):
         # R308 (the person's idea, Dec 17): ↩ under Plants' reply, then Ledger in To, in Chat's own box and in the
         # player's: the line above the box says it forwards, back to Plants it is a reply again, it sends with no
@@ -18976,8 +19061,10 @@ const fs = require('node:fs');
   await pressed(queue, false);
   await page.locator('.cpx').tap();
   const line = await (await page.request.get(base + '/chat/line')).json();
-  assert(line.out.includes('1') && line.line.map((x) => x.w).join('|') === [a, c, d].join('|'),
-    'Auto read the explicitly queued reply and left the ordinary line and project choice alone');
+  assert(line.out.includes('1') && line.line.map((x) => x.w).join('|') === d,
+    'Auto read what waited, oldest first, then the queued reply, and left the rest and the project choice alone: ' + JSON.stringify(line.line));
+  const spoken = (await page.evaluate(() => window.said)).filter((w) => [a, b, c, d].includes(w));
+  assert(spoken.join('|') === [a, c, b].join('|'), 'in the order shown: ' + spoken);
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -19551,6 +19638,11 @@ const {chromium} = require('/opt/colony-test-playwright');
     assert(x.width >= 40 && x.x + x.width >= sheet.x + sheet.width - 12 && x.y - sheet.y <= 4, 'an × at the sheet\'s top right');
     await page.locator('.cpsheet .cpx').tap();
     await page.locator('.cpsheet').waitFor({state: 'hidden'});
+    await page.locator('#cplayer.cppaused .cpbar').waitFor();      // the reply being read is held, and its bar says so
+    // with no reply in hand, the pill says it
+    waiting = 0;
+    await page.evaluate(() => addEventListener('pagehide', () => localStorage.removeItem('linenow')));
+    await page.reload();
     await page.locator('.cppill.autopaused').waitFor();
     assert(await pill.evaluate(el => getComputedStyle(el, '::after').content === '"Ⅱ"'), 'paused Auto has a visible cue');
     await page.close();

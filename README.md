@@ -107,6 +107,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Under each reply, copy, reply, play and queue (it puts the reply at the end of what Auto reads, in the order of
   the taps; in All and History too), and beside its time how much context the turn left in use ("58k context"), as the agent's own program
   counted it, read from the same transcript: play reads everything since your message aloud at the speed you pick.
+  Reply keeps the message you're answering just above the box, and you can scroll through it as you write.
   Auto reads the oldest unheard reply from your selected projects first, even after a long break.
   If your phone blocks sound, tap to resume. ⏭ steps to the next part of a reply (the prose between its runs of commands), and past the last
   to the next reply; ⏮ restarts a part, or early in one goes back a part, across replies too; the phone's lock

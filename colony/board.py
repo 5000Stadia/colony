@@ -6662,7 +6662,10 @@ PLAYER = """
     return [...document.querySelectorAll(FIELD)].some((f) => {
       if (bar.contains(f) || f.closest('#gc, #thumb, details:not([open]) > :not(summary)')) return false;
       const q = f.getBoundingClientRect(); return q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top; }); };
-  let placing = 0;
+  let placing = 0, finger = false, fingerUp = 0;
+  on(window, 'touchstart', () => { clearTimeout(fingerUp); finger = true; }, {passive: true, capture: true});
+  ['touchend', 'touchcancel'].forEach((n) => on(window, n, () => { clearTimeout(fingerUp);
+    fingerUp = setTimeout(() => { finger = false; soon(); }, 350); }, {passive: true, capture: true}));
   const placed = () => {
     if (placing) { cancelAnimationFrame(placing); placing = 0; }
     gcDraw();
@@ -6739,7 +6742,9 @@ PLAYER = """
     document.documentElement.style.setProperty('--ndh', ndh + 'px');
     // the end of a page clears all that floats over it: the last reply's time and buttons are never under it
     const room = ((gcTyping ? 0 : gch) + playerRoom) + 'px';
-    const roomChanged = root.style.getPropertyValue('--room') !== room;
+    // but not under a finger: the page's first touch lets Auto sound, the pill's words go, and with less room at its end
+    // the page slid from beneath a tap on ↩, which was lost (Dec 21). It is set once the tap is done.
+    const roomChanged = !finger && root.style.getPropertyValue('--room') !== room;
     if (roomChanged) root.style.setProperty('--room', room);
     // The row's offset inside the fixed box is independent of viewport pan and overscroll.
     const row = seatedRow ? gc.querySelector('.gcrow') : null;
@@ -7059,7 +7064,7 @@ PLAYER = """
       const w = String(text).split(/\\s+/).filter(Boolean), p = listed().find((x) => String(x.key) === String(key)); if (!w.length || !p) return false;
       reTo = {key: p.key, name: p.name, t: t || '', all: String(all || text), words: source || (w.slice(0, 8).join(' ') + (w.length > 8 ? '…' : '')),
         label: w.slice(0, 4).join(' ') + (w.length > 4 ? '…' : '')};
-      draft.to = {key: p.key, name: p.name, chosen: true}; keepDraft(); gcDraw(); reDraw(); gta.focus(); return true; },
+      draft.to = {key: p.key, name: p.name, chosen: true}; keepDraft(); gcDraw(); reDraw(); gta.focus({preventScroll: true}); return true; },
     // where a chat's project is being read: the reply and part, playing or held
     of(name, key) { if (!N || N.document || (key === undefined ? N.name !== name : String(N.p) !== String(key))) return null; const s = N.blocks[N.j] || {};
       return {active: true, playing, paused, loading, t: N.t, k: s.k}; },
@@ -9599,14 +9604,18 @@ CHAT = """
   // An iPhone counts the keyboard's pan in its scrollY and other browsers don't; the visual viewport's pageTop is the
   // same on both, so the visible part is read off it alone.
   const shownTo = () => { const v = window.visualViewport; return v ? v.pageTop + v.height : window.scrollY + window.innerHeight; };
-  const atEnd = () => { const seen = shownTo();
-    return typingNow() ? seen - form.offsetHeight >= lastBottom() - 40 : seen >= document.body.scrollHeight - 80; };
+  // The box being typed in: this page's own, or the player's while it stands in for it. The page has room below for the
+  // keyboard then, so its foot is blank and the latest is the last message.
+  const typedBox = () => document.body.classList.contains('gctyping') ? document.getElementById('gc') : typingNow() ? form : null;
+  const atEnd = () => { const seen = shownTo(), b = typedBox();
+    return b ? seen - b.offsetHeight >= lastBottom() - 40 : seen >= document.body.scrollHeight - 80; };
   // It follows new messages only while the person is at the end; scrolled up, it stays where they are.
+  let framed = null;                               // the reply being answered with ↩, while its answer is typed (frame)
   let stick = !document.querySelector('.work-notice.turbo[open], #notice-result') && !location.hash.startsWith('#notice-');
   // at the end, a pull further down goes nowhere, with no bounce (it moved what floats and jumped the page about);
   // at the top the phone's pull to refresh stays
   const ended = () => document.documentElement.classList.toggle('atend', window.scrollY > 40 && atEnd());
-  window.addEventListener('scroll', () => { if (!opening()) { stick = atEnd(); ended(); } }, {passive: true});
+  window.addEventListener('scroll', () => { if (!opening()) { stick = !framed && atEnd(); ended(); } }, {passive: true});
   // The latest is the last message. Typing, the page has room below it (so it never ends above the keyboard, where a
   // phone measures the visible part short), and the latest is brought just above the box.
   const typingNow = () => document.body.classList.contains('typing') || document.documentElement.classList.contains('media-open');
@@ -9615,13 +9624,36 @@ CHAT = """
     while (el && !el.offsetHeight) el = el.previousElementSibling;
     return el ? el.getBoundingClientRect().bottom + window.scrollY : 0;
   };
-  const toEnd = () => { if (!typingNow()) return window.scrollTo({top: document.body.scrollHeight, behavior: 'instant'});
+  const toEnd = () => { const b = typedBox(); if (!b) return window.scrollTo({top: document.body.scrollHeight, behavior: 'instant'});
     if (document.documentElement.classList.contains('media-open')) return;
-    const by = lastBottom() + form.offsetHeight + 24 - shownTo();
+    const by = lastBottom() + b.offsetHeight + 24 - shownTo();
     // a scroll the phone makes while its keyboard is up shifts the whole page for a moment (the bar at the top slips
     // away and back): only a real move is made, by what it needs from where the eye is (counting the keyboard's pan
     // twice swung it back and forth at each look, the bar with it)
     if (Math.abs(by) > 4) window.scrollBy(0, Math.max(by, -window.scrollY)); };
+  // ↩ keeps what it answers in view: as the keyboard comes up a phone moves the page by its own measure (403px on the
+  // person's, Dec 21), leaving the reply behind the box or off the top. The reply's end is held just above the box, as
+  // the keyboard rises and the box grows, until the page is scrolled by hand; from then it stays where they put it.
+  // Until the typing ends nothing else moves the page: neither new messages nor the sentence being read.
+  // Both are measured in the same terms, so the phone's pan doesn't enter into it.
+  const frameGap = (f) => { const says = box.querySelectorAll(`.say[data-t="${CSS.escape(f.t)}"]`), say = says[says.length - 1];
+    return say && say.offsetHeight ? Math.round(say.getBoundingClientRect().bottom + 12 - f.el.getBoundingClientRect().top) : null; };
+  const frame = (t, el) => { const f = framed = {t, el, held: true, moves: 0, turns: 0, last: 0, at: 0}, phone = matchMedia('(max-width: 700px)').matches;
+    stick = false;
+    const hold = () => { if (framed !== f) return;
+      if (!box.isConnected || !el.contains(document.activeElement)) {
+        framed = null; setTimeout(() => { if (!framed) stick = atEnd(); }, 600); return; }   // once the keyboard is down
+      // a phone can report a move late: looked at again a moment after each, and let be if it ever swings to and fro
+      const by = f.held && Date.now() - f.at > 100 ? frameGap(f) : 0;
+      // at a desk nothing covers the page but the box itself: it moves only when that lies over the reply's end
+      if (by > 4 || (phone && by < -4 && window.scrollY > 0)) {
+        if (f.last * by < 0 && ++f.turns > 4) f.held = false;
+        f.last = by; f.at = Date.now(); f.moves += 1;
+        window.scrollBy({top: Math.max(by, -window.scrollY), behavior: 'instant'}); }
+      requestAnimationFrame(hold); };
+    hold(); };
+  ['touchstart', 'wheel'].forEach((n) => window.addEventListener(n, (ev) => {        // at the first touch of the page
+    if (framed && !framed.el.contains(ev.target)) framed.held = false; }, {passive: true}));
   if (stick && !opening()) toEnd();
   let last = box.innerHTML, pending = [];
   // what was just sent shows at once, faded, until the conversation has it (a busy agent takes it up mid-turn)
@@ -9737,7 +9769,7 @@ CHAT = """
       const again = mark0 && !end && box.querySelector(`[data-k="${CSS.escape(mark0[0])}"]`);
       const moved = again ? again.getBoundingClientRect().top - mark0[1] : 0;
       if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
-      if (end && (!typingNow() || lastBottom() !== was)) toEnd();       // typing, it moves only when the conversation grew
+      if (end && (!typedBox() || lastBottom() !== was)) toEnd();       // typing, it moves only when the conversation grew
     } catch (e) {}
     finally {
       refreshing = false; refreshAbort = null;
@@ -9797,7 +9829,7 @@ CHAT = """
   let follow = 0;
   const ride = () => { if (!document.body.classList.contains('typing')) return; onKeys(); follow = requestAnimationFrame(ride); };
   ta.addEventListener('focus', () => { if (address.close()) P.placed(); if (!matchMedia('(max-width: 700px)').matches) return;
-    document.body.classList.add('typing'); cancelAnimationFrame(follow); ride(); setTimeout(toEnd, 350);
+    document.body.classList.add('typing'); cancelAnimationFrame(follow); ride(); setTimeout(() => { if (!framed) toEnd(); }, 350);
     if (!window.__kbSent) { window.__kbSent = true; setTimeout(() => measure('focus'), 1200); }
   });
   // Where the keyboard and the box are, for the board's log, so a gap is fixed from the phone's own numbers: once after
@@ -10073,7 +10105,7 @@ CHAT = """
   // back up to; from one sentence to the next the page only ever turns on
   const turnTo = (k, said, back) => {
     const again = () => { if (followed && followed.k === k && followed.said === said) turnTo(k, said, back); };
-    if (typingNow()) { turning = setTimeout(again, 1500); return; }
+    if (typingNow() || framed) { turning = setTimeout(again, 1500); return; }
     const [el, r] = find(k, said, true), what = r || el; if (!what) return;
     if (r) shine(r);              // found afresh: the chat may have drawn it again
     const rs = [...what.getClientRects()]; if (!rs.length) return;
@@ -10225,11 +10257,12 @@ CHAT = """
       const theirs = !!(P && P.reply && P.reply(key, said, source, rp.dataset.t, all));
       if (!theirs && !sendBtn.disabled) {
         address.draft.to = null; address.draft.cc = address.copies(); address.draw();
-        addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus();
+        addressChanged(); answering(said, source, rp.dataset.t, all); ta.focus({preventScroll: true});
       }
+      if (theirs || !sendBtn.disabled) frame(rp.dataset.t, theirs ? document.getElementById('gc') : form);
       setTimeout(() => { const el = theirs ? document.querySelector('#gc .gcre') : replying, q = el.getBoundingClientRect();
         fetch('/chat/measure', {method: 'POST', body: new URLSearchParams({m: JSON.stringify({when: 'reply-tap', box: theirs ? 'player' : 'page', found: !!s,
-          shown: !el.hidden && q.height > 0, top: Math.round(q.top), inner: innerHeight, path: location.pathname + location.search})})}).catch(() => {}); }, 1200);
+          shown: !el.hidden && q.height > 0, top: Math.round(q.top), inner: innerHeight, off: framed && frameGap(framed), held: framed && framed.held, moves: framed && framed.moves, turns: framed && framed.turns, path: location.pathname + location.search})})}).catch(() => {}); }, 1200);
       return; }
     const cp = ev.target.closest('button.copy');
     if (cp) {                            // the reply as text, code and all; a plain-http page has no clipboard API
@@ -18362,9 +18395,10 @@ body.receipt-above :is(.gcsaid, .chatheld) { position:absolute; bottom:calc(100%
 body.gcon #composer { display:none }
 /* The phone's keyboard and either recipient list get the space their controls need. Playback keeps its place. */
 body.typing .cplayer, body.gctyping .cplayer, body:has(.gclist:not([hidden])) .cplayer { display:none }
-/* typing in it, as in the chat's own box: give the page room below, with its ground between the box and the keyboard
+/* typing in it, as in the chat's own box: give the page room below (the keyboard's half and a box of many lines, so the
+   last reply still ends above them), with its ground between the box and the keyboard
    where the phone's measure and the keyboard differ */
-body.gctyping .tabs { display:none } body.gctyping main { padding-bottom:70vh }
+body.gctyping .tabs { display:none } body.gctyping main { padding-bottom:90vh }
 body.gctyping .gc::after { content:''; position:absolute; left:0; right:0; top:100%; height:420px; background:var(--bg); pointer-events:none }
 /* the end of a page clears what floats over its foot (the message box, the player or its ♪), as measured where they
    are placed: a status line or Send now is never left under them */
@@ -19309,7 +19343,7 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
   /* below it to the keyboard, the page's own ground: where the phone's measure and its keyboard differ, nothing shows through */
   body.typing .composer::after { content:''; position:absolute; left:-8px; right:-8px; top:calc(100% + 8px); height:420px;
     background:var(--bg); pointer-events:none }
-  body.typing .chat { padding-bottom:140px } body.typing main { padding-bottom:70vh }
+  body.typing .chat { padding-bottom:140px } body.typing main { padding-bottom:90vh }
   .voicesheet { bottom:calc(12px + 118px + var(--board-foot)) }
   body.typing .voicesheet { top:calc(var(--kbtop, 100vh) - 118px); bottom:auto; transform:translate(-50%, -100%) }
 }
