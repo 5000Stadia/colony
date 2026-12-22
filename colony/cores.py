@@ -53,9 +53,10 @@ def _try(where, i):
         return None
 
 
-def take(n, short=False, where=None, cores=None, label="", patience=None, say=None):
+def take(n, short=False, where=None, cores=None, label="", patience=None, say=None, before=0):
     """Hold n cores of the pool (clamped to what a run of this kind may have): the open files that hold them, once
-    held, or None if patience (seconds) runs out first. say(text) hears once that the run is waiting."""
+    held, or None if patience (seconds) runs out first. say(text) hears once that the run is waiting. before: the seconds
+    it had already waited in a queue of its project's own, kept beside the pool's own wait in the log."""
     where = Path(where or folder())
     where.mkdir(parents=True, exist_ok=True)
     cores = cores or total()
@@ -113,8 +114,9 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
         f.truncate()
         f.write(json.dumps(info) + "\n")
         f.flush()
-    _log(where, dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
-                     label=label, project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd())))
+    row = dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
+               label=label, project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd()))
+    _log(where, dict(row, before=round(before, 1)) if before > 0 else row)
     return list(held.values())
 
 
@@ -302,6 +304,8 @@ def main(argv):
     ap.add_argument("--cpus", type=int, default=1, help="cores it uses: its worker count (default 1)")
     ap.add_argument("--short", action="store_true", help="a short check that holds up a merge: it goes ahead of long runs")
     ap.add_argument("--label", default="", help="what it is, for the pool's list (default: the folder and command)")
+    ap.add_argument("--waited", type=float, default=0, metavar="SECONDS", help="what it already waited in a queue of the "
+                    "project's own, for the pool's log")
     ap.add_argument("--status", action="store_true", help="which cores are held now, and by what")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- then the command")
     a = ap.parse_args(argv)
@@ -320,7 +324,7 @@ def main(argv):
         label = a.label or f"{Path.cwd().name}: {' '.join(cmd)[:80]}"
         start = time.monotonic()
         try:
-            files = take(a.cpus, short=a.short, label=label, say=say)
+            files = take(a.cpus, short=a.short, label=label, say=say, before=a.waited)
             try:
                 watcher = _watch_command(files)
             finally:

@@ -169,6 +169,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R360 Hide an Inbox card for some hours, or until a time of day, as well as until a day (related: R160)
 - [x] R361 Auto pauses after three hours without a touch on the board, so replies nobody hears stay unheard (g497a661c)
 - [x] R362 Summaries play before the rest of the line, one after another in the order asked; one asked for while another is written or read comes after it, and none is lost to the next, a pause or a reload (the person's direction, Dec 22) (related: R255)
+- [x] R363 Coming back to a waiting line: after half an hour of Auto not reading, with five or more replies waiting, the tap that resumes it offers a summary and then on, all of them, or only what is new (the person's direction, Dec 22) (related: R255, R361, R362)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
 - [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)

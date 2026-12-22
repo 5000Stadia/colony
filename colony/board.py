@@ -5448,7 +5448,20 @@ PLAYER = """
     O.add.call(window, t, (ev) => { if (ev.isTrusted) touchedHere(); }, {capture: true, passive: true}));
   const away = () => Date.now() - touchedAt > AWAY;
   // able: Auto on and the phone letting this page play (a sound played since it opened, and none refused or let go)
-  const able = () => aloud() && !autoPaused() && unlocked && !letGo && !away();
+  const able = () => aloud() && !autoPaused() && unlocked && !letGo && !away() && !missed();
+  // Coming back (R363): after half an hour in which Auto neither read nor stood ready to, with five or more replies
+  // waiting, it doesn't go on by itself. The tap that would resume it asks how: a summary of them and then on, each of
+  // them, or only what is new. Kept across reloads; a document, a summary or a reply tapped goes on without asking.
+  const GAP = 30 * 60e3, MISSED = 5;
+  let readyAt = Math.min(+get('autoat') || Date.now(), Date.now()), readyKept = 0;
+  const alive = (at = Date.now()) => { readyAt = at; if (Math.abs(at - readyKept) > 30e3) { readyKept = at; put('autoat', at); } };
+  if (!get('autoat')) alive();
+  const line = () => visible().filter(inAuto);
+  const missed = () => aloud() && mode() !== 'text' && Date.now() - readyAt > GAP && !sums.length
+    && (!N || (!N.document && !N.tapped && (!playing || paused))) && line().length >= MISSED;
+  // as the page looks, before the line it holds is renewed: a burst of replies is no absence while Auto stood ready
+  const standing = () => { if (missed() || away()) return;
+    if ((N ? playing && !paused : resting && !letGo && !hum.paused) || (writing() && Date.now() - touchedAt < 600e3)) alive(); };
   const listening = () => able() && !paused && !writing();
   // The pauses and takings-up, each with its cause and how it went, and each let-go with how long the page had been
   // hidden, for the player-state report: the live trial says from the phone's own record what still cuts it off
@@ -5485,7 +5498,7 @@ PLAYER = """
   let looking = false, more = false, nextLook = 0, poked = 0;
   async function look() {
     if (looking) { more = true; return; }
-    looking = true; O.ct.call(window, nextLook);
+    looking = true; O.ct.call(window, nextLook); standing();
     try {
       for (const [how, byP, seat] of owed.splice(0)) await send(how, byP, seat);
       const revision = statusRevision;
@@ -5525,6 +5538,7 @@ PLAYER = """
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
     if (!N && !opened && !letGo && sumNext()) return;
+    if (sums.some((x) => x.lead && x.state === 'writing')) return;      // the summary asked for on coming back is first
     if (!aloud()) return;
     const xs = visible(), eligible = xs.filter((x) => !x.q && inAuto(x) && autoStatus(x));
     if (!eligible.length && !xs.some((x) => x.q)) return;
@@ -6123,7 +6137,7 @@ PLAYER = """
     const resume = resumeAfterWriting; resumeAfterWriting = null;
     if (resume && resume.reply === N) return hold(false, resume.cause);
     if (byVoice) { byVoice = false; if (N && paused && why === 'dictation') hold(false, cause); }
-    if (!N && !opened && S && (able() || S.play.size) && !(letGo && letGo.why === 'paused')) {
+    if (!N && !opened && S && (able() || S.play.size) && !sums.some((x) => x.lead) && !(letGo && letGo.why === 'paused')) {
       const x = nextUp(); if (x) start(x);
     }
     humSync(cause);                               // listening goes on after the box: the silent element again
@@ -6174,18 +6188,24 @@ PLAYER = """
   // try that fails says tap to resume, never a ring
   on(document, 'visibilitychange', () => {
     if (document.hidden) { hidAt = Date.now(); report(); return; }
-    hidAt = 0; look();
+    hidAt = 0;
+    const looked = look();
     if (away()) return;                           // the tap that follows takes it up
+    // long enough gone to be asked: known once the line is looked at again
+    if (Date.now() - readyAt > GAP) return void looked.then(() => { if (!document.hidden && !missed()) backHere(); });
+    backHere();
+  });
+  const backHere = () => {
     if (N && playing && paused && why === 'phone') return hold(false, 'back on the page');
     if (!N && aloud() && letGo && letGo.why !== 'paused') return rest('back on the page', (ok) => { log('resume', 'back on the page', ok); if (ok) { takeUp(); look(); } });
     if (N && playing && !paused && N.kokoro && !N.silent) { const at = player.currentTime;
       after(() => { if (N && playing && !paused && !player.ended && player.currentTime === at)
         sound(player).catch((err) => { if (!err || err.name !== 'AbortError') refused('play', 'stood still on coming back'); }); }, 700); }
-  });
+  };
   // A phone plays a page's audio only after a tap on it: a tap anywhere (Send included) plays a moment of silence, and
   // from then on new replies may be read by themselves; where Auto was let go, it is the tap that resumes
   on(document, 'pointerdown', (ev) => { if (!aloud() || (ev.target.closest && ev.target.closest('#cplayer'))) return;
-    if (autoPaused()) return;
+    if (autoPaused() || missed()) return;         // coming back, only the player's own button asks and goes on
     if (writing()) return;                        // a Send tap belongs to the box, never a request to resume
     // a reading's own button takes it up by its click: taken up here as well, the click that follows held it again
     const own = ev.target.closest && ev.target.closest('button.inplay, button.listen, button.needplay');
@@ -6288,6 +6308,11 @@ PLAYER = """
     + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
     + "<button type='button' class='cplink cpsetopen'>Voice, speed, mode<span>›</span></button>"
     + "<button type='button' class='cplink cpheardopen'>History<span>›</span></button></div>"
+    + "<div class='cpgap' hidden><h3 class='cpgapn'></h3><p class='cpgapsay' role='alert' hidden></p>"
+    + "<button type='button' class='cpgapsum'><b>Summarize, then carry on</b><span>What they said, then new replies as they come</span></button>"
+    + "<button type='button' class='cpgapall'><b></b><span>Oldest first, from where it stopped</span></button>"
+    + "<button type='button' class='cpgapnew'><b>Skip to new</b><span>Clears these, with Undo for 10 minutes</span></button>"
+    + "<button type='button' class='cplink cpgaplist'>Choose by project<span>›</span></button></div>"
     + "<div class='cpset' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Reads as</div>"
     + "<div class='cpseg'><button type='button' data-m='both'>Aloud</button><button type='button' data-m='text'>Text only</button></div><p class='cpmodesay'></p>"
     + "<label class='cpline'>Speed <select class='cprate'>" + [1, 1.25, 1.5, 1.75].map((r) => "<option value='" + r + "'>" + r + "×</option>").join('') + "</select></label>"
@@ -6370,6 +6395,8 @@ PLAYER = """
   let drawnSheet = '';
   function drawSheet() {
     if (sheet.hidden) return;
+    if (!$('.cpgap').hidden) { const n = line().length; $('.cpgapn').textContent = n + (n === 1 ? ' reply' : ' replies') + ' waiting';
+      $('.cpgapall b').textContent = 'Play all ' + n; }
     const doc = N && N.document;
     $('.cpdocument').hidden = !doc;
     if (doc) {
@@ -6433,13 +6460,14 @@ PLAYER = """
   const draw = () => {
     bar.hidden = false;
     const n = visible().filter(inAuto).length, live = able(), autoHeld = aloud() && autoPaused(), held2 = aloud() && !live && !autoHeld;
+    const lead = sums.find((x) => x.lead && x.state === 'writing');
     document.documentElement.classList.toggle('autoon', live);              // Auto on and able: its ring
     document.documentElement.classList.toggle('cpgo', !!N && playing && !paused);      // sounding now
     bar.classList.toggle('cpidle', !N); document.body.classList.toggle('cpon', !!N);
-    pill.classList.toggle('on', live); pill.classList.toggle('held', held2); pill.classList.toggle('none', !aloud() && !n);
+    pill.classList.toggle('on', live); pill.classList.toggle('held', held2 || !!lead); pill.classList.toggle('summing', !!lead); pill.classList.toggle('none', !aloud() && !n);
     pill.classList.toggle('textonly', mode() === 'text');
     pill.classList.toggle('autopaused', autoHeld);
-    const say = held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';
+    const say = lead ? 'Summarizing ' + lead.n + '…' : held2 ? 'Auto · tap to resume' : '', count = n ? String(n) : '';
     if ($('.cpsay').textContent !== say) $('.cpsay').textContent = say;
     if ($('.cpcount').textContent !== count) $('.cpcount').textContent = count;
     const pausing = $('.cpautohold'), action = autoPaused() ? 'Resume Auto' : 'Pause Auto', icon = autoPaused() ? 'play' : 'pause';
@@ -6467,15 +6495,28 @@ PLAYER = """
       const hb = $('.cphold'); if (hb.dataset.on !== st) { hb.dataset.on = st; hb.innerHTML = PICON[st]; hb.setAttribute('aria-label', st === 'play' ? 'Play' : 'Pause'); }
     }
     setState(); drawSheet(); placed(); };
-  const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = $('.cpwhich').hidden = true;
+  const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = $('.cpwhich').hidden = $('.cpgap').hidden = true;
     choosing = ''; drawnSheet = ''; draw(); look(); };
+  // the three ways on, in the sheet; × or a tap outside leaves Auto as it stood
+  const openGap = (say = '') => { openSheet(); $('.cpmain').hidden = true; $('.cpgap').hidden = false;
+    $('.cpgapsay').hidden = !say; $('.cpgapsay').textContent = say; $('.cpgapsum').focus({preventScroll: true}); };
+  const goOnFrom = (how) => {
+    const xs = line(); shutSheet(); alive();
+    if (how === 'all') { if (autoPaused()) return setAutoPaused(false); return N ? hold(false) : resume('coming back'); }
+    put('autopaused', null); opening += 1; opened = ''; replaying = null; startingSound = null; resumeAfterWriting = null; byVoice = false;
+    cancelClips(); follow(null); hush();
+    N = null; S = null; now = null; back = null; ahead = []; rerun = null; playing = false; paused = false; why = null; letGo = null; save();
+    if (how === 'sum') summarize(xs, true); else clearRows(xs);
+    resume('coming back'); };
   const shutSheet = () => { sheet.hidden = shade.hidden = true; choosing = ''; };
-  on(pill, 'click', () => { if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
-  on($('.cpautohold'), 'click', () => setAutoPaused(!autoPaused()));
+  on(pill, 'click', () => { if (missed() && !autoPaused()) return openGap(); if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
+  on($('.cpautohold'), 'click', () => autoPaused() && missed() ? openGap() : setAutoPaused(!autoPaused()));
+  [['.cpgapsum', 'sum'], ['.cpgapall', 'all'], ['.cpgapnew', 'new']].forEach(([b, how]) => on($(b), 'click', () => goOnFrom(how)));
+  on($('.cpgaplist'), 'click', openSheet);
   on($('.cpwhat'), 'click', openSheet);
   on(shade, 'click', shutSheet); on($('.cpgrab'), 'click', shutSheet); on($('.cpx'), 'click', shutSheet);
   on(document, 'keydown', (ev) => { if (ev.key === 'Escape' && !sheet.hidden) shutSheet(); });
-  on($('.cphold'), 'click', () => hold(playing ? !paused : false));
+  on($('.cphold'), 'click', () => (!playing || paused) && missed() ? openGap() : hold(playing ? !paused : false));
   on($('.cpnext'), 'click', skip); on($('.cpbefore'), 'click', previous);
   bar.querySelectorAll('.cpfollow').forEach((b) => on(b, 'click', () => setFollow(true)));
   on($('.cpdocrows'), 'click', (ev) => { const b = ev.target.closest('button[data-start]'); if (b) documentSection(+b.dataset.start); });
@@ -6566,11 +6607,11 @@ PLAYER = """
   // a fresh model and read like a status report, a section at a time; once written, the replies it covered leave the
   // line as one clearing, with Clear's Undo. It is read before the line goes on, and one asked for while another is
   // written or read comes after it (R362: the second used to take the first's place, its replies already cleared).
-  async function summarize(xs) {
+  async function summarize(xs, lead = false) {
     if (!xs.length) return;
     const byP = {}; xs.forEach((x) => { (byP[x.p] = byP[x.p] || []).push(...x.b.map(([k]) => k)); });
     const ps = Object.keys(byP), one = {tag: Math.random().toString(36).slice(2), n: xs.length, keys: byP, state: 'writing', j: 0,
-      name: ps.length === 1 ? (L.projects[ps[0]] || {}).name || '' : '', asked: Date.now()};
+      name: ps.length === 1 ? (L.projects[ps[0]] || {}).name || '' : '', asked: Date.now(), lead};
     sumFailed = null; sums.push(one); keepSums(); drawnSheet = ''; changed();
     let rec = null;
     try { const r = await fetch('/line/summary', {method: 'POST', body: new URLSearchParams({keys: JSON.stringify(byP)})});
@@ -6588,7 +6629,10 @@ PLAYER = """
       sums = sums.filter((x) => x !== one); keepSums();
       const failed = sumFailed = {n: one.n, name: one.name, why: (rec && rec.error) || 'the board could not be reached'};
       after(() => { if (sumFailed === failed) { sumFailed = null; drawnSheet = ''; changed(); } }, 12e3);
-      drawnSheet = ''; changed(); sumNext(); return look();
+      drawnSheet = ''; changed();
+      // asked for on coming back: Auto waits to be told again, the replies in the line as they were
+      if (one.lead) { letGo = {why: 'no summary', at: Date.now()}; humSync(); alive(Date.now() - GAP - 1000); openGap("Couldn't summarize them: " + failed.why + '.'); }
+      sumNext(); return look();
     }
     const covered = rec.keys || one.keys;
     one.state = 'ready'; keepSums();
@@ -6701,6 +6745,7 @@ PLAYER = """
   // Auto: one switch, shared by the selected projects on this device.
   function setAloud(yes) { try { localStorage.setItem('aloud', yes ? '1' : '0'); } catch (e) {}
     put('autopaused', null);
+    if (yes && missed()) { letGo = {why: 'coming back', at: Date.now()}; changed(); return openGap(); }
     if (yes) { letGo = null; if (L.ready && !N) rest('Auto on'); else prime(); log('Auto on', ''); }
     else { if (S) { [...S.auto].forEach(([i]) => { if (!S.play.has(i) && !(N && N.id === i)) S.want.delete(i); }); S.auto.clear(); }
       letGo = null; humSync(); log('Auto off', ''); }
@@ -18523,6 +18568,7 @@ body:not(:has(.tabs[data-view])) .cppill.none { display:none }
 .cppill:not(.textonly) .cpaudiooff { display:none }
 .cppill.on { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 3px 12px rgba(0,0,0,.16) }
 .cppill.held, .cppill.held svg { color:var(--flag) } .cppill.held { border-color:var(--flag); background:var(--flag-bg) }
+.cppill.held.summing, .cppill.held.summing svg { color:var(--accent) } .cppill.held.summing { border-color:var(--accent); background:var(--card) }
 html.going main { opacity:.5; transition:opacity .2s .15s }
 body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph, 56px) + var(--ndh, 0px) + env(safe-area-inset-bottom)) }
 .cplayer > * { pointer-events:auto; max-width:740px; margin:0 auto }
@@ -18611,6 +18657,12 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
 .cpseg { display:flex; padding:3px; border-radius:12px; background:var(--sunk) }
 .cpseg button { flex:1; min-height:38px; padding:0 4px; border:0; border-radius:9px; background:transparent; color:var(--muted); font-size:14px; cursor:pointer }
 .cpseg button.on { background:var(--card); color:var(--ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.15) }
+.cpgap h3 { margin:0 44px 14px 2px; font-size:19px } .cpgapsay { margin:0 2px 12px; font-size:14px; color:var(--ink) }
+.cpgap > button:not(.cplink) { display:flex; flex-direction:column; justify-content:center; gap:2px; width:100%; min-height:60px; margin:0 0 10px; padding:10px 16px;
+  border:1px solid var(--line); border-radius:14px; background:transparent; color:var(--ink); text-align:left; cursor:pointer }
+.cpgap > button b { font-size:16px } .cpgap > button:not(.cplink) span { font-size:13px; color:var(--muted); font-weight:400 }
+.cpgap > button.cpgapsum { background:var(--accent); border-color:var(--accent); color:var(--card) } .cpgap > button.cpgapsum span { color:inherit; opacity:.85 }
+.cpgap .cplink { border-bottom:0 }
 .cpmodesay { margin:6px 2px 10px; font-size:13px; color:var(--muted) } .cpset .cpline { margin:10px 0 }
 .cpheard .cprows { max-height:60dvh }
 /* Projects in Auto (R275): a tick per project, in its colour; one left out keeps its chip in the line, outlined */

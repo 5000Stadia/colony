@@ -169,6 +169,10 @@ class Pool(unittest.TestCase):
         self.assertIn('"cpus": 2', row)
         self.assertIn('"waited"', row)
         self.assertIn('"project"', row, "whose run it was, for the week's reading of core-hours queued")
+        self.assertNotIn('"before"', row)
+        cores.take(1, where=self.where, cores=6, before=90)
+        row = json.loads((self.where / "runs.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(row["before"], 90, "what it waited in its project's own queue, beside the pool's")
 
 
 class Memory(unittest.TestCase):

@@ -1,6 +1,7 @@
 """Shared-plan ownership, Git engagement and candidate review in isolated projects."""
 import time
 import json
+import re
 import io
 import os
 from contextlib import redirect_stderr, redirect_stdout
@@ -807,6 +808,26 @@ class LeadTest(unittest.TestCase):
             self.assertIn('R12', carryon.parallel_advice(self.root))
             self.assertEqual(progress.current(self.root)['items'], ['R2', 'R3'])
             sent.assert_not_called()
+
+    def test_a_checkpoint_that_can_only_wait_names_what_else_is_free(self):
+        # Praxis R3 (md08aacd8): the last item of a checkpoint on hold for another project, twenty others free, nothing said
+        from colony import carryon, lessons
+        path = self.root / 'ROADMAP.md'
+        path.write_text(PLAN.replace('## M2', '- [ ] R5 Delivery (after R1)\n\n## M2'))
+        c = progress.define(self.root, 'M1', 'Garden', 'Delivered', items=['R2'])
+        progress.start(self.root, c['id'], source=self.root)
+        lessons.new_window(self.root)
+        with patch('colony.cores.headroom', return_value='room'):
+            self.assertFalse('on hold' in carryon.parallel_advice(self.root))
+            path.write_text(re.sub(r'(?m)^(- \[.\] R2 [^\n(]*)', r'\1. On hold: the other project ', path.read_text()))
+            said = carryon.parallel_advice(self.root)
+            self.assertIn('Every open item in this checkpoint is on hold', said)
+            self.assertIn('R5', said)
+            self.assertNotIn('R2', said)
+            self.assertFalse(carryon.parallel_advice(self.root), 'once for the same options')
+            progress.pause(self.root, True)
+            lessons.new_window(self.root)
+            self.assertFalse(carryon.parallel_advice(self.root), 'a pause stays a pause')
 
     def test_parallel_prompt_respects_stops_and_survives_missing_capacity_data(self):
         from colony import carryon, lessons

@@ -14707,6 +14707,108 @@ const {chromium} = require('/opt/colony-test-playwright');
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_coming_back_to_a_waiting_line_asks_how_to_go_on(self):
+        # R363 (the person, Dec 22): the tap that resumes Auto after a while offers a summary, all of them, or only what is new
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const [base, shots] = process.argv.slice(1), t0 = Date.now();
+  const n = 12000, wav = Buffer.alloc(44 + n, 0x80);           // a second and a half of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  const reply = (i, p = '0') => ({p, t: 't' + i, w: 'Reply ' + i, b: [['k' + i, new Date(t0 - 3600e3 + i * 1000).toISOString()]]});
+  // a phone with this many replies waiting; the board behind it, kept here
+  async function phone(what, count, keep = {}) {
+    const assert = (ok, why) => { if (!ok) throw new Error(what + ': ' + why); };
+    const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    const page = await context.newPage(); page.setDefaultTimeout(15000);
+    const b = {line: Array.from({length: count}, (_, i) => reply(i + 1)), heard: [], cleared: [], asked: 0, fails: false};
+    await context.route('**/voice?**', r => r.fulfill({body: wav, contentType: 'audio/wav'}));
+    await context.route('**/chat/line?**', r => r.fulfill({json: {line: b.line, total: b.line.length, ready: true,
+      projects: {0: {name: 'shop', voice: 'am_echo'}}}}));
+    await context.route('**/chat/text?**', r => r.fulfill({json: {blocks: new URL(r.request().url()).searchParams.get('k')
+      .split(',').map(k => ({k, text: 'Reply ' + k + '.'}))}}));
+    await context.route('**/chat/heard', r => { const f = new URLSearchParams(r.request().postData()), ks = Object.values(JSON.parse(f.get('keys'))).flat();
+      (b[f.get('how')] || []).push(...ks); b.line = b.line.filter(x => !x.b.some(([k]) => ks.includes(k)));
+      return r.fulfill({json: {clear: 'c1'}}); });
+    await context.route(/line\/summary$/, r => { b.asked += 1; b.keys = JSON.parse(new URLSearchParams(r.request().postData()).get('keys'));
+      return r.fulfill({json: {id: 'l1', state: 'writing', n: Object.values(b.keys).flat().length}}); });
+    await context.route(/line\/summary\?/, r => r.fulfill({json: b.fails ? {id: 'l1', state: 'failed', error: 'limit reached'} : {id: 'l1', state: 'done', n: count, keys: b.keys}}));
+    await context.route(/line\/summary\/audio/, r => r.fulfill({json: {title: 'Summary of ' + count + ' replies', voice: 'am_echo', kokoro: true,
+      blocks: [{k: 's1', text: 'In short.'}], sections: [{title: 'In short', start: 0, end: 1}]}}));
+    await context.addInitScript((keep) => {
+      const real = Date.now.bind(Date);
+      Date.now = () => real() + (+sessionStorage.getItem('ahead') || 0);
+      if (localStorage.getItem('aloud')) return;
+      localStorage.setItem('aloud', '1'); Object.entries(keep).forEach(([k, v]) => localStorage.setItem(k, v));
+    }, keep);
+    const reads = (re) => page.waitForFunction((re) => { const s = colonyPlayer.state(); return s.playing && !s.paused
+      && (s.reading?.k === re || document.querySelector('#cplayer .cpname').textContent.includes(re)); }, re);
+    await page.goto(base + '/inbox');
+    return {page, b, assert, reads, gap: page.locator('.cpgap'), hold: page.locator('#cplayer .cphold'),
+      later: (min) => page.evaluate((min) => sessionStorage.setItem('ahead', String((+sessionStorage.getItem('ahead') || 0) + min * 60e3)), min)};
+  }
+  await Promise.all([
+    (async () => {                                             // held by the person, back after a while: a summary, then on
+      const x = await phone('summary', 7); await x.reads('k1');
+      await x.hold.tap(); await x.later(10); await x.hold.tap(); await x.reads('shop');
+      x.assert(await x.gap.isHidden(), 'ten minutes away asks nothing');
+      await x.hold.tap(); const heard = x.b.heard.length;
+      await x.later(31); await x.hold.tap(); await x.gap.waitFor();
+      x.assert(await x.page.locator('.cpgapn').textContent() === 7 - heard + ' replies waiting', 'how many wait');
+      if (shots) await x.page.screenshot({path: shots + '/gap.png'});
+      await x.page.locator('.cpgapsum').tap();
+      await x.page.waitForFunction(() => /Summarizing \d…/.test(document.querySelector('.cpsay').textContent));
+      if (shots) await x.page.screenshot({path: shots + '/writing.png'});
+      x.b.line.push(reply(20));                                // lands meanwhile: it comes after the summary
+      await x.reads('Summary of 7 replies'); x.assert(x.b.heard.length === heard && !x.b.heard.includes('k20'), 'nothing read before it');
+      await x.reads('k20'); x.assert(x.b.cleared.length === 7 - heard && x.b.asked === 1, 'what it covered left the line: ' + x.b.cleared);
+    })(),
+    (async () => {                                             // Auto paused, and the page opened afresh: only what is new
+      const x = await phone('new', 6, {autopaused: 'true', autoat: String(t0 - 3600e3)});
+      await x.page.locator('.cppill.autopaused').waitFor();
+      await x.page.evaluate(() => document.querySelector('.cppill').click());
+      await x.page.locator('.cpautohold').tap(); await x.gap.waitFor();
+      await x.page.locator('.cpgapnew').tap();
+      await x.page.waitForFunction(() => colonyPlayer.state().waiting === 0);
+      x.b.line.push(reply(21)); await x.reads('k21');
+      x.assert(x.b.cleared.length === 6 && x.b.asked === 0, 'the six cleared, none summarized');
+    })(),
+    (async () => {                                             // let go by the phone: a tap on the page starts nothing; all, in order
+      const x = await phone('all', 6, {autoat: String(t0 - 3600e3)});
+      await x.page.locator('.cppill.held').waitFor(); await x.page.locator('h1').first().tap(); await x.page.waitForTimeout(4500);
+      x.assert(!(await x.page.evaluate(() => colonyPlayer.state().playing)), 'nothing starts by itself');
+      await x.page.evaluate(() => document.querySelector('.cppill').click()); await x.gap.waitFor();
+      await x.page.locator('.cpx').tap(); x.assert(await x.gap.isHidden(), '× leaves it');
+      await x.page.evaluate(() => document.querySelector('.cppill').click());
+      await x.page.locator('.cpgapall').tap(); await x.reads('k1'); await x.reads('k2');
+      x.assert(!x.b.cleared.length, 'none cleared');
+    })(),
+    (async () => {                                             // a summary that fails: asked again, nothing lost
+      const x = await phone('failed', 5, {autoat: String(t0 - 3600e3)}); x.b.fails = true;
+      await x.page.locator('.cppill.held').waitFor(); await x.page.evaluate(() => document.querySelector('.cppill').click());
+      await x.page.locator('.cpgapsum').tap();
+      await x.page.waitForFunction(() => /limit reached/.test(document.querySelector('.cpgapsay').textContent));
+      await x.page.waitForTimeout(4500);
+      x.assert(await x.gap.isVisible() && !x.b.heard.length && !x.b.cleared.length && !(await x.page.evaluate(() => colonyPlayer.state().playing)), 'it waits to be told');
+    })(),
+    (async () => {                                             // a few waiting: no question
+      const x = await phone('few', 4, {autoat: String(t0 - 3600e3)}); await x.reads('k1');
+      x.assert(await x.gap.isHidden(), 'four are simply read');
+    })()]);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_R363_SHOTS", "")],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_touch_on_one_device_reaches_the_others_beside_the_line(self):
         port = self.server()
         def look(query="", tag=None):

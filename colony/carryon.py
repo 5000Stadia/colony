@@ -92,27 +92,37 @@ def parallel_advice(root):
         me = str(root.resolve())
         if g['lead'] != me or g['goals'].get(me, {}).get('error'):
             return ""
-        if (not wanted(root, handoff=True, waits=[], notify_lead=True) or progress.hold(root, root)
+        # A checkpoint whose every open item is on hold can only wait (Praxis R3: a lead idle six hours beside some
+        # twenty items free to start): the others are named then, this milestone's first. Any other hold stays silent.
+        why = progress.hold(root, root) or ""
+        stuck = why.startswith("roadmap work is on hold")
+        if (not wanted(root, handoff=True, waits=[], notify_lead=True) or (why and not stuck)
                 or not (room := cores.headroom())):
             return ""
         scope = set(version['items'])
         milestone = next(m for m in board.roadmap(root)['milestones'] if m['id'] == version['milestone'])
         ready = set(startable(root)) - {i for c in progress.reviews(root) for i in c['items']}
         group = [i['id'] for i in milestone['items'] if i['id'] in ready]
-        if len(group) < 2 or not scope.intersection(group):
+        if stuck:
+            group += [i for i in board.items(board.roadmap(root)) if i in ready and i not in group]
+        if not stuck and (len(group) < 2 or not scope.intersection(group)):
             return ""
         claimed = work.of(root).helper_items
         inside = [i for i in group if i in scope and i not in claimed][:5]
         outside = [i for i in group if i not in scope and i not in claimed][:5]
         # A change in load or a shrinking list is no reason to repeat the same options.
-        keys = [f"{version['id']}/{version['run']}/{i in scope}/{i}" for i in inside + outside]
+        keys = [f"{version['id']}/{version['run']}/{'stuck' if stuck else i in scope}/{i}" for i in inside + outside]
         if not keys or len(lessons.seen_in_window(root, "parallel", keys)) == len(keys):
             return ""
         parts = [f"At this check, {room}. Keep the priority moving."]
         if inside:
             parts.append("Check for independent work in scope (" + ", ".join(inside) +
                          "). Run it in parallel where faster at equal quality.")
-        if outside:
+        if outside and stuck:
+            parts = [f"At this check, {room}. Every open item in this checkpoint is on hold; that pauses those items, not "
+                     "the rest of the plan. Free to start outside it (" + ", ".join(outside) + "): take one up now if the "
+                     "person already approved it. Use colony progress --define with --items and --words first."]
+        elif outside:
             parts.append("Outside this checkpoint (" + ", ".join(outside) +
                          "), only add independent items if the person already authorized expansion "
                          "and delivery won't wait. Use colony progress --define with --items and --words first.")

@@ -161,6 +161,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   After three hours without a touch on the board, from any device, Auto pauses by itself; one tap carries on.
   **Summarize** writes up the waiting replies shown and reads that before the rest of the line. Ask for several, one
   project after another, and they play in the order you asked.
+  Coming back after half an hour or more to five or more waiting replies, the resume button offers three ways on:
+  summarize them and carry on, play them all, or skip to new ones.
 - **Project names:** use the pencil beside a name to change it. Its agent is told to carry the name through
   the project and handle folder names and references where practical, keeping access and history working.
   Agents can rename their own project with `colony rename "New name"`; those changes are recorded as theirs.
