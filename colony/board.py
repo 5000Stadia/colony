@@ -2079,7 +2079,9 @@ def _notes_at(root, version):
     out = {}
     for e in read(root, "notes.jsonl"):
         if e["type"] == "note":
-            out.setdefault(e["id"], dict(e, reply=None, addressed_at=None, delivered_at=None))
+            # an anchor is a record or nothing: a word there (catch-up notes until Dec 22) stopped the watcher's every pass
+            anchor = e.get("anchor") if isinstance(e.get("anchor"), dict) else None
+            out.setdefault(e["id"], dict(e, anchor=anchor, reply=None, addressed_at=None, delivered_at=None))
         elif e["type"] == "addressed" and e["of"] in out:
             out[e["of"]].update(reply=e["text"], addressed_at=e["at"])
         elif e["type"] == "delivered" and e["of"] in out:

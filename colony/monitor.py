@@ -675,7 +675,7 @@ class Watcher:
     def freshen(self):
         """Daily and occupancy refreshes preserve each provider conversation."""
         from . import context
-        context.tick_all()
+        return context.tick_all()
 
     def tick(self):
         if board.restore_held():
@@ -696,7 +696,7 @@ class Watcher:
             from . import repoint
             repoint.refind()                        # a project whose folder moved, found by its identity and followed
             board.keep_ids()                        # each project known by its identity, copies told apart (R127)
-        self.freshen()
+        stuck = self.freshen()                      # one project's error: the rest of the pass goes on, told at its end
         self.close()                                # a project being closed comes off once it has landed its work
         try:
             from . import carryon
@@ -763,6 +763,8 @@ class Watcher:
         audit.kick()                                # a connection an agent added is audited
         hosted.prepare()                            # local matches for service requests
         self.events()                               # each project's own checks, start-up prompts, the board's order
+        if isinstance(stuck, Exception):
+            raise stuck
 
     def at_work(self, p, working, behind=False, publish=True):
         seen = getattr(self, "stirring", None)

@@ -253,6 +253,11 @@ class ProviderResumeTest(unittest.TestCase):
         git = lambda *a: subprocess.run(['git', '-C', str(self.root), *a], capture_output=True, check=True)
         git('init', '-q')
         git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'Keep each history')
+        (self.root / '.git' / 'info' / 'exclude').write_text('*\n')
+        (self.root / 'brief.md').write_text('a')
+        git('add', '-f', 'brief.md')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'A brief')
+        (self.root / 'brief.md').write_text('changed')
         then = time.time() - 3600
         os.utime(self.claude, (then, then))
         board.save_json(console._conversations(), {str(self.root): {
@@ -264,6 +269,9 @@ class ProviderResumeTest(unittest.TestCase):
         with patch.object(board, 'workdir', return_value=self.root):
             note = console.catch_up(self.root)
             self.assertEqual(note['kind'], 'catch-up')
+            self.assertIsNone(note['anchor'])
+            self.assertIn('1 file changed and not committed: brief.md', note['text'], "its first letter kept")
+            board.open_notes(self.root)
             for part in ('Back on Claude Code: Codex ran', 'Keep each history', '"switch it back please"', '[n123456] pushed the fix'):
                 self.assertIn(part, note['text'])
             self.assertIsNone(console.catch_up(self.root), "once a switch, not at every restart")

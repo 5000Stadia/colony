@@ -1602,6 +1602,29 @@ class ContextTest(unittest.TestCase):
                 patch.object(monitor.Watcher, 'models'), patch('colony.vision.observe_all'):
             watcher = monitor.Watcher(); watcher.tick(); refresh.assert_called_once()
 
+    def test_one_projects_error_leaves_the_others_and_the_rest_of_the_pass_running(self):
+        # Dec 22: one bad note stopped mail, recovery and nudges for every project
+        seen, other = [], self.root.parent / 'other'
+
+        def look(root):
+            seen.append(root)
+            if root == self.root:
+                raise AttributeError('bad note')
+        with patch.object(board, 'projects', return_value=[self.root, other]), patch.object(context, 'tick', side_effect=look), \
+                patch.object(monitor.Watcher, 'mail') as mail, patch.object(monitor.Watcher, 'events') as events, \
+                patch.object(monitor.Watcher, 'models'), patch('colony.vision.observe_all'), \
+                self.assertRaisesRegex(AttributeError, 'bad note') as raised:
+            monitor.Watcher().tick()
+        self.assertEqual(seen, [self.root, other])
+        mail.assert_called_once()
+        events.assert_called_once()
+        self.assertIn(str(self.root), raised.exception.__notes__[0], "the log names the project")
+
+    def test_a_note_whose_anchor_is_a_word_reads_as_a_project_note(self):
+        board.append(self.root, 'notes.jsonl', {'type': 'note', 'id': 'nword', 'at': board.now(), 'author': 'colony',
+                                                'anchor': 'project', 'text': 'Back.'})
+        self.assertIn('nword', [n['id'] for n in board.open_notes(self.root)])
+
     def test_claude_usage_cache_and_compaction_attachment(self):
         self.s['provider'] = 'claude'
         atomic_json(context.file(self.root, 'context-session.json'), self.s)

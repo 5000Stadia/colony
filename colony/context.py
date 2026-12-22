@@ -1736,6 +1736,9 @@ def defer(root, job, reason, unknown=False):
 
 
 def tick_all():
+    """Every project's look. One that fails unexpectedly is passed over so the others get theirs; the first such error
+    is returned, for the watcher to report once its pass is through."""
+    failed = None
     roots = board.projects()
     present = set(roots)
     for observations in (_quiet_windows, _quiet_errors):
@@ -1746,3 +1749,7 @@ def tick_all():
             tick(root)
         except (OSError, ValueError, KeyError):
             continue
+        except Exception as err:
+            err.add_note(f"in the project {root}")
+            failed = failed or err
+    return failed

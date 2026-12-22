@@ -566,7 +566,9 @@ def catch_up(root):
     git = lambda *a: subprocess.run(["git", "-C", str(where), *a], capture_output=True, text=True).stdout.strip()
     commits = git("log", f"--since=@{int(since)}", "--format=%h %s").splitlines()
     ahead = git("rev-list", "--count", "@{u}..HEAD")
-    loose = [l for l in git("status", "--porcelain").splitlines() if l[3:] not in ("CLAUDE.md", "AGENTS.md")]
+    # not through git(): its strip took the first line's leading blank, and the first file's first letter with it
+    status = subprocess.run(["git", "-C", str(where), "status", "--porcelain"], capture_output=True, text=True).stdout
+    loose = [l for l in status.splitlines() if l[3:] not in ("CLAUDE.md", "AGENTS.md")]
     acted = [r for r in board.read(root, "notes.jsonl") if r.get("type") == "addressed" and board.epoch(r["at"]) > since]
     words = [r for r in board.read(root, "said.jsonl") if r.get("text") and board.epoch(r["at"]) > since]
     cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"
@@ -587,7 +589,7 @@ def catch_up(root):
         parts.append("notes it acted on: " + " | ".join(f"[{r['of']}] {cut(r.get('text', ''), 160)}" for r in acted[-6:]))
     if len(parts) == 1:
         parts.append("nothing (no commits, notes or words from the person)")
-    return board.add_note(root, "project", parts[0] + " " + "; ".join(parts[1:]) + ".", author="colony", quiet=True, kind="catch-up")
+    return board.add_note(root, None, parts[0] + " " + "; ".join(parts[1:]) + ".", author="colony", quiet=True, kind="catch-up")
 
 
 def running_version(name):
