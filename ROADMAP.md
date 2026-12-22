@@ -170,8 +170,8 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R222 Estimate slider costs from the last 100 agent turns (related: R221, R191)
 - [x] R224 Compare estimated costs using each provider's last 100 turns (related: R222)
 - [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
-- [?] R358 Keep the message being answered in view: ↩ in Chat holds it just above the box until the page is scrolled (related: R219, R308)
-- [?] R359 Head every Inbox card from a project with its picture and name, on a wash of its colour (related: R332, R208, R254)
+- [x] R358 Keep the message being answered in view: ↩ in Chat holds it just above the box until the page is scrolled (related: R219, R308)
+- [x] R359 Head every Inbox card from a project with its picture and name, on a wash of its colour (related: R332, R208, R254)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
 - [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)
