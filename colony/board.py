@@ -11871,7 +11871,8 @@ def _plan_progress(milestones, lead, *, tree=False):
               "<rect x='9' y='2' width='6' height='6' rx='2'/><path d='M12 8v4m-7 4v-4h14v4'/>"
               "<rect x='2' y='16' width='6' height='6' rx='2'/><rect x='16' y='16' width='6' height='6' rx='2'/>"
               "</svg><span>Tree</span></button>") if tree else ""
-    return (f"<div class='mplan'>{toggle}<div>All milestones · <b>{complete_count} of {milestone_count} done</b>"
+    every = "<span class='mplan-all'>All </span>milestones" if tree else "All milestones"   # "All" gives way on a phone
+    return (f"<div class='mplan'>{toggle}<div>{every} · <b>{complete_count} of {milestone_count} done</b>"
             f" · {done}/{total} items</div><div class='mplan-bar'>"
             + "".join(segment for _, segment, _, _ in segments)
             + f"</div><div class='mplan-chips{' compact' if compact else ''}{' long' if long_plan else ''}'>"
@@ -18112,6 +18113,10 @@ nav .proj[style].on { background:var(--pc) } @media (prefers-color-scheme: dark)
 .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:32ch }
 @media (max-width:700px) {
   .mplan-bar:has(> :nth-child(40)) { column-gap:2px }
+  /* Beside the Tree button a phone has room for about 26 segments: a longer bar would break into two, so it goes under. */
+  .tree-toggle:not([hidden]) ~ .mplan-bar:has(> :nth-child(26)) { clear:both }
+  .tree-toggle:not([hidden]) ~ div .mplan-all { display:none }
+  .tree-toggle:not([hidden]) + div::first-letter { text-transform:uppercase }
   .mplan-chips { font-size:12px; column-gap:4px } .mplan-chip { gap:4px; padding-inline:6px }
   .mplan-name { max-width:24ch }
   .mplan-chips.compact .mplan-chip.now .mplan-name { max-width:19ch }

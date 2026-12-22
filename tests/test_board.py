@@ -13951,6 +13951,7 @@ const {chromium} = require('/opt/colony-test-playwright');
         group = dict(id='g1', canonical=me, members=[me], lead=me, generation=1, owners={}, assignments={}, checkpoints=[],
                      goals={}, engagements={})
         with patch.object(lead, 'group', lambda root: group if ours(root) else None), \
+                patch.object(lead, 'read_group', lambda root: group if ours(root) else None), \
                 patch.object(progress, 'waiting', waiting), patch.object(progress, 'held_items', lambda root: set()), \
                 patch.object(progress, 'under_way', lambda root: None), patch.object(continuation, 'tick'), \
                 patch.object(progress, 'decide', lambda root, cand, action, **kw: decided.append((cand, action))):
