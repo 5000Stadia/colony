@@ -10981,6 +10981,31 @@ class UsageTest(BoardBase):
         report(53, Path(self.tmp.name) / "gone.jsonl")
         self.assertEqual(usage.read("claude")["weekly"]["used"], 53, "no conversation to date it by: taken as now")
 
+    def test_a_console_last_answered_before_a_reset_does_not_bring_the_old_week_back(self):
+        # Dec 22: a prompt typed into a console idle since before the person's reset put its 98 over the 0 just read
+        from datetime import datetime, timezone
+        from colony import usage
+        now, end = time.time(), time.time() + 3 * 86400
+        stamp = lambda at: datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z")
+        busy, idle = Path(self.tmp.name) / "busy.jsonl", Path(self.tmp.name) / "idle.jsonl"
+        def says(path, at, model="claude-opus-5-6"):
+            with path.open("a") as fh:
+                fh.write(json.dumps({"type": "assistant", "timestamp": stamp(at), "message": {"model": model}}) + "\n")
+        def report(used, transcript):
+            usage.record_claude({"transcript_path": str(transcript),
+                                 "rate_limits": {"seven_day": {"used_percentage": used, "resets_at": end}}})
+            return usage.read("claude")["weekly"]["used"]
+        says(busy, now - 60); says(idle, now - 600)
+        os.utime(busy, (now - 60,) * 2)
+        self.assertEqual(report(0, busy), 0)
+        with idle.open("a") as fh:                      # the prompt, just typed, and the program's own notice
+            fh.write(json.dumps({"type": "user", "timestamp": stamp(now)}) + "\n")
+        says(idle, now, "<synthetic>")
+        for old in (98, 100):
+            self.assertEqual(report(old, idle), 0, "its last answer is from before the reset")
+        says(idle, now)
+        self.assertEqual(report(40, idle), 40, "an answer given since counts, however high")
+
     def test_pause_keeps_both_blocking_windows_until_each_clears(self):
         from colony import usage
         board.track(self.root)

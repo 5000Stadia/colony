@@ -7,6 +7,7 @@ PROVIDER: Codex writes limits into its session files as it works. Claude Code re
 line (colony statusline) and in the event stream of helpers running without a console.
 """
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -24,6 +25,27 @@ CREDIT_STOP = 99                          # % of a window at which a program tha
 
 def folder():
     return board.home() / "usage"
+
+
+def _answered(path, size=1 << 20):
+    """When a Claude Code conversation last had an answer from its model, by its transcript's end; None if none there."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - size))
+            lines = fh.read().splitlines()
+    except (OSError, TypeError):
+        return None
+    for raw in reversed(lines):
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(event, dict) and event.get("type") == "assistant"
+                and (event.get("message") or {}).get("model") != "<synthetic>"):
+            return _stamp(event.get("timestamp"))
+    return None
 
 
 def record_claude(payload, *, observed_at=None):
@@ -46,18 +68,27 @@ def record_claude(payload, *, observed_at=None):
             except (KeyError, TypeError, OSError):
                 seen = now
         path = folder() / "claude.json"
+        from . import pool
         with board.board_lock("claude-usage"):
             try:
                 kept = json.loads(path.read_text())
                 if seen < kept.get("seen", kept.get("at", 0)):
                     return
                 previous = kept.get("windows") or {}
-            except (OSError, ValueError, AttributeError):
+                # Dec 22: a prompt reaching a console idle since before the person's reset made its old 98 look newer
+                # than the 0 just read. A leap up in the same window counts only from an answer given since.
+                if observed_at is None and any(
+                        n in previous and w["used"] - previous[n]["used"] >= pool.RESET_DROP
+                        and abs((w.get("resets_at") or 0) - (previous[n].get("resets_at") or 0)) <= 3600
+                        for n, w in windows.items()):
+                    answered = _answered(payload.get("transcript_path"))
+                    if answered and answered < kept.get("seen", kept.get("at", 0)):
+                        return
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
                 previous = {}
             # Typing into an idle console can give its last answer a new timestamp. A small
             # dip in the same exhausted window cannot restart paused projects or helpers.
             # Keep ordinary safe-pause thresholds and substantial manual resets independent.
-            from . import pool
             for name, old in previous.items():
                 reset = old.get("resets_at")
                 if observed_at is not None and name not in windows and reset and reset > now:
