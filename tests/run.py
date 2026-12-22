@@ -15,7 +15,8 @@ separately for each browser and native Codex configuration to balance the next r
 
 --browser needs bubblewrap, and says where Playwright (its node package) and Chrome are from COLONY_TEST_PLAYWRIGHT and
 COLONY_TEST_CHROME, or "playwright" and "chrome" in ~/.config/colony/browser-tests.json: two folders, mounted in /opt
-for the run alone.
+for the run alone. The Console's own test also wants a folder with the terminal's three pinned files (xterm.js, xterm.css,
+addon-fit.js): COLONY_TEST_XTERM, or "xterm" there; without it that test is skipped, and counted as such.
 """
 import argparse
 import ast
@@ -103,13 +104,17 @@ def browser_tests(module):
     }
 
 
-def browser_places():
-    """The Playwright package and Chrome folders this machine names for the browser tests, or what is missing."""
+def _browser_told():
     try:
         told = json.loads((Path.home() / ".config/colony/browser-tests.json").read_text())
     except (OSError, ValueError):
         told = {}
-    told = told if isinstance(told, dict) else {}
+    return told if isinstance(told, dict) else {}
+
+
+def browser_places():
+    """The Playwright package and Chrome folders this machine names for the browser tests, or what is missing."""
+    told = _browser_told()
     playwright = Path(os.environ.get("COLONY_TEST_PLAYWRIGHT") or told.get("playwright") or "/nowhere")
     chrome = Path(os.environ.get("COLONY_TEST_CHROME") or told.get("chrome") or "/nowhere")
     if not shutil.which("bwrap"):
@@ -126,12 +131,14 @@ def in_browser_mounts(places, cmd):
     playwright, chrome = places
     CACHE.mkdir(parents=True, exist_ok=True)
     kept = os.environ.get("COLONY_TEST_ARTIFACTS") or tempfile.mkdtemp(prefix="colony-browser-tests-")
+    xterm = os.environ.get("COLONY_TEST_XTERM") or _browser_told().get("xterm")
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp",
             "--bind", kept, kept, "--bind", str(CACHE), str(CACHE), "--tmpfs", "/opt",
             "--ro-bind", str(playwright.parent), "/opt/node_modules",          # with the packages it needs beside it
             "--symlink", f"/opt/node_modules/{playwright.name}", "/opt/colony-test-playwright",
             "--ro-bind", str(chrome), "/opt/colony-test-chrome",
-            "--setenv", "COLONY_BROWSER_TEST", "1", "--setenv", "COLONY_TEST_ARTIFACTS", kept, *cmd]
+            "--setenv", "COLONY_BROWSER_TEST", "1", "--setenv", "COLONY_TEST_ARTIFACTS", kept,
+            *(["--setenv", "COLONY_TEST_XTERM", str(xterm)] if xterm else []), *cmd]
 
 
 def left_out(skipped, browsers):
