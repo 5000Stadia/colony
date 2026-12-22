@@ -158,6 +158,9 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   queue or History row skip Roadmap, Library and Showcase notices. Tap a notice to hear it individually.
   Switching this on lets Auto read new notices and includes notices in continuous playback.
   The Auto menu has a large Pause/Resume button: new replies keep queuing during a pause, ready when you resume.
+  After three hours without a touch on the board, from any device, Auto pauses by itself; one tap carries on.
+  **Summarize** writes up the waiting replies shown and reads that before the rest of the line. Ask for several, one
+  project after another, and they play in the order you asked.
 - **Project names:** use the pencil beside a name to change it. Its agent is told to carry the name through
   the project and handle folder names and references where practical, keeping access and history working.
   Agents can rename their own project with `colony rename "New name"`; those changes are recorded as theirs.

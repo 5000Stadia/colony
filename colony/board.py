@@ -5346,6 +5346,13 @@ PLAYER = """
   // parts this page marked, by project and key (two projects' turns can begin in the same millisecond): out of its line
   // at once, before the board's next answer; and parts another device's Auto will read, as the board said: not seen here
   const marked = new Set(), mk = (x, k) => x.p + ' ' + k + (x.q ? ' ' + x.q : '');
+  // Summaries asked for (R362), in the order of the taps: {tag, n, name, keys, id, state: writing | ready, j, held}. One
+  // stays until it is heard or finished, so what steps in front of it, or a reload, loses nothing; while it is written
+  // the replies it covers are out of the line, for Auto and for the next Summarize, and back in it if it fails.
+  let sums = [], sumFailed = null, inSum = new Set();
+  const keepSums = () => { inSum = new Set(); sums.filter((x) => x.state === 'writing').forEach((x) =>
+      Object.keys(x.keys).forEach((p) => x.keys[p].forEach((k) => inSum.add(p + ' ' + k))));
+    try { sessionStorage.setItem('linesums', JSON.stringify(sums)); } catch (e) {} };
   const DEV = (() => { let d = ''; try { d = localStorage.getItem('dev') || ''; if (!d) { d = Math.random().toString(36).slice(2, 8);
     localStorage.setItem('dev', d); } } catch (e) {} return d || 'nodev'; })();
   const id = (x) => x.p + '|' + x.t;
@@ -5369,7 +5376,7 @@ PLAYER = """
     return (first ? upTo(x, [first].concat(x.b.filter((b) => b !== first)), others) : x.b).map(([k]) => k); };
   // end of the order's helpers
   // the line as this page has it: the board's, less what this page marked since
-  const unheard = () => L.line.filter(playStatus).map((x) => ({...x, b: x.b.filter(([k]) => !marked.has(mk(x, k)))})).filter((x) => x.b.length);
+  const unheard = () => L.line.filter(playStatus).map((x) => ({...x, b: x.b.filter(([k]) => !marked.has(mk(x, k)) && !inSum.has(x.p + ' ' + k))})).filter((x) => x.b.length);
   const visible = () => inOrder(unheard());
   // a project Auto leaves out (R275, ticked in the line's sheet): its replies wait under its own name, apart from All
   const inAuto = (x) => !!x.q || !(L.out || []).includes(String(x.p));
@@ -5426,8 +5433,22 @@ PLAYER = """
   const following = () => mode() !== 'audio' && followOn();
   // Free the phone's audio after two quiet hours. This timeout never expires unheard replies.
   const LONG = 2 * 3600e3;
+  // Nobody there (g497a661c): after three hours without a touch on the board, from any device, Auto holds before the
+  // next part, so what follows stays unheard. A tap, a key, a scroll or the lock screen's buttons count; a page that
+  // opens or comes into view by itself doesn't. Each look tells the board of a touch here and hears of one elsewhere,
+  // as seconds ago, so the devices' clocks needn't agree.
+  const AWAY = 3 * 3600e3;
+  let touchedAt = Math.min(+get('touched') || Date.now(), Date.now()), touchKept = 0, touchHere = 0, touchTold = 0;
+  if (!get('touched')) put('touched', touchedAt);      // a page that reloads by itself starts no new three hours
+  const touch = (at = Date.now()) => { if (at <= touchedAt) return; touchedAt = at;
+    if (at - touchKept > 30e3) { touchKept = at; put('touched', at); } };
+  // told onward only from the device it was made on: one heard of and told again would move later at each look
+  const touchedHere = () => { touchHere = Date.now(); touch(touchHere); };
+  ['pointerdown', 'touchstart', 'wheel', 'keydown', 'input', 'click'].forEach((t) =>
+    O.add.call(window, t, (ev) => { if (ev.isTrusted) touchedHere(); }, {capture: true, passive: true}));
+  const away = () => Date.now() - touchedAt > AWAY;
   // able: Auto on and the phone letting this page play (a sound played since it opened, and none refused or let go)
-  const able = () => aloud() && !autoPaused() && unlocked && !letGo;
+  const able = () => aloud() && !autoPaused() && unlocked && !letGo && !away();
   const listening = () => able() && !paused && !writing();
   // The pauses and takings-up, each with its cause and how it went, and each let-go with how long the page had been
   // hidden, for the player-state report: the live trial says from the phone's own record what still cuts it off
@@ -5468,8 +5489,11 @@ PLAYER = """
     try {
       for (const [how, byP, seat] of owed.splice(0)) await send(how, byP, seat);
       const revision = statusRevision;
-      const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && L.since ? '&arm=' + encodeURIComponent(L.since) : '');
+      const u = '/chat/line?dev=' + encodeURIComponent(DEV) + (listening() && L.since ? '&arm=' + encodeURIComponent(L.since) : '')
+        + (touchHere > touchTold ? '&touched=' + Math.ceil((Date.now() - touchHere) / 1000) : ''), telling = touchHere;
       const r = await fetch(u, {cache: 'no-store', headers: tag ? {'If-None-Match': tag} : {}}).catch(() => null);
+      if (r && (r.ok || r.status === 304)) { touchTold = telling;
+        const ago = r.headers.get('X-Touched'); if (ago) touch(Date.now() - ago * 1000); }
       if (r && r.status === 200) {
         const got = await r.json().catch(() => null);
         if (got && Array.isArray(got.line)) {
@@ -5500,6 +5524,7 @@ PLAYER = """
   let opening = 0, opened = '', replaying = null, documentRequest = null;
   const cancelDocument = () => { if (documentRequest) documentRequest.abort(); documentRequest = null; };
   function arrivals() {
+    if (!N && !opened && !letGo && sumNext()) return;
     if (!aloud()) return;
     const xs = visible(), eligible = xs.filter((x) => !x.q && inAuto(x) && autoStatus(x));
     if (!eligible.length && !xs.some((x) => x.q)) return;
@@ -5706,7 +5731,8 @@ PLAYER = """
     humSync(cause, true, then); tell(); setState(); };
   // Stop the silent audio after two quiet hours. A pause or switching Auto off releases it at once.
   O.si.call(window, () => { if (resting && !N && Date.now() - resting > LONG) {
-    letGo = {why: 'two quiet hours', at: Date.now()}; humSync(); restStop('two quiet hours'); changed(); } }, 30e3);
+    letGo = {why: 'two quiet hours', at: Date.now()}; humSync(); restStop('two quiet hours'); changed(); }
+    else if (resting && !N && away()) { letGo = {why: 'no touch', at: Date.now()}; humSync(); restStop('no touch'); changed(); } }, 30e3);
   // a tap lets the phone play: the silent element set going within it where listening is on, and the player, until it
   // has played once, given one moment of silence within it (a phone lets an element sound by itself only after a tap
   // has played it); from then on this page may sound by itself
@@ -5831,10 +5857,12 @@ PLAYER = """
     if (wasDocument) { cancelDocument(); cancelClips(); } else remember(N);
     // Finishing the old reply is not a new choice: a replay whose words are loading still comes next. Skip and Clear cancel it.
     const waiting = finished && replaying && replaying.opening === opening;
+    if (wasDocument && N.sum) { sums = sums.filter((x) => x.tag !== N.sum); keepSums(); }
     if (!waiting) { opening += 1; opened = ''; replaying = null; }
     startingSound = null; resumeAfterWriting = null; byVoice = false;
     follow(null); playing = false; paused = false; why = null; now = null; N = null;   // the silent element goes on
     if (waiting) { save(); return changed(); }
+    if (sumNext(!!heldDocument)) return;           // summaries asked for come before the line
     // after a reply ⏮ went back to, the reading it went back from, from its start
     const muted = (n) => !n.direct && !playStatus(n);
     if (!wasDocument) while (ahead.length && muted(ahead[ahead.length - 1])) ahead.pop();
@@ -5886,6 +5914,10 @@ PLAYER = """
       N.j = j; N.piece = from; playing = false; paused = true; loading = false; why = 'dictation'; byVoice = true;
       save(); changed(); if (N.kokoro) warm(); quietSoon(); return;
     }
+    if (aloud() && !N.document && !N.silent && away()) {      // held before the part; its ▶ takes it up here
+      follow(null); hush(); N.j = j; N.piece = from; playing = false; paused = true; why = 'away'; log('pause', 'no touch');
+      measure({when: 'away', hidden: hidden(), waiting: visible().length});
+      humSync(); save(); return changed(); }
     N.resuming = false;
     const parts = piecesOf(N, j).filter((p) => p.trim());
     from = Math.min(from, Math.max(0, parts.length - 1));
@@ -6143,6 +6175,7 @@ PLAYER = """
   on(document, 'visibilitychange', () => {
     if (document.hidden) { hidAt = Date.now(); report(); return; }
     hidAt = 0; look();
+    if (away()) return;                           // the tap that follows takes it up
     if (N && playing && paused && why === 'phone') return hold(false, 'back on the page');
     if (!N && aloud() && letGo && letGo.why !== 'paused') return rest('back on the page', (ok) => { log('resume', 'back on the page', ok); if (ok) { takeUp(); look(); } });
     if (N && playing && !paused && N.kokoro && !N.silent) { const at = player.currentTime;
@@ -6159,7 +6192,7 @@ PLAYER = """
     if (letGo && !isBox(ev.target)) { if (!N) return resume('a tap'); if (playing && paused && why !== 'person' && !own) return hold(false, 'a tap'); }
     prime(); }, true);
   if (ms) { [['pause', () => hold(true, 'lock screen')], ['play', () => hold(false, 'lock screen')], ['nexttrack', () => skip()],
-    ['stop', () => hold(true, 'lock screen')], ['previoustrack', () => previous()]].forEach(([a, h]) => { try { ms.setActionHandler(a, h); } catch (e) {} }); }
+    ['stop', () => hold(true, 'lock screen')], ['previoustrack', () => previous()]].forEach(([a, h]) => { try { ms.setActionHandler(a, () => { touchedHere(); h(); }); } catch (e) {} }); }
   // With follow on, the page shows what is being read: in its own chat, that part in view; from anywhere else, that
   // chat opened. Words typed on this page and not sent keep it here: they would go with the page.
   const unsent = () => { const at = document.activeElement;
@@ -6278,7 +6311,14 @@ PLAYER = """
   // the chips filter what the line shows and what Play plays, never what Auto reads: Auto is every project's it reads
   let chipName = get('linechip') || '';
   const SUMMED = 3;                 // Summarize shows where this many wait in what the sheet shows (R255)
-  let summing = null;               // a summary being written: {n}, or {n, failed} for a while after one failed
+  const sumOf = (x) => x.n + (x.n === 1 ? ' reply' : ' replies') + (x.name ? ' from ' + x.name : '');
+  // how the summaries stand, for the sheet: one in a sentence, more as their order
+  const sumSay = () => { const now = N && N.sum;
+    if (sumFailed) return "Couldn't summarize " + sumOf(sumFailed) + ': ' + sumFailed.why + '. They are back in the line.';
+    if (!sums.length || (sums.length === 1 && now)) return '';
+    if (sums.length === 1) return sums[0].state === 'writing' ? 'Writing a summary of ' + sumOf(sums[0]) + '. It plays first, as soon as it is ready.'
+      : 'A summary of ' + sumOf(sums[0]) + ' plays next.';
+    return 'Summaries, in order: ' + sums.map((x) => (x.name || sumOf(x)) + (x.tag === now ? ' (playing)' : x.state === 'writing' ? ' (being written)' : ' (ready)')).join(', ') + '.'; };
   const chipOf = (xs) => { const p = Object.keys(L.projects).find((k) => L.projects[k].name === chipName); return p && xs.some((x) => x.p === p) ? p : ''; };
   const shownLine = () => { const xs = visible(), p = chipOf(xs); return p ? xs.filter((x) => x.p === p) : xs.filter(inAuto); };
   // the line starts empty when it goes live: said plainly, in its first days
@@ -6366,7 +6406,7 @@ PLAYER = """
       $('.cpempty').hidden = !!shown.length; rows.hidden = $('.cpacts').hidden = !shown.length; $('.cpchips').hidden = !xs.length;
       $('.cpempty').textContent = shown.length ? '' : xs.length ? 'Nothing waiting from the projects in Auto.' : 'Nothing waiting.' + begun();
       // beside Summarize, Play has half its room: the chip above says whose they are (the person, Dec 10: the two halves)
-      const half = shown.length >= SUMMED || !!summing, label = document.createElement('span');
+      const half = shown.length >= SUMMED, label = document.createElement('span');
       const n = shown.length;
       label.textContent = p && !half ? 'Play ' + ((L.projects[p] || {}).name || '') + ' · ' + n : (p ? 'Play ' : 'Play all ') + n;
       $('.cpplay').innerHTML = PICON.play; $('.cpplay').appendChild(label);
@@ -6377,19 +6417,17 @@ PLAYER = """
     $('.cpautofrom').textContent = 'Reads oldest first, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
     $('.cpwhichn').textContent = left ? (all - left) + ' of ' + all : 'All';
     // Summarize (R255): where three or more wait in what the sheet shows; while one is written, how it goes
-    const sum = $('.cpsum'), many = shownLine().length >= SUMMED;
-    sum.hidden = !many && !summing; sum.disabled = !!summing && !summing.failed;
-    sum.textContent = summing && !summing.failed ? 'Summarizing…' : chipOf(visible()) ? 'Summarize' : 'Summarize all';
-    $('.cpsumsay').hidden = !summing;
-    $('.cpsumsay').textContent = !summing ? '' : summing.failed ? "Couldn't summarize: " + summing.failed + '.'
-      : 'Writing a summary of ' + summing.n + (summing.n === 1 ? ' reply' : ' replies') + '. It plays when it is ready, in a minute or two.';
+    const sum = $('.cpsum'), said = sumSay();
+    sum.hidden = shownLine().length < SUMMED; sum.textContent = chipOf(visible()) ? 'Summarize' : 'Summarize all';
+    $('.cpsumsay').hidden = !said; $('.cpsumsay').textContent = said;
     const u = get('lineundo'), live = !!(u && Date.now() - u.at < 600e3);
     $('.cpundo').hidden = !live; if (live) $('.cpundo span').textContent = 'Cleared ' + u.n + (u.n === 1 ? ' reply' : ' replies');
   }
   // How many replies come after the one being read, and nothing else (the person, 2026-11-09: "3 of 7" didn't say what
   // it counted): those still to be read in this run, and any reading ⏮ went back from.
   const comesAfter = (n) => ' · ' + (n ? n + ' more' : 'last one');
-  const place = () => { if (N && N.seat === 'heard' && rerun) return comesAfter(rerun.rest.length);
+  const place = () => { if (N && N.sum) return sums.length > 1 ? comesAfter(sums.length - 1) : '';
+    if (N && N.seat === 'heard' && rerun) return comesAfter(rerun.rest.length);
     if (!S || !N || N.tapped || !S.begun.has(N.id)) return '';
     return comesAfter(ahead.length + sessionLine().filter((x) => !S.begun.has(id(x))).length); };
   const draw = () => {
@@ -6414,8 +6452,8 @@ PLAYER = """
     if (N) {
       const s = N.blocks[N.j] || N.blocks[0] || {text: ''};
       const nm = $('.cpname'), pc = (L.colors || {})[N.p];
-      nm.textContent = (N.name || '') + (textOnly(N) ? ' · Text only' : '') + place()
-        + (!playing || paused ? (letGo ? ' · tap to resume' : ' · paused') : '');
+      nm.textContent = (N.name || '') + (textOnly(N) ? ' · Text only' : '') + (why === 'away' ? '' : place())
+        + (!playing || paused ? (why === 'away' ? ' · paused after 3 hours' : letGo ? ' · tap to resume' : ' · paused') : '');
       // in the colour of the project speaking, whichever page is open (the person, Nov 25)
       if (pc) { nm.style.setProperty('--pc', pc[0]); nm.style.setProperty('--pcd', pc[1]); }
       else { nm.style.removeProperty('--pc'); nm.style.removeProperty('--pcd'); }
@@ -6526,30 +6564,47 @@ PLAYER = """
   }
   // Summarize (R255, the person, Dec 10: too many waiting to hear them all): what the sheet shows, written up as one by
   // a fresh model and read like a status report, a section at a time; once written, the replies it covered leave the
-  // line as one clearing, with Clear's Undo. One at a time: a tap while one is written takes that one up.
+  // line as one clearing, with Clear's Undo. It is read before the line goes on, and one asked for while another is
+  // written or read comes after it (R362: the second used to take the first's place, its replies already cleared).
   async function summarize(xs) {
-    if (summing && !summing.failed) return;
-    const byP = {}; xs.forEach((x) => { (byP[x.p] = byP[x.p] || []).push(...x.b.map(([k]) => k)); });
     if (!xs.length) return;
-    summing = {n: xs.length}; drawnSheet = ''; changed();
+    const byP = {}; xs.forEach((x) => { (byP[x.p] = byP[x.p] || []).push(...x.b.map(([k]) => k)); });
+    const ps = Object.keys(byP), one = {tag: Math.random().toString(36).slice(2), n: xs.length, keys: byP, state: 'writing', j: 0,
+      name: ps.length === 1 ? (L.projects[ps[0]] || {}).name || '' : '', asked: Date.now()};
+    sumFailed = null; sums.push(one); keepSums(); drawnSheet = ''; changed();
     let rec = null;
     try { const r = await fetch('/line/summary', {method: 'POST', body: new URLSearchParams({keys: JSON.stringify(byP)})});
       rec = await r.json(); } catch (e) {}
-    if (rec && rec.n) summing.n = rec.n;
-    for (let i = 0; rec && rec.id && rec.state === 'writing' && i < 240; i++) {
-      await new Promise((ok) => setTimeout(ok, 2500));
-      try { const r = await fetch('/line/summary?id=' + encodeURIComponent(rec.id), {cache: 'no-store'}); if (r.ok) rec = await r.json(); } catch (e) {}
+    if (rec && rec.id) { one.id = rec.id; one.n = rec.n || one.n; keepSums(); }
+    return written(one, rec);
+  }
+  // from its first word to its place in the order: waited for, its replies cleared, and read if it is next
+  async function written(one, rec) {
+    for (let i = 0; one.id && (!rec || rec.state === 'writing') && i < 240; i++) {
+      await new Promise((ok) => after(ok, 1500));
+      try { const r = await fetch('/line/summary?id=' + encodeURIComponent(one.id), {cache: 'no-store'}); if (r.ok) rec = await r.json(); else if (r.status === 404) break; } catch (e) {}
     }
     if (!rec || rec.state !== 'done') {
-      summing = {n: xs.length, failed: (rec && rec.error) || 'the board could not be reached'}; drawnSheet = ''; changed();
-      setTimeout(() => { if (summing && summing.failed) { summing = null; drawnSheet = ''; changed(); } }, 12e3);
-      return;
+      sums = sums.filter((x) => x !== one); keepSums();
+      const failed = sumFailed = {n: one.n, name: one.name, why: (rec && rec.error) || 'the board could not be reached'};
+      after(() => { if (sumFailed === failed) { sumFailed = null; drawnSheet = ''; changed(); } }, 12e3);
+      drawnSheet = ''; changed(); sumNext(); return look();
     }
-    summing = null;
-    const covered = rec.keys || byP, gone = visible().filter((x) => (covered[x.p] || []).some((k) => x.b.some(([b]) => b === k)));
-    await clearRows(gone);
-    shutSheet();
-    readDocument('/line/summary/audio?id=' + encodeURIComponent(rec.id));
+    const covered = rec.keys || one.keys;
+    one.state = 'ready'; keepSums();
+    // only the parts it was written from: one that landed in a reply meanwhile stays to be heard
+    const gone = unheard().map((x) => ({...x, b: x.b.filter(([k]) => (covered[x.p] || []).includes(k))})).filter((x) => x.b.length);
+    const cleared = clearRows(gone);
+    sumNext(); changed();
+    return cleared;
+  }
+  // The first summary asked for, read once it is written and no document is being read; held where the one before was
+  function sumNext(held = false) {
+    const one = sums[0];
+    if (!one || one.state !== 'ready' || (N && N.document) || replaying) return false;
+    if (!sheet.hidden && touchHere <= one.asked) shutSheet();      // left open where the person is choosing in it
+    readDocument('/line/summary/audio?id=' + encodeURIComponent(one.id), one, held);
+    return true;
   }
   async function undoClear() {
     const u = get('lineundo'); put('lineundo', null);
@@ -6614,7 +6669,7 @@ PLAYER = """
     if (pending.pause) { playing = false; paused = true; why = pending.pause; humSync(); save(); return changed(); }
     begin(0, 0);
   }
-  async function readDocument(url) {
+  async function readDocument(url, sum = null, held = false) {
     const u = new URL(url, location.href);
     // a document in a project, or a status report (read in colony's voice, its parts as sections)
     const report = {'/reports/audio': 'Status report', '/line/summary/audio': 'Summary'}[u.pathname];
@@ -6623,16 +6678,21 @@ PLAYER = """
     const mine = opening, controller = new AbortController(); documentRequest = controller;
     N = {id: 'document:' + mine, p: u.searchParams.get('p') || '', name: report || 'Document', document: true, pending: true,
       tapped: true, sections: [], blocks: [], j: 0, piece: 0};
-    playing = true; paused = false; why = null; loading = true; now = null; via = ''; humSync('a document'); changed();
+    if (sum) N.sum = sum.tag;
+    playing = true; paused = held; why = held ? 'person' : null; loading = true; now = null; via = ''; humSync('a document'); changed();
     let got = null;
-    try { const r = await fetch(u.href, {cache: 'no-store', signal: controller.signal}); if (r.ok) got = await r.json(); } catch (e) {}
+    // a summary's replies have left the line: its words are asked for again for a minute (a board restarting)
+    for (let i = 0; !got && i < (sum ? 20 : 1) && mine === opening && !controller.signal.aborted; i++) {
+      if (i) await new Promise((ok) => after(ok, 3000));
+      try { const r = await fetch(u.href, {cache: 'no-store', signal: controller.signal}); if (r.ok) got = await r.json(); else if (r.status < 500) break; } catch (e) {} }
     if (mine !== opening || controller.signal.aborted || !N || !N.document) return false;
     documentRequest = null;
     if (!got || !got.blocks || !got.blocks.length) { replyDone(); return false; }
     N.p = got.key || N.p; N.name = got.title; N.projectName = (L.projects[N.p] || {}).name || (listed().find((x) => x.key === N.p) || {}).name || got.project; N.kvoice = got.voice; N.kokoro = got.kokoro;
     N.blocks = got.blocks; N.sections = got.sections; N.pending = false; loading = false;
-    if (paused) { playing = false; save(); changed(); return true; }
-    begin(0, 0); return true;
+    const at = sum && sum.j < N.blocks.length ? sum.j : 0;         // taken up at the part it was left in
+    if (paused) { N.j = at; playing = false; save(); changed(); return true; }
+    begin(at, 0); return true;
   }
   function documentSection(start) {
     if (!N || !N.document || N.pending || !N.sections.some((s) => s.start === start)) return;
@@ -7038,7 +7098,9 @@ PLAYER = """
     if (!allowing) allowing = new Promise((ok) => {
       sound(hum).then(() => { unlocked = true; claim(); ok(); }).catch(() => on(document, 'pointerdown', () => { unlocked = true; ok(); }, {once: true, capture: true})); });
     allowing.then(() => { allowing = null; go(); humSync('the page opened'); }); };
-  const save = () => { const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {direct: S.direct, want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
+  const save = () => { const one = N && N.sum && !N.pending && sums.find((x) => x.tag === N.sum);
+    if (one) { one.j = N.j; one.held = paused && why === 'person'; keepSums(); }
+    const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {direct: S.direct, want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
     interrupted: why === 'phone', sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
     document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
@@ -7273,6 +7335,12 @@ PLAYER = """
       if (was.sounding && aloud() && !autoPaused() && Date.now() - was.saved < 90e3) { const restored = N, mine = opening; resuming = true;
         whenAllowed(() => { if (mine === opening && N === restored && !playing && !paused && !why) begin(N.j, N.piece); }); }
     } else put('linenow', null); } catch (e) {}
+  // summaries this page was asked for before it reloaded: waited for or read on, in their order
+  try { sums = (JSON.parse(sessionStorage.getItem('linesums')) || []).filter((x) => x && x.id && x.keys && Date.now() - x.asked < 12 * 3600e3); keepSums();
+    const sounding = !!(get('linenow') || {}).sounding;
+    sums.filter((x) => x.state === 'writing').forEach((x) => written(x, null));
+    if (sumNext(!!(sums[0] && sums[0].held)) && back && sounding) back.sounding = true;
+  } catch (e) {}
   // Auto on as the page opens: start the queue as soon as the phone permits sound.
   draw();
   Promise.resolve(look()).then(() => { if (aloud() && !N && !resting) rest('the page opened', (ok) => { if (ok) arrivals(); }); });
@@ -8831,6 +8899,17 @@ def unclear(plist, clear, dev="", view=""):
 
 
 HEARD = ("heard", "skipped", "seen", "answered")       # the marks History lists a reply by
+
+
+TOUCHED = {"at": 0.0}
+
+
+def touched(ago=""):
+    """Seconds since anyone last touched the board, on any device, or None where no page has said since it started. A page
+    says how long ago its own last touch was as it looks at the line; Auto on another device goes by the latest."""
+    if ago.isdecimal():
+        TOUCHED["at"] = max(TOUCHED["at"], time.time() - int(ago))
+    return round(time.time() - TOUCHED["at"]) if TOUCHED["at"] else None
 
 
 def heard_list(plist, most=20, before="", past=""):
@@ -16425,13 +16504,18 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(line(plist, (q.get("dev") or [""])[0], (q.get("arm") or [""])[0])).encode()
             # unchanged since the page last looked: said in a line, so the phone neither fetches nor compares it again
             tag = '"' + hashlib.sha1(body).hexdigest()[:16] + '"'
+            ago = touched((q.get("touched") or [""])[0])      # beside the line, not in it: a touch changes no tag
             if self.headers.get("If-None-Match") == tag:
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", "no-store")
+                if ago is not None:
+                    self.send_header("X-Touched", str(ago))
                 self.end_headers()
                 return
             self.send_response(200)
+            if ago is not None:
+                self.send_header("X-Touched", str(ago))
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("ETag", tag)

@@ -14626,6 +14626,106 @@ const assert = require('node:assert/strict');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_auto_holds_after_three_hours_without_a_touch_and_one_tap_goes_on(self):
+        # g497a661c: a phone read aloud for hours after its last touch, marking replies heard
+        script = r"""
+const assert = require('node:assert/strict');
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const page = await context.newPage(); page.setDefaultTimeout(9000);
+  const n = 8000, wav = Buffer.alloc(44 + n, 0x80);            // a second of silence, as a clip
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write('data', 36); wav.writeUInt32LE(n, 40);
+  const t0 = Date.now(), at = i => new Date(t0 - 3600e3 + i * 1000).toISOString(), part = i => ['k' + i, at(i)];
+  let line = [{p: '0', t: 't1', b: Array.from({length: 14}, (_, i) => part(i + 1))}], elsewhere = null;
+  const heard = [], told = [];
+  await context.route('**/voice?**', r => r.fulfill({body: wav, contentType: 'audio/wav'}));
+  await context.route('**/chat/line?**', r => { const x = new URL(r.request().url()).searchParams.get('touched'); if (x !== null) told.push(+x);
+    return r.fulfill({json: {line, total: line.length, ready: true, projects: {0: {name: 'shop', voice: 'am_echo'}}},
+      headers: elsewhere === null ? {} : {'X-Touched': String(elsewhere)}}); });
+  await context.route('**/chat/text?**', r => r.fulfill({json: {blocks: new URL(r.request().url()).searchParams.get('k')
+    .split(',').map(k => ({k, text: 'Part ' + k + ' of the reply.'}))}}));
+  await context.route('**/chat/heard', r => { const f = new URLSearchParams(r.request().postData());
+    if (f.get('how') === 'heard') Object.values(JSON.parse(f.get('keys'))).flat().forEach(k => heard.push(k));
+    line = line.map(x => ({...x, b: x.b.filter(([k]) => !heard.includes(k))})).filter(x => x.b.length);
+    return r.fulfill({json: {}}); });
+  await context.addInitScript(() => {
+    const real = Date.now.bind(Date), si = window.setInterval;
+    Date.now = () => real() + (+sessionStorage.getItem('ahead') || 0);
+    window.setInterval = (f, ms, ...a) => si.call(window, f, ms === 30e3 ? 200 : ms, ...a);
+    if (!localStorage.getItem('aloud')) localStorage.setItem('aloud', '1');
+  });
+  const later = h => page.evaluate(h => sessionStorage.setItem('ahead', String((+sessionStorage.getItem('ahead') || 0) + h * 3600e3)), h);
+  const state = () => page.evaluate(() => { const s = colonyPlayer.state(); return {k: s.reading?.k, playing: s.playing, paused: s.paused, able: s.able, silence: s.silence}; });
+  const sounding = k => page.waitForFunction(k => { const s = colonyPlayer.state(); return s.playing && !s.paused && (!k || s.reading?.k === k); }, k);
+  await page.goto(process.argv[1] + '/inbox');
+  await sounding('k1');
+  const next = async () => { const k = (await state()).k;       // it goes on to a part after this one, sounding
+    await page.waitForFunction(k => { const s = colonyPlayer.state(); return s.playing && !s.paused && s.reading.k !== k; }, k); };
+  await later(2.9); await next();                              // under three hours: it reads on
+  elsewhere = 60; await page.waitForResponse(/chat\/line/); await page.waitForTimeout(100);
+  await later(1); await next();                                // over, but another device was touched an hour ago
+  elsewhere = null; await later(3.1);
+  const name = page.locator('#cplayer .cpname');
+  await page.waitForFunction(() => /paused after 3 hours/.test(document.querySelector('#cplayer .cpname').textContent));
+  const held = await state(), n0 = heard.length;
+  assert(!held.playing && held.paused && !held.silence && !held.able, 'held, the phone\'s sound let go: ' + JSON.stringify(held));
+  assert(!heard.includes(held.k), 'the part it holds before is not heard');
+  if (process.argv[2]) await page.screenshot({path: process.argv[2] + '/away.png'});
+  await page.waitForTimeout(2500);
+  assert.equal(heard.length, n0, 'nothing more is marked heard');
+  await page.reload();                                         // the page refreshing by itself starts nothing
+  await page.waitForFunction(() => window.colonyPlayer?.state().reading);
+  await page.waitForTimeout(2500);
+  assert.equal(heard.length, n0); assert(!(await state()).playing, 'still held after a reload');
+  assert.equal(told.length, 0, 'a touch heard of from elsewhere is not told again');
+  await page.locator('#cplayer .cphold').tap();                // one tap: on from the part it held before
+  await sounding(held.k);
+  await page.waitForFunction(() => !colonyPlayer.state().reading, null, {timeout: 20000});
+  assert.deepEqual(heard, Array.from({length: 14}, (_, i) => 'k' + (i + 1)), 'every part heard once');
+  assert(told.length >= 1 && told[0] < 30, 'the board was told of the tap: ' + told);
+  // between replies: let go, a reply that lands stays unheard, and a tap on the page takes it up
+  await page.waitForFunction(() => colonyPlayer.state().resting);
+  await later(3.1);
+  await page.locator('.cppill.held').waitFor();
+  line = [{p: '0', t: 't2', b: [part(20)]}];
+  await page.waitForFunction(() => document.querySelector('.cpcount').textContent === '1');
+  await page.waitForTimeout(1500);
+  assert(!(await state()).playing && !heard.includes('k20'), 'the new reply waits');
+  await page.locator('h1').first().tap();                       // anywhere on the page
+  await sounding('k20');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get("COLONY_R361_SHOTS", "")],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_touch_on_one_device_reaches_the_others_beside_the_line(self):
+        port = self.server()
+        def look(query="", tag=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/chat/line?dev=a{query}", headers={"If-None-Match": tag} if tag else {})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.headers
+            except urllib.error.HTTPError as err:
+                return err.code, err.headers
+        with patch.dict(board.TOUCHED, {"at": 0.0}):
+            code, head = look()
+            self.assertEqual((code, head["X-Touched"]), (200, None), "no touch said yet")
+            code, head = look("&touched=40", head["ETag"])
+            self.assertEqual(code, 304, "a touch changes no line")
+            self.assertIn(int(head["X-Touched"]), range(40, 45))
+            self.assertIn(int(look("&touched=9000")[1]["X-Touched"]), range(40, 45), "the latest touch stands")
+            self.assertIn(int(look("&touched=soon")[1]["X-Touched"]), range(40, 45), "a malformed one says nothing")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_a_reply_shown_on_screen_stays_in_the_line_until_it_is_heard_skipped_or_cleared(self):
         # g55a5c5c3's rule taken back (the person, Nov 19): replies they came upon on screen, and wanted to hear, left
         # the line; now only hearing, skipping or clearing takes one out
@@ -19710,7 +19810,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     && /Play all 3/.test(halves[0].text) && /Summarize all/.test(halves[1].text), 'Play and Summarize all share its room: ' + JSON.stringify(halves));
   await sum.tap();
   await page.waitForFunction(() => /Writing a summary of 3 replies/.test(document.querySelector('.cpsumsay').textContent), null, {timeout: 3000});
-  assert(await sum.isDisabled(), 'one at a time');
+  assert(await page.locator('.cpmain .cprows li').count() === 0, 'what is being summarized is out of the line meanwhile');
   await page.waitForFunction(() => document.querySelector('.cpsheet').hidden, null, {timeout: 15000});
   const now = await page.evaluate(() => ({name: document.querySelector('.cpname').textContent, count: document.querySelector('.cppill').textContent}));
   assert(/Summary/.test(now.name), 'the summary plays: ' + JSON.stringify(now));
@@ -19726,6 +19826,98 @@ const {chromium} = require('/opt/colony-test-playwright');
         port = self.serve()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_summaries_play_one_after_another_in_the_order_asked(self):
+        # R362 (the person, Dec 22): a second summary took the first's place, and the first's replies had left the line
+        from colony import line_summary, voice
+        shop, garden = self.project("shop"), self.project("garden")
+        for root, said in ((shop, "Shop"), (garden, "Garden")):
+            self.talk(root, *[x for n in range(3) for x in (("you", self.at(10, n * 2), f"q{n}"), ("say", self.at(10, n * 2 + 1), f"{said} {n}."))])
+        self.talk(self.root, ("you", self.at(10, 0), "a"), ("say", self.at(10, 30), "Fern is planted."))
+        def writer(brief, here):
+            first = "# shop (" in brief
+            time.sleep(4 if first else .5)                     # the second is ready before the first
+            return {"text": "## In short\nOne.\n\n## More\nTwo.", "model": "m"}
+        wav = io.BytesIO()
+        import wave
+        with wave.open(wav, "wb") as w:
+            w.setnchannels(1), w.setsampwidth(1), w.setframerate(8000), w.writeframes(b"\x80" * 16000)
+        for patcher in (patch.object(line_summary, "write", writer), patch.object(voice, "ready", return_value=True), patch.object(voice, "warm")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome',
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required']});
+  const [base, wav, shots] = process.argv.slice(1), assert = (ok, why) => { if (!ok) throw new Error(why); };
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  await context.route('**/voice?**', r => r.fulfill({body: Buffer.from(wav, 'base64'), contentType: 'audio/wav'}));
+  const page = await context.newPage(); page.setDefaultTimeout(12000);
+  const name = () => page.evaluate(() => document.querySelector('#cplayer .cpname').textContent);
+  const reads = (re) => page.waitForFunction((re) => { const s = colonyPlayer.state(); return new RegExp(re).test(document.querySelector('#cplayer .cpname').textContent) && s.playing && !s.paused; }, re);
+  const lines = () => page.evaluate(() => [...document.querySelectorAll('.cpmain .cprows li b')].map((b) => b.textContent));
+  const say = (re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector('.cpsumsay').textContent), re);
+  await page.addInitScript(() => localStorage.setItem('aloud', '0'));
+  await page.goto(base + '/');
+  await page.waitForFunction(() => /7/.test(document.querySelector('.cppill').textContent));
+  await page.locator('.cppill').tap();
+  const chip = (n) => page.locator('.cpchips button', {hasText: n});
+  await chip('shop').tap();
+  await page.locator('.cpsum').tap();
+  await say('Writing a summary of 3 replies from shop. It plays first');
+  assert(!(await lines()).includes('shop'), 'its replies are out of the line at once');
+  await chip('garden').tap();
+  await page.locator('.cpsum').tap();                          // the second, while the first is being written
+  await say('Summaries, in order: shop .being written., garden .ready.');
+  assert(!(await page.evaluate(() => colonyPlayer.state().playing)), 'the second waits for the first, though it is ready');
+  if (shots) await page.screenshot({path: shots + '/order.png'});
+  await reads('Summary of 3 replies from shop.*1 more');
+  if (await page.locator('.cpsheet').isVisible()) await page.locator('.cpx').tap();
+  if (shots) await page.screenshot({path: shots + '/first.png'});
+  // paused, the first stays the first; a reload loses neither
+  await page.locator('#cplayer .cphold').tap();
+  await page.waitForTimeout(3000);
+  assert(/from shop/.test(await name()), 'the second does not take over a paused one: ' + await name());
+  await page.reload();
+  await page.waitForFunction(() => /from shop.*paused/.test(document.querySelector('#cplayer .cpname').textContent));
+  await page.locator('#cplayer .cphold').tap();
+  await reads('Summary of 3 replies from shop');
+  await reads('Summary of 3 replies from garden');             // heard to its end, the next by itself
+  await page.waitForFunction(() => document.querySelector('#cplayer').classList.contains('cpidle'), null, {timeout: 20000});
+  await page.locator('.cppill').tap();
+  assert((await lines()).length === 1, 'the line keeps what no summary covered: ' + await lines());
+  assert(await page.locator('.cpsumsay').isHidden(), 'nothing left to say of summaries');
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        port = self.serve()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', base64.b64encode(wav.getvalue()).decode(),
+                                 os.environ.get("COLONY_R362_SHOTS", "")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_two_summaries_are_written_side_by_side_and_the_same_replies_once(self):
+        from colony import line_summary
+        shop = self.project("shop")
+        self.talk(self.root, ("you", self.at(10, 0), "a"), ("say", self.at(10, 1), "Fern is planted."))
+        self.talk(shop, ("you", self.at(10, 0), "b"), ("say", self.at(10, 2), "Open till six."))
+        got, plist, go = self.line(), board.projects(board.registry()), threading.Event()
+        self.addCleanup(go.set)
+        writer = lambda brief, here: go.wait(20) and {"text": "Done.", "model": "m"}
+        one, two = ({p: self.keys(got, p)} for p in ("0", "1"))
+        first = line_summary.start(plist, one, writer=writer)
+        second = line_summary.start(plist, two, writer=writer)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(line_summary.start(plist, one, writer=writer)["id"], first["id"], "asked for again: the one being written")
+        self.assertIn("from shop, ", line_summary.audio(dict(second, text="Done."))["title"], "one project's says whose")
+        go.set()
+        for rec in (first, second):
+            for _ in range(200):
+                if line_summary.get(rec["id"])["state"] == "done":
+                    break
+                time.sleep(.05)
+            self.assertEqual(line_summary.get(rec["id"])["state"], "done")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_projects_in_auto_are_ticked_in_the_sheet_and_one_left_out_waits_under_its_own_chip(self):

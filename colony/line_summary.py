@@ -4,7 +4,8 @@ the player reads it as it reads a status report (R150), a section at a time. The
 one clearing, with Clear's Undo; they stay in each chat and in History.
 
 The writer is the status report's: one fresh, stateless call on colony's routine tier, handed the replies' words alone,
-with no tools. One summary is written at a time; each is kept, with the brief it was given."""
+with no tools. Asked for again while it is written, the same replies are one summary; others are written beside it
+(R362), and the player reads them in the order asked. Each is kept, with the brief it was given."""
 import json
 import secrets
 import threading
@@ -171,12 +172,13 @@ def _when(at):
 
 def start(plist, keys, writer=None, wait=False):
     """Begin a summary of the replies asked for, in the background: its record ({"id", "state", "n"}), or the one
-    already being written; None where nothing asked for is in the line."""
+    already being written of them; None where nothing asked for is in the line."""
     text, n, names = gather(plist, keys)
     if not n:
         return None
     with _lock:
-        running = next((r for r in (get(p.stem) for p in folder().glob("*.json")) if r and r.get("state") == "writing"),
+        running = next((r for r in (get(p.stem) for p in folder().glob("*.json")) if r and r.get("state") == "writing"
+                        and all(set(ks) <= set((r.get("keys") or {}).get(p, ())) for p, ks in keys.items())),
                        None) if folder().is_dir() else None
         if running:
             return running
@@ -222,6 +224,7 @@ def write(brief, here):
 def audio(rec):
     """A summary for the board's document player: its parts as sections, so ⏭ and ⏮ step through them."""
     from . import document_audio
-    title = (f"Summary of {rec['n']} {'reply' if rec['n'] == 1 else 'replies'}, "
+    names = rec.get("projects") or []
+    title = (f"Summary of {rec['n']} {'reply' if rec['n'] == 1 else 'replies'}{' from ' + names[0] if len(names) == 1 else ''}, "
              + time.strftime("%-I:%M %p", time.localtime(board.iso_epoch(rec["at"]))))
     return document_audio.ingest(f"# {title}\n\n{rec.get('text') or ''}", title)
