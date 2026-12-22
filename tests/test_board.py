@@ -4375,6 +4375,7 @@ class CarryOnTest(BoardBase):
             self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "leadership"]), 1)
             self.assertFalse(board.notices())
             self.assertEqual(board.own_rows(), before)
+            self.assertFalse(typed, "the note is the one word it gets: no carry-on besides")
 
     def test_stall_respects_wakes_decisions_pauses_background_work_and_ready_work(self):
         from colony import carryon, wakes
