@@ -11424,6 +11424,8 @@ class HeldReloadTest(BoardBase):
         with patch.object(lingering, "_entry", entry):
             self.held()
             self.passes(3, later=1200)
+            self.helper(finished=True, starts=False)         # the agent's own run, the same
+            self.passes(3, later=1200)
         self.assertEqual(self.typed, [])
 
     def test_no_reload_due_says_nothing(self):

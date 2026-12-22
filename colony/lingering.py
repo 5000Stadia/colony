@@ -483,7 +483,7 @@ def line(items, now):
 def holds_reload(root, name, why, idle, snap, now=None):
     """Called by the watcher while a reload is due and only what runs behind this console holds it, idle since `idle`:
     once that has lasted HOLD, one line tells its agent what it is, once for each process. While a helper is at work,
-    or a run one left behind still computes (its end wakes it), nothing is said. Nothing is ever stopped. Found Dec 21:
+    or a run still computes, whoever started it (its end wakes them), nothing is said. Nothing is ever stopped. Found Dec 21:
     a finished helper's loop, waiting for a file that could never come, held a reload for hours unsaid."""
     from . import providers, work
     now = time.time() if now is None else now
@@ -499,7 +499,7 @@ def holds_reload(root, name, why, idle, snap, now=None):
         return
     by = providers.of(root).starters(root, name, items, snap, now)
     was, h["cpu"] = h["cpu"], {i["key"]: i["cpu"] for i in items}
-    if by is None or any(i["pid"] in by and i["cpu"] - was.get(i["key"], i["cpu"]) >= STIR for i in items):
+    if by is None or any(i["cpu"] - was.get(i["key"], i["cpu"]) >= STIR for i in items):
         h["since"] = now
         return
     if now - h["since"] >= HOLD and console.type_into(name, held_line(items, by, why, now - h["since"], now)):
