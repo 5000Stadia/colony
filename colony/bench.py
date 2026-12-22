@@ -526,8 +526,9 @@ def plan_text(root, kept=None):
                if hand.caught(p, root) else "")
             + " Once you have weighed a helper's work, say how it turned out, by the id its start or report gave: "
             "`colony job ID accepted|corrected|redone` (corrected: `--by builder|review|live|person`, who found the "
-            "fault; a fault you fixed yourself is corrected, `--by review`; `--item R#` where its brief named none). Unsaid, it counts as unknown; `colony jobs R#` shows "
-            "what an item's helpers cost and how they turned out."
+            "fault; a fault you fixed yourself is corrected, `--by review`; `--item R#` where its brief named none). Say it again if a later check finds a serious "
+            "fault in that job. Unsaid, it counts as unknown; `colony jobs R#` shows what an item's helpers cost and how they turned out."
+            # said again: in 54 of 126 checked jobs the word was older than the check's report (Praxis R4, Dec 22, R191)
             # R194's notes on how models did are no longer handed back here, nor asked for: in two weeks 519 were
             # written and none was seen used (the Dec 9 reading; the person's yes, gate g0510370f); --note is still taken
             + (" " + trial if (trial := jobs.trial_guidance(root)) else "")
