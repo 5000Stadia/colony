@@ -250,7 +250,8 @@ def hold(root, member, *, include_refresh=True):
     if include_refresh and context.refreshing(member):
         return 'context refresh'
     for source in g['members']:
-        if any(board.due(gate) and (not gate.get('item') or gate['item'] in c['items']) for gate in board.gates(Path(source))):
+        # one its agent is still checking against earlier answers (R313) holds the work as it will on their list
+        if any((board.due(gate) or board.checking(gate)) and (not gate.get('item') or gate['item'] in c['items']) for gate in board.gates(Path(source))):
             return 'blocking decision'
         if source == member and board.asks(Path(source)):
             return 'question for the person'

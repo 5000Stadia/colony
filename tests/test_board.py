@@ -13006,7 +13006,7 @@ class NoHoursTest(HoursBase):
 
 
 class EarlierAnswersTest(HoursBase):
-    """R313: `colony gate` shows the agent what the person already answered before its card goes up."""
+    """R313: `colony gate` shows the agent what the person already answered on the item, and holds its card a few minutes meanwhile."""
 
     def setUp(self):
         super().setUp()
@@ -13025,46 +13025,62 @@ class EarlierAnswersTest(HoursBase):
         return gate["id"]
 
     def ask(self, *args):
-        """(exit status, what it says, whether a card went up)"""
+        """(whether its card is held, what the agent is told, the card)"""
         from colony import cli, continuation
-        before = len(board.gates(self.root))
-        with self.clock(12), patch.object(board, "root_of", return_value=self.root), patch.object(continuation, "tick"), \
+        before = {g["id"] for g in board.gates(self.root)}
+        with self.clock(12), patch.object(board, "root_of", return_value=self.root), patch.object(continuation, "tick") as self.tick, \
                 redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
-            code = cli.main(["gate", *args])
-        return code, out.getvalue() + err.getvalue(), len(board.gates(self.root)) > before
+            self.assertEqual(cli.main(["gate", *args]), 0, err.getvalue())
+            [gate] = [g for g in board.gates(self.root) if g["id"] not in before]
+        return bool(gate["not_yet"]), out.getvalue(), gate
 
-    def log(self):
-        return board.read(self.root, "earlier-answers.jsonl")
-
-    def test_an_answer_on_the_same_item_is_shown_before_the_card_and_new_puts_it_up(self):
+    def test_an_answer_on_the_same_item_is_shown_and_the_card_reaches_them_by_itself(self):
+        from colony import inbox, progress
         first = self.settled("Which pot?", "R2", comment="the big one")
-        code, said, up = self.ask("Which pot for the ferns?", "--item", "R2")
-        self.assertEqual((code, up), (2, False))
-        self.assertTrue(said.startswith("NOT put up"), said)
+        held, said, gate = self.ask("Which pot for the ferns?", "--item", "R2")
+        self.assertTrue(held)
+        self.assertTrue(said.startswith("Their earlier answers here"), said)
         self.assertIn(f"- {first}, Oct 1: Which pot? -> Clay (the big one)\n", said)
-        self.assertIn('--new "what is different"', said)
-        self.assertEqual(self.ask("Which pot for the ferns?", "--item", "R2", "--new", " ")[::2], (2, False))
-        code, said, up = self.ask("Which pot for the ferns?", "--item", "R2", "--new", "ferns want more water")
-        self.assertEqual((code, up), (0, True))
-        self.assertNotIn(first, said)
-        gate = board.gates(self.root)[-1]
-        self.assertEqual(gate["new"], "ferns want more water")
-        self.assertNotIn("ferns want more water", board.gate_body(self.root, 0, gate, "/"), "a record, not the person's to read")
-        shown, new = self.log()
-        self.assertEqual((shown["type"], shown["ids"], new["type"], new["gate"]), ("shown", [first], "new", gate["id"]))
-        self.assertEqual(shown["ask"], new["ask"])
+        self.assertIn("Anything they have said since wins over these", said)
+        self.assertIn(f"colony gate --withdraw {gate['id']}", said)
+        self.assertIn("do not proceed on it until the answer arrives", said, "it is still theirs to decide")
+        self.assertEqual(self.tick.call_args.kwargs, {"forced_hold": "blocking decision"}, "the work it blocks waits meanwhile")
+        self.assertEqual(gate["earlier"], [first])
+        self.assertNotIn(first, board.gate_body(self.root, 0, gate, "/"), "a record, not the person's to read")
+        with self.clock(12):
+            now = next(g for g in board.gates(self.root) if g["id"] == gate["id"])
+            self.assertFalse(board.due(now))
+            self.assertTrue(board.checking(now))
+            self.assertEqual(inbox.dated_gates(self.root), [], "nor listed as one for a day to come")
+        with self.clock(12, 6):
+            now = next(g for g in board.gates(self.root) if g["id"] == gate["id"])
+            self.assertTrue(board.due(now), "left alone, it goes to them")
+            self.assertFalse(board.checking(now))
+
+    def test_a_card_an_answer_settles_is_taken_back_and_never_reaches_them(self):
+        first = self.settled("Which pot?", "R2")
+        gate = self.ask("Which pot, once more?", "--item", "R2")[2]
+        board.withdraw_gate(self.root, gate["id"], f"settled by {first}")
+        with self.clock(13):
+            self.assertFalse(any(board.due(g) for g in board.gates(self.root)))
+
+    def test_one_dated_ahead_by_its_agent_keeps_its_day(self):
+        self.settled("Which pot?", "R2")
+        gate = self.ask("Which pot?", "--item", "R2", "--from", "2030-01-05")[2]
+        self.assertTrue(gate["from"].startswith("2030-01"))
+        self.assertFalse(board.checking(gate))
 
     def test_a_cited_older_card_leads_to_later_answers_on_its_item(self):
         cited = self.settled("Which pot?", "R2")
-        self.assertTrue(self.ask("Which soil?", "--item", "R3", "--why", f"Follows {cited}.")[2], "nothing later than the one cited")
+        self.assertFalse(self.ask("Which soil?", "--item", "R3", "--why", f"Follows {cited}.")[0], "nothing later than the one cited")
         later = self.settled("Which pot after all?", "R2", "Plastic", day=2)
-        for args in (("--why", f"Follows {cited}."), ("--told", f"See {cited}")):
-            code, said, up = self.ask("Which soil?", "--item", "R3", *args)
-            self.assertEqual((code, up), (2, False))
+        for args in (("--why", f"Follows {cited}."), ("--told", f"See {cited}", "--why", "It decides the soil")):
+            held, said, _ = self.ask("Which soil?", "--item", "R3", *args)
+            self.assertTrue(held)
             self.assertIn(later, said)
             self.assertNotIn(cited, said)
-        self.assertFalse(self.ask(f"Which soil, given {cited}?")[2], "in the question itself, with no item")
-        self.assertTrue(self.ask("Which soil?", "--item", "R3")[2])
+        self.assertTrue(self.ask(f"Which soil, given {cited}?")[0], "in the question itself, with no item")
+        self.assertFalse(self.ask("Which soil?", "--item", "R3")[0])
         (self.root / "roadmap").mkdir(exist_ok=True)
         (self.root / "roadmap" / "R3.md").write_text(f"Approved in {cited}.\n")
         self.assertIn(later, self.ask("Which soil?", "--item", "R3")[1], "cited in the item's own notes")
@@ -13074,10 +13090,9 @@ class EarlierAnswersTest(HoursBase):
         (other / ".board").mkdir(parents=True)
         gate = board.add_gate(other, "Which pot?", "R2")
         board.answer_gate(other, gate["id"], "Clay", tell=False)
-        code, said, up = self.ask("Which pot?", "--item", "R2", "--why", f"See {gate['id']}")
-        self.assertEqual((code, up), (0, True))
+        held, said, _ = self.ask("Which pot?", "--item", "R2", "--why", f"See {gate['id']}")
+        self.assertFalse(held)
         self.assertNotIn("Clay", said)
-        self.assertEqual(self.log(), [])
 
     def test_only_what_the_person_answered_counts(self):
         with self.clock(9, day=1):
@@ -13088,40 +13103,36 @@ class EarlierAnswersTest(HoursBase):
             board.clear_gate(self.root, cleared)
             for gid, author in ((stood, {"author": "colony"}), (hold, {})):
                 board.append(self.root, "gates.jsonl", dict(type="answer", of=gid, at=board.now(), text="Do it", **author))
-        code, said, up = self.ask("Which pot?", "--item", "R2")
-        self.assertEqual((code, up), (0, True))
-        self.assertNotIn("NOT put up", said)
+        held, said, _ = self.ask("Which pot?", "--item", "R2")
+        self.assertFalse(held)
+        self.assertNotIn("earlier answers", said)
 
-    def test_the_card_it_reframes_does_not_stop_it_nor_what_that_one_was_already_new_to(self):
+    def test_asking_it_again_whole_is_not_held_by_the_same_answers_twice(self):
         first = self.settled("Which pot?", "R2")
-        self.assertTrue(self.ask("Which pot, clay or plastic?", "--item", "R2", "--reframes", first)[2])
+        self.assertFalse(self.ask("Which pot, clay or plastic?", "--item", "R2", "--reframes", first)[0])
         second = self.settled("Which soil?", "R2", day=2)
-        self.assertIn(second, self.ask("Which pot, big or small?", "--item", "R2", "--reframes", first)[1])
-        self.ask("Which pot, big or small?", "--item", "R2", "--new", "its size")
-        third = board.gates(self.root)[-1]["id"]
-        self.assertTrue(self.ask("Which pot size, whole?", "--item", "R2", "--reframes", third)[2])
+        held, said, gate = self.ask("Which pot, big or small?", "--item", "R2", "--reframes", first)
+        self.assertTrue(held)
+        self.assertIn(second, said)
+        self.assertFalse(self.ask("Which pot size, whole?", "--item", "R2", "--reframes", gate["id"])[0])
 
     def test_no_earlier_answer_says_nothing_more_and_neither_does_the_switch_off(self):
         gid = re.compile(r"g[0-9a-f]{8}")
-        code, plain, up = self.ask("Which pot?", "--item", "R2")
-        self.assertEqual((code, up, self.log()), (0, True, []))
+        held, plain, _ = self.ask("Which pot?", "--item", "R2")
+        self.assertFalse(held)
         self.settled("Which pot?", "R2")
         for value in ("off", None):
             self.switch(self.root, value)
-            code, said, up = self.ask("Which pot?", "--item", "R2")
-            self.assertEqual((code, up, gid.sub("", said)), (0, True, gid.sub("", plain)))
-        self.assertEqual(self.log(), [])
+            held, said, gate = self.ask("Which pot?", "--item", "R2")
+            self.assertEqual((held, gid.sub("", said), "earlier" in gate), (False, gid.sub("", plain), False))
 
     def test_at_most_the_three_newest_in_under_900_characters(self):
         long = "words " * 200
         ids = [self.settled(f"Which {long}?", "R2", f"Because {long}", day=day) for day in (1, 2, 3, 4)]
-        said = self.ask("Which pot?", "--item", "R2")[1]
+        said = self.ask("Which pot?", "--item", "R2")[1].split("\ngate g")[0]
         self.assertLess(len(said), 900)
         self.assertEqual(re.findall(r"^- (g\w+)", said, re.M), ids[:0:-1])
         self.assertEqual(len(said.splitlines()), 5)
-        one = board.earlier_notice([g for g in board.gates(self.root) if g["id"] == ids[0]]).splitlines()[1]
-        self.assertGreater(len(one), 380, "one alone keeps its room")
-        self.assertLess(len(one), 430)
 
 
 class PauseTest(HoursBase):

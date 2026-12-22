@@ -2744,17 +2744,17 @@ def gate_lock(root):
 
 def add_gate(root, question, item=None, why="", *, consultation=None, points=None, when=None, default=None, options=(),
              recommended=None, reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None,
-             link=None, sides=None, because="", rule_review=None, new=""):
+             link=None, sides=None, because="", rule_review=None, earlier=None):
     with gate_lock(root):
         return _add_gate(root, question, item, why, consultation=consultation, points=points, when=when, default=default,
                          options=options, recommended=recommended, reframes=reframes, told=told, hold=hold, rule_review=rule_review,
                          verdict=verdict, by=by, rise=rise, not_before=not_before, link=link, sides=sides,
-                         because=because, new=new)
+                         because=because, earlier=earlier)
 
 
 def _add_gate(root, question, item, why, *, consultation, points, when=None, default=None, options=(), recommended=None,
               reframes=None, told="", hold=None, verdict=None, by=None, rise=None, not_before=None, link=None,
-              sides=None, because="", rule_review=None, new=""):
+              sides=None, because="", rule_review=None, earlier=None):
     """A decision put in the person's hands. It may carry a default: what its agent would take, shown with the
     question for them to take in a tap. It never stands by itself (the person's word, 2026-11-11: no choice is made by
     omission); one with consultant points carries none, since each point needs their decision. Its card is all they
@@ -2816,8 +2816,8 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         gate["verdict"] = verdict
     if rule_review:
         gate["rule_review"] = rule_review
-    if (new or "").strip():                          # what sets it apart from their earlier answers (R313): a record only
-        gate["new"] = new.strip()
+    if earlier:                                      # their answers its agent was shown with it (R313): a record only
+        gate["earlier"] = list(earlier)
     if consultation:
         from . import consult
         gate.update(consult=consultation, points=consult.gate_points(root, consultation, points, item, reframes))
@@ -2828,6 +2828,7 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
 
 
 EARLIER_MOST = 890       # characters an earlier-answers notice may take, whatever it found
+EARLIER_HOLD = 5 * 60    # seconds a card with earlier answers waits, for its agent to read them and take it back
 
 
 def earlier_answers(root, item, words, reframes=None):
@@ -2836,7 +2837,7 @@ def earlier_answers(root, item, words, reframes=None):
     Never a withdrawal, a default, a cleared card or a connection's one-time yes, nor the card this one reframes."""
     every = {g["id"]: g for g in gates(root)}
     old = every.get(reframes) or {}
-    since = old["at"] if old.get("new") else ""      # its agent said what was new then: only what came after counts
+    since = old["at"] if old.get("earlier") else ""  # its agent was shown them then: only what came after counts
     cited = [every[i] for i in set(re.findall(r"\bg[0-9a-f]{8}\b", words + "\n" + (item_details(root, item) if item else "")))
              if i in every]
     return sorted((g for g in every.values()
@@ -2847,16 +2848,23 @@ def earlier_answers(root, item, words, reframes=None):
                   key=lambda g: g["answered_at"], reverse=True)
 
 
-def earlier_notice(found):
-    """What the agent reads in place of its card going up: at most three answers, a line each, cut evenly to fit."""
+def checking(g):
+    """A card held only while its agent reads the earlier answers shown with it (not one it dated ahead itself)."""
+    return bool(g.get("earlier") and g.get("not_yet") and epoch(g["from"]) - epoch(g["at"]) <= EARLIER_HOLD)
+
+
+def earlier_notice(gid, found):
+    """What the agent reads as its card goes up with answers already given on its item: at most three, a line each,
+    cut evenly to fit. The card is only held a while, never refused: most cards on an item ask something new."""
     found = found[:3]
     said = lambda g: g["answer"] + (f" ({g['comment']})" if g["comment"] and g["comment"] not in g["answer"] else "")
     for part in range(20, 0, -1):
-        text = "\n".join(["NOT put up: the person already answered on this. Their answers, newest first:",
+        text = "\n".join([f"Their earlier answers here, newest first; gate {gid} reaches them in {EARLIER_HOLD // 60} minutes:",
                           *(f"- {g['id']}, {on_day(g['answered_at'])}: {short(g['question'], 8 * part)} -> "
                             f"{short(said(g), 12 * part)}" for g in found),
-                          "If one settles it, act on it and don't ask. If this asks something new, run the same command "
-                          "again with --new \"what is different\". Whole answers: .board/gates.jsonl."])
+                          "Anything they have said since wins over these. If your question is new, or what you know has "
+                          "changed, do nothing: it goes to them. Only if one plainly settles it: colony gate --withdraw "
+                          f"{gid} \"settled by its id\", and act on that answer. Whole answers: .board/gates.jsonl."])
         if len(text) <= EARLIER_MOST:
             break
     return text
