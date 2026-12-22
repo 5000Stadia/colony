@@ -6508,6 +6508,14 @@ class MonitorTest(BoardBase):
               "read this command differently than it was parsed\n ⚠ Claude Code will automatically block this request in "
               "1:24, to avoid holding up an unattended session\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n")
         self.assertEqual(providers.approving(claude, rm), ["Enter"])
+        cut = (" Code can't follow the directory changes in\n this command, so it can't tell what that\n would remove\n\n"
+               " Do you want to proceed?\n ❯ 1. Yes\n ↑ 20 more lines\n\n tab to amend · ctrl+x ctrl+k … · esc to cancel\n")
+        self.assertEqual(claude.classify(cut), "needs you")
+        self.assertEqual(providers.approving(claude, cut), ["Enter"], "a short console shows only its highlighted option")
+        self.assertIsNone(providers.approving(claude, cut.replace("tab to amend", "Enter to select")), "not a tool's")
+        self.assertIsNone(providers.approving(claude, cut.replace("1. Yes", "2. No")))
+        self.assertIsNone(providers.approving(claude, cut + "─" * 48 + "\n❯ \n" + "─" * 48 + "\n"),
+                          "a copy of one in the transcript, over the box")
         edit = " Do you want to make this edit to ledger.py?\n   1. Yes\n   2. Yes, and don't ask again\n ❯ 3. No\n"
         self.assertEqual(providers.approving(claude, edit), ["Up", "Enter"], "don't ask again, where it's offered")
         asked = (" Do you want to proceed with the migration?\n ❯ 1. Yes\n   2. No\n   3. Type something.\n"

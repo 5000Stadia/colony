@@ -3915,11 +3915,29 @@ def keeping_goal(provider, screen):
     return provider.choose(screen, found[1][1])
 
 
+# PROVIDER: Claude Code. On a short console (a phone's 48 by 24) it cuts a long question's menu to the highlighted
+# option, "↑ 20 more lines" under it (Dec 22: a lead waited there about 90 minutes in all). "tab to amend" is only
+# under a tool's permission question, never under one the agent put to the person.
+CLIPPED_YES = re.compile(r"\bdo you want to [^\n]*\n(?:[^\n]*\n){0,3}?[ \t]*❯ 1\. Yes[ \t]*\n\s*[↑↓] \d+ more lines?[^\n]*\n"
+                         r"\s*[^\n]*\btab to amend\b[^\n]*\s*\Z", re.I)
+
+
+def clipped_yes(provider, screen):
+    """Whether a tool's permission question is on screen with only its highlighted plain Yes showing: choice() needs
+    two options to tell a menu from the input box."""
+    if not isinstance(provider, ClaudeCode):
+        return False
+    lines = screen.splitlines()
+    return bool(CLIPPED_YES.search("\n".join(provider._menu_lines(lines, provider._box(lines))) + "\n"))
+
+
 def approving(provider, screen):
     """The keys that answer a tool's permission question on screen for a project whose sessions the person set to do
     everything unasked (permissions "all"): "Yes, and don't ask again" where it's offered, so the same question
     doesn't come back (the person's word, 2026-11-06), else its plain Yes; never a question the agent put to the
     person (its menu offers to type or chat instead)."""
+    if clipped_yes(provider, screen):
+        return ["Enter"]
     found = provider.choice(screen)
     if not found:
         return None
