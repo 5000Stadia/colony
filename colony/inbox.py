@@ -20,7 +20,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import board, hours
+from . import board, hours, pictures
 
 RISE = 86400                 # a deadline leads the stack from this long before it, unless its gate says longer
 BACK = 3600                  # a deadline item put at the bottom is back on top this soon, sooner as the deadline nears
@@ -416,10 +416,10 @@ def card(x, back="/inbox", *, settings=None):
     if x["by"] is not None:
         due = (f"<span class='due{' near' if now >= x['by'] - x['rise'] else ''}'>"
                f"{'Was due' if now > x['by'] else 'Due'} {e(day(x['by']))}</span>")
-    head = (f"<div class='inhead'><a class='inproj' href='{board.project_url(p)}'>{e(board.name_of(p))}</a>"
-            f"<div class='incontrols'>{board.moment_clock(group, settings)}{play_button(x)}</div>"
-            f"<div class='inmeta'><span class='muted'>{e(holds(group))} · waiting "
-            f"{e(waited(x['since'], now))}{"<span class='inleft'></span>" if len(group) > 1 else ''}</span>{due}</div></div>")
+    head = pictures.heading(
+        p, f"<span class='muted'>{e(holds(group))} · waiting {e(waited(x['since'], now))}"
+           f"{"<span class='inleft'></span>" if len(group) > 1 else ''}</span>{due}",
+        board.moment_clock(group, settings) + play_button(x))
     item = w["gate"].get("item") if w["kind"] == "gate" else w["item"]["id"] if w["kind"] == "verify" else None
     extra = ""
     if item:
@@ -436,12 +436,10 @@ def card(x, back="/inbox", *, settings=None):
             f"<form method='post' action='/inbox/later' class='inlater'>{hidden}<input type='hidden' name='until' value='date'>"
             f"<label>Hide until <input type='date' name='date' value='{tomorrow}' min='{tomorrow}'></label>"
             "<button class='quiet' title='Off your list until that day, then back by itself'>Hide</button></form></div>")
-    tint = board.PALETTE.get(board.colour(p))            # the card in its project's own colour, as its page is
-    tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
     check = ("<div class='incheckwrap'><span class='incheck' role='img' aria-label='Answer sent'>"
              "<svg viewBox='0 0 48 48' fill='none' stroke='currentColor' stroke-width='5' stroke-linecap='round' "
              "stroke-linejoin='round'><path pathLength='1' d='M8 25l10 10L40 13'/></svg></span></div>")
-    return f"<div class='card incard'{tint}>{head}{extra}{body}{foot}{check}</div>"
+    return f"<div class='card incard'{pictures.tint(p)}>{head}{extra}{body}{foot}{check}</div>"
 
 
 def place(text):

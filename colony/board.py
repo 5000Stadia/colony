@@ -14340,7 +14340,9 @@ def colony_cards(back):
                 out.append(hosted.render(key, row, back))
         elif kind == "connection":
             c = connections.load()["connections"].get(key) or {}
-            out.append(f"<div class='card inown'><b>{e(what)}</b>{_audit_card(key, c, back, deny=True)}</div>")
+            asker = Path(c["by"]) if c.get("by") else None       # the project that asked for it heads its card
+            head = pictures.heading(asker, f"<b>{e(what)}</b>") if asker else f"<b>{e(what)}</b>"
+            out.append(f"<div class='card inown'{pictures.tint(asker) if asker else ''}>{head}{_audit_card(key, c, back, deny=True)}</div>")
     changes = model_changes(pending_only=True, back=back)
     return "".join(out) + changes
 
@@ -14367,9 +14369,9 @@ def needs_you(reg):
         more = decided[NEEDS_SHOWN:]
         fold = (f"<details class='more' data-k='more-{pid}'><summary>{len(more)} more decision{'s' * (len(more) != 1)} "
                 f"from {e(name_of(p))}</summary>{''.join(more)}</details>") if more else ""
-        rows.append(f"<section class='ngroup'><h3 class='nhead'><a href='{project_url(p)}'>{e(name_of(p))}</a>"
-                    + "".join(f"<span class='badge{c}' title='{t}'>{n}</span>" for n, c, t in
-                              zip(card_counts(p), (" gate", " try"), ("needs you", "ready to try")) if n) + "</h3>"
+        counts = "".join(f"<span class='badge{c}' title='{t}'>{n}</span>" for n, c, t in
+                         zip(card_counts(p), (" gate", " try"), ("needs you", "ready to try")) if n)
+        rows.append(f"<section class='ngroup'{pictures.tint(p)}>{pictures.heading(p, badges=counts)}"
                     f"{''.join(decided[:NEEDS_SHOWN])}{fold}{box}{''.join(others)}</section>")
     out = told + ("".join(rows) if rows else "<p class='muted'>Nothing is waiting on you.</p>")
     out += f"<p class='muted'>Paused, holding theirs until you resume: {', '.join(held)}.</p>" if held else ""
@@ -19136,7 +19138,11 @@ nav .navrow .proj.waving.on::before { --floor:color-mix(in srgb,var(--pcd,var(--
 .needs summary { cursor:pointer } .need { border-top:1px solid var(--line); padding:10px 0 }
 .focus ul { margin:6px 0 0; padding-left:0; list-style:none } .focus li .kind { display:inline-block; min-width:52px; font-size:12px; color:var(--muted) }
 /* Needs you, project by project: its name and count, its first decisions, the rest folded, its box, then the rest */
-.ngroup + .ngroup { margin-top:16px } .nhead { display:flex; align-items:center; gap:8px; margin:4px 0 2px; font-size:15px }
+/* each project's part headed as its cards are, the heading reaching the box's edges */
+.ngroup + .ngroup { margin-top:22px } .ngroup > .inhead { margin-bottom:4px } .ngroup > .inhead + .need { border-top:0 }
+#needs > .ngroup:first-child > .inhead { margin-top:-14px } #needs > .ngroup:not(:first-child) > .inhead { margin-top:0; border-radius:0 }
+.ngroup > .inhead .project-picture { width:44px; height:44px; font-size:16px }
+.nhead { display:flex; align-items:center; gap:8px; margin:4px 0 2px; font-size:15px }
 .nhead a { text-decoration:none } .nhead .badge { margin-left:0 }
 details.more > summary { cursor:pointer; color:var(--accent); font-size:13px; padding:8px 0;
   border-top:1px solid var(--line) }
@@ -19401,10 +19407,24 @@ details.rneed > summary::-webkit-details-marker { display:none }
 .glance-held { color:var(--ink) }
 .glance-done { color:var(--muted) }
 details.glance-done { cursor:pointer }
-/* Long project names and waiting times can wrap while the two controls keep their place. */
-.inhead { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 8px; margin-bottom:10px; font-size:14px }
-.inhead .inproj { overflow-wrap:anywhere }
-.inhead .inmeta { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px }
+/* Whose card it is: the project's picture and name on a wash of its colour, across the card's top. Long names and
+   waiting times wrap beside the picture while the controls keep their place. */
+.inhead { --tone:var(--pc, var(--accent)); display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+  gap:1px 12px; margin:-16px -16px 12px; padding:14px 16px 12px; font-size:14px; border-radius:9px 9px 0 0;
+  background:linear-gradient(color-mix(in srgb, var(--tone) 15%, var(--card)), color-mix(in srgb, var(--tone) 5%, var(--card)));
+  border-bottom:1px solid color-mix(in srgb, var(--tone) 18%, var(--line)) }
+@media (prefers-color-scheme:dark) { .inhead { --tone:var(--pcd, var(--accent)) } }
+.inhead .project-picture { grid-row:1 / span 2; align-self:start; width:52px; height:52px; font-size:19px;
+  box-shadow:0 1px 4px rgb(0 0 0 / .22) }
+.inhead .project-picture:empty { box-shadow:none; background:color-mix(in srgb, var(--tone) 22%, var(--card)); color:var(--tone) }
+.inhead h2 { margin:0; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; font-size:20px; line-height:1.2;
+  color:var(--ink); text-transform:none; letter-spacing:0 }
+.inhead h2:last-child { grid-row:1 / span 2 } .inhead h2 .badge { margin-left:0; background:var(--card) }
+.inhead .inproj { min-width:0; overflow-wrap:anywhere }
+.inhead .inmeta { grid-column:2 / -1; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px }
+.inown > .inhead { margin-top:-14px } .inown[style] { border-top:3px solid var(--pc) }
+@media (prefers-color-scheme:dark) { .inown[style] { border-top-color:var(--pcd) } }
+@media (max-width:340px) { .inhead { column-gap:9px } .inhead .project-picture { width:40px; height:40px; font-size:15px } .inhead h2 { font-size:17px } }
 .inhead .incontrols { display:flex; align-items:center; gap:4px; margin-top:-4px }
 .inhead .inplay { width:38px; height:38px; min-height:38px; padding:0; border:0; border-radius:50%;
   background:transparent; color:var(--accent); display:inline-flex; align-items:center; justify-content:center } .inhead .inplay svg { width:21px; height:21px }
@@ -19429,7 +19449,7 @@ details.glance-done { cursor:pointer }
 .incard .inpartsaid .incheck { position:static; font-size:24px; vertical-align:-3px; margin-right:2px }
 .incard .ready.inpartdone > :not(.inpartsaid) { opacity:.55 }
 .incard .inpartsending form, .incard form.inpartsending { opacity:.6; pointer-events:none }
-.inhead .inproj { font-weight:700; font-size:16px; text-decoration:none } .due { font-weight:600 } .due.near { color:var(--flag) }
+.inhead .inproj { color:var(--tone); font-weight:700; text-decoration:none } .due { font-weight:600 } .due.near { color:var(--flag) }
 p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a { display:block; overflow-wrap:anywhere }
 /* the reply's + sits at the left, round and quiet, and Send at the right: both pushed right, the + floated mid-row */
 .incard form.add .attach { display:inline-flex; align-items:center; justify-content:center; width:36px; height:36px; min-height:36px; margin-left:0;

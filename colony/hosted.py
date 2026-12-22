@@ -12,7 +12,7 @@ from pathlib import Path
 import secrets
 import threading
 
-from . import board, connections, hosted_directory, hosted_research
+from . import board, connections, hosted_directory, hosted_research, pictures
 from .hosted_guides import BY_LISTING, GUIDES
 
 
@@ -401,8 +401,9 @@ def render(key, row, back):
 
     state = row["state"]
     card = CARDS.get(row.get("card"))
-    out = [f"<div id='request-{e(key)}' class='card inown service-result'>"
-           f"<b>{e(board.name_of(Path(row['project'])))} · {e(row['service'])}</b>"]
+    root = Path(row["project"])
+    out = [f"<div id='request-{e(key)}' class='card inown service-result'{pictures.tint(root)}>"
+           + pictures.heading(root, f"<b>{e(row['service'])}</b>")]
     if row["reason"]:
         out.append(f"<p>{e(row['reason'])}</p>")
     if state == "queued":

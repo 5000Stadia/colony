@@ -1265,7 +1265,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       const row = p.locator('[id^=request-]').filter({hasText:'Example for '+width});
       await row.waitFor();
       const text=await row.innerText();
-      assert(text.includes('trees · '+wanted),text);
+      assert.match(text,new RegExp('^\\s*(T\\s+)?trees\\s+'+wanted.replace('.','\\.')),text);        // its project's heading, then the service
       assert.match(text,width===390 ? /Access is off/ : width===320 ? /example.com/ : /No matching publisher/);
       assert.match(text,width===390 ? /Possible reads/ : /unverified/i);
       if(width!==390) {

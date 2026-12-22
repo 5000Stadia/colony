@@ -217,7 +217,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Opening the link previews the model without changing Auto.
   From colony flags a week marked for an early reset when it is spent. The Inbox
   has three parts, Needs you, Ready to try and From colony, and over its cards a chip for each project with any, a tap
-  showing that project's alone. You can approve, deny or remove a connection right on its audit card. In the Inbox one item fills the page, with what you
+  showing that project's alone. A card from a project is headed by the project's picture and name on a wash of its colour
+  (its initials where it has no picture), there and under See all. You can approve, deny or remove a connection right on its audit card. In the Inbox one item fills the page, with what you
   need to judge it (why it is asked, the item it belongs to, what the project showed for it, a demo's address and its
   pictures one tap away) and its answers. A decision's card is its own short report, written by the agent that asks:
   the situation behind it, each answer you can tap with what speaks for it (+) and against it (−), and the agent's

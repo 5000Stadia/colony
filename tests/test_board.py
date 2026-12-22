@@ -7309,6 +7309,27 @@ class ProjectPictureTest(BoardBase):
         Image.new("RGB", (320, 160), color).save(data, "PNG")
         return data.getvalue()
 
+    def test_every_card_from_a_project_is_headed_by_its_picture_and_name(self):
+        from colony import connections, hosted, inbox, pictures
+        board.add_gate(self.project, "Sail on Sundays?", options=["Yes", "No"])
+        row = dict(project=str(self.project), service="Harbour <times>", reason="", state="queued")
+        def heads():
+            reg = board.registry()
+            with patch.object(board, "colony_waits", return_value=[("Tides: a connection to approve", "/connections", ("connection", "tides"))]), \
+                    patch.object(connections, "load", return_value={"connections": {"tides": {"by": str(self.project)}}}):
+                return [inbox.html(reg), board.needs_you(reg), hosted.render("k", row, "/inbox"), board.colony_cards("/inbox")]
+        for html in heads():
+            head = html[html.index("<div class='inhead'>"):]
+            self.assertRegex(head, r"^<div class='inhead'><span class='project-picture'[^>]*data-initial='NC'></span>"
+                                   r"<h2><a class='inproj' href='[^']*'>North Coast</a>")
+        self.assertIn("Harbour &lt;times&gt;", heads()[2])
+        pictures.finish(self.project, self.image())
+        src = board.e(pictures.url(self.project, pictures.read(self.project)))
+        for html in heads():
+            self.assertIn(f"data-initial='NC'><img alt='' src='{src}'></span><h2>", html)
+        self.assertEqual(pictures.initials("Chief of Staff"), "CS")
+        self.assertEqual(pictures.initials("The Of"), "TO")
+
     def test_first_turn_owns_one_request_and_does_not_replace_an_upload(self):
         from colony import pictures
         root = self.project
@@ -14270,8 +14291,11 @@ const {chromium} = require('/opt/colony-test-playwright');
   const words = await box('.incard .inhead .muted');
   assert(words.y > name.y + 10, 'the check needs a head too long for one line: ' + JSON.stringify([name, words]));
   assert(Math.abs((play.y + play.height / 2) - (name.y + name.height / 2)) < 8, 'the play button beside the name: ' + JSON.stringify([name, play]));
-  assert(play.x + play.width > head.x + head.width - 4 && play.x > name.x + name.width, 'at the right, clear of the name: ' + JSON.stringify([name, play, head]));
+  assert(Math.abs(head.x + head.width - 16 - play.x - play.width) < 2 && play.x > name.x + name.width, 'at the right, clear of the name: ' + JSON.stringify([name, play, head]));
   assert(words.x + words.width <= play.x + 1 || words.y >= play.y + play.height - 12, 'no words under it: ' + JSON.stringify([words, play]));
+  const art = await box('.incard .inhead .project-picture'), whole = await box('.incard');
+  assert(art.x + art.width < name.x && art.width >= 40 && art.x > whole.x + 8, 'the picture beside the name: ' + JSON.stringify([art, name]));
+  assert(Math.abs(head.width - whole.width) < 3 && head.y - whole.y < 5, 'the heading across the top of the card: ' + JSON.stringify([head, whole]));
   const area = await box('.incard form.add textarea'), plus = await box('.incard form.add .attach'), send = await box('.incard form.add button:not(.attach)');
   assert(Math.abs(plus.x - area.x) < 3, 'the + at the left: ' + JSON.stringify([area, plus]));
   assert(Math.abs((send.x + send.width) - (area.x + area.width)) < 3, 'Send at the right: ' + JSON.stringify([area, send]));

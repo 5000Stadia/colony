@@ -125,6 +125,7 @@ def url(root, state):
 def initials(name):
     import re
     words = re.sub(r"([a-z])([A-Z])", r"\1 \2", name).split()
+    words = [w for w in words if w.lower() not in ("of", "the", "and", "for")] or words
     return "".join(word[0] for word in words[:2]).upper() or "·"
 
 
@@ -136,6 +137,23 @@ def mark(root):
     img = f"<img alt='' src='{board.e(src)}'>" if src else ""
     return (f"<span class='project-picture' aria-hidden='true' data-project-path='{board.e(str(root))}' "
             f"data-initial='{board.e(initial)}'>{img}</span>")
+
+
+def heading(root, meta="", controls="", *, badges=""):
+    """The head of a card or a group that comes from a project: its picture beside its name, on a wash of its colour,
+    with what the card is beneath. A project with no picture shows its initials in the same place."""
+    from . import board
+    return (f"<div class='inhead'>{mark(root)}<h2><a class='inproj' href='{board.project_url(root)}'>"
+            f"{board.e(board.name_of(root))}</a>{badges}</h2>"
+            + (f"<div class='incontrols'>{controls}</div>" if controls else "")
+            + (f"<div class='inmeta'>{meta}</div>" if meta else "") + "</div>")
+
+
+def tint(root):
+    """The style that gives a card its project's own colour, light and dark; empty where none was chosen."""
+    from . import board
+    pair = board.PALETTE.get(board.colour(root))
+    return f" style='--pc:{pair[0]};--pcd:{pair[1]}'" if pair else ""
 
 
 def settings(root):
