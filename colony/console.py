@@ -1597,10 +1597,12 @@ PAGE = """
 <div class='keys' aria-label='Keys a phone keyboard lacks'>
  <button data-k='esc'>Esc</button><button data-k='tab'>Tab</button>
  <button data-k='up'>↑</button><button data-k='down'>↓</button><button data-mod='ctrl'>Ctrl</button><button data-mod='alt'>Alt</button>
- <button class='copy' id='history'>Select</button><button class='selectall' id='selectall'>Select all</button>
+ <button class='copy' id='history'>Select</button><button class='paste' id='paste'>Paste</button><button class='selectall' id='selectall'>Select all</button>
  <button class='send' data-k='enter'>Send</button></div>
 <div id='term'><p id='console-state' role='status'>Opening Console…</p></div>
 <pre id='hist' hidden></pre>
+<div id='pastebox' hidden><textarea aria-label='Text to paste' placeholder='Press and hold here, then tap Paste' autocapitalize='off' autocorrect='off' spellcheck='false'></textarea>
+ <div><button class='quiet' id='pasteno'>Cancel</button><button id='pasteyes'>Put it in</button></div></div>
 <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css'>
 <script src='https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js'></script>
 <script src='https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js'></script>
@@ -1790,6 +1792,25 @@ allBtn.addEventListener('click', () => {{
   allBtn.textContent = copied ? 'Copied' : 'Selected: tap Copy';
   setTimeout(() => {{ allBtn.textContent = 'Select all'; }}, 2500);
 }});
+// Paste goes into the typing box as a desktop paste does, and waits there for Send. The browser hands over the
+// clipboard on a tap only over https, and only if allowed: else a box takes the phone's own paste.
+const pasteBtn = document.getElementById('paste'), pasteBox = document.getElementById('pastebox'), pasteText = pasteBox.querySelector('textarea');
+termEl.appendChild(pasteBox);
+const askPaste = (on) => {{ pasteBox.hidden = !on; pasteText.value = ''; if (on) pasteText.focus(); }};
+const putIn = (text) => {{ askPaste(false); arm(null); if (text) term.paste(text); term.focus(); }};
+pasteBtn.addEventListener('mousedown', (ev) => ev.preventDefault());         // the keyboard stays as it was
+pasteBtn.addEventListener('click', async () => {{
+  if (!pasteBox.hidden) return askPaste(false);
+  let text = null;
+  try {{ text = await navigator.clipboard.readText(); }} catch (e) {{}}
+  if (text) putIn(text); else askPaste(true);
+}});
+pasteText.addEventListener('paste', (ev) => {{
+  const text = ev.clipboardData && ev.clipboardData.getData('text/plain');
+  if (text) {{ ev.preventDefault(); ev.stopPropagation(); putIn(text); }}
+}});
+document.getElementById('pasteyes').addEventListener('click', () => putIn(pasteText.value));
+document.getElementById('pasteno').addEventListener('click', () => {{ askPaste(false); term.focus(); }});
 window.addEventListener('resize', refit);
 document.addEventListener('colony-thumb-seat', refit);
 if (window.visualViewport) visualViewport.addEventListener('resize', refit);

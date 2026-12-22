@@ -19244,9 +19244,10 @@ body.focus header > :not(.tabs), body.focus .console-bar, body.focus #needs-box,
 body.focus header { margin:0 } body.focus main { padding:0; max-width:none } body.focus #term { border-radius:0; padding:2px }
 body.focus .keys { position:fixed; left:0; right:0; z-index:30; margin:0; padding:6px; gap:5px; flex-wrap:nowrap;
   overflow-x:auto; background:var(--card); border-top:1px solid var(--line) }
+@media (max-width: 340px) { body.focus .keys { gap:3px; padding:6px 4px } .keys button { padding:10px 1px; font-size:14px } }
 .keys .send { background:var(--accent); color:var(--card) }
 .keys button[data-mod].on { background:var(--flag); color:var(--card) }
-.keys .selectall { display:none } body.copying .keys button[data-k], body.copying .keys button[data-mod], body.copying .keys .send { display:none }
+.keys .selectall { display:none } body.copying .keys button[data-k], body.copying .keys button[data-mod], body.copying .keys .send, body.copying .keys .paste { display:none }
 body.copying .keys .selectall { display:block }
 #term, #term .xterm-viewport, #term .xterm-screen { touch-action:none } #term { position:relative }
 .touchpad { display:none; position:absolute; inset:0; z-index:5; touch-action:none; -webkit-user-select:none; user-select:none }
@@ -19262,6 +19263,10 @@ body.copying .keys .selectall { display:block }
 #hist { position:absolute; inset:0; z-index:25; margin:0; padding:12px; overflow:auto;
   white-space:pre-wrap; word-break:break-word; font:12.5px/1.45 ui-monospace,Menlo,monospace; background:#16171a; color:#d7d4ce;
   -webkit-user-select:text; user-select:text; -webkit-overflow-scrolling:touch }
+#pastebox { position:absolute; left:10px; right:10px; bottom:10px; z-index:26; padding:10px; border-radius:10px;
+  background:var(--card); border:1px solid var(--line) } #pastebox[hidden] { display:none }
+#pastebox textarea { width:100%; height:84px; box-sizing:border-box; font-size:16px }
+#pastebox div { display:flex; justify-content:flex-end; gap:8px; margin-top:8px }
 #term { height:calc(100vh - 130px); border-radius:10px; overflow:hidden; background:#16171a; padding:6px }
 #console-state { margin:12px; color:#d7d4ce } #console-state a { color:inherit }
 .ms > summary { cursor:pointer; list-style:none; display:flex; align-items:baseline; gap:12px }

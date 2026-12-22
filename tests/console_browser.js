@@ -132,7 +132,63 @@ const fs = require('fs');
     fixtureTerminal.buffer.active.getLine(i).translateToString().includes('Console recovery fixture ready')));
   assert(secureSocket.startsWith('wss://'), 'HTTPS Console must connect with a secure WebSocket');
   await secure.screenshot({path: out + '/console-https.png'});
+  // Paste: the clipboard goes into the typing line on one tap, two lines and all, and nothing is sent by it.
+  const lines = p => p.evaluate(() => [...Array(fixtureTerminal.buffer.active.length)].map((_, i) =>
+    fixtureTerminal.buffer.active.getLine(i).translateToString(true)));
+  const shows = (p, text) => p.waitForFunction(t => [...Array(fixtureTerminal.buffer.active.length)].some((_, i) =>
+    fixtureTerminal.buffer.active.getLine(i).translateToString(true).includes(t)), text, {timeout: 6000});
+  await secure.context().grantPermissions(['clipboard-read', 'clipboard-write'], {origin: secureBase});
+  await secure.locator('.xterm-helper-textarea').focus();
+  await secure.keyboard.type("PS1='ready> ' exec bash --norc --noprofile -i");
+  await secure.keyboard.press('Enter');
+  await secure.waitForFunction(() => fixtureTerminal.modes.bracketedPasteMode, null, {timeout: 6000});
+  await secure.evaluate(() => navigator.clipboard.writeText('echo first-$((1+1))\necho second-$((2+2))'));
+  await secure.locator('#paste').tap();
+  await shows(secure, 'echo second-$((2+2))');
+  await secure.waitForTimeout(300);
+  assert(!(await lines(secure)).some(l => /first-2|second-4/.test(l)), 'a paste of two lines waits for Send');
+  assert(await secure.locator('#pastebox').isHidden(), 'nothing more is asked where the clipboard could be read');
+  await secure.screenshot({path: out + '/console-pasted.png'});
+  await secure.locator('.keys .send').tap();
+  await shows(secure, 'second-4');
+  const long = 'x'.repeat(40000);
+  await secure.evaluate(t => navigator.clipboard.writeText('big=' + t), long);
+  await secure.locator('#paste').tap();
+  await secure.waitForTimeout(1500);
+  await secure.locator('.keys .send').tap();
+  await secure.keyboard.type('echo length-${#big}');
+  await secure.keyboard.press('Enter');
+  await shows(secure, 'length-40000');
   await secure.close();
+  // Where the clipboard can't be read (plain http, or refused), a box takes the phone's own paste.
+  const plain = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  await plain.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {value: undefined}));
+  await plain.goto(base + '/fixture/console');
+  await shows(plain, 'length-40000');                    // the same session, further on
+  for (const width of [360, 320]) {
+    await plain.setViewportSize({width, height: 740});
+    await plain.waitForTimeout(150);
+    const seen = await plain.evaluate(() => ({send: document.querySelector('.keys .send').getBoundingClientRect().right, wide: innerWidth}));
+    await plain.screenshot({path: out + '/console-keys-' + width + '.png'});
+    assert(seen.send <= seen.wide + 1, 'every key in reach at ' + width + ' wide: ' + JSON.stringify(seen));
+  }
+  await plain.locator('#paste').tap();
+  await plain.locator('#pastebox textarea').waitFor();
+  await plain.screenshot({path: out + '/console-paste-box.png'});
+  await plain.locator('#pasteno').tap();
+  assert(await plain.locator('#pastebox').isHidden(), 'Cancel closes the box');
+  await plain.locator('#paste').tap();
+  await plain.evaluate(() => {
+    const data = new DataTransfer(); data.setData('text/plain', 'echo from-the-box');
+    document.querySelector('#pastebox textarea').dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+  });
+  await shows(plain, 'echo from-the-box');
+  assert(await plain.locator('#pastebox').isHidden(), 'a paste into the box goes straight in');
+  await plain.locator('#paste').tap();
+  await plain.locator('#pastebox textarea').fill(' and-typed');
+  await plain.locator('#pasteyes').tap();
+  await shows(plain, 'echo from-the-box and-typed');
+  await plain.close();
   fs.writeFileSync(out + '/console-metrics.json', JSON.stringify(metrics, null, 2));
   await browser.close();
   console.log('PASS phone Console cold, player navigation, rotation and reconnect');
