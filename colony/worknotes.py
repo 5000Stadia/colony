@@ -76,8 +76,9 @@ def ensure(root, item):
 
 
 def line(p, item):
-    return (f"Running notes for {item}, shared by everyone who works on it: {p}. Read them before you start; keep "
-            "them as you go, in place of a notes file of your own, as their head says; name them in your report.")
+    return (f"Running notes for {item}, shared by everyone who works on it: {p}. Unless this brief says otherwise, "
+            "read them before you start and keep them as you go, in place of a notes file of your own, as their head "
+            "says; name them in your report.")
 
 
 def for_start(root, tier, description, prompt):

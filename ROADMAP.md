@@ -35,15 +35,9 @@ check the benefit on the next suitable case and retire process that costs more t
 
 ## Working agreement
 
-Agreed 2026-10-02: before developing or implementing each new Colony roadmap item, present the person
-with the proposed improvement, any overhead in use, whether it remains relevant to the current Vision
-and what is already built, and Claude's current assessment of whether it is still the smartest next step.
-Include any disagreement or better alternative from Claude. Wait for the person's answer before starting
-the item; approving a completed version does not release the next item automatically.
-
-The person's words: "Approve on the colony roadmap items however before each new item developed and
-inplemented pleasse surface to me the proposed improvement, overhead in use, if its still relevant and
-if Claude still agreed its the smartest next step".
+The next item (agreed Oct 3 and Dec 14): the agent chooses the next step on the vision's path and starts it, saying in
+a few plain sentences what it is and why it comes next. Nothing waits for a yes, except what would change the vision,
+drop a milestone or be costly to undo. This replaces the Oct 2 agreement to propose each item before building it.
 
 Agreed 2026-10-02: keep this conversation and its pending-approval checks scoped to the shared Colony
 project. Do not aggregate other projects' approvals or follow their approval acknowledgements here.
@@ -56,13 +50,13 @@ updates on any other projects. Let’s just refocus here."
 
 Agreed 2026-10-02: the primary Codex agent keeps its goal aimed at the next agreed pause and refreshes
 it automatically when the next scope is authorised or a required check-in is cleared. The person should
-not need to issue another `/goal`. This preserves the approval required before each new Colony item;
-goal updates do not release unapproved work. This clarifies R71, rather than adding an upcoming item.
+not need to issue another `/goal`. Goal updates do not release unapproved work. This clarifies R71, rather than
+adding an upcoming item.
 
 The person's words: "Also codex goals should be encouraged to automatically be updated to the next
 expected pause.  Im not sure if we specced that in upcoming or not".
 
-Agreed 2026-10-02: completed items need no check by the person. Mark them done once the agent's own checks pass (tests, review); bring the person only nuanced judgements the next item depends on, or what needs their own eye (how it looks, feels or reads). The pre-item proposal above is needed only for an item not already discussed and agreed with the person; one settled in conversation starts without another proposal.
+Agreed 2026-10-02: completed items need no check by the person. Mark them done once the agent's own checks pass (tests, review); bring the person only nuanced judgements the next item depends on, or what needs their own eye (how it looks, feels or reads).
 
 The person's words: "Consider it not necessary for me to check any specs unless there's nuanced judgments that need to be made before the next soec" … "Or my eye is important" … "These specs are mostly things we've discussed already".
 
@@ -467,11 +461,11 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [ ] R118 Programs reached other than through tmux
 - [ ] R79 When a real project runs with two agents
 - [ ] R279 A secret scan at push: before colony pushes to its public origin, a model-free check refuses a change carrying an API key or the person's private address; proposed from Anthropic's security-guidance plugin, Dec 12; waits for the person
-- [ ] R280 Helpers held to their brief at the act: a read-only helper can't delete or write outside its own scratch folder; seen Dec 12, when one reading helper deleted its siblings' folder; proposed, waits for the person
+- [x] R280 Helpers held to their brief at the act: a read-only helper can't delete or write outside its own scratch folder; seen Dec 12, when one reading helper deleted its siblings' folder; withdrawn Dec 21: it would not have stopped that deletion, as helpers had no folder of their own; R285 has each helper make one and delete only what it made
 - [ ] R281 Cache breaks counted: the usage reading counts requests that re-read more than 100k tokens uncached, by project, so the pool sees where a week leaks; proposed from Anthropic's session-report plugin, Dec 12; waits for the person
 - [x] R282 What the Scry nest's research gives colony: a reading, assessed with the person Dec 14; its takeaways are R283–R285
 - [x] R284 What starts, and why it is next: as an agent marks an item in progress, it tells the person in a few plain sentences what the item is and why it comes next, by a few words in the line every project reads each turn; the rest of Chat stays as it is — from R282; proposed Dec 14, narrowed the same day to the stack of items ahead; the person's yes the same day; built Dec 14, Dec 21 reading found both parts in 103 of 140 starts across four projects (related: R274, R255)
-- [~] R285 Colony's guidance cleaned by kind: broken must-holds held in code, conflicts made one rule (four by the person's word), method kept unless shown to cost — from R282; after R283, R284 (related: R242, R158)
+- [~] R285 Colony's guidance cleaned by kind: broken must-holds held in code, conflicts made one rule (four by the person's word), method kept unless shown to cost — from R282; after R283, R284; the edits are live since Dec 21, on hold: read Jan 4 (related: R242, R158)
 - [x] R286 A message from the person resumes a paused project, before that turn starts: its held notes, mail and questions come back with it, and its agent is told once; a turn colony starts leaves the pause as it is — the person's direction, Dec 14 (related: R134)
 - [x] R287 Builds go to the week with room, at no less intelligence: where another program's everyday pick for a crossing tier is less smart than home's, the pool weighs that program's cheapest pair that is as smart; Dec 14, Claude on course to run out around Wednesday while Codex ended a fifth to a third unused, no Claude project's build crossed for a three-point gap, while Codex had pairs as smart for a sixth of the price; the person's aim and their point that Codex's best score with Claude's, Dec 14; built the same day, both meters last read 99% before their Dec 18 resets, with an earlier reset breaking the Codex comparison (related: R169, R183, R256)
 - [x] R288 Model targets from the market's shape: the top score the ceiling, the knee of the price curve the floor, each role's target between, each program's best buy within two points of it, the slider moving the targets — the person's direction, Dec 14 (revised from five-point levels the same day); approved Dec 14 with the gaps filled, and each helper going to the program likelier to leave neither week unused; built Dec 14: phase one (targets, best buys, spread, chores crossing) and phase two (leads move by pace at breaks unless pinned in Settings, the held-week move kept; turbo's threshold falling 12, 9, 6, 3 points over days 3 to 6); read with R287 at the Dec 18 resets (related: R169, R287)

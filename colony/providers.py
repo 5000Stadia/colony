@@ -24,10 +24,11 @@ from .jsonl import read_line
 CHILD_CLEANUP = ("Stop only your own test processes using saved handles or verified PIDs. Never clean up by "
                  "matching program names or command lines.")
 HELPER_BODY = ("Do the task you are given within its brief, and hand in what you find and do. Keep a short notes file "
-               "for the task as you go, in a scratch folder outside what you commit, and name it in your report: what "
-               "you found, what you decided and why, and the exact commands that check the work with their last "
-               "results; a review writes each finding there as it finds it. Wait on a long run with one command that "
-               "blocks until it ends, not by checking it again and again. " + CHILD_CLEANUP)
+               "for the task as you go, in a scratch folder you make for it outside what you commit, and name it in your "
+               "report; delete only what you made. Write down what you found, what you decided and why, and the "
+               "exact commands that check the work with their last results; a review writes each finding there as it "
+               "finds it. Wait on a long run with one command that blocks until it ends, not by checking it again and "
+               "again. " + CHILD_CLEANUP)
 
 
 def helper_body(root, tier):
@@ -40,8 +41,9 @@ def helper_body(root, tier):
             "item, that item's running notes, shared by everyone who works on it, are "
             f"{worknotes.folder(Path(root).resolve())}/R#.md (your brief may name the file; their head says what goes "
             "in; colony starts them, else start them yourself): read them before you start, keep them as you go, and "
-            "name them in your report. Otherwise keep a short notes file for the task, in a scratch folder outside "
-            "what you commit, and name it in your report: what you found, what you decided and why, and the exact "
+            "name them in your report. Make a scratch folder of your own outside what you commit, and delete only "
+            "what you made. Without running notes, keep a short notes file for the task there and name it in your report: what "
+            "you found, what you decided and why, and the exact "
             "commands that check the work with their last results. A review writes each finding as it finds it. "
             "Wait on a long run with one command that blocks until it ends, not by checking it again and again. "
             + CHILD_CLEANUP)
@@ -3089,8 +3091,8 @@ class Codex(Provider):
     # rarely checks its mail mid-turn.
     MAIL_MIDTURN = True
     WAIT_FREE = ("Waiting on a clock means coming back to check. Start the command and wait on its running cell, or "
-                 "use one long sleep or wait_agent with a long timeout: both end when news arrives. Or wait inside one "
-                 "command until it's true: `until <check>; do sleep 2; done`.")
+                 "use one long sleep by your sleep tool or wait_agent with a long timeout: both end when news arrives. "
+                 "Or wait inside one command until it's true: `until <check>; do sleep 2; done`.")
     # colony's permission choices, in Codex's terms
     # PROVIDER: "auto" is Codex's automatic review of its approval requests, in its workspace-write sandbox (0.166)
     permissions = {"ask": ["-a", "on-request", "-s", "workspace-write"], "edits": ["-a", "never", "-s", "workspace-write"],

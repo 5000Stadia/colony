@@ -18,7 +18,8 @@ A question that matters only later waits for its moment.
 Something to weigh that is not yet a decision (real options, a shape that could go more than one way, a finding that
 moves the plan): tell them in Chat, the options a line each and yours, before you build on one.
 
-A decision for the person goes on a card in their Inbox. The card is all they read before they answer, often without
+A decision for the person goes on a card in their Inbox (`colony needs-you` is for a plain question: it leaves their
+list at their next message). The card is all they read before they answer, often without
 having read Chat, so write it as a short report that stands by itself: `colony gate "the question" --item R4 --why
 "the situation: what brought this up and what depends on it"`; then each answer they could give as `--option "..."`
 followed by its `--for "what speaks for it"` and `--against "what it costs or risks"`; then `--recommended "..."` for

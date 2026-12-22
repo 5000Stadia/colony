@@ -136,7 +136,7 @@ steer all of them from one board, and the projects can write to each other.
   answered, not taken as a change. Listen past the literal request for why it matters to them.
 - **The path.** `ROADMAP.md` (details in `roadmap/R#.md`) sets milestones someone can use or judge, the first
   the cheapest whole the person can react to. Save deferred ideas as bullets under a final `## Later`. Check there
-  before planning. A version closes when a fresh agent, using it as the person would, finds its purpose working and up
+  before planning. A milestone closes when a fresh agent, using it as the person would, finds its purpose working and up
   to the bar; then it comes to their try. At each close, reckon with them how far the aim now is. By default, sort
   finished work yourself: what your own check settles is done, with no sign-off; a notable change only their eye or
   use can settle (how it looks or feels, whether it works in a person's hands) ends at their try. Before building,
@@ -165,7 +165,7 @@ steer all of them from one board, and the projects can write to each other.
 - To check back on something later, `colony wake`, never a sleeping process or cron. Each wake re-reads your whole
   conversation, so wake on what you wait for, not a clock: a background command's notice, a helper finishing, a loop
   inside one command until it's true (on a pid or a file: `pgrep -f` finds the loop itself); on Codex, one long sleep
-  or wait_agent, which end when news comes.
+  by its sleep tool (not the shell's) or wait_agent, which end when news comes.
 - A delete through a variable is written `rm -rf "${OUT:?}"/*`: if the variable were ever empty, it stops
   instead of deleting from `/`, so no safety check has to stop you.
 

@@ -63,4 +63,4 @@ Reach for these when the symptom appears.
 - Churn that isn't about the work means the workflow is wrong. Fix the architecture.
 
 ## Safety
-- Deny outward commands in Claude Code settings: `git push`, `gh`, publishing, `ssh`. The denial holds even with permissions bypassed. It is a floor, not a sandbox.
+- Deny outward commands in Claude Code settings: `git push`, `gh`, publishing, `ssh`, save those the person has given the project leave to run. The denial holds even with permissions bypassed. It is a floor, not a sandbox.
