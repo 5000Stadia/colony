@@ -497,7 +497,7 @@ covers discovery and setup guidance. Hosted accounts remain off pending R179.
 - [x] R308 Forward a reply to another project: ↩ under a reply, with another project chosen in To, sends that reply whole to that project's agent, marked as the other agent's words and not the person's, with the person's own words if they add any (none needed); the reply's own project, if it is among those it goes to, gets it as a reply as now; in Chat's box and the player's — the person's idea, Dec 17, reusing ↩ at their suggestion; started Dec 17; done Dec 17 on the person's try (related: R123)
 - [x] R310 Usage dashboard with program and machine use, pacing controls and live explanations. Approved Dec 17 (ne60e7dfd)
 - [x] R311 Clear eligible temporary files after 24 hours and let agents reserve what they still need (related: R210)
-- [ ] R313 Show the agent earlier answers as it prepares a decision card, so a settled question stays settled even when the work moves to a related item (related: R186, R300, R302)
+- [~] R313 Show the agent earlier answers as it prepares a decision card, so a settled question stays settled even when the work moves to a related item (related: R186, R300, R302)
 - [ ] R315 Give the agent fresh errors after an edit, so it can fix a mistake while the change is still in view (related: R234, R239, R302)
 - [ ] R316 Have the agent complete one real task in the app before sending a try card, so the person can judge the experience on a working build (related: R86, R226, R314)
 - [ ] R318 Show a correction beside the original feedback on the next try card, so the person can judge it without searching Chat (related: R226, R314, R316)
