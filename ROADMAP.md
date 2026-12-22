@@ -166,6 +166,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R208 The Inbox's three kinds told apart at a glance, each its own icon and colour
 - [x] R358 Keep the message being answered in view: ↩ in Chat holds it just above the box until the page is scrolled (related: R219, R308)
 - [x] R359 Head every Inbox card from a project with its picture and name, on a wash of its colour (related: R332, R208, R254)
+- [x] R360 Hide an Inbox card for some hours, or until a time of day, as well as until a day (related: R160)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
 - [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)

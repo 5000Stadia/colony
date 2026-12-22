@@ -19465,7 +19465,9 @@ p.due { margin:6px 0 } .inabout { margin:0 0 10px; font-size:14px } .inabout a {
 .shots a.shot img { display:block; width:100%; height:auto; border-radius:8px; border:1px solid var(--line) }
 .infoot { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin-top:16px; padding-top:12px; border-top:1px solid var(--line) }
 .infoot form { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 } .infoot label { display:flex; align-items:center; gap:6px; font-size:14px; color:var(--muted) }
-.infoot input[type=date] { font:inherit; font-size:15px; padding:6px 8px; min-width:9.5em; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink) }
+.infoot select, .infoot input[type=datetime-local] { font:inherit; font-size:16px; padding:6px 8px; max-width:100%; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink) }
+.infoot select { width:10.2em } .infoot input[type=datetime-local] { flex:1 1 12em; min-width:0; max-width:15em }
+.inlater:not(:has(option[value=date]:checked)) input[type=datetime-local] { display:none }
 .inaside { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); font-size:14px }
 /* The phone's thumb row (R175, R259) and its Apps sheet */
 :root { --thumb-size:44px; --thumb-step:52px; --thumb-right:12px }

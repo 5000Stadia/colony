@@ -228,7 +228,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   tells the agent at once when it would open only on this machine or nothing serves it. **▷** on the card reads it aloud in its project's voice. Answer, and the
   next appears. The order is built in: an item with a
   deadline leads from the day before it, the nearest first; then whatever has waited longest. **Skip for now** sends an
-  item to the bottom of the stack; **Hide until** takes it off every list until the day you pick. **‹ ›** step back
+  item to the bottom of the stack; **Hide until** takes it off every list for some hours, or until the day or time you pick. **‹ ›** step back
   and on through the stack, and the count above the card ("2 of 5") picks any card by its place; it still opens on
   the top card, and what you do on a card keeps you at its place. **See all** opens the whole list, project by project. Colony's own notices
   (a project closed, a console that keeps freezing, a folder followed where it moved) sit above it, each with

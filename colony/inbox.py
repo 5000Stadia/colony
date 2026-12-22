@@ -2,7 +2,7 @@
 
 It reads the one definition of what waits (board.waiting_items, as the moments the person answers) and keeps only
 what the person does to the stack, in each project's .board/inbox.jsonl: an item put at the bottom (Skip for now), one
-hidden until a day (Hide until), and when an item with no time of its own was first seen.
+hidden until a time (Hide until), and when an item with no time of its own was first seen.
 
 The order: an item with a deadline leads once inside its window (the day before, unless its agent said longer), the
 nearest deadline first; then the rest, the one that has waited longest first. Skip for now orders an item as if it had
@@ -18,6 +18,7 @@ chip shows its cards alone (the same day: to flip quickly to the project they're
 import re
 import time
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
 
 from . import board, hours, pictures
@@ -75,7 +76,7 @@ def state(root):
 
 
 def away(root):
-    """What the person set aside until a date that has not come: {key: until}. board.waiting_items leaves these out,
+    """What the person set aside until a time that has not come: {key: until}. board.waiting_items leaves these out,
     so every view agrees: off the list until then, back by itself."""
     if not (Path(root) / ".board" / "inbox.jsonl").exists():
         return {}
@@ -90,13 +91,24 @@ def put_last(root, keys):
 
 
 def until(text):
-    """When Hide until ends: "tomorrow" or "week" (as the person's day begins), or a date."""
+    """When Hide until ends: hours from now ("2h"), "tomorrow" or "week" (as the person's day begins), a date (as that
+    day begins), or a date and time on this machine's clock."""
     text = str(text or "").strip().lower()
     now = clock()
     if text in ("", "tomorrow"):
         return hours.next_day(now)
     if text == "week":
         return hours.next_day(now + 6 * 86400)
+    if re.fullmatch(r"[1-9]\d?h", text):
+        return now + int(text[:-1]) * 3600
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(:\d{2})?", text):
+        try:
+            at = time.mktime(datetime.fromisoformat(text.upper()).timetuple())
+        except (ValueError, OverflowError):
+            raise ValueError("That isn't a date and time.")
+        if at <= now:
+            raise ValueError("That time has passed: pick one still to come.")
+        return at
     at = hours.next_day(moment(text) - 1)
     if at <= now:
         raise ValueError("Pick a day after today.")
@@ -104,8 +116,8 @@ def until(text):
 
 
 def put_later(root, keys, text):
-    """Hide until: the item is off the person's list everywhere until the day they chose, then back by itself. Its agent
-    hears quietly, on its next turn, so it neither waits on an answer today nor asks again."""
+    """Hide until: the item is off the person's list everywhere until the time they chose, then back by itself. Its agent
+    hears quietly, on its next turn, so it neither waits on an answer meanwhile nor asks again."""
     at = until(text)
     waiting = {w["key"]: w for w in board.waiting_items(root)}
     for key in keys:
@@ -115,9 +127,9 @@ def put_later(root, keys, text):
     if said:
         gate = next((waiting[k]["gate"]["id"] for k in keys if k in waiting and waiting[k]["kind"] == "gate"), None)
         board.add_note(root, {"gate": gate} if gate else None,
-                       f"The person set this aside until {day(at)}: {board.short(said[0], 200)} It is off their list until "
-                       "then and comes back by itself: don't ask it again meanwhile, and carry on with what doesn't "
-                       "depend on it.", author="colony", quiet=True)
+                       f"The person set this aside until {time.strftime('%a %b %-d, %-I:%M %p', time.localtime(at))}: "
+                       f"{board.short(said[0], 200)} It is off their list until then and comes back by itself: don't ask it "
+                       "again meanwhile, and carry on with what doesn't depend on it.", author="colony", quiet=True)
     return at
 
 
@@ -428,14 +440,18 @@ def card(x, back="/inbox", *, settings=None):
         extra = ("<div class='inabout'>" + (f"<a href='/item?{board.project_query(p)}&id={e(item)}'>About: "
                  f"{e(board.short(board.plain(it['text']), 110))}</a>" if it else "") + shown + "</div>")
     body = board.moment_html(pid, p, group, back, label=False, fold=False, heading=False)
-    # two ways to put it off, each saying what it does. The day is filled in (tomorrow): an empty date field is a
-    # blank grey oval on a phone, and one more thing to explain.
-    tomorrow = time.strftime("%Y-%m-%d", time.localtime(now + 86400))
+    # two ways to put it off, each saying what it does. Hours first, then days; the time picker shows only once asked for
+    # (board.py's .inlater), filled in: an empty one is a blank grey oval on a phone, and one more thing to explain.
+    local = lambda ts: time.strftime("%Y-%m-%dT%H:%M", time.localtime(ts))
+    picks = "".join(f"<option value='{n}h'>{n} hour{'s' * (n != 1)} from now</option>" for n in (1, 2, 3, 4, 6, 8, 12))
     foot = (f"<div class='infoot'><form method='post' action='/inbox/last'>{hidden}"
             "<button class='quiet' title='To the bottom of the stack: it comes round again after the others'>Skip for now</button></form>"
-            f"<form method='post' action='/inbox/later' class='inlater'>{hidden}<input type='hidden' name='until' value='date'>"
-            f"<label>Hide until <input type='date' name='date' value='{tomorrow}' min='{tomorrow}'></label>"
-            "<button class='quiet' title='Off your list until that day, then back by itself'>Hide</button></form></div>")
+            f"<form method='post' action='/inbox/later' class='inlater'>{hidden}"
+            f"<label>Hide until <select name='until'>{picks}<option value='tomorrow' selected>tomorrow</option>"
+            "<option value='week'>a week from now</option><option value='date'>a time I pick…</option></select></label>"
+            f"<input type='datetime-local' name='date' aria-label='Hide until this time' "
+            f"value='{local((now // 3600 + 2) * 3600)}' min='{local(now)}'>"
+            "<button class='quiet' title='Off your list until then, then back by itself'>Hide</button></form></div>")
     check = ("<div class='incheckwrap'><span class='incheck' role='img' aria-label='Answer sent'>"
              "<svg viewBox='0 0 48 48' fill='none' stroke='currentColor' stroke-width='5' stroke-linecap='round' "
              "stroke-linejoin='round'><path pathLength='1' d='M8 25l10 10L40 13'/></svg></span></div>")
@@ -631,7 +647,7 @@ def html(reg, at=1, part="needs", only=""):
                f"<input type='hidden' name='back' value='{e(base)}'><input type='hidden' name='key' value='{e(key)}'>"
                "<button class='quiet'>Bring back</button></form>" if key else "") + "</div>"
             for pid, p, what, at, key in aside)
-        out.append(f"<details class='more' data-k='inaside'><summary>{len(aside)} set aside until a day to come</summary>{rows}</details>")
+        out.append(f"<details class='more' data-k='inaside'><summary>{len(aside)} set aside until later</summary>{rows}</details>")
     return "".join(out)
 
 

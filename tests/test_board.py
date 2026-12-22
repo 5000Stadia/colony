@@ -13731,7 +13731,7 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.assertEqual([w["key"] for w in board.waiting_items(self.root)], ["gate:" + a["id"]],
                              "off every list, the count and Needs you with it")
             self.assertNotIn("Weekly or daily?", board.needs_you(board.registry()))
-            self.assertIn("1 set aside until a day to come", page)
+            self.assertIn("1 set aside until later", page)
             self.assertIn("back Thu Oct 8, 12:00 AM", page)
             [note] = [n for n in board.notes(self.root) if "set this aside" in n["text"]]
             self.assertTrue(note.get("quiet"), "its agent hears on its next turn, without being woken")
@@ -13750,6 +13750,36 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.assertEqual(self.post(port, "/inbox/later", p=0, key="gate:" + a["id"], until="date", date="2026-10-01",
                                        back="/inbox")[0], 409, "a day already past is refused")
         self.assertEqual(inbox.away(self.root), {})
+
+    def test_hide_until_takes_hours_or_a_time_of_day(self):
+        # the person, Dec 22: hidden until a clock time or for some hours, as well as until a day
+        from colony import inbox
+        with self.clock(9):
+            a = board.add_gate(self.root, "Email or SMS?")
+            b = board.add_gate(self.root, "Weekly or daily?")
+        port = self.server()
+        hide = lambda gate, **form: self.post(port, "/inbox/later", p=0, key="gate:" + gate["id"], back="/inbox", **form)
+        with self.clock(10, 20):
+            page = self.top()
+            self.assertIn("<option value='2h'>2 hours from now</option>", page)
+            self.assertIn("<option value='tomorrow' selected>tomorrow</option>", page, "the choice it has always opened on")
+            self.assertIn("value='2026-10-07T12:00' min='2026-10-07T10:20'", page)
+            status, page = hide(a, until="2h", date="2026-10-07T12:00")
+            self.assertEqual(status, 200)
+            self.assertIn("back today 12:20 PM", page, "hours count from now, whatever the unused time says")
+            hide(b, until="date", date="2026-10-07T16:00")
+            self.assertEqual(self.order(), [])
+            said = [n["text"] for n in board.notes(self.root) if "set this aside" in n["text"]]
+            self.assertIn("until Wed Oct 7, 4:00 PM:", said[-1], "dated, as its agent may read it another day")
+        with self.clock(12, 19):
+            self.assertEqual(self.order(), [])
+        with self.clock(12, 20):
+            self.assertEqual(self.order(), ["Email or SMS?"])
+        with self.clock(16):
+            self.assertEqual(self.order(), ["Email or SMS?", "Weekly or daily?"])
+            for past in ("2026-10-07T15:59", "2026-10-07T16:00", "2026-02-31T10:00", "soon"):
+                self.assertEqual(hide(a, until="date", date=past)[0], 409, past)
+            self.assertEqual(len(self.order()), 2, "a refused time hides nothing")
 
     def test_a_deadline_leads_inside_its_window_and_comes_back_to_the_top_after_not_now(self):
         from colony import inbox
@@ -13787,7 +13817,7 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.assertIn("is dated from Mon Oct 12, 12:00 AM: off the person's list until then; carry on meanwhile.", said)
             tick.assert_not_called()
             self.assertEqual(board.waiting_items(self.root), [])
-            self.assertIn("1 set aside until a day to come", self.top())
+            self.assertIn("1 set aside until later", self.top())
             self.assertIn("has a question for a day to come: Renew the domain?", self.top())
         with self.clock(9, day=12):
             self.assertEqual(self.order(), ["Renew the domain?"])
@@ -14041,6 +14071,47 @@ const {chromium} = require('/opt/colony-test-playwright');
         port = self.server()
         result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}'], capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_hide_until_shows_its_time_only_once_asked_for_and_fits_a_phone(self):
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const [base, shots] = process.argv.slice(1);
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await (await browser.newContext({viewport: {width: 390, height: 797}, deviceScaleFactor: 2})).newPage();
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  await page.goto(base + '/inbox');
+  const form = page.locator('.incard form.inlater'), pick = form.locator('select'), at = form.locator('input[name=date]');
+  const shot = async (name) => { if (shots) await page.locator('.incard .infoot').screenshot({path: shots + '/' + name + '.png'}); };
+  assert(await pick.inputValue() === 'tomorrow' && !await at.isVisible(), 'it opens on tomorrow, with no time to fill in');
+  await shot('hide-until-first');
+  const mid = async (x) => { const b = await x.boundingBox(); return b.y + b.height / 2; };
+  assert(Math.abs(await mid(pick) - await mid(form.locator('button'))) < 8, 'its button beside it, not on a line of its own');
+  await pick.selectOption('2h');
+  assert(!await at.isVisible(), 'hours need no time either');
+  await pick.selectOption('date');
+  assert(await at.isVisible() && await at.inputValue(), 'a time I pick shows the time, filled in');
+  await shot('hide-until-time');
+  assert(Math.abs(await mid(at) - await mid(form.locator('button'))) < 8, 'and beside the time');
+  const card = await page.locator('.incard').boundingBox();
+  for (const x of [pick, at, form.locator('button')]) { const b = await x.boundingBox();
+    assert(b.x >= card.x && b.x + b.width <= card.x + card.width, 'inside the card: ' + JSON.stringify([b, card])); }
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the side');
+  await pick.selectOption('2h');
+  await form.locator('button').click();
+  await page.waitForFunction(() => /set aside until later/.test(document.body.textContent));
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        from colony import inbox
+        self.two_cards()
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get('COLONY_TEST_ARTIFACTS', '')],
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        [until] = inbox.away(self.root).values()
+        self.assertAlmostEqual(until, time.time() + 7200, delta=120)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_a_choice_tapped_on_a_card_brings_the_next_card(self):
