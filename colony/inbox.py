@@ -203,7 +203,7 @@ def stack(reg=None, part=None, *, waiting=None):
 
 
 def dated_gates(root):
-    return [g for g in board.gates(root) if not g["answer"] and g.get("not_yet") and not board.checking(g)]
+    return [g for g in board.gates(root) if not g["answer"] and g.get("not_yet")]
 
 
 def set_aside(reg=None, *, waiting=None):

@@ -684,24 +684,16 @@ def cmd_gate(a):
         checked = board.link_check(root, link, *words)
         if checked and checked[0]:
             raise ValueError(checked[1])
-        # R313, on trial: only where the project's .board/settings.json says "earlier_answers": "on"
-        earlier = (board.earlier_answers(root, a.item or a.when, "\n".join((a.question, a.why, a.told or "")), a.reframes)
-                   if board.project_settings(root)[1].get("earlier_answers") == "on" else [])
-        held = bool(earlier) and not a.not_before    # it goes to them by itself in a few minutes, unless taken back
         gate = board.add_gate(root, a.question, a.item, a.why, consultation=a.consult, points=points, when=a.when, link=link,
                               default=a.default, options=a.option, recommended=a.recommended, reframes=a.reframes,
                               sides=_sides(a), because=a.because or "",
-                              told=a.told or "", earlier=[g["id"] for g in earlier[:3]],
-                              by=inbox.moment(a.by, end=True) if a.by else None,
+                              told=a.told or "", by=inbox.moment(a.by, end=True) if a.by else None,
                               rise=inbox.window(a.rise) if a.rise else None,
-                              not_before=inbox.moment(a.not_before) if a.not_before else
-                              board.epoch(board.now()) + board.EARLIER_HOLD if held else None)
+                              not_before=inbox.moment(a.not_before) if a.not_before else None)
     except (ValueError, OSError) as err:
         print(str(err), file=sys.stderr)
         return 2
     gid = gate["id"]
-    if earlier:
-        print(board.earlier_notice(gid, earlier))
     if checked:                          # up, but its address may not open from the person's phone: said at once
         print(board.link_check(root, link, *words, redo=f"ask it again (colony gate --reframes {gid})")[1])
     board.turn_gate(root, gid)           # this turn's question in Chat, if it asks one, is this decision
@@ -721,7 +713,7 @@ def cmd_gate(a):
         by = board.epoch(gate["by"])
         skipped += (f" Due {inbox.day(by)}: it leads their Inbox from {inbox.day(by - (gate.get('rise') or inbox.RISE))}. "
                     "Nothing happens by itself at the deadline: the answer is still theirs.")
-    if gate.get("from") and not held and board.epoch(gate["from"]) > board.epoch(board.now()):
+    if gate.get("from") and board.epoch(gate["from"]) > board.epoch(board.now()):
         print(f"gate {gid} is dated from {inbox.day(board.epoch(gate['from']))}: off the person's list until then; carry on "
               f"meanwhile.{skipped}")
         return 0
