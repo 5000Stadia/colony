@@ -309,6 +309,11 @@ def tick(now=None):
                 if not items or any(r.get("kind") == "alongside" and r.get("sig") == sig
                                     for r in board.read(root, "carryon.jsonl")):
                     continue
+                # Its console reloads onto a newer model at its next idle point, and more helpers here would put that
+                # off (Bookflow's report me1e65f05). Asked again once it has reloaded.
+                if (board.registry()["settings"]["auto_update"]
+                        and dict(console.model_rollout([root])).get(root) == "waiting"):
+                    continue
             else:
                 if state != "idle":
                     continue

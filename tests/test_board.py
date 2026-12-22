@@ -4159,6 +4159,25 @@ class CarryOnTest(BoardBase):
             self.assertEqual(len(typed), 2)
             self.assertIn("R4 looks free to start", typed[-1])
 
+    def test_a_console_waiting_to_reload_onto_a_newer_model_is_not_offered_more_beside_its_helpers(self):
+        # Dec 21 (dev report): asked to start more while its reload waited for an idle point, a lead wrote a hold instead
+        from colony import carryon
+        board.track(self.root)
+        (self.root / "ROADMAP.md").write_text("## Vision\nPlants.\n\n## M1 — Build · menu\n- [~] R1 a\n- [ ] R4 d\n")
+        self.commit("lay out the work")
+        self.handed_job("h1234abcd", description="r1_build")
+        snap = {"state": "working", "resting": True, "lines": [], "helpers": []}
+        for state, auto, sent in (("waiting", "on", 0), ("waiting", "", 1), ("current", "on", 1)):
+            with self.subTest(state=state, auto=auto):
+                carryon._idle.clear()
+                (self.root / ".board" / "carryon.jsonl").unlink(missing_ok=True)
+                board.set_setting("auto_update", auto)
+                typed = []
+                with self.carrying_on(typed, snap), \
+                        patch.object(console, "model_rollout", side_effect=lambda roots: [(r, state) for r in roots]):
+                    carryon.tick(now=1000); carryon.tick(now=1000 + carryon.IDLE + 1)
+                self.assertEqual(len(typed), sent, "quiet only while a reload is due by itself")
+
     def test_items_of_helpers_whose_rows_are_cut_short_are_not_offered(self):
         # Dec 21 (dev report): "waiting on 4 shells · R3…" read as R3, and R331 and R332, both being built, were offered
         from colony import carryon, context, lingering, work
