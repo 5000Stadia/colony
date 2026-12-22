@@ -552,10 +552,13 @@ def advice_brief(root):
 
 def keep(root, label, model, effort, text, now):
     """The advice as a report in the project's research/ folder, never over a file already there, ending with the
-    safety line every research report carries. Left uncommitted: the agent decides what becomes of it."""
+    safety line every research report carries. Left uncommitted: the agent decides what becomes of it, except in a
+    private project, whose repository is told to ignore it, as it is colony's other files."""
     from .supports import NOTICE
     day, folder = time.strftime("%Y-%m-%d", time.localtime(now)), board.workdir(root) / "research"
     folder.mkdir(exist_ok=True)                                 # a project gone meanwhile stays gone
+    if board.is_private(root):
+        board.exclude_local(board.workdir(root), "research/turbo-advice-*.md")
     body = (f"# Research advice for {Path(root).name}, {day}\n\nFrom {model} at {effort} effort, which colony asked apart "
             f"from this project's agent while {label} had spare weekly capacity (turbo). It read the project's vision, "
             "roadmap, open items and recent commits. A suggestion to weigh, not the person's word.\n\n"

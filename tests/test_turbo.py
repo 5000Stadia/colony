@@ -2097,6 +2097,20 @@ class AdviceTest(TurboBase):
     def day(self, t):
         return time.strftime("%Y-%m-%d", time.localtime(t))
 
+    def test_in_a_private_project_the_report_stays_out_of_its_git(self):
+        # First Shift, Dec 22: its repository is shared, and the report sat there ready to be committed
+        f = self.root / ".board" / "settings.json"
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(json.dumps(dict(json.loads(f.read_text()) if f.exists() else {}, private=True)))
+        for _ in range(2):
+            path = turbo.keep(self.root, "Claude Code", "m", "high", "advice", self.now)
+        self.assertTrue(path.exists())
+        self.assertNotIn("research", self.git("status", "--porcelain", "-uall"))
+        exclude = (self.root / ".git" / "info" / "exclude").read_text()
+        self.assertEqual(exclude.count("research/turbo-advice-*.md"), 1, "said once")
+        (self.root / "research" / "mine.md").write_text("the project's own")
+        self.assertIn("research/mine.md", self.git("status", "--porcelain", "-uall"), "its own research is its own")
+
     def test_once_a_turbo_day_as_a_report_and_a_quiet_note_with_nothing_typed(self):
         board.project_settings(self.root, {"turbo_deeper": "off"})            # stronger models only: turbo types nothing
         self.assertIn((self.root, "research advice"), turbo.tick(self.now))
