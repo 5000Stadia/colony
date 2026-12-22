@@ -47,6 +47,7 @@ waits on them for, its roadmap, and their words to one project or many at once.
 Run a project's commands from inside its folder.
 """
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -684,16 +685,29 @@ def cmd_gate(a):
         checked = board.link_check(root, link, *words)
         if checked and checked[0]:
             raise ValueError(checked[1])
+        if a.new is not None and not a.new.strip():
+            raise ValueError("--new says what this asks that their earlier answers don't settle.")
+        # R313, on trial: only where the project's .board/settings.json says "earlier_answers": "on"
+        earlier = (board.earlier_answers(root, a.item or a.when, "\n".join((a.question, a.why, a.told or "")), a.reframes)
+                   if board.project_settings(root)[1].get("earlier_answers") == "on" else [])
+        seen = dict(at=board.now(), ask=hashlib.sha256(a.question.encode()).hexdigest()[:12], item=a.item or a.when,
+                    ids=[g["id"] for g in earlier[:3]])
+        if earlier and a.new is None:
+            print(board.earlier_notice(earlier), file=sys.stderr)
+            board.append(root, "earlier-answers.jsonl", dict(seen, type="shown"))
+            return 2
         gate = board.add_gate(root, a.question, a.item, a.why, consultation=a.consult, points=points, when=a.when, link=link,
                               default=a.default, options=a.option, recommended=a.recommended, reframes=a.reframes,
                               sides=_sides(a), because=a.because or "",
-                              told=a.told or "", by=inbox.moment(a.by, end=True) if a.by else None,
+                              told=a.told or "", new=a.new or "", by=inbox.moment(a.by, end=True) if a.by else None,
                               rise=inbox.window(a.rise) if a.rise else None,
                               not_before=inbox.moment(a.not_before) if a.not_before else None)
     except (ValueError, OSError) as err:
         print(str(err), file=sys.stderr)
         return 2
     gid = gate["id"]
+    if earlier:
+        board.append(root, "earlier-answers.jsonl", dict(seen, type="new", gate=gid))
     if checked:                          # up, but its address may not open from the person's phone: said at once
         print(board.link_check(root, link, *words, redo=f"ask it again (colony gate --reframes {gid})")[1])
     board.turn_gate(root, gid)           # this turn's question in Chat, if it asks one, is this decision
@@ -2850,6 +2864,8 @@ def main(argv=None):
                    "(colony serve), never localhost, or a Library link's title (default: the first address in its words)")
     p.add_argument("--reframes", metavar="ID", help="this question replaces gate ID, asked again with what it was missing")
     p.add_argument("--told", help="with --reframes: your answer to the person's question, shown with the decision")
+    p.add_argument("--new", metavar="WHAT", help="what this asks that the person's earlier answers, just shown to you, "
+                   "don't settle: the card goes up, with this kept on its record")
     p.add_argument("--answered", metavar="ID", help="the person answered gate ID in conversation; QUESTION is their answer")
     p.add_argument("--context", help="with --answered: your reading of what they meant")
     p.add_argument("--withdraw", metavar="ID", help="gate ID no longer applies (superseded, moot); QUESTION says why")
