@@ -1450,7 +1450,7 @@ def _snapshot(root, lines=6, name=None):
         out["helpers"] = helping
     from . import hand
     handed = [{"what": j.get("description") or j.get("tier") or "", "program": providers.get(j["program"]).label,
-               "tier": j.get("tier") or ""}
+               "key": j["program"], "tier": j.get("tier") or ""}
               for j in hand.running(root) if j.get("program") in providers.PROVIDERS]
     if handed:                                         # handed to another program: no screen shows them
         out["handed"] = handed

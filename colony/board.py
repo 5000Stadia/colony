@@ -4592,7 +4592,7 @@ def band_list(plist, pid, listed):
             # (R264) on a phone the board's Overview is reached from here: the top bar's left names the page instead
             "<div class='bandlinks'><a class='bandhome' href='/'>Overview</a><a href='/usage'>Usage</a></div>"
             f"{LAYOUT_PICKER}<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
-            f"<div class='bandrows'>{''.join(rows)}</div>{HELPER_LEGEND}</div>")
+            f"<div class='bandrows'>{''.join(rows)}</div>{helper_legend()}</div>")
 
 
 def own_colour(reg, pid):
@@ -7763,7 +7763,8 @@ async function poll() {
       const hk = JSON.stringify(s.helpers || []);
       document.querySelectorAll(`.hdots[data-p="${i}"]`).forEach((box) => { if (box.dataset.k === hk) return; box.dataset.k = hk;
         box.textContent = ''; const hs = s.helpers || [];
-        hs.slice(0, 6).forEach((h) => { const d = document.createElement('i'); d.className = 'hd ' + h.tier + (h.quiet ? ' quiet' : '');
+        hs.slice(0, 6).forEach((h) => { const d = document.createElement('i'); d.className = 'hd ' + h.tier + (h.quiet ? ' quiet' : '') + (h.by ? ' by' : '');
+          if (h.by) d.style.setProperty('--by', h.by);
           d.title = h.title; box.append(d); });
         if (hs.length > 6) { const m = document.createElement('b'); m.className = 'hdmore'; m.textContent = '+' + (hs.length - 6); box.append(m); } });
       if (dot) {
@@ -13066,10 +13067,12 @@ def _tokens(text):
 
 
 def helper_dots(root, snap):
-    """The helpers a console has at work, as its dots show them: [{name, tier, quiet, title}]. Quiet: its tokens
-    haven't moved for HELPER_QUIET since colony first saw it (each known by its name and when it started)."""
-    from . import chat
+    """The helpers a console has at work, as its dots show them: [{name, tier, quiet, title, by}]. Quiet: its tokens
+    haven't moved for HELPER_QUIET since colony first saw it (each known by its name and when it started). by: the
+    colour of the program it runs on, the console's own for those on its screen, or "" where that has none."""
+    from . import chat, providers
     out, clock = [], time.time()
+    own = providers.of(root).accent or ""
     for h in chat.helpers(snap):
         stats = h.get("stats", "")
         started, toks = clock - _span_secs(stats), _tokens(stats)
@@ -13082,10 +13085,11 @@ def helper_dots(root, snap):
             row[1], row[2] = toks, clock
         row[3] = clock
         quiet = clock - row[2] >= HELPER_QUIET
-        out.append({"name": h["name"], "tier": helper_tier(h["name"]), "quiet": quiet,
+        out.append({"name": h["name"], "tier": helper_tier(h["name"]), "quiet": quiet, "by": own,
                     "title": " · ".join(filter(None, (h["name"], h.get("what"), stats, "quiet a while" if quiet else "")))})
     for j in snap.get("handed") or []:                 # handed to another program: no screen lists them, their job does
         out.append({"name": j["what"], "tier": helper_tier(j.get("tier") or ""), "quiet": False,
+                    "by": (providers.get(j["key"]).accent or "") if j.get("key") else "",
                     "title": " · ".join(filter(None, (j["what"], f"on {j['program']}")))})
     for key, rows in list(_HELPER_SEEN.items()):        # those gone an hour are forgotten
         rows[:] = [r for r in rows if clock - r[3] < 3600]
@@ -13096,7 +13100,8 @@ def helper_dots(root, snap):
 
 def helper_html(i, dots):
     """A project's helper dots, where the poll keeps them current."""
-    shown = "".join(f"<i class='hd {d['tier']}{' quiet' if d['quiet'] else ''}' title='{e(d['title'])}'></i>"
+    shown = "".join(f"<i class='hd {d['tier']}{' quiet' if d['quiet'] else ''}{' by' if d.get('by') else ''}'"
+                    + (f" style='--by:{e(d['by'])}'" if d.get("by") else "") + f" title='{e(d['title'])}'></i>"
                     for d in dots[:HELPER_DOTS])
     more = f"<b class='hdmore'>+{len(dots) - HELPER_DOTS}</b>" if len(dots) > HELPER_DOTS else ""
     return f"<span class='hdots' data-p='{i}'>{shown}{more}</span>"
@@ -13108,7 +13113,15 @@ HELPER_LEGEND = ("<p class='hdlegend'>Marks: <span class='sdot working'></span> 
                  "<span class='sdot off'></span> off <span class='sdot off asleep'></span> asleep</p>"
                  "<p class='hdlegend'>Helpers (the mark over each is its kind): <i class='hd stepup'></i> step-up, diagnosing "
                  "<i class='hd routine'></i> routine, building <i class='hd chores'></i> chores, small edits <i class='hd rote'></i> rote, mechanical "
-                 "<i class='hd other'></i> other <i class='hd routine quiet'></i> quiet a while</p>")
+                 "<i class='hd other'></i> other <i class='hd routine quiet'></i> quiet a while")
+
+
+def helper_legend():
+    """The key, ending with the colour of each program installed here (a helper's edge is its program's)."""
+    from . import providers as pv
+    by = " ".join(f"<i class='hd only by' style='--by:{e(p.accent)}'></i> {e(p.label)}"
+                  for p in pv.PROVIDERS.values() if p.accent and pv.usable(p))
+    return HELPER_LEGEND + (f". Its colour is its program: {by}" if by else "") + "</p>"
 
 
 def dot(snap):
@@ -19200,6 +19213,13 @@ nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) 
 /* Dark silhouettes edged in light stay distinct as a wave passes behind them. */
 nav .proj .hd::before { background:#10141b }
 nav .proj .hd { filter:drop-shadow(0 0 1px #ffffffa0) }
+/* Its edge is its program's colour, a pixel in and a pixel out, round a dark core. The light edge stays outside it. */
+.hd.by::before, nav .proj .hd.by::before { inset:-2px; --ic:var(--m-figure-rim); background:var(--m-figure-core) center/contain no-repeat, var(--by) }
+/* On a chosen box, painted in the project's own colour, the edge can be close to it (orange on rust): a line outside it
+   in the page's card colour, dark on the light boxes of dark mode and white on the dark ones of light. */
+nav .proj.on .hd.by::before { inset:-3px; --ic:var(--m-figure-rim-on); background:var(--m-figure-core-on) center/contain no-repeat, var(--by) }
+@media (prefers-color-scheme: dark) { nav .proj.on .hd.by::before { background-image:var(--m-figure-core-on-dark) } }
+.hd.only::after { display:none }
 nav .proj.on .hd:not(.quiet)::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
 .hdlegend { margin:10px 2px 0; color:var(--muted); font-size:12px; line-height:1.9 } .hdlegend .hd { margin:0 6px 0 8px }
@@ -19672,6 +19692,7 @@ def _marks():
     person's ask, Dec 10; the hammer and the box are drawn after their pictures, and
     the pencil took the wrench's place, being less like the hammer."""
     from urllib.parse import quote
+    figure = "<circle cx='12' cy='7' r='5'/><path d='M2.5 23a9.5 9.5 0 0 1 19 0z'/>"
     shapes = {
         "cog": "<circle cx='12' cy='12' r='9.4' fill='none' stroke='#000' stroke-width='4.2' stroke-dasharray='3.69 3.69'/>"
                "<circle cx='12' cy='12' r='5.6' fill='none' stroke='#000' stroke-width='4.4'/>",
@@ -19682,7 +19703,7 @@ def _marks():
         "moon": "<path d='M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11z'/>",
         "needs": "<path fill-rule='evenodd' d='M12 1a11 11 0 1 0 0 22a11 11 0 1 0 0-22zM10.5 5h3v9.5h-3zM12 16.2a1.8 1.8 0 1 0 0 3.6"
                  "a1.8 1.8 0 1 0 0-3.6z'/>",
-        "figure": "<circle cx='12' cy='7' r='5'/><path d='M2.5 23a9.5 9.5 0 0 1 19 0z'/>",
+        "figure": figure,
         "magnifier": "<circle cx='10' cy='10' r='6.6' fill='none' stroke='#000' stroke-width='4.2'/>"
                      "<path d='M14.6 14.6l6.6 6.6' stroke='#000' stroke-width='5' stroke-linecap='round'/>",
         # a claw hammer, its handle to the lower left (the person's picture, Dec 10)
@@ -19700,10 +19721,24 @@ def _marks():
                "<path d='M.9 13.5H4.8'/><path d='M2 17.2H4.8'/></g>",
         "ring": "<circle cx='12' cy='12' r='8.5' fill='none' stroke='#000' stroke-width='5'/>",
         "hourglass": "<path d='M4 1h16v4l-5.5 7 5.5 7v4H4v-4l5.5-7L4 5z'/>"}
-    def url(shape):
-        svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>{shape}</svg>"
+    def url(shape, box="0 0 24 24"):
+        svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='{box}'>{shape}</svg>"
         return 'url("data:image/svg+xml,' + quote(svg, safe=" =:/,.'") + '")'
-    return ":root { " + " ".join(f"--m-{k}:{url(v)};" for k, v in shapes.items()) + " }\n"
+    # a helper's figure with its program's edge: at 11px a pixel is 2.18 units, so the box is 2px wider each way (15px);
+    # the rim is the figure grown by a pixel, and the core, a picture and not a mask, the figure less a pixel
+    wide = "-4.36 -4.36 32.72 32.72"
+    core = "<g fill='#10141b'><circle cx='12' cy='7' r='2.82'/><path d='M5.01 20.82a7.32 7.32 0 0 1 13.98 0z'/></g>"
+    edged = {"figure-rim": url(f"<g stroke='#000' stroke-width='4.36' stroke-linejoin='round'>{figure}</g>", wide),
+             "figure-core": url(core, wide)}
+    # on a chosen box, a line .8px wide outside the rim (17px): the rim with it, and the core with it
+    wider = "-6.54 -6.54 37.09 37.09"
+    line = ("<mask id='m' maskUnits='userSpaceOnUse' x='-7' y='-7' width='38' height='38'><path d='M-7-7h38v38h-38z' fill='#fff'/>"
+            f"<g stroke='#000' stroke-width='4.36' stroke-linejoin='round'>{figure}</g></mask>")
+    grown = "<g stroke='{0}' fill='{0}' stroke-width='7.8' stroke-linejoin='round'{1}>" + figure + "</g>"
+    edged["figure-rim-on"] = url(grown.format("#000", ""), wider)
+    for name, colour in (("figure-core-on", "#fff"), ("figure-core-on-dark", "#10141b")):
+        edged[name] = url(line + grown.format(colour, " mask='url(#m)'") + core, wider)
+    return ":root { " + " ".join(f"--m-{k}:{v};" for k, v in {**{k: url(v) for k, v in shapes.items()}, **edged}.items()) + " }\n"
 
 
 CSS += _marks()

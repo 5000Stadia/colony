@@ -2101,6 +2101,21 @@ class ChatTest(BoardBase):
         handed = board.helper_dots(self.root, {"state": "idle", "helpers": [],
                                                "handed": [{"what": "Adversarial review", "program": "Codex", "tier": "step-up"}]})
         self.assertEqual([(d["tier"], d["title"]) for d in handed], [("stepup", "Adversarial review · on Codex")])
+        # each is edged in the colour of the program it runs on: its console's own, or the one it was handed to
+        from colony import providers
+        claude, codex = (providers.get(k).accent for k in ("claude", "codex"))
+        both = {"state": "idle", "helpers": [{"name": "colony-rote", "what": "", "stats": ""}],
+                "handed": [{"what": "Review", "program": "Codex", "key": "codex", "tier": "routine"}]}
+        self.assertEqual([d["by"] for d in board.helper_dots(self.root, both)], [claude, codex])
+        self.assertIn(f"<i class='hd routine by' style='--by:{codex}' title='Review · on Codex'></i>",
+                      board.helper_html(0, board.helper_dots(self.root, both)))
+        with patch.object(providers.get("claude"), "accent", None):
+            self.assertNotIn(" by'", board.helper_html(0, board.helper_dots(self.root, dict(both, handed=[]))), "no colour: as before")
+        with patch.object(providers, "usable", return_value=True):
+            self.assertIn(f"Its colour is its program: <i class='hd only by' style='--by:{claude}'></i> Claude Code", board.helper_legend())
+        with patch.object(providers, "usable", return_value=False):
+            self.assertNotIn("its program", board.helper_legend())
+        self.assertIn("d.style.setProperty('--by', h.by)", board.POLL)
         many = board.helper_html(0, [{"name": "h", "tier": "rote", "quiet": False, "title": "h"}] * 8)
         self.assertEqual(many.count("<i class='hd rote'"), 6)
         self.assertIn("<b class='hdmore'>+2</b>", many)
