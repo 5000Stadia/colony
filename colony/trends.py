@@ -92,15 +92,16 @@ def recent(log, project, day):
 
 def daily(logs, project, day):
     """{number: (its value, its usual, whether it stands out)} at the end of a day; a number whose log is too young
-    is left out."""
+    is left out. A project that ran nothing on most of the days before has no usual to leave: it took work up again."""
     out = {}
     before = [day - timedelta(days=RECENT + i) for i in range(BEFORE)]
+    at_work = median(logs["runs"][1][project, d] for d in before) > 0
     for number, (_, _, floor) in DAILY.items():
         value = recent(logs[number], project, day)
         if value is None or sum(d > logs[number][0] for d in before) < KNOWN:
             continue
         usual = median(logs[number][1][project, d] for d in before)
-        out[number] = value, usual, value > floor and value >= TIMES * usual
+        out[number] = value, usual, at_work and value > floor and value >= TIMES * usual
     return out
 
 

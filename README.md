@@ -282,6 +282,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Unclear cases get a label from a cheap model on a frozen ruler (rubric and model recorded, never relabelled).
   It says "too little evidence" plainly and never shows a quiet week as good. It sits folded under Measures, and
   raises a notice only for a concern its thresholds support.
+- **Trends watched.** When a project's cost, repairs, test runs or waiting climbs well past its own usual, its agent gets one
+  quiet note asking whether a different way of working would help. It wakes no one, comes at most once a week, and
+  "the number is right for this work" is a full answer. `colony friction` lists each one, what the agent answered and
+  the same number one and two weeks later.
 - **The Library:** what you and the agent keep referring to on purpose (a world's places and people, a policy
   set, research you build on, a page you work on together), each with why it's kept, under headings either of you
   sets. Tap a title to open it or the download arrow beside a file to save the original from the Library

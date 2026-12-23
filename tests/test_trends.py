@@ -117,8 +117,16 @@ class DailyTest(Base):
 
     def test_the_wait_counts_a_projects_own_queue_too(self):
         self.began(D - timedelta(days=20))
+        self.days(*[1] * 7, 0, 0)
         self.write("runs.jsonl", [dict(at=at(D), waited=2 * HOUR, before=40 * HOUR, project="garden")])
         self.assertEqual(self.ends()["waited"], (21, 0, True))
+
+    def test_a_project_taking_work_up_again_has_no_usual_to_leave(self):
+        self.began(D - timedelta(days=20))
+        self.days(5, 5, 5, 0, 0, 0, 0, 0, 544)
+        self.assertEqual(self.ends()["runs"], (272, 0, False), "at work on three of the seven days")
+        self.days(1, 0, 0, 0, 0, 0)
+        self.assertEqual(self.ends()["runs"], (272, 1, True), "on four")
 
     def test_a_day_is_the_local_one_from_midnight_to_midnight(self):
         self.began(D - timedelta(days=20))
@@ -129,14 +137,15 @@ class DailyTest(Base):
 
     def test_today_is_not_read_until_it_is_complete(self):
         self.began(D - timedelta(days=20))
+        self.days(*[1] * 9)
         self.runs(D + timedelta(days=1), 900)
         self.assertEqual(self.tick(hour=23), [])
         self.assertEqual([r["type"] for r in self.tick(D + timedelta(days=1), hour=0)], ["told"])
 
     def test_five_of_the_seven_days_must_lie_after_the_log_began(self):
         self.began(D - timedelta(days=7))           # its own first day is part of a day: five whole ones follow it
-        self.days(400, 400)
-        self.assertEqual(self.ends()["runs"], (400, 0, True), "days without a run count as none")
+        self.days(1, 1, 1, 1, 400, 400)
+        self.assertEqual(self.ends()["runs"], (400, 1, True), "days without a run count as none")
         self.assertNotIn("runs", self.ends(D - timedelta(days=1)))
         self.assertNotIn("ran", self.ends(), "a log that isn't there says nothing")
 
@@ -149,7 +158,7 @@ class DailyTest(Base):
         self.assertEqual(self.ends(), {}, "none of these begins the log")
         self.began(D - timedelta(days=20))
         self.days(400, 400)
-        self.assertEqual(self.ends()["runs"], (400, 0, True))
+        self.assertEqual(self.ends()["runs"][:2], (400, 0))
 
     def test_no_logs_and_no_reading_is_quiet(self):
         self.cores.rmdir()
