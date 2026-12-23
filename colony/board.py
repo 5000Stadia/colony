@@ -19228,12 +19228,9 @@ nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) 
 /* Dark silhouettes edged in light stay distinct as a wave passes behind them. */
 nav .proj .hd::before { background:#10141b }
 nav .proj .hd { filter:drop-shadow(0 0 1px #ffffffa0) }
-/* Its edge is its program's colour, a pixel in and a pixel out, round a dark core. The light edge stays outside it. */
+/* A hairline of its program's colour round the dark figure, which keeps its size: no glow and no second line. */
 .hd.by::before, nav .proj .hd.by::before { inset:-2px; --ic:var(--m-figure-rim); background:var(--m-figure-core) center/contain no-repeat, var(--by) }
-/* On a chosen box, painted in the project's own colour, the edge can be close to it (orange on rust): a line outside it
-   in the page's card colour, dark on the light boxes of dark mode and white on the dark ones of light. */
-nav .proj.on .hd.by::before { inset:-3px; --ic:var(--m-figure-rim-on); background:var(--m-figure-core-on) center/contain no-repeat, var(--by) }
-@media (prefers-color-scheme: dark) { nav .proj.on .hd.by::before { background-image:var(--m-figure-core-on-dark) } }
+nav .proj .hd.by { filter:none }
 .hd.only::after { display:none }
 nav .proj.on .hd:not(.quiet)::after { background:var(--card) }
 .hdmore { font-size:11px; font-weight:600; color:var(--muted) } nav .proj.on .hdmore { color:var(--card) }
@@ -19740,19 +19737,10 @@ def _marks():
         svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='{box}'>{shape}</svg>"
         return 'url("data:image/svg+xml,' + quote(svg, safe=" =:/,.'") + '")'
     # a helper's figure with its program's edge: at 11px a pixel is 2.18 units, so the box is 2px wider each way (15px);
-    # the rim is the figure grown by a pixel, and the core, a picture and not a mask, the figure less a pixel
+    # the rim is the figure grown by two thirds of a pixel, and the core, a picture and not a mask, the figure whole
     wide = "-4.36 -4.36 32.72 32.72"
-    core = "<g fill='#10141b'><circle cx='12' cy='7' r='2.82'/><path d='M5.01 20.82a7.32 7.32 0 0 1 13.98 0z'/></g>"
-    edged = {"figure-rim": url(f"<g stroke='#000' stroke-width='4.36' stroke-linejoin='round'>{figure}</g>", wide),
-             "figure-core": url(core, wide)}
-    # on a chosen box, a line .8px wide outside the rim (17px): the rim with it, and the core with it
-    wider = "-6.54 -6.54 37.09 37.09"
-    line = ("<mask id='m' maskUnits='userSpaceOnUse' x='-7' y='-7' width='38' height='38'><path d='M-7-7h38v38h-38z' fill='#fff'/>"
-            f"<g stroke='#000' stroke-width='4.36' stroke-linejoin='round'>{figure}</g></mask>")
-    grown = "<g stroke='{0}' fill='{0}' stroke-width='7.8' stroke-linejoin='round'{1}>" + figure + "</g>"
-    edged["figure-rim-on"] = url(grown.format("#000", ""), wider)
-    for name, colour in (("figure-core-on", "#fff"), ("figure-core-on-dark", "#10141b")):
-        edged[name] = url(line + grown.format(colour, " mask='url(#m)'") + core, wider)
+    edged = {"figure-rim": url(f"<g stroke='#000' stroke-width='2.84' stroke-linejoin='round'>{figure}</g>", wide),
+             "figure-core": url(f"<g fill='#10141b'>{figure}</g>", wide)}
     return ":root { " + " ".join(f"--m-{k}:{v};" for k, v in {**{k: url(v) for k, v in shapes.items()}, **edged}.items()) + " }\n"
 
 
