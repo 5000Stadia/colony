@@ -140,8 +140,12 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
       const row=(t,n)=>({p:'0',t,at:at(n),w:t,b:[[t,at(n)]]});
       line=[row('notice-roadmap-'+mode,1),row('first-'+mode,2),row('notice-showcase-'+mode,3),row('notice-library-'+mode,4)];
       line[1].b.push(['last-'+mode,at(5)]);
-      await page.clock.fastForward(10100);await openMenu();
-      await page.locator('.cpmain li[data-id="0|first-'+mode+'"]').waitFor();
+      // A look already under way when the line changed brings the old one, and the next comes a wait later.
+      const arrived=page.locator('.cpmain li[data-id="0|first-'+mode+'"]');
+      for(let look=0;look<3&&!await arrived.isVisible();look++){
+        await page.clock.fastForward(10100);await openMenu();await arrived.waitFor({timeout:2000}).catch(()=>{});
+      }
+      await arrived.waitFor();
       assert.equal(await page.locator('.cpmain .cprows li').count(),mode==='enabled'?4:1);
       if(mode==='row')await page.locator('.cpmain li[data-id="0|first-row"] .cpwords').tap();
       else await page.locator('.cpplay').tap();

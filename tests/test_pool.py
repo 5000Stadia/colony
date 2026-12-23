@@ -93,7 +93,11 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(got["passed"], {})
             self.weeks = {"claude": (56, reset), "codex": (58, reset)}
             got = choose()
-            self.assertEqual(got["program"], "claude", "even a small gap takes priority over price")
+            self.assertEqual(got["program"], "codex", "nearly even, price wins")
+            self.assertEqual(got["zones"], {"claude": 1, "codex": 1})
+            self.weeks["codex"] = (59, reset)
+            got = choose()
+            self.assertEqual(got["program"], "claude", "a real gap takes priority over price")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
             self.weeks["claude"] = (25, reset)
             self.weeks["codex"] = (80, reset)
@@ -101,7 +105,7 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(got["program"], "claude", "the cheap pick is spending too fast")
             self.assertEqual(got["zones"], {"claude": 1, "codex": 2})
             self.assertIn("further ahead relative", got["passed"]["codex"])
-            self.weeks["claude"] = (79, reset)
+            self.weeks["claude"] = (77, reset)
             self.assertEqual(choose()["program"], "claude", "both ahead, the smaller excess wins")
             self.weeks["claude"] = (80, reset)
             self.assertEqual(choose()["program"], "codex", "both over pace, price wins")
@@ -137,14 +141,14 @@ class PoolTest(unittest.TestCase):
         for tier in bench.TIERS:
             with self.subTest(tier=tier):
                 self.weeks = {"claude": (1, self.now + pool.WEEK - 10800),
-                              "codex": (1, self.now + pool.WEEK - 1800)}
+                              "codex": (3, self.now + pool.WEEK - 1800)}
                 self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "claude")
-                self.weeks["claude"] = (3, self.weeks["claude"][1])
+                self.weeks["claude"] = (7, self.weeks["claude"][1])
                 self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "codex")
 
     def test_a_turbo_week_that_caught_up_yields_to_the_week_further_behind(self):
         reset = self.now + 3 * 86400
-        self.weeks = {"claude": (35, reset), "codex": (36, reset)}
+        self.weeks = {"claude": (35, reset), "codex": (38, reset)}
         turbo.save({"codex": {"on": True, "hold": False, "at": self.now, "resets_at": reset}})
         self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
         self.weeks["codex"] = (34, reset)
@@ -907,6 +911,9 @@ class PoolTest(unittest.TestCase):
             self.assertNotIn("can't move", pool.placing(self.root, self.now), "a Codex-led project's starts are caught")
         with patch.object(board, "projects", lambda *a, **k: [self.root]):
             self.assertEqual(pool.board_line(self.now), "Auto: Codex is next, 13 points behind its pace.")
+            self.weeks = {"claude": (67, self.now + 3 * 86400), "codex": (66, self.now + 3 * 86400)}
+            self.assertEqual(pool.board_line(self.now),
+                             "Auto: Codex is next, 9 points ahead of its pace, nearly even with Claude Code.")
 
     def test_a_handed_build_whose_start_asked_for_a_worktree_runs_in_one_of_its_own(self):
         import subprocess

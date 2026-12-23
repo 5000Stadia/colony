@@ -37,6 +37,8 @@ FLOOR = 10                          # percent of a week used before what it hold
 WEEK = 7 * 24 * 3600
 SMOOTH = 5                          # prior points at even pace, to temper the first days' measured rate
 LAST_DAY_RECENT = True              # use the recent rate on a week's last day
+NEARLY_EVEN = 2                     # points between weeks' pace gaps within which a helper goes by price (gate
+                                    # ga4b409c0): readings come in whole points, so a smaller gap says little
 JUDGE_AFTER = 3600                  # let the first hour settle, then use the pool's ordinary tolerance
 CEILING = 98                        # percent of a week past which no helper goes to a program that, past its limit, runs
                                     # on the person's credits: what it runs lands below usage.CREDIT_STOP and the limit
@@ -906,8 +908,9 @@ def _helper_pick(key, tier, minimum):
     return pick, ""
 
 
-def routing_zones(weeks, state, settings, now, *, helpers=False):
-    """Helpers compare actual gaps immediately. Plan readings keep their forecast and tolerance."""
+def routing_zones(weeks, state, settings, now, *, helpers=False, near=0):
+    """Helpers compare actual gaps immediately; weeks within `near` points share a zone, where price decides. Plan
+    readings keep their forecast and tolerance."""
     from . import turbo
     tolerance = 0 if helpers else blend(weeks.values())[1]
     # The forecast flattens the first hour. Helpers can balance it immediately.
@@ -924,7 +927,7 @@ def routing_zones(weeks, state, settings, now, *, helpers=False):
         if key in expiring or (not expiring and (early(key, now) or push)):
             zones[key] = 0
         else:
-            zones[key] = 2 if ahead else 1
+            zones[key] = 2 if ahead and (not helpers or positions[key] - lowest > near) else 1
     return zones
 
 
@@ -1036,7 +1039,9 @@ def choose(root, tier, now=None):
     if limited:
         return out  # No eligible alternative. The launch check holds the helper at home.
     weeks = {key: week_position(key, now) for key in candidates}
-    zones = out["zones"] = routing_zones(weeks, turbo.load(), board.registry()["settings"], now, helpers=True)
+    priced = all(weighted_share(k, _measured(c)[1], weeks[k], now) is not None for k, c in candidates.items())
+    zones = out["zones"] = routing_zones(weeks, turbo.load(), board.registry()["settings"], now, helpers=True,
+                                         near=NEARLY_EVEN if priced else 0)
     home_zone = zones[home]
     if len(candidates) == 1:
         return out
@@ -1149,7 +1154,8 @@ def board_line(now=None):
         try:
             if (root.exists() and hand.caught(providers.of(root), root) and not selection.helper(root, "routine").get("own")
                     and not (selection.pin_of(root, "routine") or {}).get("model")):
-                key = choose(root, "routine", now)["program"]
+                got = choose(root, "routine", now)
+                key, zones = got["program"], got["zones"]
                 label = providers.get(key).label
                 w = week_position(key, now)
                 if not w:
@@ -1157,7 +1163,9 @@ def board_line(now=None):
                 gap = round(w["used"] - w["expected"])
                 pace = ("on pace" if not gap else
                         f"{abs(gap)} point{'s' if abs(gap) != 1 else ''} {'behind' if gap < 0 else 'ahead of'} its pace")
-                return f"Auto: {label} is next, {pace}."
+                even = [providers.get(k).label for k, zone in zones.items() if k != key and zone and zone == zones.get(key)]
+                near = f", nearly even with {' and '.join(even)}" if even else ""
+                return f"Auto: {label} is next, {pace}{near}."
         except Exception:
             continue
     return ""

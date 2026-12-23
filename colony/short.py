@@ -26,7 +26,7 @@ SHORT = ("{label}'s week is on course to run out before it resets {when} ({used:
          "While your own turns use {label}'s week, spend them only on what needs you: "
          "deciding, briefing helpers, checking what they bring back, and answering the person. Hand the rest to "
          "helpers by colony's tier names: builds, fixes, reviews, tests, investigations and long reads; colony "
-         "places routine and step-up helpers on {other} now. This changes no item's scope or order, and nothing "
+         "chooses each one's program as it starts. This changes no item's scope or order, and nothing "
          "waits for the reset.")
 OVER = ("{label}'s week {why}: your own turns on it are no longer short. Hand work to helpers as you usually would. "
         "This supersedes colony's note about handing work out.")
@@ -76,7 +76,10 @@ def elsewhere(root, key, now):
         got = pool.choose(root, "routine", now)["program"]
     except Exception:                                   # unsure where its builds go: say nothing
         return None
-    return got if got != key else None
+    # Dec 23, 2026: both weeks ran short, a fraction of a point apart, and ten leads were told the other had room.
+    if got == key or running(got, now, load().get(got)):
+        return None
+    return got
 
 
 def spending(root):

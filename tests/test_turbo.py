@@ -2114,7 +2114,7 @@ class ShortTest(TurboBase):
         self.assertEqual(self.keys, [])
         for said in ("Claude Code's week is on course to run out before it resets", "(82% used), and Codex has room",
                      "While your own turns use Claude Code's week", "builds, fixes, reviews, tests, investigations",
-                     "places routine and step-up helpers on Codex now"):
+                     "chooses each one's program as it starts"):
             self.assertIn(said, n["text"])
         self.assertEqual(self.short.tick(self.now + 60), [], "once a stretch")
         self.assertEqual(len(self.told()), 1)
@@ -2133,6 +2133,13 @@ class ShortTest(TurboBase):
         self.assertEqual(self.told(), [])
         self.weight["claude"] = None
         self.assertEqual(self.short.tick(self.now + 180), [], "no reading: nothing")
+
+    def test_no_lead_hears_another_program_has_room_while_that_one_runs_short_too(self):
+        self.week["codex"], self.weight["codex"] = (67, self.now + 3 * DAY), 1.49
+        self.assertEqual(self.short.tick(self.now), [("claude", "short"), ("codex", "short")])
+        self.assertEqual(self.told(), [])
+        self.weight["codex"] = 0.7
+        self.assertEqual(self.short.tick(self.now + 60), [(self.root, "told"), ("codex", "over")])
 
     def test_a_lead_whose_console_is_stopped_or_asleep_hears_once_it_runs(self):
         for state in ({"state": "off", "lines": []}, {"state": "idle", "asleep": True, "lines": []}):
