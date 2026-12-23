@@ -599,7 +599,6 @@ class NestTest(BoardBase):
         path.write_text(both)
         with patch.object(architect, "seat", return_value=dict(program="codex", model="test", effort="high")), \
                 patch.object(architect, "waits", return_value=False), patch.object(architect, "stopped", return_value=False), \
-                patch.object(architect, "_compared_next", return_value=False), \
                 patch.object(architect, "_ask", return_value=dict(text=proposed, error=None)) as ask:
             architect.visit(self.root, what="plan")
             self.assertEqual(ask.call_count, 1)

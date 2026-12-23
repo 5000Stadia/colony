@@ -34,9 +34,9 @@ look, then the plan:
 
 One brake, on plan readings only: none while the lead has not answered the last one's note (`colony noted`). What the
 lead changed after one is no brake: with an overview, changing nothing is a normal answer and says nothing of the
-reading's worth (R301; two in a row with nothing taken up once stopped them). Every COMPARE-th answered plan reading
-across the colony also goes, with the same brief, to the workhorse (the routine pick of the seat's program): its notes
-kept beside the reading's and in the log (compare_of), sent to no one, touching no state.
+reading's worth (R301; two in a row with nothing taken up once stopped them). Until Dec 23 every third plan reading also
+went to the workhorse, to compare; the strongest's was the better in 10 of 13 pairs judged blind twice, so it keeps the
+seat (R215). Those lines in the log carry compare_of.
 
 The pool places the visit among step-up picks within two points of the strongest pick the project's own week limits
 allow (R294). Turbo weeks come first, then weeks within tolerance of the furthest-behind eligible week. Within a zone,
@@ -47,11 +47,9 @@ the person's credits. RETRY after a failed one of any kind, one at a time across
 project, off unless the person turns the `architect` setting on. A roadmap shared by several projects is read once,
 its state kept beside the plan and its note sent to the declared lead (lead.py).
 
-Kept beside the plan: .board/architect.json (state), .board/architect.jsonl (one line per visit, attempts and
-comparisons too) and .board/architect/ID.md (the notes; ID-workhorse.md a comparison's). The colony's count of
-answered plan readings: architect-count.json in the board's home.
+Kept beside the plan: .board/architect.json (state), .board/architect.jsonl (one line per visit, attempts too) and
+.board/architect/ID.md (the notes; ID-workhorse.md a past comparison's).
 """
-import fcntl
 import hashlib
 import json
 import os
@@ -74,7 +72,6 @@ CORRECTED = 2               # ...its helper jobs said corrected or redone this m
 COSTLY = 4                  # ...in progress, its use so far past this many times the median finished item
 FLOOR = 50.0                # ...and past this many dollars: a project of small items (colony's median is $3.50)
                             # would otherwise have most real items read as costly, each reading worth more than it
-COMPARE = 3                 # every third answered plan reading across the colony also goes to the workhorse
 SETTLE = 20 * 60            # seconds a plan's unseen set stands unchanged before it is read (unless one starts)
 HOURLY = 3600               # how often the use of items in progress is looked at
 HELD = 15 * 60              # a reading due but held, or finished items whose use is not yet kept: looked at again
@@ -111,10 +108,6 @@ def notes_path(root, vid):
     return _home(root) / ".board" / "architect" / f"{vid}.md"
 
 
-def count_path():
-    return board.home() / "architect-count.json"
-
-
 def state(root):
     try:
         return json.loads(state_path(root).read_text())
@@ -127,7 +120,7 @@ def _save(root, st):
 
 
 def visits(root):
-    """Every visit and attempt, oldest first; a comparison's line carries compare_of."""
+    """Every visit and attempt, oldest first; a past comparison's line carries compare_of."""
     return board.read(_home(root), "architect.jsonl")
 
 
@@ -220,16 +213,6 @@ def strongest(root=None, *, tier="step-up", available_at=None):
 def seat(root=None):
     """Who reads for this project under the pool placement and week limits in strongest()."""
     return strongest(root)
-
-
-def workhorse(program):
-    """The comparison's reader: the routine pick of the seat's program. {"program", "model", "effort"} or None."""
-    from . import selection
-    try:
-        chosen = selection.resolve(program, "routine")
-    except Exception:
-        return None
-    return {"program": program, "model": chosen["model"], "effort": chosen.get("effort") or ""}
 
 
 def waits(program, model, clock):
@@ -963,20 +946,6 @@ def asked(root, kind="plan"):
             "closed": closed(road, at["done"]) if st["read"] else []}
 
 
-def _counted():
-    """One more answered plan reading across the colony: how many now."""
-    path = count_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            n = int(json.loads(path.read_text()).get("plans") or 0)
-        except (OSError, ValueError, AttributeError):
-            n = 0
-        board.save_json(path, {"plans": n + 1})
-    return n + 1
-
-
 def _ask(s, text, root):
     from . import consult
     try:
@@ -984,61 +953,6 @@ def _ask(s, text, root):
                     model=s["model"])
     except Exception as err:
         return {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
-
-
-def _compared_next():
-    """Whether the next answered plan reading is a COMPAREth: decided as it starts, so the two run side by side."""
-    try:
-        n = int(json.loads(count_path().read_text()).get("plans") or 0)
-    except (OSError, ValueError, AttributeError):
-        n = 0
-    return (n + 1) % COMPARE == 0
-
-
-def rival(root, s, text, now):
-    """The comparison (R215) begun: the same brief to the workhorse, at the same moment as the strongest's, so neither
-    reads the other's answer (Dec 14: begun after it, the workhorse read the strongest's notes in the project and left
-    out what they said, so it was judged on what was left). Where its program is stopped or its model spent, the skip."""
-    from . import usage
-    w = workhorse(s["program"])
-    try:
-        spent = (usage.spent(s["program"], now) or {}).get(w["model"]) if w else None
-    except Exception:
-        spent = None
-    why = ("no workhorse" if not w else "its model is spent" if spent else
-           "its program is at the point its builds pause" if stopped(s["program"], now) else None)
-    pair = {"w": w, "skip": why, "box": {}, "thread": None, "program": s["program"]}
-    if not why:
-        pair["thread"] = threading.Thread(target=lambda: pair["box"].update(answer=_ask(w, text, root)), daemon=True)
-        pair["thread"].start()
-    return pair
-
-
-def compare(root, what, pair, vid):
-    """The comparison's notes beside the reading's, logged with compare_of; it sends no note and touches no state."""
-    from . import consult
-    w = pair["w"]
-    rec = {"id": vid + "-workhorse", "at": board.now(), "kind": what["kind"], "compare_of": vid,
-           "items": list(what["items"]), "program": pair["program"], "model": (w or {}).get("model"),
-           "effort": (w or {}).get("effort"), "cost": None, "usage": None, "notes": None}
-    if pair["skip"]:
-        board.append(_home(root), "architect.jsonl", dict(rec, error=f"skipped: {pair['skip']}"))
-        return rec
-    pair["thread"].join()
-    answer = pair["box"].get("answer") or {"text": "", "cost": None, "error": "no answer"}
-    said = consult.answered(dict(answer, model=w["model"]))
-    path = None
-    if said:
-        path = notes_path(root, vid + "-workhorse")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"# The workhorse's notes, beside {vid}.md · {what['kind']} · {board.now()}\n\n"
-                        f"{_model_label(w['model'])} at {w['effort'] or 'its default'} effort, the same brief, one fresh "
-                        f"read-only session, begun with the reading's. Read: {', '.join(what['items'])}.\n\n"
-                        f"{answer['text'].strip()}\n")
-    rec.update(cost=answer.get("cost"), usage=answer.get("usage"), notes=str(path) if path else None,
-               error=None if said else (answer.get("error") or "no answer"), nothing=bool(said and nothing(answer["text"])))
-    board.append(_home(root), "architect.jsonl", rec)
-    return rec
 
 
 def visit(root, what=None, now=None):
@@ -1058,22 +972,15 @@ def visit(root, what=None, now=None):
         st = _fill(root, state(root) or _first(board.roadmap(root), now))
         st["running"] = {"id": vid, "at": now, "pid": os.getpid()}
         _save(root, st)
-    text, pair = "", None
+    text = ""
     # the plan as it stood when the reading began: what it counts as read (Dec 14: work finished while it read was
     # counted as read, though the reading never saw it)
     road0 = board.roadmap(root)
     try:
         text = brief(root, what)
-        if what["kind"] == "plan" and _compared_next():
-            try:
-                pair = rival(root, s, text, now)
-            except Exception:
-                pair = None
         answer = _ask(s, text, root)
     except Exception as err:
         answer = {"text": "", "cost": None, "error": f"{err.__class__.__name__}"}
-    if pair and pair["thread"]:
-        pair["thread"].join()                          # before this one's notes are written where the other could read them
     said = consult.answered(dict(answer, model=s["model"]))
     limit = None if said else consult.own_limit(dict(answer, model=s["model"]))
     if limit:                                          # as consult.past_spent marks it: Auto picks again everywhere
@@ -1131,13 +1038,7 @@ def visit(root, what=None, now=None):
         _save(root, st)
     if said and what["kind"] == "plan":
         from . import nest
-        _counted()
         nest.suggest(root, text, body)
-    if pair:
-        try:
-            compare(root, what, pair, vid)
-        except Exception:
-            pass
     return rec
 
 
