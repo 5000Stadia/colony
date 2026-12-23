@@ -8673,7 +8673,7 @@ class NeedsYouTest(BoardBase):
 class ConsoleSurvivalTest(BoardBase):
     def test_a_console_carries_on_when_the_kernel_kills_one_of_its_processes_for_memory(self):
         import shutil
-        if not shutil.which("systemd-run") or not console.contained("x").startswith("systemd-run"):
+        if not shutil.which("systemd-run") or not console.contained("x").startswith("if systemd-run"):
             self.skipTest("no user systemd here")
         board.track(self.root)
         name = console.ensure(self.root)
@@ -8686,13 +8686,14 @@ class ConsoleSurvivalTest(BoardBase):
                 tree.append(q)
                 todo += subprocess.run(["pgrep", "-P", q], capture_output=True, text=True).stdout.split()
             units = [Path(f"/proc/{q}/cgroup").read_text().strip().rsplit("/", 1)[-1] for q in tree if Path(f"/proc/{q}/cgroup").exists()]
-            scope = next((u for u in units if u.startswith("run-")), None)
+            scope = next((u for u in units if u.startswith(console.UNIT) and u.endswith(".scope")), None)
             if scope:
                 break
             time.sleep(0.2)
         self.assertIsNotNone(scope, "the console runs in its own scope")
-        policy = subprocess.run(["systemctl", "--user", "show", scope, "-p", "OOMPolicy"], capture_output=True, text=True).stdout.strip()
-        self.assertEqual(policy, "OOMPolicy=continue", "one process killed for memory doesn't stop the session")
+        said = subprocess.run(["systemctl", "--user", "show", scope, "-p", "OOMPolicy", "-p", "CollectMode"], capture_output=True, text=True).stdout.split()
+        self.assertIn("OOMPolicy=continue", said, "one process killed for memory doesn't stop the session")
+        self.assertIn("CollectMode=inactive-or-failed", said, "one that fails to start isn't listed for good")
 
     def test_a_console_that_died_comes_back_to_its_conversation_and_only_the_boards_own_is_remembered(self):
         board.track(self.root)

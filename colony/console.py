@@ -194,8 +194,9 @@ def contained(cmd, name=None):
     # denied") while the board still has it, and a console that can't get one starts as it is rather than dying.
     # Named to the nanosecond: a console started again within the second its last one ended (a wake, a move) found
     # that one's scope not yet gone, and systemd refused the name, so the new console died as it started.
+    # Collected: one ended before its scope had taken it stayed listed as failed for good (583 by Dec 23, 2026).
     unit = f"--unit={UNIT}{name}-{time.time_ns()} " if name else ""
-    return (f"if systemd-run --user --scope --quiet true 2>/dev/null; then exec systemd-run --user --scope --quiet "
+    return (f"if systemd-run --user --scope --quiet true 2>/dev/null; then exec systemd-run --user --scope --collect --quiet "
             f"{unit}-p OOMPolicy=continue -- sh -c {shlex.quote(cmd)}; else exec sh -c {shlex.quote(cmd)}; fi")
 
 
