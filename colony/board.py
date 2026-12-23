@@ -23,7 +23,7 @@ import threading
 import urllib.parse
 from bisect import bisect_left
 from contextlib import contextmanager, nullcontext
-from functools import lru_cache
+from functools import lru_cache, wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1280,6 +1280,20 @@ def file_stamp(path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
+def newest(read):
+    """`read(path, stamp)` kept for each path's newest stamp only. A count over every version kept the last 64 of a log
+    that changes all day, whole: up to a gigabyte of old notes in the board (Dec 23)."""
+    kept = {}
+
+    @wraps(read)
+    def get(path, stamp):
+        have = kept.get(path)
+        if have is None or have[0] != stamp:
+            have = kept[path] = (stamp, read(path, stamp))
+        return have[1]
+    return get
+
+
 def append(root, name, record):
     """One line, whole: agents and the board may write at the same moment, so each append holds a lock."""
     import fcntl
@@ -1328,7 +1342,7 @@ def _plan_text(path):
         return ""
 
 
-@lru_cache(maxsize=64)
+@newest
 def _plan_text_at(path, stamp):
     return path.read_text()
 
@@ -1353,7 +1367,7 @@ def _read_roadmap(root, text):
         got = _roadmap(text, shared)
         with _ROADMAPS_LOCK:                     # two threads emptying it at once broke the watcher's pass (Nov 19)
             _ROADMAPS[key] = got
-            while len(_ROADMAPS) > 200:
+            while len(_ROADMAPS) > 60:
                 _ROADMAPS.pop(next(iter(_ROADMAPS)))
     if canonical is None:
         return got
@@ -1728,7 +1742,7 @@ def asks(root, gs=None):
     return [plain_copy(a) for a in out if not settled_on_board(a, gs)]
 
 
-@lru_cache(maxsize=64)
+@newest
 def _open_asks_at(path, stamp):
     out = {}
     for line in path.read_text().splitlines():
@@ -2030,7 +2044,7 @@ def gates(root):
     return result
 
 
-@lru_cache(maxsize=64)
+@newest
 def _gates_at(path, stamp):
     out = {}
     for line in path.read_text().splitlines():
@@ -2073,7 +2087,7 @@ def _notes_view(root):
         return []
 
 
-@lru_cache(maxsize=64)
+@newest
 def _notes_at(root, version):
     """Fold the notes again when their log changes. Callers get their own mutable copy."""
     out = {}
@@ -17955,8 +17969,29 @@ def stack_sample(times=40, gap=0.05):
     return "\n".join(f"{n:3}/{times} {who}: {where}" for (who, where), n in seen.most_common(60))
 
 
+def _libc(name, *args):
+    """A call to the C library's allocator, where it has one by that name (glibc's); elsewhere nothing."""
+    import ctypes
+    try:
+        return getattr(ctypes.CDLL(None), name)(*args)
+    except (OSError, AttributeError, TypeError):
+        return None
+
+
+def share_memory():
+    """Every thread takes memory from the same two pools. Left alone, glibc gives each its own, up to eight a core, and
+    keeps what a page freed: 56 of them held 3.2 GB of the board's 3.8 (Dec 23). Before any thread starts."""
+    _libc("mallopt", -8, 2)                          # M_ARENA_MAX
+
+
+def give_back_memory():
+    """What the board has freed goes back to the machine."""
+    _libc("malloc_trim", 0)
+
+
 def serve(port, lan=False, watch=True):
     """The board, with its watcher (colony's own work); tests serve it without one (watch=False)."""
+    share_memory()
     from . import monitor as mon, vision
     vision.install_all()
     rewire_projects()

@@ -22242,6 +22242,18 @@ class MailDeliveryStatusTest(BoardBase):
         self.assertLessEqual(names.call_count, 2)
         writes.assert_not_called()
 
+    def test_repair_reads_no_mailbox_again_until_one_changes(self):
+        mail.delivered(self.shop, [self.send()])
+        mail.repair(self.shop)
+        mail.repair(self.shop)
+        with patch.object(board, 'read', wraps=board.read) as reads:
+            mail.repair(self.shop)
+        reads.assert_not_called()
+        self.send()
+        with patch.object(board, 'read', wraps=board.read) as reads:
+            mail.repair(self.shop)
+        self.assertTrue(reads.called)
+
     def test_repair_restores_missing_original_before_receipt_and_stops_appending(self):
         m = self.send(ask=True)
         original = board.read(self.shop, mail.FILE)[0]

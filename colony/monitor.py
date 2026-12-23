@@ -176,7 +176,7 @@ class Watcher:
 
     def _mail_project(self, p, closing, woke_starting):
         from . import mail, vision
-        incoming = mail.inbox(p)
+        incoming = mail.read_inbox(p)
         # Quiet mail (`colony send --dev`, R148) waits for the next turn or the idle mark (below); past it, it is read.
         letters = [m for m in incoming if not m['delivered_at'] and not m.get('quiet')]
         asks = [m for m in incoming if m['delivered_at'] and m['ask'] and not m['answer']]
@@ -743,6 +743,9 @@ class Watcher:
             from . import cleanup
             # what each project's sessions read, kept as their transcripts grow, for the cleanup check (R139)
             threading.Thread(target=cleanup.update, daemon=True).start()
+        if time.time() - getattr(self, "memory_kept", 0) > 300:
+            self.memory_kept = time.time()
+            board.give_back_memory()
         if time.time() - getattr(self, "history_kept", time.time()) > 900:
             self.history_kept = time.time()
             from . import history

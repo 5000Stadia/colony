@@ -13,7 +13,6 @@ import re as _re
 import secrets
 import sys
 from contextlib import contextmanager
-from functools import lru_cache
 from pathlib import Path
 
 from . import board
@@ -264,7 +263,7 @@ def read_inbox(root):
     return [m for m in rows if m["to"] == me]
 
 
-@lru_cache(maxsize=16)
+@board.newest
 def _messages_at(root, stamp):
     return messages(root)
 
@@ -307,7 +306,7 @@ def report(root, originals, status, reason='', code='', *, notify=True):
     """
     with _lock(root):
         updated = _report(root, originals, status, reason, code, notify=notify)
-        current = _repair(root)
+        current, _ = _repair(root)
         return [current[m['id']] for m in updated]
 
 
@@ -362,16 +361,42 @@ def repair(root):
     """Finish pending sender feedback, even for handed FYI or answered asks, without delivering mail again."""
     # An idle watcher must not create bookkeeping before a project's first message. Once a log has work,
     # _repair reads it under the lock; a message arriving after this look waits for the next tick.
+    path = Path(root) / '.board' / FILE
     try:
-        if not (Path(root) / '.board' / FILE).stat().st_size:
+        if not path.stat().st_size:
             return
     except FileNotFoundError:
         return
+    # Repaired whole, with no mailbox written to since, it has nothing to finish: reading each one twice a pass was the
+    # watcher's largest single cost (Dec 23).
+    projects = names()
+    if _repaired.get(path) == _mailboxes(projects):
+        return
     with _lock(root):
-        _repair(root)
+        look = _mailboxes(projects)                          # before they are read: what arrives meanwhile is read next pass
+        if _repair(root, projects)[1]:
+            _repaired[path] = look
+        else:
+            _repaired.pop(path, None)
 
 
-def _repair(root):
+_repaired = {}                       # a mailbox -> every mailbox's stamp when its feedback was last all written
+
+
+def _mailboxes(projects):
+    """Each project's mailbox as it stands: its stamp, or None before its first message."""
+    out = {}
+    for root in projects:
+        try:
+            out[str(root)] = board.file_stamp(Path(root) / '.board' / FILE)
+        except OSError:
+            out[str(root)] = None
+    return out
+
+
+def _repair(root, projects=None):
+    """(this project's messages by id, whether every sender's feedback got written)."""
+    whole = True
     current = {m['id']: m for m in inbox(root)}
     history = {ident: [] for ident in current}
     originals = {}
@@ -380,7 +405,7 @@ def _repair(root):
             originals.setdefault(event['id'], event)
         elif event['type'] == 'delivery' and event['of'] in history:
             history[event['of']].append(event)
-    projects, sources = names(), {}
+    projects, sources = names() if projects is None else projects, {}
     for ident, m in current.items():
         if m['delivery']['status'] == 'reply-delayed' and m['answer']:
             answer = m['answer']
@@ -395,7 +420,8 @@ def _repair(root):
                 # Sender storage cannot revoke an already flushed handoff. The watcher retries this log.
                 # A failed flush may still have appended: reload before another message uses the cache.
                 sources.clear()
-    return current
+                whole = False
+    return current, whole
 
 
 def _feedback(root, message, history, original, projects, sources):

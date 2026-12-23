@@ -159,6 +159,29 @@ class PollingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return 'http://127.0.0.1:' + str(server.server_address[1])
 
+    def test_a_log_is_kept_at_its_newest_version_only(self):
+        import gc
+        import weakref
+
+        class Rows(list):
+            pass
+        reads = []
+
+        @board.newest
+        def rows(path, stamp):
+            reads.append(stamp)
+            return Rows([stamp])
+        old = weakref.ref(rows('a', 1))
+        self.assertEqual((rows('a', 1), rows('b', 1), reads), ([1], [1], [1, 1]))
+        self.assertEqual(rows('a', 2), [2])
+        gc.collect()
+        self.assertIsNone(old())
+        self.assertEqual((rows('b', 1), len(reads)), ([1], 3))
+
+    def test_a_board_whose_c_library_has_no_such_call_still_starts(self):
+        self.assertIsNone(board._libc('no_such_allocator_call', 1))
+        board.give_back_memory()
+
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'requires isolated Chrome/Playwright')
     def test_slow_polling_failure_navigation_send_and_stop_in_real_page_scripts(self):
         # The browser's simulated clock must not replace socket-server timeout accounting.

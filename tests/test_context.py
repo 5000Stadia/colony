@@ -450,10 +450,10 @@ class ContextTest(unittest.TestCase):
         self.assertFalse(context.quiet_cold(self.root), "at its mark it is not past it")
         due = lambda: context.due(self.root, {}, 130_000, 1_000_000, time.time(), 52 * 60)
         quiet = [{'id': 'm1', 'delivered_at': None, 'quiet': True}]
-        with patch.object(mail, 'inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=None):
+        with patch.object(mail, 'read_inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=None):
             self.assertIsNone(due(), 'quiet mail waiting: its turn first')
         paused = {'code': 'project-paused', 'reason': 'the person paused it'}
-        with patch.object(mail, 'inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=paused):
+        with patch.object(mail, 'read_inbox', return_value=quiet), patch.object(mail, 'blocker', return_value=paused):
             self.assertEqual(due(), 'quiet before its cache runs out', 'mail that cannot be handed over holds nothing')
         self.assertEqual(due(), 'quiet before its cache runs out', 'nothing waiting: refreshed as before')
         board.add_note(self.root, None, 'A quiet status receipt', author='colony', quiet=True)
@@ -610,7 +610,7 @@ class ContextTest(unittest.TestCase):
                 patch.object(console, 'drafting', return_value=False), \
                 patch.object(console, 'snapshot', return_value={'state': 'idle'}) as screen, \
                 patch.object(usage, 'paused', return_value={}) as paused, \
-                patch.object(board, 'open_notes', return_value=[]) as notes, patch.object(mail, 'inbox', return_value=[]) as inbox:
+                patch.object(board, 'open_notes', return_value=[]) as notes, patch.object(mail, 'read_inbox', return_value=[]) as inbox:
             why = []
             self.assertTrue(context.safe(self.root, why)); self.assertEqual(why, [])
             for expected, change in (
@@ -1623,7 +1623,7 @@ class ContextTest(unittest.TestCase):
         board.append(self.root, mail.JUDGED, {'type': 'judged', 'of': 'm1', 'wake': False})
         watcher = monitor.Watcher()
         watcher.judge = mail.judge
-        with patch.object(mail, 'report'), patch.object(mail, 'inbox', return_value=[letter]), patch.object(console, 'running', return_value=True), \
+        with patch.object(mail, 'report'), patch.object(mail, 'read_inbox', return_value=[letter]), patch.object(console, 'running', return_value=True), \
                 patch.object(console, 'attached', return_value=False), patch.object(console, 'drafting', return_value=False), \
                 patch.object(console, 'snapshot', return_value={'state': 'idle', 'lines': []}), \
                 patch.object(console, 'screen', return_value=''), patch.object(console, 'type_into', return_value=True) as typed, \
@@ -1644,9 +1644,9 @@ class ContextTest(unittest.TestCase):
             q.start(); self.addCleanup(q.stop)
         atomic_json(context.file(self.root), {'job': {'phase': 'due'}})
         quiet = {'id': 'm1', 'delivered_at': None, 'quiet': True}
-        with patch.object(mail, 'inbox', return_value=[quiet]):
+        with patch.object(mail, 'read_inbox', return_value=[quiet]):
             self.assertTrue(context.safe(self.root), 'quiet mail is typed to no one: not waited for')
-        with patch.object(mail, 'inbox', return_value=[quiet, {'id': 'm2', 'delivered_at': None}]):
+        with patch.object(mail, 'read_inbox', return_value=[quiet, {'id': 'm2', 'delivered_at': None}]):
             self.assertFalse(context.safe(self.root), 'mail that will be typed in is still handed over first')
 
     def test_moving_a_project_to_a_folder_and_its_agent_to_a_program_run_their_own_code(self):
@@ -1850,7 +1850,7 @@ class ContextTest(unittest.TestCase):
         with patch.object(console, 'running', return_value=True), patch.object(console, 'attached', return_value=False), \
                 patch.object(console, 'drafting', return_value=False), patch.object(console, 'snapshot', return_value={'state': 'idle'}) as screen, \
                 patch.object(usage, 'paused', return_value={}) as paused, patch.object(board, 'open_notes', return_value=[]) as notes, \
-                patch.object(mail, 'inbox', return_value=[]):
+                patch.object(mail, 'read_inbox', return_value=[]):
             self.assertTrue(context.safe(self.root))
             screen.return_value = {'state': 'working'}; self.assertFalse(context.safe(self.root))
             screen.return_value = {'state': 'working', 'resting': True}

@@ -862,7 +862,7 @@ def unsafe(root, details=None):
         # only a move gets here (above): it doesn't wait for what the same hold keeps from delivery, or it waits till
         # the week resets (Nov 30); the carry-over request takes nothing with it (holds_delivery), and what was kept
         # reaches the new session at its first prompt. Urgent mail the hold lets through is still waited for.
-        urgent = next((m for m in mail.inbox(root) if not m['delivered_at'] and m.get('urgent')), None)
+        urgent = next((m for m in mail.read_inbox(root) if not m['delivered_at'] and m.get('urgent')), None)
         if urgent and details is not None:
             details.update(reason='mail_waiting', input_id=urgent.get('id'), mail_wake=True)
         return 'Urgent mail waits to be delivered first.' if urgent else ''
@@ -874,7 +874,7 @@ def unsafe(root, details=None):
             details.update(reason='note_waiting', input_id=note.get('id'))
         return 'A note waits to be delivered first.'
     # Dec 10: the watcher kept plain HOLD mail for the next turn, and the refresh held that same turn.
-    pending = [m for m in mail.inbox(root) if not m['delivered_at'] and not m.get('quiet')]
+    pending = [m for m in mail.read_inbox(root) if not m['delivered_at'] and not m.get('quiet')]
     if pending:
         verdicts = mail.verdicts(root)
         blocking = next((m for m in pending if verdicts.get(m['id'], {}).get('wake', True)), None)
@@ -998,7 +998,7 @@ def quiet_waiting(root):
     mail a small model reads past it). Not what the person left for the next turn (R214: they chose it wake no one), nor a
     vision update."""
     from . import mail, vision
-    return ([m for m in mail.inbox(root) if not m['delivered_at'] and m.get('quiet') and not m.get('low')],
+    return ([m for m in mail.read_inbox(root) if not m['delivered_at'] and m.get('quiet') and not m.get('low')],
             [n for n in board.open_notes(root) if not n['delivered_at'] and n.get('quiet') and not n.get('low')
              and not vision.is_update(n)])
 
