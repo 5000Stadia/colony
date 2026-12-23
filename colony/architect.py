@@ -941,8 +941,8 @@ def note_text(what, model, path, nid, names=()):
     return (f"Colony's architect has read {read}: {who}. Its overview: {path}. It is there so you see the whole; weigh "
             "any question it asks, and take up only what you judge worth it. What would change the vision, drop a "
             "milestone or be costly to undo goes to the person as always. "
-            + (f"It asked to see {', '.join(names)} before {'they are' if len(names) > 1 else 'it is'} built: colony will "
-               "bring the architect in as each starts. " if names else "")
+            + (f"It asked to see {', '.join(names)} before {'they are' if len(names) > 1 else 'it is'} built. Write "
+               "each one's plan first, then mark it `[~]`: the reading begins at that mark. " if names else "")
             + f"Then `colony noted {nid} \"changed: … (or nothing)\"`. {not_theirs}")
 
 

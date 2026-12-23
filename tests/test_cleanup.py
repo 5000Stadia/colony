@@ -1318,8 +1318,8 @@ class ArchitectTest(unittest.TestCase):
                             dict(self.answer, text="1. Merge R3 and R4.\n\nBefore building: R4, R99, R7, R8"))
         self.assertEqual(rec["named"], ["R4", "R7"], "one not on the roadmap skipped, a third ignored")
         [note] = self.notes()
-        self.assertIn("It asked to see R4, R7 before they are built: colony will bring the architect in as each starts.",
-                      note["text"])
+        self.assertIn("It asked to see R4, R7 before they are built. Write each one's plan first, then mark it `[~]`: "
+                      "the reading begins at that mark.", note["text"])
         self.assertIn(f'colony noted {note["id"]} "changed: … (or nothing)"', note["text"])
         self.assertIsNone(self.a.due(self.root, self.t0 + 4000))
         self.mark("R5", "~")
