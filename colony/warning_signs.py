@@ -874,9 +874,11 @@ def counted(sig, labels):
     return bool(lab) and lab["label"] in PROBLEM
 
 
-def concerns(p, labels, cost, today=None):
+def concerns(p, labels, cost, today=None, rates=None):
     """A concern only past the thresholds above: the last WINDOW weeks against the project's earlier weeks with
-    evidence. Returns [{kind, text, signals}]."""
+    evidence. Returns [{kind, text, signals}]. rates, a dict, is given each number whether or not it is a concern:
+    {kind: [now, before]} (trends.py reads them)."""
+    rates = {} if rates is None else rates
     weeks = p["weeks"]
     today = week(today or time.time())
     recent = [(datetime.fromisoformat(today) - timedelta(weeks=i)).date().isoformat() for i in range(WINDOW)]
@@ -892,6 +894,8 @@ def concerns(p, labels, cost, today=None):
         return n, ev, (n / ev if ev else None)
     n, ev, r = rate(set(recent))
     _, _, r0 = rate(set(base))
+    if r is not None and r0 is not None:
+        rates["friction"] = [r, r0]
     if n >= MIN_FRICTION and r is not None and r0 is not None and r >= RATIO * r0 and r - r0 >= MARGIN:
         out.append({"kind": "friction", "signals": [s["id"] for s in fric if s["week"] in recent],
                     "text": f"{n} repairs and corrections in the last {WINDOW} weeks over {ev} items started or "
@@ -900,10 +904,11 @@ def concerns(p, labels, cost, today=None):
     c = cost or {}
     fin = sum(weeks.get(w, {}).get("finished", 0) for w in recent)
     per = [c[w]["weighted"] / weeks[w]["finished"] for w in base if w in c and weeks[w].get("finished")]
-    if fin >= MIN_FINISHED and len(per) >= MIN_BASE:
+    if fin and len(per) >= MIN_BASE:
         now_per = sum(c.get(w, {}).get("weighted", 0) for w in recent) / fin
         mid = sorted(per)[len(per) // 2]
-        if mid and now_per >= RATIO * mid:
+        rates["cost"] = [now_per, mid]
+        if fin >= MIN_FINISHED and mid and now_per >= RATIO * mid:
             out.append({"kind": "cost", "signals": [],
                         "text": f"{now_per / 1e6:.1f}M weighted tokens per finished item in the last {WINDOW} weeks, "
                                 f"against a median of {mid / 1e6:.1f}M in its earlier weeks (a concern at {RATIO:g}x, "
@@ -931,7 +936,8 @@ def build(roots=None, now=None, scan=True, budget=None):
             continue
         p["cost"] = cost.get(k, {})
         p["coverage"]["cost_weeks"] = sorted(p["cost"])
-        p["concerns"] = concerns(p, labels, p["cost"], now)
+        p["rates"] = {}
+        p["concerns"] = concerns(p, labels, p["cost"], now, p["rates"])
         p.pop("commit_times", None)
         out["projects"][k] = p
     path = folder() / "report.json"

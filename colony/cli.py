@@ -500,7 +500,8 @@ def cmd_friction(a):
     everything = own is not None and root.resolve() == own.resolve()
     print(ws.friction_text(ws.friction(None if everything else [root], since), since, None if everything else root.name))
     if everything:
-        from . import mail
+        from . import mail, trends
+        print("\n" + trends.text(since))
         if ideas := mail.open_ideas(root):
             print(mail.render(ideas, "\nOpen Dev ideas (separate from friction). Answer each with colony reply ID:"))
 

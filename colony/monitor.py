@@ -60,6 +60,11 @@ class Watcher:
         except Exception:
             pass
         try:
+            from . import trends
+            trends.check()                      # R365: a number far above a project's own usual, put to its agent once
+        except Exception:
+            pass
+        try:
             from . import reports
             reports.check()                     # R150: a status report on the person's schedule, if they set one
         except Exception:
