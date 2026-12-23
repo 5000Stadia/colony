@@ -6865,7 +6865,7 @@ PLAYER = """
   on(document, 'compositionstart', () => { forming = true; }); on(document, 'compositionend', () => { forming = false; });
   const reseat = () => { clearTimeout(seated); seated = setTimeout(() => { const t = document.activeElement;
     if (forming || !t || !t.matches('textarea, input[type=text], input:not([type])')) return;
-    const a = t.selectionStart, z = t.selectionEnd; if (a !== null) t.setSelectionRange(a, z); }, 180); };
+    const a = t.selectionStart, z = t.selectionEnd; if (a !== null) t.setSelectionRange(a, z, t.selectionDirection); }, 180); };
   on(document, 'focusin', () => { reseat(); setTimeout(reseat, 450); setTimeout(reseat, 900); });   // the page pans late
   if (window.visualViewport) on(window.visualViewport, 'resize', reseat);
   // what is shown changed: the player, and the chat on screen (where it is in that chat, and, as a part starts, there)
@@ -9938,7 +9938,7 @@ CHAT = """
   ta.addEventListener('compositionend', () => { composing = false; });
   const grow = () => { const was = ta.style.height; ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
     if (ta.style.height === was || composing || !document.body.classList.contains('typing')) return;
-    onKeys(); requestAnimationFrame(() => { if (composing) return; const a = ta.selectionStart, z = ta.selectionEnd; ta.setSelectionRange(a, z); }); };
+    onKeys(); requestAnimationFrame(() => { if (composing) return; const a = ta.selectionStart, z = ta.selectionEnd; ta.setSelectionRange(a, z, ta.selectionDirection); }); };
   // Typing on a phone: the box sits on the keyboard and the latest stays just above it.
   // The keyboard covers the bottom of the page without resizing it, so its top is read off the visible part.
   const vv = window.visualViewport;
@@ -9979,7 +9979,7 @@ CHAT = """
   // Back on the page with the keyboard still up (after a lock), the box is placed again and the cursor re-seated
   // once things settle, since a phone can draw both from before; and its numbers go to the board's log.
   const settleBox = () => { if (!document.body.classList.contains('typing')) return;
-    onKeys(); setTimeout(() => { onKeys(); const a = ta.selectionStart, b = ta.selectionEnd; ta.setSelectionRange(a, b);
+    onKeys(); setTimeout(() => { onKeys(); const a = ta.selectionStart, b = ta.selectionEnd; ta.setSelectionRange(a, b, ta.selectionDirection);
       measured = Math.min(measured, 3); measure('back'); }, 400); };
   // Leaving the page, the box lets go of the keyboard (its draft kept): a phone could bring the page back with the box
   // still holding focus and no keyboard, measuring as though one were up, and the box hung where the keyboard's top
@@ -10011,11 +10011,11 @@ CHAT = """
   replying.querySelector('.unreply').addEventListener('click', () => { answering(''); ta.focus(); });
   // Workspace switches keep the draft and its delivery context together in this tab.
   window.boardWorkspace?.chat(() => ({
-    text: ta.value, start: ta.selectionStart, end: ta.selectionEnd, files: [...file.files],
+    text: ta.value, start: ta.selectionStart, end: ta.selectionEnd, way: ta.selectionDirection, files: [...file.files],
     to: address.draft.to, cc: address.draft.cc, replyTo: sendBtn.disabled ? '' : replyTo, replyT, replyAll, replyLabel, when: how.value
   }), (d) => {
     ta.value = d.text;
-    ta.setSelectionRange(d.start, d.end);
+    ta.setSelectionRange(d.start, d.end, d.way);
     if (d.files.length) {
       const dt = new DataTransfer(); d.files.forEach(f => dt.items.add(f)); file.files = dt.files; chosen();
     }

@@ -34,6 +34,7 @@ const assert = require('node:assert/strict');
           direction: t.selectionDirection, blurs: fixtureBlurs, focused: document.activeElement === t}));
         const draft = await state(), before = choosers.length;
         assert.equal(draft.focused, true); assert.equal(draft.blurs, 0);
+        assert.equal(draft.direction, 'backward', name + ' re-seating the cursor keeps which way the selection runs');
         await button.tap();
         await page.waitForTimeout(150);
         assert.equal(choosers.length, before + 1, name + ' one tap must open one native picker for ' + formSelector);
