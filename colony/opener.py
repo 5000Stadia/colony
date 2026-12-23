@@ -222,12 +222,23 @@ def return_ref(root, view='overview', fragment='', lib=''):
             + ('#' + urllib.parse.quote(fragment, safe='-') if fragment else ''))
 
 
-def came_from(referer, key, root, pin=None, entry=None, host=''):
+def from_page(root, named):
+    """The project's own web page a link says it is on, or None. A page is sandboxed, so its links carry no referrer:
+    one that wants the way back to itself adds from=, its path in the project."""
+    path = pins.inside(Path(root).resolve(), named) if named else None
+    return path if path and path.is_file() and path.suffix.lower() in (".html", ".htm") else None
+
+
+def came_from(referer, key, root, pin=None, entry=None, host='', page=None):
     """Return to this project's showing, Library or original view, using a registered-project resolver.
 
     Only a same-board referrer for this project may choose a view. Its origin and numeric index are never reused.
-    Opened from a card in the Inbox, the way back is the Inbox, whatever the file is kept as.
+    Opened from a card in the Inbox, the way back is the Inbox, whatever the file is kept as; from a page of the
+    project (from_page), it is that page.
     """
+    if page:
+        kept = pinned(root, page.relative_to(Path(root).resolve()).as_posix())
+        return html_address(root, page, ''), kept['title'] if kept else page.stem, False
     try:
         u = urllib.parse.urlsplit(referer or '')
         if host and u.netloc.lower() == host.lower() and u.scheme in ('http', 'https') and u.path == '/inbox':
@@ -321,7 +332,8 @@ def folder_html(key, root, path):
             + (more or ("" if kids else "<p class='muted'>Nothing in it.</p>")))
 
 
-def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="", sent=False, viewer=False, host=''):
+def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="", sent=False, viewer=False, host='',
+         came=''):
     """A document, text file, folder or explicit media viewer: a way back to where the person
     was, what it is, the thing itself (a long file's first part, with the rest a tap away), Play and Edit at the top,
     and Comment at its foot. Edit is for pinned text files; a cut-off preview is never editable."""
@@ -329,7 +341,8 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
     rel = str(path.relative_to(base))
     entry = showcase.get(root, entry_id) if entry_id else None
     pin = pinned(root, rel, pin_id)
-    back, label, _ = came_from(referer, key, root, pin, entry, host)
+    back, label, _ = came_from(referer, key, root, pin, entry, host, from_page(root, came))
+    onward = f"&from={urllib.parse.quote(came, safe='/')}" if from_page(root, came) else ""   # kept by this page's own links
     how = kind(path)
     name = Path(root).name if rel == "." else rel
     about = [f"<b>{e(name)}{'/' if how == 'folder' else ''}</b>", f"changed {e(board.on_day(changed(path)))}"]
@@ -350,7 +363,7 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
         body = doc_html(text, key, root, path.parent) if how == "doc" else f"<pre class='plain'>{e(text)}</pre>"
         if cut:
             body += (f"<p class='cut'>The first {size(len(text.encode()))} of {size(path.stat().st_size)} is shown. "
-                     f"<a href='{e(ref(key, rel, pin_id, entry_id, whole=True))}'>Open the whole file</a></p>")
+                     f"<a href='{e(ref(key, rel, pin_id, entry_id, whole=True) + onward)}'>Open the whole file</a></p>")
     to = "the agent"
     if entry:                                              # a showing keeps its identity: the comment is on it
         action, ident, hint = "/showcase/comment", entry["id"], f"What you think of “{entry['title']}”: it reaches the agent"
@@ -358,7 +371,7 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
         action, ident, hint = "/pin/comment", pin["id"], f"A comment on {Path(rel).name}: it reaches the agent"
     else:
         action, ident, hint = "/open/comment", "", f"A comment on {Path(name).name}: it reaches {to}"
-    here = ref(key, rel, pin["id"] if pin else "", entry["id"] if entry else "", whole, viewer=viewer)
+    here = ref(key, rel, pin["id"] if pin else "", entry["id"] if entry else "", whole, viewer=viewer) + onward
     comment = (f"<details class='readcomment'><summary>Comment</summary><form class='add' method='post' action='{action}' "
                f"data-sent='Sent: it reaches {e(to)} as a message.' onsubmit='return readSend(this)'>"
                f"<input type='hidden' name='p' value='{e(key)}'><input type='hidden' name='f' value='{e(rel)}'>"

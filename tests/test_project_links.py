@@ -163,6 +163,22 @@ class ProjectLinksTest(fixtures.BoardBase):
         status, _, page = self.fetch("/open?n=plants&f=brief.md", Referer=self.base + "/?n=plants&view=chat")
         self.assertIn("Back to Chat", page)
 
+    def test_a_file_opened_from_a_page_of_the_project_goes_back_to_that_page(self):
+        board.track(self.root)
+        (self.root / "private").mkdir()
+        (self.root / "private" / "my list.html").write_text("<main>The list</main>")
+        (self.root / "private" / "brief.md").write_text("# Garden brief\n")
+        self.serve()
+        page = self.fetch("/open?n=plants&f=private/my%20list.html", follow=False)[1]["Location"]
+        beside = page.rsplit("/", 1)[0] + "/brief.md"
+        said = self.fetch(beside + "?from=private%2Fmy%20list.html")[2]
+        self.assertIn(f"class='back' href='{page}'>‹ Back to my list</a>", said)
+        self.assertIn("&amp;from=private/my%20list.html&amp;sent=1", said, "kept once a comment is sent")
+        self.assertNotIn("Back to my list", self.fetch(beside)[2])
+        for no in ("../elsewhere.html", "private/gone.html", "private/brief.md", "https://elsewhere.example/a.html"):
+            said = self.fetch(beside + "?from=" + urllib.parse.quote(no, safe=""))[2]
+            self.assertIn("‹ Back to plants</a>", said, no + ": only a page of the project is a way back")
+
     def test_named_referrer_returns_to_the_same_project_view_after_reordering(self):
         board.track(self.root)
         (self.root / "brief.md").write_text("# Garden brief\n")

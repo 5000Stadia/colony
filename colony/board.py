@@ -16219,10 +16219,10 @@ class Handler(BaseHTTPRequestHandler):
         if opener.kind(path) == "raw":
             if one('viewer') == '1' and path.suffix.lower() in (*IMAGES, '.pdf'):
                 return self._send(200, opener.page(reg, key, root, path, pin_id=one('pin'), entry_id=one('s'), viewer=True,
-                                                   referer=self.headers.get('Referer', ''), sent=bool(one('sent')), host=self.headers.get('Host', '')).encode())
+                                                   referer=self.headers.get('Referer', ''), sent=bool(one('sent')), host=self.headers.get('Host', ''), came=one('from')).encode())
             return self._file(key, root, path)
         return self._send(200, opener.page(reg, key, root, path, pin_id=one("pin"), entry_id=one("s"), whole=bool(one("whole")),
-                                           referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', '')).encode())
+                                           referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', ''), came=one("from")).encode())
 
     def do_GET(self):
         token, reads = PERSONS_LOOK.set(self.headers.get("X-Colony-Audit") != "read-only"), PAGE_READS.set({})
@@ -16449,7 +16449,7 @@ class Handler(BaseHTTPRequestHandler):
             if (q.get('download') or [''])[0] == '1':
                 return self._file(key, root, path, download=True)
             if path.suffix.lower() in opener.DOC:
-                return self._open(reg, plist, {"p": [str(key)], "f": [rel]})
+                return self._open(reg, plist, {"p": [str(key)], "f": [rel], "from": q.get("from", [])})
             return self._file(key, root, path, at_path=True)
         if url.path == "/read-aloud/took":            # a page's ▷ took the voice: the board's player holds (R173)
             PAGE_TOOK[0] += 1
