@@ -322,6 +322,7 @@ class PoolTest(unittest.TestCase):
     def test_timed_resets_prioritize_eligible_helpers_until_expiry_without_overriding_limits(self):
         end = self.now + 3600
         pool.mark_early("codex", now=self.now, expires=end)
+        pool.choose_reset("codex", True, self.now, self.now)
         for tier in pool.CROSS:
             self.assertEqual(pool.choose(self.root, tier, self.now)["program"], "codex")
         with patch.object(selection, "pin_of", return_value={"model": "pinned"}):
@@ -331,6 +332,80 @@ class PoolTest(unittest.TestCase):
         with patch.object(usage, "builds_stop", return_value="spent"):
             self.assertIsNone(pool.worker_priority(self.root, self.now))
         self.assertIsNone(pool.worker_priority(self.root, end))
+
+    def test_lean_yields_to_pins_nest_safety_and_live_comparison_but_beats_a_plan(self):
+        from colony import nest
+        end = self.now + 3600
+        pool.mark_early("claude", now=self.now, expires=end)
+        pool.choose_reset("claude", True, self.now, self.now)
+        pool.set_lean("codex", self.now)
+        for tier in pool.CROSS:
+            got = pool.choose(self.root, tier, self.now)
+            self.assertEqual(got["program"], "codex")
+            self.assertIs(pool.choose_second_review(self.root, got, "codex", self.now), got)
+        with patch.object(selection, "pin_of", return_value={"model": "pinned"}):
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "claude")
+        with patch.object(usage, "lead_scores", return_value=(53, 12)):
+            self.assertIn("codex", pool.choose(self.root, "routine", self.now)["passed"])
+        with patch.object(usage, "week_limits", return_value={"codex": 45}):
+            self.assertEqual(pool.worker_priority(self.root, self.now), "claude")
+        with patch.object(usage, "builds_stop", return_value="stopped"):
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
+        self.assertIsNone(pool.worker_priority(self.root, self.now + turbo.STALE + 1))
+        nest._save({"Colony": {"members": [str(self.root)]}})
+        pool.prefer_nest("Colony", "claude", end, self.now, all_tiers=True)
+        self.assertEqual(pool.worker_priority(self.root, self.now), "claude")
+        pool.prefer_nest("Colony", "off")
+        self.assertEqual(pool.worker_priority(self.root, self.now), "codex")
+        pool.set_lean("auto")
+        self.assertEqual(pool.worker_priority(self.root, self.now), "claude")
+
+    def test_first_helpers_in_two_projects_follow_balance_after_scheduled_or_early_turnover(self):
+        roots = [self.root, self.root.parent / "other"]
+        for seconds in (600, 7200):
+            old = self.now + seconds
+            self.weeks["claude"] = (30, self.now + 3 * 86400)
+            self.weeks["codex"] = (70, old)
+            pool.set_lean("codex", self.now)
+            for root in roots:
+                self.assertEqual(pool.choose(root, "routine", self.now)["program"], "codex")
+            later = self.now + 600
+            if old == later:
+                self.assertIsNone(pool.lean(later), "ends on the clock before another report")
+            self.weeks["codex"] = (1, later + pool.WEEK)
+            for root in roots:
+                self.assertEqual(pool.choose(root, "routine", later)["program"], "claude")
+            self.assertIsNone(pool.lean(later))
+
+    def test_lean_ends_permanently_at_the_weekly_or_credit_limit(self):
+        reset = self.weeks["codex"][1]
+        for limit, credits in ((100, False), (pool.CEILING, True)):
+            pool.set_lean("codex", self.now)
+            self.weeks["codex"] = (limit, reset)
+            with patch.object(usage, "on_credits", return_value=credits):
+                self.assertIsNone(pool.worker_priority(self.root, self.now))
+                with self.assertRaises(ValueError):
+                    pool.set_lean("codex", self.now)
+            self.weeks["codex"] = (50, reset)
+            self.assertIsNone(pool.lean(self.now))
+        with self.assertRaises(ValueError):
+            pool.set_lean("codex", self.now + turbo.STALE + 1)
+
+    def test_lean_and_notice_wait_for_a_confirmed_refill_with_the_same_renewal_date(self):
+        key, reset = "claude", self.weeks["claude"][1]
+        usage.log_weeks(self.now)
+        pool.weekly_notices(self.now)
+        pool.set_lean(key, self.now)
+        for i, used in enumerate((0, 51, 1, 2), 1):
+            now = self.now + i * 60
+            self.weeks[key] = (used, reset)
+            usage.log_weeks(now)
+            self.assertEqual(bool(pool.lean(now + 1)), i < 4)
+            pool.weekly_notices(now + 1)
+            self.assertEqual(len(board.notices()), int(i == 4))
+        self.assertIn("back on Auto", board.notices()[0]["text"])
+        pool.weekly_notices(now + 2)
+        self.assertEqual(len(board.notices()), 1)
 
     def test_all_tiers_stop_at_target_or_reset_and_do_not_restart_on_a_lower_reading(self):
         from colony import nest
@@ -831,7 +906,7 @@ class PoolTest(unittest.TestCase):
         with patch.object(providers, "of", lambda root: providers.PROVIDERS["codex"]):
             self.assertNotIn("can't move", pool.placing(self.root, self.now), "a Codex-led project's starts are caught")
         with patch.object(board, "projects", lambda *a, **k: [self.root]):
-            self.assertTrue(pool.board_line(self.now).startswith("New builds start on Codex now"))
+            self.assertEqual(pool.board_line(self.now), "Auto: Codex is next, 13 points behind its pace.")
 
     def test_a_handed_build_whose_start_asked_for_a_worktree_runs_in_one_of_its_own(self):
         import subprocess

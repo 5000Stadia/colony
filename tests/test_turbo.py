@@ -1127,10 +1127,135 @@ class NoticeTest(TurboBase):
         self.assertIn(tag + ">", self.project(), "Each time answers the current episode too")
 
 
+class WeeklyPlanTest(TurboBase):
+    def setUp(self):
+        super().setUp()
+        self.patch(providers, "usable", lambda prov: True)
+        self.patch(pool, "holds", lambda key, now: 100)
+        self.patch(tokens, "price", lambda key, model, counts: counts[0])
+
+    def test_lean_command_uses_the_same_week_and_rejects_conflicting_requests(self):
+        from colony import cli
+        with redirect_stdout(io.StringIO()):
+            cli.main(["turbo", "--lean", "claude"])
+            self.assertEqual(pool.lean()["resets_at"], self.resets)
+            for args in (["unknown"], ["auto", "--early", "claude"], ["auto", "--nothing"]):
+                with self.assertRaises(SystemExit):
+                    cli.main(["turbo", "--lean", *args])
+                self.assertEqual(pool.lean()["program"], "claude")
+            cli.main(["turbo", "--lean", "auto"])
+        self.assertIsNone(pool.lean())
+        self.assertFalse(pool._early_marks())
+
+    def ledger(self, spent, at):
+        hour = int(at - 6.5 * DAY) // HOUR * HOUR
+        # Outside sessions cost more than both weeks. They aren't project demand.
+        tokens._save(dict(looked=at, hours={
+            f"{hour}|claude|{self.root}": [spent, 0, 0, 0],
+            f"{hour}|codex|{self.root.parent}": [500, 0, 0, 0],
+        }, models={f"{hour}|claude|one": [spent, 0, 0, 0], f"{hour}|codex|two": [500, 0, 0, 0]}))
+
+    def test_heavy_and_light_weeks_and_expiry_only_with_approved_work(self):
+        for spent, deadline, blocked, use in (
+            (201, 10, False, True), (200, 10, False, False), (20, 1, False, True), (20, 1, True, False)
+        ):
+            self.ledger(spent, self.now)
+            if blocked:
+                board.add_gate(self.root, "Proceed?", item="R2")
+            with self.subTest(spent=spent, blocked=blocked):
+                pool.mark_early("claude", now=self.now, count=3, expires=self.now + deadline * DAY)
+                self.assertEqual(pool.early("claude", self.now), use)
+                self.assertEqual(turbo.judged("claude", self.now)["early"], use)
+                plan = pool.reset_plan("claude", self.now)
+                self.assertIn(f"${spent}", plan["why"])
+                self.assertIn("$200", plan["why"])
+                if use:
+                    self.assertEqual(pool.reset_pace("claude", plan, self.now)["points"], 80)
+                if not use:
+                    self.assertIsNone(pool.reset_pace("claude", plan, self.now))
+
+    def test_no_history_is_a_hold_with_no_turbo_or_reminder_unless_chosen(self):
+        pool.mark_early("claude", now=self.now, expires=self.now + DAY)
+        plan = pool.reset_plan("claude", self.now)
+        self.assertIn("Too little history", plan["why"])
+        self.assertFalse(pool.early("claude", self.now))
+        self.read_at(self.now, 100)
+        pool.remind_early(self.now)
+        self.assertFalse(board.notices())
+        pool.choose_reset("claude", True, plan["at"], self.now)
+        pool.remind_early(self.now)
+        self.assertEqual(len(board.notices()), 1)
+        pool.choose_reset("claude", False, plan["at"], self.now)
+        self.assertFalse(board.notices())
+        self.assertEqual(pool.reset_plan("claude", self.now)["remaining"], 1)
+
+    def test_legacy_plan_active_until_renewal_then_one_notice_each_and_no_old_buttons(self):
+        self.readings["codex"] = reading(50, 4, self.now)
+        old = dict(at=self.now, used=20, resets_at=self.resets, remaining=2, expires=self.now + 14 * DAY)
+        board.save_json(pool._early_path(), {"claude": old})
+        self.assertTrue(pool.early("claude", self.now))
+        pool.weekly_notices(self.now)
+        self.assertFalse(board.notices())
+        pool.set_lean("claude", self.now)
+        later = self.resets
+        self.resets += turbo.WEEK
+        self.read_at(later, 1)
+        self.readings["codex"] = reading(1, 0, later)
+        self.ledger(150, later)
+        pool.remind_early(later)
+        pool.weekly_notices(later)
+        notices = board.notices()
+        self.assertEqual(len(notices), 2)
+        notice = next(n for n in notices if n["early_reset"] == "claude")
+        for phrase in ("back on Auto", usage.when(self.resets), "$150", "$200", "keeping it", "2 resets"):
+            self.assertIn(phrase, notice["text"])
+        self.assertFalse(pool.early("claude", later))
+        self.assertIn("Use one this week", board.notice_text(notice))
+        pool.choose_reset("claude", True, notice["plan_at"], later)
+        self.assertIn("You chose to use one.", board.notice_text(notice))
+        self.assertIn("Keep it", board.notice_text(notice))
+        self.assertTrue(pool.early("claude", later))
+        board.dismiss_notice(notice["id"])
+        pool.weekly_notices(later + 60)
+        self.assertEqual(len(board.notices()), 1, "dismissal survives another tick")
+        self.assertTrue(pool.early("claude", later + 60), "the person's choice survives")
+        self.resets += turbo.WEEK
+        self.read_at(later + turbo.WEEK, 1)
+        with self.assertRaises(ValueError):
+            pool.choose_reset("claude", True, later, later + turbo.WEEK)
+        self.assertNotIn("reset_choice", board.notice_text(notice))
+
+    def test_early_rolling_turnover_spends_one_and_recommends_again(self):
+        self.readings["codex"] = reading(45, 4, self.now)
+        pool.weekly_notices(self.now)
+        pool.mark_early("codex", now=self.now, count=2, expires=self.now + 12 * DAY)
+        pool.set_lean("codex", self.now)
+        later = self.now + HOUR
+        self.readings["codex"] = reading(0, 0, later)
+        self.ledger(240, later)
+        self.assertIsNone(pool.lean(later))
+        pool.weekly_notices(later)
+        pool.weekly_notices(later + 1)
+        [notice] = board.notices()
+        self.assertIn("back on Auto", notice["text"])
+        self.assertIn("using one this week", notice["text"])
+        self.assertEqual(pool.early_mark("codex", later)["remaining"], 1)
+
+
 class EarlyResetNoticeTest(TurboBase):
+    def setUp(self):
+        super().setUp()
+        # Exercise the original pacing, refill accounting and prompts in weeks chosen for use.
+        self.patch(pool, "_recommend", lambda *args: (True, ""))
+
+    def legacy_plan(self, key, expires):
+        used, resets = pool.week(key)
+        board.save_json(pool._early_path(), {key: dict(at=self.now, used=used, resets_at=resets, full=False,
+                                                       remaining=2, expires=expires)})
+
     def test_fixed_renewal_prices_the_final_refill_and_recalculates_on_live_use(self):
         self.read_at(self.now, used=48)
-        pool.mark_early("claude", now=self.now, count=2, expires=self.resets)
+        self.legacy_plan("claude", self.resets)
         mark = pool.early_mark("claude", self.now)
         plan = pool.reset_pace("claude", mark, self.now)
         self.assertEqual((plan["points"], plan["hourly"]), (152, 252 / 72))
@@ -1177,7 +1302,7 @@ class EarlyResetNoticeTest(TurboBase):
 
     def test_rolling_refill_keeps_the_last_week_and_natural_renewal_keeps_the_count(self):
         self.readings["codex"] = reading(48, 4, self.now)
-        pool.mark_early("codex", now=self.now, count=2, expires=self.resets)
+        self.legacy_plan("codex", self.resets)
         plan = pool.reset_pace("codex", pool.early_mark("codex", self.now), self.now)
         self.assertFalse(plan["finish"])
         self.assertAlmostEqual(plan["hourly"], 152 / 72)
@@ -1197,7 +1322,7 @@ class EarlyResetNoticeTest(TurboBase):
 
     def test_earlier_deadline_and_expiry_with_a_pending_notice(self):
         self.read_at(self.now, used=50)
-        pool.mark_early("claude", now=self.now, count=2, expires=self.now + 10 * HOUR)
+        self.legacy_plan("claude", self.now + 10 * HOUR)
         self.assertEqual(pool.reset_pace("claude", pool.early_mark("claude", self.now), self.now)["hourly"], 15)
         self.read_at(self.now + HOUR, 100)
         pool.remind_early(self.now + HOUR)

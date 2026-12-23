@@ -41,6 +41,7 @@ waits on them for, its roadmap, and their words to one project or many at once.
     colony models [set TIER MODEL EFFORT | reset TIER]  this project's helper tiers (routine, step-up, chores, rote)
     colony turbo                    each program's pace this week, and what turbo is doing about it
     colony turbo --nothing          a project's answer to turbo's note: nothing worth doing; turbo waits for its roadmap to change
+    colony turbo --lean PROGRAM     prefer a program for new helpers until its reset or limit (auto clears it)
     colony turbo --early PROGRAM    the person resets that program's week once it is used up: its builds go there now
                                     (--full: to 100%, where past its limit it would run on credits)
 
@@ -2696,6 +2697,16 @@ def cmd_turbo(a):
         raise SystemExit("colony turbo: --all-tiers needs --prefer PROGRAM")
     if a.replace_routing and not a.all_tiers:
         raise SystemExit("colony turbo: --replace-routing PROJECT needs --all-tiers with --prefer")
+    if a.lean is not None:
+        if a.prefer or a.nest or a.until or a.early or a.full or a.nothing or a.reminder_trial:
+            raise SystemExit("colony turbo: use --lean PROGRAM or --lean auto on its own")
+        try:
+            mark = pool.set_lean(a.lean)
+        except ValueError as err:
+            raise SystemExit(f"colony turbo --lean: {err}")
+        print(f"New helpers go to {providers.get(a.lean).label} until {usage.when(mark['resets_at'])} "
+              "or its weekly limit." if mark else "New helpers are back on Auto.")
+        return 0
     if a.reminder_trial:
         from . import reminders
         if a.prefer or a.nest or a.until or a.early or a.full or a.nothing:
@@ -2749,6 +2760,9 @@ def cmd_turbo(a):
         print(f"noted for {root.name}: nothing more from turbo until its roadmap changes")
         return 0
     print(turbo.report())
+    if mark := pool.lean():
+        print(f"New helpers prefer {providers.get(mark['program']).label} until {usage.when(mark['resets_at'])} "
+              "or its weekly limit.")
     root = board.root_of()
     if (root / ".board").is_dir() and root.resolve() in {p.resolve() for p in board.projects()}:
         from . import pool
@@ -3200,6 +3214,7 @@ def main(argv=None):
                    help="check idle leads with empty queues once in this program's final day (off ends the trial)")
     p.add_argument("--nothing", action="store_true",
                    help="(a project's agent) nothing worth doing: no more from turbo until the roadmap changes")
+    p.add_argument("--lean", metavar="PROGRAM|auto", help="prefer a program for new helpers until its reset or limit")
     p.add_argument("--early", metavar="PROGRAM",
                    help="the person resets this program's week as soon as it is used up: use it up now (off: no mark)")
     p.add_argument("--full", action="store_true",

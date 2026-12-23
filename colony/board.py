@@ -4723,6 +4723,14 @@ def inbox_notice(row):
 
 def notice_text(row):
     text = e(row["text"])
+    if row.get("plan_at") and row.get("early_reset"):
+        from . import pacing, pool
+        key = row["early_reset"]
+        plan = pool.reset_plan(key)
+        if plan and plan["at"] == row["plan_at"] and plan.get("expires") and plan["resets_at"] > time.time():
+            if plan.get("use", True) != row["suggested_use"]:
+                text += " You chose to use one." if plan["use"] else " You chose to keep it."
+            return text + " <input type='hidden' name='pacing_only' value='1'>" + pacing.reset_choice(key, plan)
     if row.get("graph_model"):
         query = urllib.parse.urlencode({"model": row["graph_model"]})
         return f"{text} <a href='/usage?{e(query)}#intelligence'>View graph →</a>"
@@ -11137,7 +11145,7 @@ def usage_bar(key, name, used, reset, segments, now, *, brief=False):
             f"<div class='u-even'>Even pace · {expected:.0f}%</div></div>")
 
 
-def tokens_html(brief=False, *, heading=None):
+def tokens_html(brief=False, *, heading=None, controls=""):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
     a week, colony's own overhead apart. Brief (the front page): the bars alone, and the way to the rest (Usage)."""
@@ -11152,7 +11160,7 @@ def tokens_html(brief=False, *, heading=None):
     line = lambda label, v, cls="": (f"<tr{f' class={cls}' if cls else ''}><td>{label}</td>"
                                      + "".join(f"<td>{num(v.get(w, 0))}</td>" for w in ws) + "</tr>")
     clock = lambda ts: time.strftime("%-I:%M %p" if time.localtime(ts)[:3] == time.localtime()[:3] else "%a %-I:%M %p", time.localtime(ts))
-    out, (_, every, cached) = [], tokens.windows()
+    out, tables, (_, every, cached) = [], [], tokens.windows()
     now, has_pace, has_tails = time.time(), False, False
     for key, prov in pv.PROVIDERS.items():
         limits = usage.read(key)
@@ -11191,7 +11199,8 @@ def tokens_html(brief=False, *, heading=None):
                         + (f"<div class='ulegend'>{legend}</div>" if legend else "") + "</div>")
         if not bars and not (looked and any(totals.values())):
             continue
-        out.append([f"<h3 class='uprog'>{e(prov.label)}</h3>" + "".join(bars)])
+        title = f"<h3 class='uprog'>{e(prov.label)}</h3>"
+        out.append("<div class='usage-program'>" + title + "".join(bars) + "</div>")
         if brief or not looked:
             continue
         of = lambda kind: sorted(((n, v) for (k, n), v in rows.items() if k == kind), key=lambda x: (-x[1]["7 d"], x[0]))
@@ -11206,14 +11215,13 @@ def tokens_html(brief=False, *, heading=None):
                     + "<tr class='all'><td>Overhead, of all</td>"
                     + "".join(f"<td>{over[w] / totals[w]:.1%}</td>" if totals[w] else "<td>–</td>" for w in ws) + "</tr>" if mine else "")
                  + "</table>")
-        out[-1].append(table)
+        tables.append(f"<div class='usage-program'>{title}{table}</div>")
     if has_pace:
         start += ("<p class='muted u-explain'>Black marks actual usage. White shows the even pace "
                   "to reach 100% at reset.</p>")
     if has_tails and not brief:
         start += ("<p class='muted u-explain'>Shaded ends show Colony work for each project. "
                   "The tables count it once under Colony itself.</p>")
-    out = ["<div class='usage-program'>" + "".join(parts) + "</div>" for parts in out]
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
     if not out:
@@ -11221,6 +11229,7 @@ def tokens_html(brief=False, *, heading=None):
     if brief:
         return (start + "".join(out)
                 + "<p><a href='/usage'>Tokens by project, and colony's own →</a></p></div>")
+    out.extend([controls, *tables])
     if not looked:
         return start + "".join(out) + "</div>"
     weights = " ".join(f"{pv.PROVIDERS[k].label}: a cache read {w[1]:g}x new input, a cache write {w[2]:g}x, output {w[3]:g}x."
@@ -11239,18 +11248,13 @@ def tokens_html(brief=False, *, heading=None):
 
 def usage_page(reg):
     """The programs' limits and the machine's resources, in a page of their own."""
-    from . import balance_chart, pacing, pool
-    try:
-        where = pool.board_line()
-    except Exception:
-        where = ""
-    placed = f"<p class='card usage-placement'>{e(where)}</p>" if where else ""
+    from . import balance_chart, pacing
     roots = projects(reg, adopt=False)
     return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
             f"<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a>{LAYOUT_PICKER}</div></header>"
             "<main><div class='usage-title'><h1>Usage</h1><div>"
             "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a><a href='#intelligence'>Intelligence ↓</a></div></div>"
-            f"<section id='programs'>{tokens_html(heading='Programs')}{placed}</section>"
+            f"<section id='programs'>{tokens_html(heading='Programs', controls=pacing.helper_controls(time.time()))}</section>"
             f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
             f"<section id='computer'>{computer_html(roots, test_slots=True)}</section>"
             "<section id='intelligence'><h2>How Auto chooses models</h2>"
@@ -15446,9 +15450,9 @@ def settings_page(reg):
                             f"<span>Throttle is off until {e(usage.when(until))}.</span>"
                             "<button class='quiet'>Turn Throttle back on now</button></form>")
     early_programs = {k: p for k, p in pv.PROVIDERS.items() if pv.usable(p)}
-    early_marks = {k: pool.early_mark(k, at, expire=False) for k in early_programs}
-    early_fields = ("<h3>Manual resets</h3><p class='muted'>Turn on for one reset or set a count and deadline. "
-                    "Colony prioritizes approved work and alerts you when to reset.</p><div class='pace-control'>"
+    early_marks = {k: pool.reset_plan(k, at) for k in early_programs}
+    early_fields = ("<h3>Manual resets</h3><p class='muted'>Turn on for one reset or save how many you have and when they expire. "
+                    "Colony suggests when to use one. You redeem it.</p><div class='pace-control'>"
                     + pacing.early_switches(early_programs, early_marks, "/settings#set-usage", at, turbo_state) + "</div>"
                     if early_programs else "")
     scratch_fields = own(f"<label>Scratch clearing <input name='scratch_clear' value='{e(s['scratch_clear'] or 'off')}' size='4'> "
@@ -18778,7 +18782,17 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .usage-page #programs > .card:first-of-type { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px }
 .usage-page #programs > .card > :not(.usage-program) { grid-column:1 / -1 }
 .usage-page .uk { min-width:0; overflow-wrap:anywhere }
-.usage-page .usage-placement { margin-top:0 }
+.helper-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 24px;
+  margin:10px 0; padding:14px 0; border-block:1px solid var(--line) }
+.helper-controls h3, .helper-controls form { margin:0 }
+.helper-controls h3 { font-size:15px }
+.helper-controls p { margin:4px 0 0; font-size:14px }
+.helper-controls > div { scroll-margin-top:12px }
+.helper-controls .pace-control { gap:4px 24px }
+.lean-picker { display:flex; gap:3px; padding:3px; margin:8px 0; background:var(--sunk); border-radius:12px }
+.lean-picker button { margin:0; flex:1 0 auto; min-height:44px; padding:4px 8px; font-size:14px;
+  color:var(--ink); background:none; border:0; border-radius:9px }
+.lean-picker button[aria-pressed=true] { background:var(--accent); color:var(--card) }
 .usage-page #programs .ucount { margin-top:12px }
 .usage-notes { margin-top:6px; color:var(--muted); font-size:13px }
 .usage-notes summary { cursor:pointer }
@@ -18817,6 +18831,8 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .pace-switch[aria-checked='true'] span::before { background:var(--card) }
 details.setsec .pace-control { justify-content:flex-start }
 @media (max-width:760px) {
+  .helper-controls { grid-template-columns:minmax(0,1fr); gap:14px }
+  .helper-controls #early-reset { border-top:1px solid var(--line); padding-top:12px }
   .usage-page #programs > .card:first-of-type { grid-template-columns:minmax(0,1fr) }
   .usage-page .card:not(.pacing-card) { padding-inline:12px }
   .pace-row { grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; padding:6px 12px 10px }

@@ -16663,6 +16663,7 @@ class FrontPageTest(BoardBase):
         with patch.object(pv, "usable", return_value=True), \
                 patch.object(usage, "read", side_effect=lambda k: {"weekly": {"used": 92 if k == "claude" else 35, "resets_at": resets}}):
             said = board.usage_brief(now=resets - 3600)
+            self.assertIn("class='tusage' href='/usage'", board.today_html(board.registry()))
         self.assertIn("92% of the week, resets Fri 3 PM", said)
         self.assertIn(" · ", said, "each program in the one line")
         side = board.sidebar(board.registry(), board.HOME_PAGE)
@@ -16674,7 +16675,6 @@ class FrontPageTest(BoardBase):
         self.assertIn("href='/add'>+ Add project</a>", home, "Add project is at the front page's foot")
         self.assertIn("<section id='usage'>", home)
         self.assertLess(home.index("id='home'"), home.index("<section id='usage'>"), "under the projects")
-        self.assertIn("class='tusage' href='/usage'", board.today_html(board.registry()))
         self.assertIn("href='/models'", board.settings_page(board.registry()), "Models is reached from Settings")
         # what waits from colony itself has a count of its own, the third (the person, Nov 26), and its own part
         from colony import inbox
@@ -16721,7 +16721,7 @@ class UsagePageTest(BoardBase):
         cpu = dict(resources._whole(1, [(project, .25), (resources.COLONY, .05)], .5), cores=16)
         mem = resources._whole(32e9, [(project, 7e9), (resources.COLONY, 2e9)], 18e9)
         disk = dict(resources._whole(1e12, [(project, 120e9), (resources.COLONY, 30e9)], 480e9), at=now)
-        self.placement = "New builds start on Codex now, with more of its week to spare."
+        self.placement = "Auto: Codex is next, 48 points behind its pace."
         self.hold = dict(at=now, reset=self.resets, lift_at=now + 900, blend=None,
                          episode="usage-test", weeks={"claude": {"early_hours": 4}})
         self.turbo_state = {"codex": dict(on=True, at=now, resets_at=now + 26 * 3600)}
@@ -16940,6 +16940,28 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.scratch_line(0, False, {"at": now, "due": {"count": 3}}),
                          ("Counting eligible entries without clearing them. The last check found 3 eligible.", False))
 
+    def test_lean_form_sits_with_resets_and_preserves_other_settings(self):
+        from colony import pool
+        base = self.usage_server()
+        settings = board.registry()["settings"]
+        for key in ("codex", "auto", "claude"):
+            data = urllib.parse.urlencode(dict(lean=key, pacing_only="1", back="/usage#lean")).encode()
+            with urllib.request.urlopen(base + "/options", data=data) as response:
+                page = response.read().decode()
+                self.assertEqual(response.url, base + "/usage#lean")
+            self.assertLess(page.rindex("Weekly window"), page.index("id='lean'"))
+            self.assertLess(page.index("id='early-reset'"), page.index("<table class='tokens'>"))
+            self.assertLess(page.index("id='early-reset'"), page.index("id='pacing'"))
+            self.assertIn(f"name='lean' value='{key}' aria-pressed='true'", page)
+            self.assertEqual((pool.lean() or {}).get("program", "auto"), key)
+            self.assertEqual(settings, board.registry()["settings"])
+            if key != "auto":
+                self.assertIn(f"New helpers go to {providers.get(key).label} until", page)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(base + "/options", data=b"pacing_only=1&lean=unknown")
+        self.assertEqual(err.exception.code, 400)
+        self.assertEqual(pool.lean()["program"], "claude")
+
     def test_timed_reset_form_on_both_pages_and_invalid_edits_preserve_the_plan(self):
         from colony import pool
         base = self.usage_server()
@@ -16953,7 +16975,18 @@ class UsagePageTest(BoardBase):
         for count, path in [(2, "/usage#early-reset"), (1, "/settings#set-usage")]:
             page = save(path, count, end)
             self.assertIn(f"{count} left until", page)
-            self.assertIn(f"{100*count-64} points to use all resets", page)
+            self.assertFalse(pool.early("claude"), "no history yet")
+            self.assertIn("Use one this week", page)
+            plan = pool.reset_plan("claude")
+            for action in ("use", "keep"):
+                fields = dict(pacing_only="1", back=path, program="claude", reset_choice=action, plan_at=plan["at"])
+                with urllib.request.urlopen(base + "/options", data=urllib.parse.urlencode(fields).encode()) as response:
+                    page = response.read().decode()
+                self.assertEqual(pool.early("claude"), action == "use")
+                self.assertEqual(pool.reset_plan("claude")["remaining"], count)
+                if action == "use":
+                    self.assertIn("36 points to use one reset this week", page)
+                    self.assertIn("Keep it", page)
             self.assertIn("Each refill starts a new week.", page)
             self.assertIn("Refills keep the scheduled renewal date.", page)
             self.assertFalse(pool.early("codex"))
@@ -16961,7 +16994,7 @@ class UsagePageTest(BoardBase):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 save("/usage#early-reset", count, date)
             self.assertEqual(error.exception.code, 400)
-            self.assertEqual(pool.early_mark("claude")["remaining"], 1)
+            self.assertEqual(pool.reset_plan("claude")["remaining"], 1)
         pool.mark_early("claude", False)
         self.assertFalse(pool.early("claude"))
 

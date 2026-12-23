@@ -28,6 +28,7 @@ import math
 import time
 
 from . import board, providers
+from .jsonfiles import read_dict
 
 CROSS = ("routine", "step-up", "chores", "rote")
 RESERVE = 90                        # percent of a week past which no helper goes to that program, until its last day:
@@ -110,7 +111,6 @@ def _early_path():
 
 
 def _early_marks():
-    from .jsonfiles import read_dict
     return read_dict(_early_path())
 
 
@@ -140,6 +140,48 @@ def _early_reset(key, mark, now):
     return used < high - RESET_DROP and (began(key, now)[0] or 0) >= mark.get("at", now)
 
 
+def _refill(key, mark, now, resets):
+    """None within a week, False on scheduled renewal, True on a manual refill."""
+    previous = mark["resets_at"]
+    if resets > previous + 3600:
+        return providers.get(key).reset_restarts_week and resets - WEEK < previous - 60
+    # began waits for confirmation and dates the first low reading. One false zero
+    # cannot end a preference or spend a reset, nor can one refill spend two.
+    start, base = began(key, now, resets)
+    if start > max(mark["at"], resets - WEEK) and base <= RESET_DROP:
+        return True
+
+
+def _recommend(expires, resets, now):
+    """Choose once, at entry or renewal. Use the same units as holds, counting only projects."""
+    from . import tokens, turbo
+    roots = board.projects(adopt=False)
+    capacities = [holds(k, now) for k, p in providers.PROVIDERS.items() if providers.usable(p)]
+    spend = tokens.project_dollars(roots, now - WEEK, now)
+    spent = sum(sum(row.values()) for row in spend.values())
+    # A partial ledger from a new installation is not evidence of a quiet week.
+    history = tokens.load().get("models", {})
+    if (not capacities or not all(capacities) or not spent
+            or not any(int(hour.split("|", 1)[0]) <= now - WEEK + turbo.DAY for hour in history)):
+        return False, "Too little history to estimate this week’s work."
+    capacity = sum(capacities)
+    why = (f"At API prices, projects used ${spent:,.2f} in seven days. "
+           f"Together the programs hold about ${capacity:,.2f} a week.")
+    if spent > capacity:
+        return True, why
+    if expires < resets:
+        waiting = any(root.exists() and not board.paused(root) and turbo.free(root, []) for root in roots)
+        return waiting, why + (" A reset expires this week and approved work is waiting." if waiting else
+                               " A reset expires this week, but no approved work is waiting.")
+    return False, why
+
+
+def _plan(used, resets, now, remaining, expires):
+    use, why = _recommend(expires, resets, now)
+    return dict(at=now, used=used, resets_at=resets, full=False, remaining=remaining, expires=expires,
+                use=use, why=why)
+
+
 def _current_early(key, mark, now):
     """Advance one refill on evidence from the provider. A normal weekly renewal costs no reset."""
     if not mark or not mark.get("expires"):
@@ -149,20 +191,12 @@ def _current_early(key, mark, now):
     used, resets = week(key)
     if used is None or not resets or resets <= now:
         return mark
-    previous = mark["resets_at"]
-    if resets > previous + 3600:
-        # A new weekly window which began before the old one ended is a rolling refill.
-        spent = providers.get(key).reset_restarts_week and resets - WEEK < previous - 60
-    else:
-        # A single zero is sometimes a bad reading. began waits for confirmation and
-        # gives the time of the first low reading, which cannot spend the next reset too.
-        start, base = began(key, now, resets)
-        if start <= max(mark["at"], resets - WEEK) or base > RESET_DROP:
-            return mark
-        spent = True
+    spent = _refill(key, mark, now, resets)
+    if spent is None:
+        return mark
     remaining = mark["remaining"] - int(spent)
     if remaining:
-        return dict(at=now, used=used, resets_at=resets, full=False, remaining=remaining, expires=mark["expires"])
+        return _plan(used, resets, now, remaining, mark["expires"])
 
 
 def early(key, now=None):
@@ -171,6 +205,14 @@ def early(key, now=None):
 
 
 def early_mark(key, now=None, *, expire=True):
+    """Only an active mark affects routing, Turbo or credits. Older plans were all active."""
+    now = time.time() if now is None else now
+    mark = reset_plan(key, now, expire=expire)
+    if mark and mark.get("use", True) and (not mark.get("expires") or mark["resets_at"] > now):
+        return mark
+
+
+def reset_plan(key, now=None, *, expire=False):
     """Pages can project the current plan without writing it or dismissing a reminder."""
     now = time.time() if now is None else now
     old = _early_marks().get(key)
@@ -188,17 +230,18 @@ def reset_pace(key, mark, now, used=None):
     """Pace to reach 100% once per refill. A fixed week must also fit the last allowance
     by renewal. With a rolling reset the final allowance gets its own full week.
     Keep the marker anchored to the plan, but reprice the work left on every reading."""
-    if not mark or not mark.get("expires") or mark["expires"] <= now:
+    if not mark or not mark.get("use", True) or not mark.get("expires") or mark["expires"] <= now:
         return None
     if used is None:
         used = week(key)[0]
     if used is None or mark["resets_at"] <= now:
         return None
     expires, renewal = mark["expires"], mark["resets_at"]
-    required = 100 * mark["remaining"]
-    fixed = not providers.get(key).reset_restarts_week
-    # A later deadline can span a normal turnover. Rebase the plan when that week arrives.
-    finish = fixed and expires <= renewal
+    # New choices commit one reset at a time. Preserve an older plan's pace until its first renewal.
+    required = 100 if "use" in mark else 100 * mark["remaining"]
+    if "use" in mark:
+        expires = min(expires, renewal)
+    finish = not providers.get(key).reset_restarts_week and expires <= renewal
     def rate(at, spent):
         redeem = (required - spent) / (expires - at)
         finish_week = ((required if finish else 0) + 100 - spent) / (renewal - at)
@@ -231,8 +274,7 @@ def _replace_early(marks, key, mark):
 
 
 def mark_early(key, on=True, now=None, full=False, *, count=1, expires=None):
-    """Mark a program's week to be used up now, for the person's reset of it (on), or take the mark off; full: to
-    its very limit, credits or not."""
+    """Record held resets with a deadline, mark this week for an immediate reset without one, or clear it."""
     with board.board_lock("early-weeks"):
         mark = None
         if on:
@@ -248,8 +290,23 @@ def mark_early(key, on=True, now=None, full=False, *, count=1, expires=None):
                     raise ValueError("Choose a reset deadline in the future.")
                 if not isinstance(count, int) or not 1 <= count <= 999:
                     raise ValueError("Enter a whole number of resets from 1 to 999.")
-                mark.update(remaining=count, expires=expires)
+                mark = _plan(used, resets, now, count, expires)
         _replace_early(_early_marks(), key, mark)
+
+
+def choose_reset(key, use, at, now=None):
+    """A button refers to one plan in one week. Never apply an old notice to a later week."""
+    now = time.time() if now is None else now
+    with board.board_lock("early-weeks"):
+        marks = _early_marks()
+        mark = _current_early(key, marks.get(key), now)
+        if not mark or not mark.get("expires") or mark["resets_at"] <= now or str(mark["at"]) != str(at):
+            raise ValueError("This reset plan has changed. Check Usage for the current week.")
+        if use != mark.get("use", True):
+            mark = dict(mark, use=use)
+            mark.pop("notice", None)
+            mark.pop("notice_used", None)
+            _replace_early(marks, key, mark)
 
 
 def remind_early(now=None):
@@ -267,7 +324,7 @@ def remind_early(now=None):
                 if not current:
                     continue
                 mark = current
-            if mark.get("notice"):
+            if mark.get("notice") or not mark.get("use", True):
                 continue
             report = usage.reading(key) or {}
             window = report.get("windows", {}).get("weekly") or {}
@@ -288,6 +345,102 @@ def remind_early(now=None):
                 mark["notice"] = board.notice(message, early_reset=key)
                 mark["notice_used"] = used
                 board.save_json(_early_path(), marks)
+
+
+def _routing_path():
+    return board.home() / "usage" / "routing.json"
+
+
+def _at_limit(key, used, now):
+    from . import usage
+    return used is not None and (used >= 100 or (used >= CEILING and usage.stops_short(key, now)))
+
+
+def set_lean(key, now=None):
+    """Prefer one program for new helpers until its weekly limit or renewal."""
+    from . import turbo, usage
+    now = time.time() if now is None else now
+    with board.board_lock("routing-weeks"):
+        state = read_dict(_routing_path())
+        state.pop("lean", None)
+        if key != "auto":
+            if key not in providers.PROVIDERS or not providers.usable(providers.get(key)):
+                raise ValueError(f"Program {key!r} is not available.")
+            used, resets = week(key)
+            if (used is None or not resets or resets <= now
+                    or now - ((usage.reading(key) or {}).get("at") or 0) > turbo.STALE):
+                raise ValueError("Wait for a current weekly reading before choosing this program.")
+            if _at_limit(key, used, now):
+                raise ValueError("This program has reached its weekly limit.")
+            state["lean"] = dict(program=key, at=now, resets_at=resets)
+            state.setdefault("weeks", {}).setdefault(key, dict(at=now, resets_at=resets))
+        board.save_json(_routing_path(), state)
+        return state.get("lean")
+
+
+def _ended(key, mark, now, resets):
+    return turned(key, mark["resets_at"], now) or (resets and _refill(key, mark, now, resets) is not None)
+
+
+def lean(now=None):
+    """Routing can see a renewal before the monitor. Leave it evidence for the weekly notice."""
+    now = time.time() if now is None else now
+    mark = read_dict(_routing_path()).get("lean")
+    if not mark or mark["program"] not in providers.PROVIDERS:
+        return None
+    key = mark["program"]
+    used, resets = week(key)
+    if _ended(key, mark, now, resets):
+        return None
+    if not _at_limit(key, used, now):
+        return mark
+    # Reaching the limit is final even if the next reading is lower.
+    if board.PERSONS_LOOK.get():
+        with board.board_lock("routing-weeks"):
+            state = read_dict(_routing_path())
+            if state.get("lean") == mark:
+                state.pop("lean")
+                board.save_json(_routing_path(), state)
+
+
+def weekly_notices(now=None):
+    """Remember the first observed week silently. Announce each new window once, with its next date."""
+    from . import usage
+    now = time.time() if now is None else now
+    with board.board_lock("routing-weeks"):
+        state = read_dict(_routing_path())
+        weeks = state.setdefault("weeks", {})
+        for key, prov in providers.PROVIDERS.items():
+            if not providers.usable(prov):
+                continue
+            used, resets = week(key)
+            if used is None or not resets or resets <= now:
+                continue
+            old = weeks.get(key)
+            mark = state.get("lean")
+            leaning = mark and mark["program"] == key
+            if old and _refill(key, old, now, resets) is None:
+                if leaning and _at_limit(key, used, now):
+                    state.pop("lean")
+                    board.save_json(_routing_path(), state)
+                continue
+            if old:
+                message = f"{prov.label} started a new week. The next reset is {usage.when(resets)}."
+                if leaning and _ended(key, mark, now, resets):
+                    state.pop("lean")
+                    message += " New helpers are back on Auto."
+                plan = reset_plan(key, now, expire=True)
+                action = {}
+                if plan and plan.get("expires"):
+                    use = plan.get("use", True)
+                    choice = "using one this week" if use else "keeping it this week"
+                    count = plan["remaining"]
+                    message += (f" You have {count} reset{'s' if count != 1 else ''} until {usage.when(plan['expires'])}. "
+                                f"{plan.get('why', '')} Colony suggests {choice}. You redeem resets with {prov.label}.")
+                    action = dict(plan_at=plan["at"], suggested_use=use)
+                board.notice(message, early_reset=key, **action)
+            weeks[key] = dict(at=now, resets_at=resets)
+            board.save_json(_routing_path(), state)
 
 
 def _priorities_path():
@@ -385,22 +538,32 @@ def workers_only(root, now=None):
 
 
 def worker_priority(root, now=None, *, tier=None):
-    """A nest instruction comes first, then the reset needing the most work per hour."""
+    """A nest instruction comes first, then the lean, then the most urgent active reset."""
     from . import selection, turbo, usage
     now = time.time() if now is None else now
     active = _preference(root, now)
     if not active:
+        lean_mark = lean(now)
+        marks = _early_marks()
+        if not lean_mark and not marks:
+            return None
+        if tier and (selection.pin_of(root, tier) or {}).get("model"):
+            return None
+
+        def eligible(key):
+            return (now - ((usage.reading(key) or {}).get("at") or 0) <= turbo.STALE
+                    and providers.usable(providers.get(key)) and not _limited(root, key)
+                    and not kept(key, now) and not usage.builds_stop(key, now))
+
+        if lean_mark and eligible(lean_mark["program"]):
+            return lean_mark["program"]
         plans = {}
-        for key, stored in _early_marks().items():
+        for key, stored in marks.items():
             if key not in providers.PROVIDERS or not stored.get("expires"):
                 continue
-            if tier and (selection.pin_of(root, tier) or {}).get("model"):
-                return None
             mark = _current_early(key, stored, now)
             pace = reset_pace(key, mark, now)
-            if (pace and now - ((usage.reading(key) or {}).get("at") or 0) <= turbo.STALE
-                    and providers.usable(providers.get(key)) and not _limited(root, key)
-                    and not kept(key, now) and not usage.builds_stop(key, now)):
+            if pace and eligible(key):
                 plans[key] = (pace["hourly"], -mark["expires"])
         return max(plans, key=plans.get, default=None)
     if not active[1].get("all_tiers"):
@@ -979,14 +1142,22 @@ def placing(root, now=None, subject="A new build here starts"):
 
 
 def board_line(now=None):
-    """Where new builds start now across the board, in a sentence for the person: read for the first project whose
-    builds colony places and whose routine tier is colony's own pick. "" where there is none."""
+    """Show the real next Auto pick for the first project whose routine tier Colony places."""
     from . import hand, selection
+    now = time.time() if now is None else now
     for root in board.projects():
         try:
             if (root.exists() and hand.caught(providers.of(root), root) and not selection.helper(root, "routine").get("own")
                     and not (selection.pin_of(root, "routine") or {}).get("model")):
-                return placing(root, now, subject="New builds start")
+                key = choose(root, "routine", now)["program"]
+                label = providers.get(key).label
+                w = week_position(key, now)
+                if not w:
+                    return f"Auto: waiting for a current reading from {label}."
+                gap = round(w["used"] - w["expected"])
+                pace = ("on pace" if not gap else
+                        f"{abs(gap)} point{'s' if abs(gap) != 1 else ''} {'behind' if gap < 0 else 'ahead of'} its pace")
+                return f"Auto: {label} is next, {pace}."
         except Exception:
             continue
     return ""

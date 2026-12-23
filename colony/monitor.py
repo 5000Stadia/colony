@@ -554,6 +554,7 @@ class Watcher:
         try:
             usage.log_weeks()                       # each week's use as it moves: a job's week at its start (R191)
             pool.remind_early()
+            pool.weekly_notices()
         except Exception:
             pass
         held = usage.paused() if changed else {}
