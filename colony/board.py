@@ -11492,13 +11492,26 @@ def page_sig(root, path):
     return hmac.new(secret.read_bytes(), f"{Path(root).resolve()}|{Path(path).resolve()}".encode(), "sha256").hexdigest()[:32]
 
 
+def page_name(root, path):
+    """A page as its notes name it: its path in the project, or its file name alone where it is kept elsewhere."""
+    path, root = Path(path).resolve(), Path(root).resolve()
+    return str(path.relative_to(root)) if path.is_relative_to(root) else path.name
+
+
 def page_with_send(key, root, path, data):
     """A page as the board serves it: with colony.send(what) ready, which brings what the person did on the page back to
-    the project's agent as a note from the page (a string, or anything JSON can hold)."""
+    the project's agent as a note from the page (a string, or anything JSON can hold). colony.send(what, {next: true})
+    leaves it for the agent's next turn, waking no one. colony.waiting: what this page sent that the agent has not yet
+    acted on, oldest first, so a page opened again can still show it ({at, text, handed})."""
     url = f"/page/send?p={urllib.parse.quote(str(key))}&f={urllib.parse.quote(str(path))}&sig={page_sig(root, path)}"
-    script = ("<script>window.colony={send:function(d){return fetch(" + json.dumps(url) + ",{method:'POST',"
+    waiting = [{"at": n["at"], "text": n["text"].partition("\n")[2], "handed": bool(n["delivered_at"])}
+               for n in notes(root) if n["author"] == "page" and not n["addressed_at"]
+               and (n["anchor"] or {}).get("page") == page_name(root, path)]
+    script = ("<script>window.colony={send:function(d,o){return fetch(" + json.dumps(url)
+              + "+(o&&o.next?'&next=1':''),{method:'POST',"
               "headers:{'Content-Type':'text/plain'},body:typeof d==='string'?d:JSON.stringify(d)}).then(function(r){"
-              "return r.ok}).catch(function(){return false})}};</script>").encode()
+              "return r.ok}).catch(function(){return false})},waiting:"
+              + json.dumps(waiting).replace("<", "\\u003c") + "};</script>").encode()
     from . import read_aloud, relay
     script += read_aloud.tag(root).encode()                # and the ▷ that reads it in the project's voice (R173)
     return relay.place(data, script, True)    # never before the doctype (quirks mode) nor inside the page's content
@@ -15900,8 +15913,9 @@ class Handler(BaseHTTPRequestHandler):
         text = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 16 * 1024)).decode("utf-8", "replace").strip()
         if not text:
             return self._send(400, b"nothing sent")
-        name = str(path.relative_to(Path(root).resolve())) if path.is_relative_to(Path(root).resolve()) else path.name
-        add_note(root, {"page": name}, f"From your page {name}, what the person did on it:\n{text}", author="page")
+        name = page_name(root, path)
+        add_note(root, {"page": name}, f"From your page {name}, what the person did on it:\n{text}", author="page",
+                 low=bool(q.get("next")))
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
@@ -16101,7 +16115,8 @@ class Handler(BaseHTTPRequestHandler):
             if PERSONS_LOOK.get() or ident(root, make=False):
                 return self._redirect(opener.html_address(root, path, self.path))
         data = path.read_bytes()
-        if is_page and not download and PERSONS_LOOK.get():
+        sends = is_page and not download and PERSONS_LOOK.get()
+        if sends:
             data = page_with_send(key, root, path, data)
         self.send_response(200)
         self.send_header("Content-Type", pins.content_type(path.name))
@@ -16109,7 +16124,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.suffix.lower() != ".pdf":
             self.send_header("Content-Security-Policy", SANDBOX)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "private, max-age=300")
+        # a page that sends carries what still waits from it: read again each time, never from the browser's copy
+        self.send_header("Cache-Control", "no-store" if sends else "private, max-age=300")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         return self.wfile.write(data)

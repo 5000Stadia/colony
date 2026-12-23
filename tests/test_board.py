@@ -3995,6 +3995,16 @@ class LibraryTest(BoardBase):
         self.assertIn('{"layout": "B"}', n["text"])
         self.assertIn("- [" + n["id"] + "] from page picks.html (sent by a page in the project as the person used it: what "
                       "they did, not words they wrote)", board.render_notes([n], "Notes:"))
+        self.assertFalse(n.get("low"), "sent at once, it wakes the agent")
+        self.assertEqual(post(url + "&next=1", b"later </script> is fine").status, 204)
+        later = [n for n in board.notes(self.root) if n["author"] == "page"][1]
+        self.assertTrue(later.get("low") and later.get("quiet"), "left for the next turn, it wakes no one")
+        carried = lambda: json.loads(_re.search(r"waiting:(\[.*?\])};</script>", board.page_with_send(
+            0, self.root, self.root / "picks.html", b"<main></main>").decode()).group(1))
+        self.assertEqual([w["text"] for w in carried()], ['{"layout": "B"}', "later </script> is fine"],
+                         "opened again, the page can show what still waits")
+        board.append(self.root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": board.now(), "text": "done"})
+        self.assertEqual([w["text"] for w in carried()], ["later </script> is fine"], "one acted on has left it")
         with self.assertRaises(urllib.error.HTTPError) as no:
             post(url.replace("picks.html", "LIBRARY.md"), b"x")
         self.assertEqual(no.exception.code, 403, "another file can't borrow this page's address")
