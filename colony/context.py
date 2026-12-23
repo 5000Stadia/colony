@@ -905,7 +905,7 @@ def refreshing(root):
     if not (s and s['provider'] == providers.key(program(root))
             and job.get('session') == s['id'] and job.get('phase') in LIVE):
         return False
-    if job.get('automatic_kind') == 'pace' and job.get('phase') == 'due' and job.get('waiting') and not job.get('refresh_due'):
+    if job.get('automatic_kind') in ('pace', 'return') and job.get('phase') == 'due' and job.get('waiting') and not job.get('refresh_due'):
         return False
     if (s['provider'] == 'codex' and job['phase'] in ('prepared', 'emitted') and not job.get('move_to')
             and job.get('source') == s['path'] and 'boundary' in job):
@@ -1258,12 +1258,14 @@ def _tick(root, check):
         atomic_json(file(root), st)
     due_refresh = job.get('phase') == 'due' and not job.get('move_to')
     choice = lead_moves.selected(root, now)
+    back = {} if choice else lead_moves.homeward(root, now)
+    choice = choice or back
     if choice and (due_refresh or (fresh_break and not unfinished and job.get('phase') not in LIVE + ('moving',)
                                    and not refresh_soon(root, st, tokens, window, now, called))):
-        to, why = usage.pace_move(root, now)
+        to, why = (back['to'], back['reason']) if back else usage.pace_move(root, now)
         if to == choice['to']:
             try:
-                job = move(root, to, automatic=why)
+                job = move(root, to, automatic=why, automatic_kind='return' if back else 'pace')
                 mute = silent(root, job, s, now)
                 if in_window:
                     _quiet_job(check, job)
@@ -1282,7 +1284,7 @@ def _tick(root, check):
             if held.get('moving') != job['move_to']:
                 return defer(root, job, 'Another held-week move has priority.')
         elif held:
-            return defer(root, job, 'A usage pause holds the pace move.')
+            return defer(root, job, 'A usage pause holds the move.')
         elif not choice or choice['to'] != job['move_to']:
             return defer(root, job, 'This lead is no longer selected for a pace move.')
         elif reasons := lead_moves.bad_times(root, s['provider'], job['move_to'], now, name=seat(root)):
@@ -1637,11 +1639,12 @@ def _move(root, job, s):
                 return defer(root, job, 'Another held-week move has priority.')
             target, why = usage.elsewhere(root, held, now)
         else:
-            if lead_moves.selected(root, now).get('to') != to:
-                return defer(root, job, 'This lead is no longer selected for a pace move.')
+            back = lead_moves.homeward(root, now) if kind == 'return' else {}
+            if (back or lead_moves.selected(root, now)).get('to') != to:
+                return defer(root, job, 'This lead is no longer selected for the move.')
             if reasons := lead_moves.bad_times(root, s['provider'], to, now, name=seat(root)):
                 return waiting(root, job, '; '.join(reasons), moving=True)
-            target, why = usage.pace_move(root, now)
+            target, why = (back['to'], back['reason']) if back else usage.pace_move(root, now)
         if target != to:
             return defer(root, job, f'Automatic move deferred: {why}')
     else:
@@ -1656,7 +1659,7 @@ def _move(root, job, s):
         changes.update(model=None, effort=None)
     reason = f"from {providers.get(s['provider']).label} to {providers.get(to).label}"
     if job.get('automatic'):
-        reason += f" ({job['automatic']})" if kind == 'spent' else f" by pace ({job['automatic']})"
+        reason += f" ({job['automatic']})" if kind in ('spent', 'return') else f" by pace ({job['automatic']})"
     if 'requested_pick' not in job and 'model' in changes:
         reason += f". Using the destination's main pick because it cannot run {own['model']}"
     with locked(root):

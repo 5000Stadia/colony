@@ -210,6 +210,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Everywhere else each project’s colour includes a shaded end for Colony calls it triggered. The token tables
   count those calls once under **Colony itself**. Shared calls and older usage without a project stay separate.
   Leadership’s seven-day view shows direct tokens plus linked overhead, including cache reads.
+  First on Usage, a switch leans new helpers toward one program until its week resets, or leaves them on Auto, which
+  sends each to the program furthest behind its pace. Under the weeks you can enter the manual resets you hold and when
+  they expire. At each weekly reset a message says so, and whether that week looks like one to use a reset. Main agents
+  stay where they are, and one moved because a week ran short comes back once that week resets.
   The pacing controls show when Throttle or Turbo is active, what each setting does
   and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
   automatic turns using the work of the main agent and its helpers. Current work continues and your messages

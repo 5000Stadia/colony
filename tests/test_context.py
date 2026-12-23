@@ -764,6 +764,43 @@ class ContextTest(unittest.TestCase):
                 forgot.assert_not_called()
                 reload.assert_not_called()
 
+    def test_a_lead_moved_off_a_short_week_goes_home_once_that_week_resets(self):
+        from colony import lead_moves, pool, usage
+        rows = self.lead_market()
+        now = time.time()
+        for p in (patch.object(pool, 'week', return_value=(3, now + 6 * 86400)),
+                  patch.object(usage, 'builds_stop', return_value=None), patch.object(usage, 'paused', return_value={}),
+                  patch.object(lead_moves, 'bad_times', return_value=[]), patch.object(console, 'forget_conversation'),
+                  patch.object(console, 'reload'), patch.object(board, 'deploy'), patch.object(context, 'first_word')):
+            self.enterContext(p)
+        room = self.enterContext(patch.object(pool, 'agent_room', return_value=None))
+        def left(why, until=now - 60):
+            board.save_json(usage.folder() / 'moves.json', {str(self.root): {
+                'from': 'claude', 'to': 'codex', 'at': now - 9000, 'why': why, 'until': until, 'left': {'claude': until}}})
+            return lead_moves.homeward(self.root, now)
+        rows[1]['value'] = 61
+        for why in ('spent', 'pace'):
+            self.assertEqual((left(why) or {}).get('to'), 'claude', why)
+        self.assertIn('week has reset', left('spent')['reason'])
+        for why in ('hand', 'return'):
+            self.assertEqual(left(why), {}, 'the person\'s own move stands, and a return is not undone')
+        self.assertEqual(left('spent', now + 6 * 86400), {}, 'the week it left is still the same one')
+        room.return_value = 'full'
+        self.assertEqual(left('spent'), {})
+        room.return_value = None
+        rows[1]['value'] = 60
+        self.assertEqual(left('spent'), {}, 'a program scoring lower is no home to go back to')
+        rows[1]['value'] = 61
+        back = left('spent')
+        job = context.move(self.root, 'claude', automatic=back['reason'], automatic_kind='return')
+        job.update(phase='moving', carry='Continue the invoice.')
+        atomic_json(context.file(self.root), {'job': job})
+        context._move(self.root, job, self.s)
+        self.assertEqual(board.project_settings(self.root)[0]['provider'], 'claude')
+        landing = context.read(context.file(self.root))['job']['landing']
+        self.assertEqual(landing['kind'], 'return')
+        self.assertNotIn('by pace', landing['reason'])
+
     def test_a_destination_pin_waits_for_the_move_and_must_match_the_source_pin(self):
         from colony import pool
         rows = self.lead_market()

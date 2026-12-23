@@ -99,6 +99,22 @@ def selected(root, now):
     return {}
 
 
+def homeward(root, now):
+    """The way back for a lead Colony moved off a week that ran short (R364): once that week has turned over, where its
+    program's lead scores at least as high as this one's and has room. The person's own moves stand."""
+    from . import pool
+    record = usage.moves().get(str(root)) or {}
+    home, key = record.get("from"), providers.key(providers.of(root))
+    if (record.get("why") not in ("spent", "pace") or record.get("to") != key or home not in providers.PROVIDERS
+            or board.paused(root) or str(root) in usage.paused() or board.program_mode(root) != "auto"
+            or home not in board.program_choices(root)
+            or not pool.turned(home, usage.left_weeks(record).get(home), now)
+            or pool.agent_room(home, root) or usage.builds_stop(home, now)):
+        return {}
+    to, why = usage.lead_match(root, home, automatic=True, level=True)
+    return {"to": to, "from": key, "reason": f"{providers.get(home).label}'s week has reset. {why}"} if to else {}
+
+
 def bad_times(root, key, to, now, *, name=None):
     """All the reasons the chosen pace move should wait, for dispatch, landing and Turbo."""
     from . import context, conversing, pool, work

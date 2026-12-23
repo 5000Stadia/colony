@@ -1096,8 +1096,9 @@ def lead_scores(source, mine, other, theirs):
             scores.get((other, theirs["model"], theirs.get("effort"))))
 
 
-def lead_match(root, other, *, automatic=False, requested=None):
-    """Check the main pick the destination will actually launch, including a Settings choice of Auto."""
+def lead_match(root, other, *, automatic=False, requested=None, level=False):
+    """Check the main pick the destination will actually launch, including a Settings choice of Auto. level: it must
+    score at least as high as this lead, with no allowance."""
     from . import pool, providers, selection
     source = providers.key(providers.of(root))
     destination = providers.get(other).label
@@ -1120,7 +1121,7 @@ def lead_match(root, other, *, automatic=False, requested=None):
         missing = mine if home is None else theirs
         effort = f" at {missing['effort']}" if missing.get("effort") else ""
         return None, f"no comparable Intelligence Index score for {missing['model']}{effort}"
-    minimum = pool.crossing_score(home, mine.get("target"))
+    minimum = home if level else pool.crossing_score(home, mine.get("target"))
     if score < minimum:
         return None, f"{destination}'s main pick scores {score:g}, below {minimum:g}"
     return other, f"{destination}'s main pick scores {score:g} (needs {minimum:g})"

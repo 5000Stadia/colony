@@ -278,7 +278,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R169 Two subscriptions as one pool
 - [x] R182 Each week used to the full by its reset — the person closed the automatic-push trial as built on December 4 (related: R169, R81)
 - [x] R357 Plan expiring weekly resets by provider and keep pacing in step with confirmed refills (related: R182, R328)
-- [~] R364 Lean the helpers toward one program by hand, and plan around the resets held: one switch on Usage (a program, Auto, the other) that ends by itself when that week turns over, resets entered with their expiry, and a short message at each weekly reset saying whether that week should use one — the person's direction, Dec 22 (related: R328, R357, R189)
+- [x] R364 Lean the helpers toward one program by hand, and plan around the resets held: one switch on Usage (a program, Auto, the other) that ends by itself when that week turns over, resets entered with their expiry, and a short message at each weekly reset saying whether that week should use one — the person's direction, Dec 22 (related: R328, R357, R189)
 - [x] R327 Check once for overlooked approved work when Turbo finds an empty queue in the final day of a provider week (related: R182, R227, R307)
 - [x] R328 Use expiring capacity first across comparable helper tiers while project leads stay in place (related: R183, R256, R287)
 - [x] R350 Start new projects with the highest scoring eligible lead across programs, keeping explicit choices and helper pacing (related: R288, R341, R189)
