@@ -11254,7 +11254,8 @@ def usage_page(reg):
             f"<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a>{LAYOUT_PICKER}</div></header>"
             "<main><div class='usage-title'><h1>Usage</h1><div>"
             "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a><a href='#intelligence'>Intelligence ↓</a></div></div>"
-            f"<section id='programs'>{tokens_html(heading='Programs', controls=pacing.helper_controls(time.time()))}</section>"
+            f"{pacing.lean_control(time.time())}"
+            f"<section id='programs'>{tokens_html(heading='Programs', controls=pacing.reset_controls(time.time()))}</section>"
             f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
             f"<section id='computer'>{computer_html(roots, test_slots=True)}</section>"
             "<section id='intelligence'><h2>How Auto chooses models</h2>"
@@ -18782,13 +18783,13 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .usage-page #programs > .card:first-of-type { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px }
 .usage-page #programs > .card > :not(.usage-program) { grid-column:1 / -1 }
 .usage-page .uk { min-width:0; overflow-wrap:anywhere }
-.helper-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 24px;
-  margin:10px 0; padding:14px 0; border-block:1px solid var(--line) }
-.helper-controls h3, .helper-controls form { margin:0 }
-.helper-controls h3 { font-size:15px }
-.helper-controls p { margin:4px 0 0; font-size:14px }
-.helper-controls > div { scroll-margin-top:12px }
-.helper-controls .pace-control { gap:4px 24px }
+.reset-controls { margin:10px 0; padding:14px 0; border-block:1px solid var(--line) }
+:is(.lean-card,.reset-controls) :is(h3,form) { margin:0 }
+:is(.lean-card,.reset-controls) h3 { font-size:15px }
+:is(.lean-card,.reset-controls) p { margin:4px 0 0; font-size:14px }
+.lean-card, .reset-controls > div { scroll-margin-top:12px }
+.lean-picker { max-width:440px }
+.reset-controls .pace-control { gap:4px 24px }
 .lean-picker { display:flex; gap:3px; padding:3px; margin:8px 0; background:var(--sunk); border-radius:12px }
 .lean-picker button { margin:0; flex:1 0 auto; min-height:44px; padding:4px 8px; font-size:14px;
   color:var(--ink); background:none; border:0; border-radius:9px }
@@ -18831,8 +18832,6 @@ table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; c
 .pace-switch[aria-checked='true'] span::before { background:var(--card) }
 details.setsec .pace-control { justify-content:flex-start }
 @media (max-width:760px) {
-  .helper-controls { grid-template-columns:minmax(0,1fr); gap:14px }
-  .helper-controls #early-reset { border-top:1px solid var(--line); padding-top:12px }
   .usage-page #programs > .card:first-of-type { grid-template-columns:minmax(0,1fr) }
   .usage-page .card:not(.pacing-card) { padding-inline:12px }
   .pace-row { grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; padding:6px 12px 10px }

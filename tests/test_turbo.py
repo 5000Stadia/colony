@@ -1167,8 +1167,7 @@ class WeeklyPlanTest(TurboBase):
                 self.assertEqual(pool.early("claude", self.now), use)
                 self.assertEqual(turbo.judged("claude", self.now)["early"], use)
                 plan = pool.reset_plan("claude", self.now)
-                self.assertIn(f"${spent}", plan["why"])
-                self.assertIn("$200", plan["why"])
+                self.assertIn(f"about {round(spent / 2)}% of", plan["why"])
                 if use:
                     self.assertEqual(pool.reset_pace("claude", plan, self.now)["points"], 80)
                 if not use:
@@ -1207,7 +1206,7 @@ class WeeklyPlanTest(TurboBase):
         notices = board.notices()
         self.assertEqual(len(notices), 2)
         notice = next(n for n in notices if n["early_reset"] == "claude")
-        for phrase in ("back on Auto", usage.when(self.resets), "$150", "$200", "keeping it", "2 resets"):
+        for phrase in ("back on Auto", usage.when(self.resets), "about 75% of", "keeping it", "2 resets"):
             self.assertIn(phrase, notice["text"])
         self.assertFalse(pool.early("claude", later))
         self.assertIn("Use one this week", board.notice_text(notice))

@@ -249,11 +249,11 @@ def early_switches(programs, marks, back, now, state):
     return "".join(rows)
 
 
-def helper_controls(now):
+def lean_control(now):
+    """Where new helpers go, first on Usage: a program, or Auto between them."""
     programs = {k: p for k, p in providers.PROVIDERS.items() if providers.usable(p)}
-    if not programs:
+    if len(programs) < 2:
         return ""
-    marks = {k: pool.reset_plan(k, now) for k in programs}
     mark = pool.lean(now)
     selected = mark["program"] if mark else "auto"
     choices = [(k, p.label) for k, p in programs.items()]
@@ -270,11 +270,19 @@ def helper_controls(now):
             line = f"{label} has no room right now. Auto fills in until {until}."
     else:
         line = pool.board_line(now) or "Auto balances new helpers across available programs."
-    status, active = early_line(programs, marks)
-    return ("<div class='helper-controls'>"
-            "<div id='lean'><h3>New helpers</h3>"
+    return ("<div class='card lean-card' id='lean'><h3>New helpers</h3>"
             + option_form("/usage#lean", f"<div class='lean-picker' role='group' aria-label='New helpers'>{buttons}</div>")
-            + f"<p>{e(line)}</p></div>"
+            + f"<p>{e(line)}</p></div>")
+
+
+def reset_controls(now):
+    """The resets held, under the weeks they would refill."""
+    programs = {k: p for k, p in providers.PROVIDERS.items() if providers.usable(p)}
+    if not programs:
+        return ""
+    marks = {k: pool.reset_plan(k, now) for k in programs}
+    status, active = early_line(programs, marks)
+    return ("<div class='reset-controls'>"
             f"<div id='early-reset' class='{'pace-acting' if active else ''}'><h3>Manual resets</h3>"
             f"<p>{e(status)}</p><div class='pace-control'>"
             + early_switches(programs, marks, "/usage#early-reset", now, turbo.load()) + "</div></div></div>")

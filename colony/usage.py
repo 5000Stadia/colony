@@ -439,7 +439,8 @@ def limits_line(root):
     elif preferred:
         plan = pool.early_mark(preferred, now, expire=False)
         end = (f"Colony tracks the remaining resets through {when(plan['expires'])}."
-               if plan and plan.get("expires") else "Ends at 99%, reset or the deadline.")
+               if plan and plan.get("expires") else
+               "Ends when that week resets or reaches its limit." if pool.lean(now) else "Ends at 99%, reset or the deadline.")
         line += (f" Temporary instruction from the person: prefer {providers.get(preferred).label} for new helpers "
                  "where the tier is comparable and project settings allow. Keep the lead in place. Start by tier "
                  f"so Colony checks pins, exceptions and limits each time. {end}")

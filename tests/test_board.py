@@ -16940,7 +16940,7 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.scratch_line(0, False, {"at": now, "due": {"count": 3}}),
                          ("Counting eligible entries without clearing them. The last check found 3 eligible.", False))
 
-    def test_lean_form_sits_with_resets_and_preserves_other_settings(self):
+    def test_lean_form_leads_usage_with_resets_under_the_weeks_and_preserves_other_settings(self):
         from colony import pool
         base = self.usage_server()
         settings = board.registry()["settings"]
@@ -16949,7 +16949,8 @@ class UsagePageTest(BoardBase):
             with urllib.request.urlopen(base + "/options", data=data) as response:
                 page = response.read().decode()
                 self.assertEqual(response.url, base + "/usage#lean")
-            self.assertLess(page.rindex("Weekly window"), page.index("id='lean'"))
+            self.assertLess(page.index("id='lean'"), page.index("Weekly window"), "the switch leads the page")
+            self.assertLess(page.rindex("Weekly window"), page.index("id='early-reset'"))
             self.assertLess(page.index("id='early-reset'"), page.index("<table class='tokens'>"))
             self.assertLess(page.index("id='early-reset'"), page.index("id='pacing'"))
             self.assertIn(f"name='lean' value='{key}' aria-pressed='true'", page)

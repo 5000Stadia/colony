@@ -165,8 +165,8 @@ def _recommend(expires, resets, now):
             or not any(int(hour.split("|", 1)[0]) <= now - WEEK + turbo.DAY for hour in history)):
         return False, "Too little history to estimate this week’s work."
     capacity = sum(capacities)
-    why = (f"At API prices, projects used ${spent:,.2f} in seven days. "
-           f"Together the programs hold about ${capacity:,.2f} a week.")
+    share = round(100 * spent / capacity)
+    why = f"Another seven days like the last would take about {share}% of all the programs' weeks together."
     if spent > capacity:
         return True, why
     if expires < resets:
