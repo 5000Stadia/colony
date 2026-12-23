@@ -274,23 +274,32 @@ def _log(where, row):
         pass
 
 
-def _watch_command(files):
+def _watch_command(files, row):
+    """Hold files until this process, which becomes the command, ends; then write row to ran.jsonl with how long it ran.
+    runs.jsonl keeps each run's wait: what a project's runs add up to showed nowhere (Dec 23, 2026)."""
     # Dec 10, 2026: a failing shell left its background server holding inherited locks.
     # A pidfd follows this process through exec and releases the watcher even on SIGKILL.
     open_pidfd = getattr(os, "pidfd_open", None)
     if open_pidfd is None:
         raise OSError("this system cannot watch the command's lifetime")
     pidfd = open_pidfd(os.getpid())
-    watch = """import select
+    watch = """import json
+import select
 import sys
+import time
+
+start = time.monotonic()
 
 poll = select.poll()
 poll.register(int(sys.argv[1]), select.POLLIN)
 poll.poll()
+row = dict(json.loads(sys.argv[3]), ran=round(time.monotonic() - start, 1))
+with open(sys.argv[2], "a") as f:
+    f.write(json.dumps(row) + "\\n")
 """
     try:
         return subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", watch, str(pidfd)],
+            [sys.executable, "-I", "-S", "-c", watch, str(pidfd), str(folder() / "ran.jsonl"), json.dumps(row)],
             pass_fds=(pidfd, *(f.fileno() for f in files)), start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -325,15 +334,20 @@ def main(argv):
         start = time.monotonic()
         try:
             files = take(a.cpus, short=a.short, label=label, say=say, before=a.waited)
-            try:
-                watcher = _watch_command(files)
-            finally:
-                for f in files:
-                    f.close()
         except OSError as err:
             say(f"the pool can't be reached ({err}); running without it")
             files = []
         wait_for_memory(say)
+        if files:
+            row = dict(at=round(time.time()), cpus=len(files), short=a.short, label=label,
+                       project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd()))
+            try:
+                watcher = _watch_command(files, row)
+            except OSError as err:
+                say(f"the pool can't be reached ({err}); running without it")
+            finally:
+                for f in files:
+                    f.close()
         waited = time.monotonic() - start
         if waited >= 60:
             say(f"took {len(files)} {'core' if len(files) == 1 else 'cores'} after {waited / 60:.0f} min")

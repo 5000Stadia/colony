@@ -212,7 +212,7 @@ class Command(unittest.TestCase):
     """colony run itself: it becomes its command, which holds the cores until it exits."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)   # a run's log line lands just after it ends
         self.addCleanup(self.tmp.cleanup)
         self.env = dict(os.environ, COLONY_CORES_DIR=self.tmp.name, COLONY_BOARD_HOME=self.tmp.name,
                         PYTHONPATH=str(ROOT))
@@ -262,6 +262,16 @@ class Command(unittest.TestCase):
         got = self.run_("--cpus", "2", "--", "sh", "-c", "echo $COLONY_CPUS; exit 3")
         self.assertEqual(got.returncode, 3)
         self.assertEqual(got.stdout.strip(), "2")
+
+    def test_how_long_a_run_took_is_kept_once_it_ends_however_it_ends(self):
+        self.run_("--cpus", "2", "--label", "suite", "--", "sh", "-c", "sleep 0.4; kill -9 $$")
+        log = Path(self.tmp.name) / "ran.jsonl"
+        until = time.monotonic() + 10
+        while time.monotonic() < until and not (log.exists() and log.read_text().endswith("\n")):
+            time.sleep(0.05)
+        row = json.loads(log.read_text())
+        self.assertEqual((row["label"], row["cpus"], row["short"]), ("suite", 2, False))
+        self.assertGreaterEqual(row["ran"], 0.3)
 
     def test_a_background_server_cannot_keep_the_commands_cores(self):
         got = self.run_("--", "sh", "-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!; exit 3")
