@@ -54,6 +54,7 @@ answered plan readings: architect-count.json in the board's home.
 import fcntl
 import hashlib
 import json
+import os
 import re
 import secrets
 import statistics
@@ -79,6 +80,7 @@ HOURLY = 3600               # how often the use of items in progress is looked a
 HELD = 15 * 60              # a reading due but held, or finished items whose use is not yet kept: looked at again
 RETRY = 6 * 3600            # seconds after a failed one
 LOST = 3600                 # a visit marked running this long ago was lost (the call itself stops at 30 minutes)
+LOOKED = 60                 # one under way is looked at this often: its board restarted, it is lost at once
 FINISHED = ("done", "verify")
 OPEN = ("todo", "doing")
 TROUBLE = ("failure", "corrected", "costly")
@@ -509,6 +511,20 @@ def due(root, now=None):
     return what
 
 
+def _under_way(run):
+    """Whether the process a visit was started in still runs. A restart of the board ends its visits with it (Dec 22:
+    a look cut off that way waited out the hour). One marked before this was kept counts as under way."""
+    try:
+        os.kill(run["pid"], 0)
+    except KeyError:
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def _decide(root, road, ids, st, now):
     states = {i["id"]: i["state"] for i in ids}
     open_ids = [i["id"] for i in ids if i["state"] in OPEN]
@@ -525,8 +541,8 @@ def _decide(root, road, ids, st, now):
         st["moved"] = any(s in ("doing",) + FINISHED and st["start"].get(i) != s for i, s in states.items())
     st["named"] = {i: v for i, v in (st.get("named") or {}).items() if states.get(i) in OPEN}
     run = st.get("running")
-    if run and now - run["at"] < LOST:
-        return None, run["at"] + LOST
+    if run and now - run["at"] < LOST and _under_way(run):
+        return None, now + LOOKED if run.get("pid") else run["at"] + LOST
     failed = st.get("failed_at")
     if failed and now - failed < RETRY:
         return None, failed + RETRY
@@ -1040,7 +1056,7 @@ def visit(root, what=None, now=None):
     vid, began = "a" + secrets.token_hex(4), time.time()
     with _state_lock:
         st = _fill(root, state(root) or _first(board.roadmap(root), now))
-        st["running"] = {"id": vid, "at": now}
+        st["running"] = {"id": vid, "at": now, "pid": os.getpid()}
         _save(root, st)
     text, pair = "", None
     # the plan as it stood when the reading began: what it counts as read (Dec 14: work finished while it read was

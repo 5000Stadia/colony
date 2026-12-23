@@ -1349,6 +1349,26 @@ class ArchitectTest(unittest.TestCase):
         self.assertTrue(go["nothing"])
         self.assertEqual(len(self.notes()), 2, "a look that says Go tells no one")
 
+    def test_a_reading_cut_off_by_a_restart_is_taken_up_again_at_once(self):
+        # Dec 22: a board restart ended a look, and the item waited out the hour a lost one is given
+        self.plan(self.items(1, 9))
+        self.a.due(self.root, self.t0)
+        what = {"kind": "look", "items": ["R4"], "open": ["R4"], "reading": None}
+        def running(**run):
+            st = self.a.state(self.root)
+            st["running"] = {"id": "a1", "at": self.t0, **run}
+            self.a._save(self.root, st)
+        with patch.object(self.a, "_trouble", return_value=what):
+            running(pid=os.getpid())
+            self.assertIsNone(self.a.due(self.root, self.t0 + 60), "its process still runs")
+            self.assertEqual(self.a.state(self.root)["wake"], self.t0 + 60 + self.a.LOOKED)
+            gone = subprocess.Popen(["true"]); gone.wait()
+            running(pid=gone.pid)
+            self.assertEqual(self.a.due(self.root, self.t0 + 60), what, "its process is gone")
+            running()
+            self.assertIsNone(self.a.due(self.root, self.t0 + 60), "one marked before the process was kept waits the hour")
+            self.assertEqual(self.a.due(self.root, self.t0 + self.a.LOST + 1), what)
+
     def test_a_pick_stands_through_later_readings_until_its_item_starts(self):
         """Nov 30 to Dec 8: two of eleven picked items that started had lost their look to the next reading's picks."""
         self.plan(self.items(1, 9))
