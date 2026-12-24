@@ -129,7 +129,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R345 Vary the transparency of the stronger lower waves and keep the fine upper lines steady (related: R343)
 - [x] R329 Keep quiet projects reachable beside the latest activity in the Workspace phone header (related: R178, R135)
 - [x] R314 Open the same private static build from Apps and the Inbox while development continues (related: R170, R226, R74)
-- [ ] R367 Each project's working app in Apps, saying which build it is and how old, so feedback is about the right version. Discussed Dec 17. On hold: waits for the person's answer on its card (related: R314, R175, R181)
+- [ ] R367 Each project's working app in Apps, saying which build it is and how old, so feedback is about the right version. Discussed Dec 17. On hold: the person said not now (g50b55f67, Dec 24); waits for their word (related: R314, R175, R181)
 - [x] R325 Group Settings for easier scanning and tapping on phones, with Connections near the top (related: R178, R321, R310)
 - [x] R124 The steward goes by the name the person gives it
 - [x] R133 History plays onward
