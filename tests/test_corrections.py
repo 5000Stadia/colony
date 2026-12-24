@@ -174,6 +174,20 @@ class CorrectionsTest(unittest.TestCase):
             self.assertTrue(c.due(t, s, t + c.WEEK))
         self.assertAlmostEqual(c.born(self.root), time.time(), delta=60)
 
+    def test_a_quiet_week_asks_no_model_though_older_corrections_are_in_view(self):
+        # Dec 24: a project silent since Dec 5 had its old corrections read, and paid for, again on Dec 23
+        board.add_note(self.root, None, "The labels are backwards.", author="person")
+        said = ws.stamp(board.now()) + 1
+        with patch.object(c, "born", return_value=said), patch.object(c, "apply"), \
+                patch.object(c, "model_read", return_value=({"kinds": []}, {"cost": 0.01}, True)) as read:
+            c.tick(self.root, self.root, [self.root], said)
+            c.tick(self.root, self.root, [self.root], said + c.WEEK)
+            self.assertEqual(read.call_count, 1, "nothing said since: not read again")
+            with patch.object(board, "now", return_value=ws.iso(said + 10 * c.DAY)):
+                board.add_note(self.root, None, "The new ones are too small.", author="person")
+            c.tick(self.root, self.root, [self.root], said + 2 * c.WEEK)
+            self.assertEqual(read.call_count, 2, "a week with something said is read, on the same turn as ever")
+
     def test_retries_a_partial_write_without_buying_another_read(self):
         reading = self.reading(self.kind("Skipped label", 2))
         with patch.object(c, "model_read", return_value=(reading, {"cost": 0.01}, True)) as read:

@@ -434,6 +434,9 @@ def tick(root, target, members, now):
         known = list(history.values()) + [{"kind": name, "status": "reported"} for name in reported.values()
                                           if name.casefold() not in history]
         cases = evidence(members, now - WINDOW, now)
+        if last and not any(ws.stamp(case["at"]) >= last for case in cases):
+            state["read_at"] = now          # a quiet week: what is older was read already, so no model is asked
+            return board.save_json(path, state)
         standing = rule_evidence(root, now - WINDOW, now)
         from . import tokens
         with tokens.for_project(target if len(members) == 1 else None):
