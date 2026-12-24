@@ -6,7 +6,9 @@ counted (KERNOS built follow-ups and its live data showed none was ever used).
 Waiting costs nothing: the watcher's pass reads what is due. A due wake becomes a note from colony, handed over with
 a prompt like any other, once its console is idle (or off, which the watcher then starts);
 a wake that came due while the board was down fires once. One that repeats keeps its own
-hour, counted from when it was first due.
+hour, counted from when it was first due. The weekly ones of a project come together, at the week's turn it was created on
+and just after colony's own weekly reading of it: one turn of its agent for all of them, and no two projects at once.
+A weekly wake given its own first time (--at, --in) keeps that.
 
     colony wake [NAME] --at 14:30 | --in 2h [--every 1d] "why"     colony wake --list     colony wake --cancel ID
 """
@@ -18,6 +20,7 @@ from pathlib import Path
 
 from . import board, hours
 
+WEEK = 7 * 86400
 FLOOR = 5 * 60                  # nothing sooner or more often than this: a wake is for checking back, not polling
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 DURATION = re.compile(r"(?:(\d+)\s*([mhd])\s*)+")
@@ -90,11 +93,11 @@ def make(root, why, at=None, within=None, every=None, by="agent", now=None):
     elif within:
         due = now + duration(within)
     elif step:
-        due = now + step
+        due = following(root, {"every": step, "due": _stamp(now)}, now) if step % WEEK == 0 else now + step
     else:
         raise ValueError("Say when: --at TIME or --in DURATION (and --every DURATION to repeat).")
     row = {"type": "made", "id": "w" + secrets.token_hex(3), "at": _stamp(now), "due": _stamp(due), "why": why,
-           "by": by, **({"every": step} if step else {})}
+           "by": by, **({"every": step} if step else {}), **({"own": True} if step and (at or within) else {})}
     (Path(root) / ".board").mkdir(parents=True, exist_ok=True)
     board.append(root, "wakes.jsonl", row)
     return row
@@ -145,11 +148,16 @@ def fire(root, w, now=None):
     now = hours.clock() if now is None else now
     board.add_note(root, None, text(w), author="colony", kind="wake")
     board.append(root, "wakes.jsonl", {"type": "fired", "id": w["id"], "at": _stamp(now),
-                                       **({"next": _stamp(following(w, now))} if w.get("every") else {})})
+                                       **({"next": _stamp(following(root, w, now))} if w.get("every") else {})})
 
 
-def following(w, now):
+def following(root, w, now):
+    """A repeating wake's next time: on its own hour, or, weekly with no time of its own, at the project's weekly moment."""
     step, first = w["every"], board.epoch(w["due"])
+    if step % WEEK == 0 and not w.get("own"):
+        from . import corrections, warning_signs
+        first = corrections.starts(root) + warning_signs.REFRESH    # its weekly reading has run by then
+        first += step * ((now - first) // step)
     at = first + step * (max(0, int((now - first) // step)) + 1)
     return at if at - now >= step / 2 else at + step
 

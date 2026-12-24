@@ -21180,11 +21180,32 @@ class WakeTest(BoardBase):
         self.watch(back + 1800)
         self.assertEqual(len(self.rows("fired")), 1)
         late = {"every": 3600, "due": fired[0]["next"]}
-        self.assertEqual(self.wakes.following(late, start + 6 * 3600 + 2400), start + 8 * 3600, "never again within half its time")
+        self.assertEqual(self.wakes.following(self.root, late, start + 6 * 3600 + 2400), start + 8 * 3600, "never again within half its time")
         self.watch(back + 3600)
         self.assertEqual(len(self.rows("fired")), 2)
         self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "wake"]), 2)
         self.assertEqual(len(self.rows("made")), 1, "made recorded once; each firing its own row, for counting use")
+
+    def test_a_projects_weekly_wakes_come_together_at_its_own_weekly_moment(self):
+        from colony import corrections, warning_signs
+        week = 7 * 86400
+        now = self.local(2026, 12, 24, 15, 0)
+        born = now - 40 * 86400 - 5000
+        with patch.object(corrections, "born", return_value=born):
+            a = self.wakes.make(self.root, "the friction reading", every="7d", now=now)
+            b = self.wakes.make(self.root, "the price", every="7d", now=now + 86400)
+            own = self.wakes.make(self.root, "Friday's report", at="2026-12-25T09:00", every="7d", now=now)
+            moment = board.epoch(a["due"])
+            self.assertEqual(a["due"], b["due"], "set on two days, due at one moment")
+            self.assertEqual((moment - born - warning_signs.REFRESH) % week, 0, "the week's turn it was created on, after its reading")
+            self.assertGreaterEqual(moment - now, week / 2)
+            self.watch(moment + 60)
+            self.assertEqual(self.typed, ["[colony] You have an update from Colony."], "one turn for all of them")
+            nexts = {r["id"]: board.epoch(r["next"]) for r in self.rows("fired")}
+            self.assertEqual((nexts[a["id"]], nexts[b["id"]]), (moment + week, moment + week))
+            self.assertEqual((nexts[own["id"]] - board.epoch(own["due"])) % week, 0, "one given its own time keeps it")
+            old = {"every": week, "due": self.wakes._stamp(now)}
+            self.assertEqual((self.wakes.following(self.root, old, now) - moment) % week, 0, "one set before this joins at its next")
 
     def test_cancel_from_the_cli_and_from_the_page(self):
         env = dict(os.environ, PYTHONPATH=str(ROOT), COLONY_PROJECT=str(self.root))

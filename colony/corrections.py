@@ -403,6 +403,14 @@ def born(root):
     return t if t > 0 else int(place.stat().st_mtime)          # a disk that keeps no birth times
 
 
+def starts(root):
+    """The moment a project's weeks are counted from: as first kept, so a move or a restored copy doesn't shift it."""
+    try:
+        return json.loads((Path(root) / ".board" / STATE).read_text())["born"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return born(Path(root))
+
+
 def due(last, start, now):
     """Whether a weekly turn counted from `start` has come since `last`. A turn within half a week of it waits for the
     next, so a move to the project's own time never reads twice in a few days."""
@@ -422,7 +430,7 @@ def tick(root, target, members, now):
     if not pending or now - pending["now"] >= WEEK:
         if now - state.get("attempt_at", 0) < ws.REFRESH:
             return
-        start = state.setdefault("born", born(root))
+        start = state.setdefault("born", starts(root))
         if not due(last, start, now):
             return
         state.pop("pending", None)

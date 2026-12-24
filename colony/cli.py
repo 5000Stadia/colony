@@ -1263,7 +1263,8 @@ def cmd_wake(a):
             return 0
         if making:
             w = wakes.make(root, why, at=a.at, within=a.within, every=a.every, by=by)
-            print(f"Kept as {w['id']}: due {wakes.when(w)}" + (f", then every {a.every} after each firing" if a.every else "")
+            print(f"Kept as {w['id']}: due {wakes.when(w)}" + (f", then every {a.every}" if a.every else "")
+                  + (", with this project's other weekly work" if w.get("every", 1) % wakes.WEEK == 0 and not w.get("own") else "")
                   + ". It arrives as a note once the console is idle; nothing runs "
                     "meanwhile. `colony wake --cancel ID` if it is no longer needed.")
             return 0
@@ -3014,7 +3015,7 @@ def main(argv=None):
     p.add_argument("words", nargs="*", metavar="[NAME] WHY", help="the project (this one by default), then what to check")
     p.add_argument("--at", help="HH:MM (today, or tomorrow once past) or a local date-time, 2026-10-29T09:00")
     p.add_argument("--in", dest="within", metavar="DURATION", help="30m, 2h, 1d: five minutes at the soonest")
-    p.add_argument("--every", metavar="DURATION", help="again this long after each firing")
+    p.add_argument("--every", metavar="DURATION", help="again at this interval; 7d without --at or --in comes with the project's other weekly work")
     p.add_argument("--list", action="store_true"); p.add_argument("--cancel", metavar="ID")
     p.set_defaults(fn=cmd_wake)
     p = sub.add_parser("rule", help="the person's standing rules for this project: kept by colony, back at every session start")
