@@ -6309,6 +6309,7 @@ PLAYER = """
     + "<div class='cpmain'><div class='cpchips'></div><ol class='cprows'></ol><p class='cpempty' hidden></p>"
     + "<div class='cpacts'><button type='button' class='cpplay'></button><button type='button' class='cpsum' hidden>Summarize</button>"
     + "<button type='button' class='cpclear'>Clear</button></div><p class='cpsumsay' role='status' hidden></p>"
+    + "<button type='button' class='cplink cpsomeopen' hidden>Choose projects to summarize<span>›</span></button>"
     + "<div class='cpundo' hidden><span></span><button type='button' class='cpundobtn'>Undo</button></div>"
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads oldest first, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
@@ -6320,10 +6321,11 @@ PLAYER = """
     + "<button type='button' class='cplink cpsetopen'>Voice, speed, mode<span>›</span></button>"
     + "<button type='button' class='cplink cpheardopen'>History<span>›</span></button></div>"
     + "<div class='cpgap' hidden><h3 class='cpgapn'></h3><p class='cpgapsay' role='alert' hidden></p>"
+    + "<div class='cppick' role='group' aria-label='Projects to summarize' hidden></div>"
     + "<button type='button' class='cpgapsum'><b>Summarize, then carry on</b><span>What they said, then new replies as they come</span></button>"
     + "<button type='button' class='cpgapall'><b></b><span>Oldest first, from where it stopped</span></button>"
     + "<button type='button' class='cpgapnew'><b>Skip to new</b><span>Clears these, with Undo for 10 minutes</span></button>"
-    + "<button type='button' class='cplink cpgaplist'>Choose by project<span>›</span></button></div>"
+    + "<button type='button' class='cplink cpgaplist'>See the replies<span>›</span></button></div>"
     + "<div class='cpset' hidden><button type='button' class='cpback'>‹ The line</button><div class='cplbl'>Reads as</div>"
     + "<div class='cpseg'><button type='button' data-m='both'>Aloud</button><button type='button' data-m='text'>Text only</button></div><p class='cpmodesay'></p>"
     + "<label class='cpline'>Speed <select class='cprate'>" + [1, 1.25, 1.5, 1.75].map((r) => "<option value='" + r + "'>" + r + "×</option>").join('') + "</select></label>"
@@ -6403,11 +6405,38 @@ PLAYER = """
     if (i < 0) return paintChoices();
     clearRows(run ? xs.slice(0, i + 1) : [xs[i]]);
   }
+  // Which projects a summary covers, picked on the card: the rest stay to be heard one by one (R368). Kept by name on
+  // this device for the next time; null is every project, those that come later too. One project waiting is no choice.
+  const waitingIn = (xs) => [...new Set(xs.map((x) => x.p))].map((p) => ({p, name: (L.projects[p] || {}).name || p,
+    n: xs.filter((x) => x.p === p).length}));
+  const picked = (xs) => { const only = get('sumonly'), ps = waitingIn(xs);
+    return ps.length < 2 || !Array.isArray(only) ? xs : xs.filter((x) => only.includes((L.projects[x.p] || {}).name || x.p)); };
+  let drawnPick = '';
+  function drawGap() {
+    const xs = line(), ps = waitingIn(xs), some = picked(xs), n = xs.length, m = some.length, rest = n - m, here = $('.cpgap').classList.contains('some');
+    $('.cpgapn').textContent = n + (n === 1 ? ' reply' : ' replies') + ' waiting'; $('.cpgapall b').textContent = 'Play all ' + n;
+    const names = waitingIn(some).map((x) => x.name), who = names.length < 4 ? names.join(names.length > 2 ? ', ' : ' and ') : names.length + ' projects';
+    $('.cpgapsum').disabled = !m;
+    $('.cpgapsum b').textContent = !m ? 'Summarize' : here ? 'Summarize ' + (rest ? m : 'all ' + m) : rest ? 'Summarize ' + m + ', then play ' + rest : 'Summarize, then carry on';
+    $('.cpgapsum span').textContent = !m ? 'Tap a project above to include it' : !rest ? 'What they said, then new replies as they come' : who + ' as one, the rest reply by reply';
+    const box = $('.cppick'), key = ps.map((x) => [x.p, x.name, x.n, some.some((y) => y.p === x.p)].join()).join('|');
+    box.hidden = ps.length < 2; if (key === drawnPick) return; drawnPick = key;
+    const at = box.contains(document.activeElement) ? document.activeElement.dataset.p : null;
+    const chip = (p, label, on) => { const b = document.createElement('button'), c = (L.colors || {})[p]; b.type = 'button'; b.dataset.p = p; b.setAttribute('aria-pressed', String(on));
+      if (p) { const dot = document.createElement('span'); dot.className = 'cpdot'; if (c) { dot.style.setProperty('--pc', c[0]); dot.style.setProperty('--pcd', c[1]); } b.append(dot); }
+      b.append(label); return b; };
+    box.replaceChildren(chip('', 'All', !rest), ...ps.map((x) => chip(x.p, x.name + ' · ' + x.n, some.some((y) => y.p === x.p))));
+    if (at !== null) [...box.children].find((b) => b.dataset.p === at)?.focus({preventScroll: true});
+  }
+  on($('.cppick'), 'click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
+    const ps = waitingIn(line()), only = get('sumonly'), name = ps.find((x) => x.p === b.dataset.p)?.name;
+    if (!b.dataset.p) put('sumonly', b.getAttribute('aria-pressed') === 'true' ? [] : null);
+    else if (name) { const set = new Set(Array.isArray(only) ? only : ps.map((x) => x.name)); if (!set.delete(name)) set.add(name); put('sumonly', [...set]); }
+    drawGap(); });
   let drawnSheet = '';
   function drawSheet() {
     if (sheet.hidden) return;
-    if (!$('.cpgap').hidden) { const n = line().length; $('.cpgapn').textContent = n + (n === 1 ? ' reply' : ' replies') + ' waiting';
-      $('.cpgapall b').textContent = 'Play all ' + n; }
+    if (!$('.cpgap').hidden) drawGap();
     const doc = N && N.document;
     $('.cpdocument').hidden = !doc;
     if (doc) {
@@ -6458,6 +6487,7 @@ PLAYER = """
     const sum = $('.cpsum'), said = sumSay();
     sum.hidden = shownLine().length < SUMMED; sum.textContent = chipOf(visible()) ? 'Summarize' : 'Summarize all';
     $('.cpsumsay').hidden = !said; $('.cpsumsay').textContent = said;
+    $('.cpsomeopen').hidden = sum.hidden || !!chipOf(visible()) || waitingIn(line()).length < 2;
     const u = get('lineundo'), live = !!(u && Date.now() - u.at < 600e3);
     $('.cpundo').hidden = !live; if (live) $('.cpundo span').textContent = 'Cleared ' + u.n + (u.n === 1 ? ' reply' : ' replies');
   }
@@ -6509,7 +6539,8 @@ PLAYER = """
   const openSheet = () => { sheet.hidden = shade.hidden = false; $('.cpmain').hidden = false; $('.cpset').hidden = $('.cpheard').hidden = $('.cpwhich').hidden = $('.cpgap').hidden = true;
     choosing = ''; drawnSheet = ''; draw(); look(); };
   // the three ways on, in the sheet; × or a tap outside leaves Auto as it stood
-  const openGap = (say = '') => { openSheet(); $('.cpmain').hidden = true; $('.cpgap').hidden = false;
+  const openGap = (say = '', some = false) => { openSheet(); $('.cpmain').hidden = true; $('.cpgap').hidden = false;
+    $('.cpgap').classList.toggle('some', some); drawGap();
     $('.cpgapsay').hidden = !say; $('.cpgapsay').textContent = say; $('.cpgapsum').focus({preventScroll: true}); };
   const goOnFrom = (how) => {
     const xs = line(); shutSheet(); alive();
@@ -6517,12 +6548,16 @@ PLAYER = """
     put('autopaused', null); opening += 1; opened = ''; replaying = null; startingSound = null; resumeAfterWriting = null; byVoice = false;
     cancelClips(); follow(null); hush();
     N = null; S = null; now = null; back = null; ahead = []; rerun = null; playing = false; paused = false; why = null; letGo = null; save();
-    if (how === 'sum') summarize(xs, true); else clearRows(xs);
+    if (how === 'sum') summarize(picked(xs), true); else clearRows(xs);
     resume('coming back'); };
   const shutSheet = () => { sheet.hidden = shade.hidden = true; choosing = ''; };
   on(pill, 'click', () => { if (missed() && !autoPaused()) return openGap(); if (aloud() && !able() && !autoPaused()) return resume('the pill'); openSheet(); });
   on($('.cpautohold'), 'click', () => autoPaused() && missed() ? openGap() : setAutoPaused(!autoPaused()));
-  [['.cpgapsum', 'sum'], ['.cpgapall', 'all'], ['.cpgapnew', 'new']].forEach(([b, how]) => on($(b), 'click', () => goOnFrom(how)));
+  [['.cpgapsum', 'sum'], ['.cpgapall', 'all'], ['.cpgapnew', 'new']].forEach(([b, how]) => on($(b), 'click', () => {
+    // opened from the line, a summary takes its place in the order as Summarize there does
+    if (how === 'sum' && $('.cpgap').classList.contains('some')) { const xs = picked(line()); openSheet(); return summarize(xs); }
+    goOnFrom(how); }));
+  on($('.cpsomeopen'), 'click', () => openGap('', true));
   on($('.cpgaplist'), 'click', openSheet);
   on($('.cpwhat'), 'click', openSheet);
   on(shade, 'click', shutSheet); on($('.cpgrab'), 'click', shutSheet); on($('.cpx'), 'click', shutSheet);
@@ -18719,7 +18754,14 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
   border:1px solid var(--line); border-radius:14px; background:transparent; color:var(--ink); text-align:left; cursor:pointer }
 .cpgap > button b { font-size:16px } .cpgap > button:not(.cplink) span { font-size:13px; color:var(--muted); font-weight:400 }
 .cpgap > button.cpgapsum { background:var(--accent); border-color:var(--accent); color:var(--card) } .cpgap > button.cpgapsum span { color:inherit; opacity:.85 }
-.cpgap .cplink { border-bottom:0 }
+.cpgap .cplink { border-bottom:0 } .cpgap > button.cpgapsum:disabled { background:var(--sunk); border-color:var(--sunk); color:var(--muted); cursor:default }
+.cpgap.some :is(.cpgapall, .cpgapnew) { display:none !important }
+/* which projects a summary covers (R368): each wraps in view, on or off */
+.cppick { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px } .cppick[hidden] { display:none }
+.cppick button { display:flex; align-items:center; gap:8px; width:auto; min-height:44px; padding:0 14px; border:1px solid var(--line); border-radius:22px;
+  background:transparent; color:var(--muted); font-size:15px; cursor:pointer } .cppick .cpdot { opacity:.45 }
+.cppick button[aria-pressed=true] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, var(--card)); color:var(--ink); font-weight:600 }
+.cppick button[aria-pressed=true] .cpdot { opacity:1 }
 .cpmodesay { margin:6px 2px 10px; font-size:13px; color:var(--muted) } .cpset .cpline { margin:10px 0 }
 .cpheard .cprows { max-height:60dvh }
 /* Projects in Auto (R275): a tick per project, in its colour; one left out keeps its chip in the line, outlined */

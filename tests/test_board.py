@@ -14814,7 +14814,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     const b = {line: Array.from({length: count}, (_, i) => reply(i + 1)), heard: [], cleared: [], asked: 0, fails: false};
     await context.route('**/voice?**', r => r.fulfill({body: wav, contentType: 'audio/wav'}));
     await context.route('**/chat/line?**', r => r.fulfill({json: {line: b.line, total: b.line.length, ready: true,
-      projects: {0: {name: 'shop', voice: 'am_echo'}}}}));
+      projects: {0: {name: 'shop', voice: 'am_echo'}, 1: {name: 'garden', voice: 'am_echo'}, 2: {name: 'mill', voice: 'am_echo'}}}}));
     await context.route('**/chat/text?**', r => r.fulfill({json: {blocks: new URL(r.request().url()).searchParams.get('k')
       .split(',').map(k => ({k, text: 'Reply ' + k + '.'}))}}));
     await context.route('**/chat/heard', r => { const f = new URLSearchParams(r.request().postData()), ks = Object.values(JSON.parse(f.get('keys'))).flat();
@@ -14880,6 +14880,31 @@ const {chromium} = require('/opt/colony-test-playwright');
       await x.page.waitForFunction(() => /limit reached/.test(document.querySelector('.cpgapsay').textContent));
       await x.page.waitForTimeout(4500);
       x.assert(await x.gap.isVisible() && !x.b.heard.length && !x.b.cleared.length && !(await x.page.evaluate(() => colonyPlayer.state().playing)), 'it waits to be told');
+    })(),
+    (async () => {                                             // only the projects picked are summarized; the rest are read (R368)
+      const x = await phone('picked', 6, {autoat: String(t0 - 3600e3)});
+      x.b.line.forEach((y, i) => { y.p = String(i % 3); }); await x.page.reload();
+      await x.page.locator('.cppill.held').waitFor(); await x.page.evaluate(() => document.querySelector('.cppill').click()); await x.gap.waitFor();
+      const chip = (t) => x.page.locator('.cppick button', {hasText: t}), main = x.page.locator('.cpgapsum');
+      x.assert(await x.page.locator('.cppick [aria-pressed=true]').count() === 4 && /then carry on/.test(await main.textContent()), 'every project to begin with');
+      await chip('All').tap(); x.assert(await main.isDisabled(), 'none picked: nothing to summarize');
+      await chip('shop').tap(); await chip('mill').tap();
+      x.assert(/^Summarize 4, then play 2shop and mill/.test(await main.textContent()), 'it says what it will do: ' + await main.textContent());
+      if (shots) await x.page.screenshot({path: shots + '/pick.png'});
+      await main.tap(); await x.reads('Summary of 6 replies');
+      x.assert(Object.keys(x.b.keys).sort().join() === '0,2' && Object.values(x.b.keys).flat().length === 4, 'the picked alone: ' + JSON.stringify(x.b.keys));
+      x.assert(!x.b.heard.length, 'the summary first'); await x.reads('k2'); await x.reads('k5');
+      x.assert(x.b.cleared.sort().join() === 'k1,k3,k4,k6', 'the rest were heard, not cleared: ' + x.b.cleared);
+      // from the line, the pick is as it was left, and Auto isn't started over
+      x.b.line = [0, 1, 2, 3, 4].map((i) => reply(30 + i, String(i % 3))); await x.page.waitForFunction(() => colonyPlayer.state().waiting > 2);
+      await x.page.evaluate(() => { document.querySelector('.cppill').click(); });
+      await x.page.evaluate(() => document.querySelector('.cpwhat').click());
+      await x.page.locator('.cpsomeopen').tap(); await x.gap.waitFor();
+      x.assert(await chip('garden').getAttribute('aria-pressed') === 'false' && await chip('mill').getAttribute('aria-pressed') === 'true', 'the pick kept');
+      x.assert(await x.page.locator('.cpgapall').isHidden(), 'only the summary is offered there');
+      if (shots) await x.page.screenshot({path: shots + '/pick-line.png'});
+      await main.tap(); await x.page.waitForTimeout(500);
+      x.assert(x.b.asked === 2 && !x.b.keys[1], 'asked for the picked: ' + JSON.stringify(x.b.keys));
     })(),
     (async () => {                                             // a few waiting: no question
       const x = await phone('few', 4, {autoat: String(t0 - 3600e3)}); await x.reads('k1');
