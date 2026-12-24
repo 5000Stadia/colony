@@ -14,3 +14,28 @@ what comes next. If consulting is off, go on.
 Research others could reuse (prior art, a package vetted, prices) is kept in colony's research library, shared by
 every project: before researching, `colony research "a few words"`; after, `colony research --add FILE --title "…"
 --question "the question it answers"` (`--recheck DAYS` if it ages faster than 90 days).
+
+## A product reading
+
+For faults between finished pieces, which each piece's own tests and a reading of the plan both miss. Its moment is in
+`roadmap.md`, Finishing an item. One fresh step-up helper, read-only (no edits, test runs or servers), its description
+starting "Product reading". Give it the product's folder at the version you would hand over, where the vision and
+roadmap are, any list of known faults, and the brief below as it stands. Don't say where you suspect faults.
+
+> You are reading a finished product, not its plan, for one kind of fault: pieces that each work by themselves and don't
+> fit together. Its agent and its tests have passed every piece. Read the vision first, for what the product promises,
+> then the code and what a user meets. Ask:
+> 1. Is anything a user sets or relies on kept in more than one place, so the copies can disagree?
+> 2. Where there are two ways of doing the same thing, do they give the same result and carry the same information on?
+> 3. Is there anything the product can do, and its user would need, that no screen lets them reach or change?
+> 4. Where work passes from one part to another, or to another product, is anything dropped on the way?
+>
+> Name at most five faults, those a real user would hit soonest. Fewer is fine, and none is an answer. For each: what
+> the user does, expects and gets, in plain words; the files and lines it rests on; the quickest way to confirm it; how
+> soon an ordinary user meets it (first day, first month, rarely); the roadmap item it came in with, if the history
+> shows it; how sure you are and what you haven't seen. Leave out what is on the roadmap or the known list, style,
+> speed, and faults inside a single piece. You run nothing and change nothing.
+
+Confirm each one the quick way before fixing anything. What stops someone or harms their records is fixed in this
+version; the rest goes in the next. Under `## Product reading` in the details of the item that called for it, keep a row
+for each: real or not, already known or not, how soon met, the item it came in with, and the cost to fix.

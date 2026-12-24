@@ -112,6 +112,10 @@ research then, before you design (`fresh-eyes.md`).
 Read the item's brief and related items first. Take the shortest path to a usable result at the promised
 quality. Before another planning or review pass, consider what it could change and reuse evidence that still holds.
 
+Where the item adds a part to a product people use, look first for what is already there that answers the same question
+or keeps the same fact, and write it in the item's details: `Already answers this: ` and what it is, or `nothing`. Then
+plan the two to agree: one source for both, or each put right when the other changes.
+
 As you mark the item in progress, put a `## Summary` near the top of its details file. In one or two sentences,
 say what the whole item delivers and why it matters. This paragraph shows on the project's Roadmap, under
 **Building now** on its milestone's card, while the item is active. It follows the plan's dependencies, including `(after R2, R3)`
@@ -159,6 +163,10 @@ signed in as themselves or not at all. Write it from there, not from where you s
 - The question (`--ask`): what their Approve answers.
 When later work changes what a try on their list points to (its screen, its address, the way in), say it's ready
 again with `colony ready`, with what changed.
+
+Before a finished version of a product goes to the person's try, if it gained a part beside an older one that answers the
+same question or keeps the same fact, have the product read once, whole, by someone fresh: A product reading, in
+`fresh-eyes.md`. One reading covers every such part since the last. No such part, no reading.
 
 Before calling it done, see whether finishing it shows something the vision needs that has no place on the roadmap, and give it one.
 
