@@ -6265,6 +6265,37 @@ const {chromium} = require('/opt/colony-test-playwright');
         finally:
             del claude.history_text
 
+    def test_a_long_conversation_reads_back_from_its_end_only_as_far_as_what_is_shown(self):
+        claude = providers.get("claude")
+        folder = Path(self.tmp.name) / "claude-home" / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(board.workdir(self.root).resolve()))
+        folder.mkdir(parents=True)
+        row = lambda kind, content, **more: json.dumps({"type": kind, "message": {"content": content}, **more}) + "\n"
+        rows = [row("user", f"question {i}") + row("assistant", [
+                    {"type": "text", "text": f"answer {i} é"}, {"type": "tool_use", "name": "Bash", "input": {"command": f"run {i}\nmore"}}])
+                + row("user", [{"type": "tool_result", "content": "x" * 20_000}]) + row("user", "not theirs", isMeta=True)
+                for i in range(400)]
+        (folder / "one.jsonl").write_text("".join(rows) + '{"type": "assistant", "mess')      # its last row half-written
+        read = []
+
+        class Counted(io.FileIO):
+            def readinto(self, into):
+                n = super().readinto(into)
+                read.append(n)
+                return n
+
+        def counted(path, mode="r", *a, **k):
+            return io.BufferedReader(Counted(path)) if str(path).endswith("one.jsonl") else open(path, mode, *a, **k)
+        with patch.object(providers, "open", counted, create=True), \
+                patch.object(claude, "config_home", lambda: Path(self.tmp.name) / "claude-home"):
+            whole = claude.history_text(self.root, limit=10 ** 9)
+            read.clear()
+            short = claude.history_text(self.root, limit=500)
+        self.assertTrue(whole.startswith("❯ question 0\n\nanswer 0 é\n\n● Bash(run 0)\n\n❯ question 1\n\n"), whole[:80])
+        self.assertTrue(whole.endswith("answer 399 é\n\n● Bash(run 399)"), "in the order it was said")
+        self.assertNotIn("not theirs", whole)
+        self.assertEqual(short, whole[-500:], "the same words, cut at the same place")
+        self.assertLess(sum(read), 1_000_000, "of eight MB, only the end was read")
+
     def test_nothing_is_typed_over_what_someone_has_half_typed(self):
         claude = providers.get("claude")
         rule = "─" * 40

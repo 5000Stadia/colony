@@ -1872,25 +1872,33 @@ class ClaudeCode(Provider):
         files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
         if not files:
             return None
-        out = []
-        for line in files[-1].read_text(errors="replace").splitlines():
+        # Read from its end, only as far as the text kept reaches: a project at work for days has a transcript of
+        # hundreds of MB, and the watcher asks at every look while a screen is short. Read whole, one took the board
+        # from 0.5 to 4.6 GB every 15 seconds (Dec 24).
+        out, length = [], 0                       # newest first
+        for line in _newest_first(files[-1], most=files[-1].stat().st_size):
             try:
-                e = json.loads(line)
+                e = json.loads(line.decode(errors="replace"))
             except ValueError:
                 continue
-            if e.get("isMeta"):
+            if not isinstance(e, dict) or e.get("isMeta"):
                 continue
             content = (e.get("message") or {}).get("content")
             parts = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+            said = []
             for c in parts:
                 if not isinstance(c, dict):
                     continue
                 if c.get("type") == "text" and c.get("text", "").strip() and not c["text"].startswith("<"):
-                    out.append(("❯ " if e.get("type") == "user" else "") + c["text"].strip())
+                    said.append(("❯ " if e.get("type") == "user" else "") + c["text"].strip())
                 elif c.get("type") == "tool_use":
                     arg = next((str(v) for v in (c.get("input") or {}).values() if isinstance(v, str)), "")
-                    out.append(f"● {c.get('name')}({arg.splitlines()[0][:100] if arg else ''})")
-        text = "\n\n".join(out)
+                    said.append(f"● {c.get('name')}({arg.splitlines()[0][:100] if arg else ''})")
+            out += reversed(said)
+            length += sum(len(x) + 2 for x in said)
+            if length >= limit + 2:
+                break
+        text = "\n\n".join(reversed(out))
         return text[-limit:] if text else None
 
     # What Claude Code says when the network, not the work, ended a request its retries gave up on: the connection
