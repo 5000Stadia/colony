@@ -6832,11 +6832,11 @@ PLAYER = """
     document.documentElement.style.setProperty('--cph', bar.offsetHeight + 'px');
     // a chat's Needs you floats on the player: placed from the page's foot, so shown only as the page is
     const nd = document.querySelector('.chat details.needs'), ns = nd && nd.querySelector('summary');
-    // A held chat shows its card above Needs you. Leave the chat's own box clear even when its sticky edge
-    // sits higher at the end of the page than it does while scrolling.
-    const ownRoom = nd && gc.hidden && own?.offsetHeight && document.getElementById('notice-throttle-foot')
-      ? own.offsetHeight + Math.max(parseFloat(getComputedStyle(own).bottom) || 0,
-                                    parseFloat(getComputedStyle(own.closest('main')).paddingBottom) || 0) : 0;
+    // It never covers the chat's own box. The check above counts that box only where the player's bar takes space, which on
+    // a phone it doesn't. There the strip keeps the room of the page's end, where the box sits highest, so it stays still.
+    const box = nd && gc.hidden && own?.offsetHeight ? own.getBoundingClientRect() : null;
+    const ownRoom = !box ? 0 : Math.max(foot - box.top - shift, !phone ? 0 : box.height
+      + Math.max(parseFloat(getComputedStyle(own).bottom) || 0, parseFloat(getComputedStyle(own.closest('main')).paddingBottom) || 0));
     // on top of the stack: on the player, on the box where the player is at rest, beside the pill where only that shows
     document.documentElement.classList.toggle('apart', !plain); document.documentElement.classList.toggle('cpsmall', mini && !bar.hidden);
     document.documentElement.style.setProperty('--stk', Math.round(Math.max(ownRoom, lift + (mini ? 8 : playerRoom))) + 'px');

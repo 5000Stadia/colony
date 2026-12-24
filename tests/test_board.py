@@ -25494,6 +25494,21 @@ const {chromium} = require('/opt/colony-test-playwright');
         assert(apart(me, await el.boundingBox()), needs + ': the last row\'s ' + s + ' clear of it: ' + JSON.stringify([me, await el.boundingBox()]));
     await page.screenshot({path: shots + '/long-end-' + (needs ? 'needs' : 'plain') + '.png'});
   }
+  // a folded Needs you lay over the message box's own buttons, in both layouts and at a desk (Dec 24)
+  await Promise.all(['classic', 'workspace'].flatMap((layout) => [390, 1100].map(async (width) => {
+    const phone = width < 700, page = await (await browser.newContext({viewport: {width, height: 844}, isMobile: phone, hasTouch: phone})).newPage();
+    await page.addInitScript((l) => localStorage.setItem('board-layout', l), layout);
+    await page.goto(base + '/?p=0&view=chat');
+    await page.locator('.turnacts .ctx').last().waitFor({timeout: 8000});
+    for (const up of [0, 500]) {
+      await page.evaluate((up) => scrollTo({top: document.documentElement.scrollHeight - innerHeight - up, behavior: 'instant'}), up);
+      await page.waitForTimeout(500);
+      const strip = await page.locator('.chat details.needs').boundingBox(), box = await page.locator('#composer').boundingBox();
+      const where = [layout, width, up, JSON.stringify([strip, box])].join(' ');
+      assert(strip && box, 'both show: ' + where);
+      assert(strip.y + strip.height <= box.y + 1 && box.y - strip.y - strip.height < 24, 'Needs you sits on the message box: ' + where);
+    }
+  })));
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
