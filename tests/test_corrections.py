@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -144,7 +145,7 @@ class CorrectionsTest(unittest.TestCase):
         self.assertEqual((len(got["kinds"]), measure["dropped"], complete), (1, 4, False))
 
     def test_no_model_for_empty_week_and_one_chores_pick_for_due_week(self):
-        with patch.object(c.architect, "strongest") as strongest:
+        with patch.object(c.architect, "strongest") as strongest, patch.object(c, "born", return_value=self.NOW):
             c.tick(self.root, self.root, [self.root], self.NOW)
             strongest.assert_not_called()
             board.add_note(self.root, None, "The labels are backwards.", author="person")
@@ -157,6 +158,21 @@ class CorrectionsTest(unittest.TestCase):
                 c.tick(self.root, self.root, [self.root], self.NOW + c.WEEK + 10)
             strongest.assert_called_once_with(self.root, tier="chores", available_at=self.NOW + c.WEEK)
             ask.assert_called_once()
+
+    def test_a_projects_week_turns_at_its_own_creation_time_however_its_reading_last_ran(self):
+        # Dec 23: six projects' weekly readings ran within four minutes, as the reading had come to them all on one day
+        monday, last = self.NOW - 40 * c.DAY, self.NOW
+        starts = [monday + n * c.DAY for n in range(7)]
+        def first(start):
+            return next(t for t in range(int(last), int(last + 2 * c.WEEK), 3600) if c.due(last, start, t))
+        turns = [first(s) for s in starts]
+        self.assertEqual(len({(t // c.DAY) % 7 for t in turns}), 7, "seven projects made on seven days: seven weekdays")
+        for s, t in zip(starts, turns):
+            self.assertLess((t - s) % c.WEEK, 3600, "at its own hour")
+            self.assertGreaterEqual(t - last, c.WEEK / 2)
+            self.assertFalse(c.due(t, s, t + c.WEEK - 3600))
+            self.assertTrue(c.due(t, s, t + c.WEEK))
+        self.assertAlmostEqual(c.born(self.root), time.time(), delta=60)
 
     def test_retries_a_partial_write_without_buying_another_read(self):
         reading = self.reading(self.kind("Skipped label", 2))

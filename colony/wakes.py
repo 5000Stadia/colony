@@ -5,8 +5,8 @@ counted (KERNOS built follow-ups and its live data showed none was ever used).
 
 Waiting costs nothing: the watcher's pass reads what is due. A due wake becomes a note from colony, handed over with
 a prompt like any other, once its console is idle (or off, which the watcher then starts);
-a wake that came due while the board was down fires once. One that repeats is due again `every` after
-it fires.
+a wake that came due while the board was down fires once. One that repeats keeps its own
+hour, counted from when it was first due.
 
     colony wake [NAME] --at 14:30 | --in 2h [--every 1d] "why"     colony wake --list     colony wake --cancel ID
 """
@@ -139,12 +139,19 @@ def text(w):
 
 
 def fire(root, w, now=None):
-    """Hand a due wake over and record it fired, with its next time if it repeats (from this firing, so missed ones
-    while the board was down make one, not one each)."""
+    """Hand a due wake over and record it fired, with its next time if it repeats: at its own hour, counted from when it was
+    first due, so a wake keeps its weekday and those held up together don't stay together. Missed ones while the board
+    was down make one, not one each, and one fired late never comes again within half its time."""
     now = hours.clock() if now is None else now
     board.add_note(root, None, text(w), author="colony", kind="wake")
     board.append(root, "wakes.jsonl", {"type": "fired", "id": w["id"], "at": _stamp(now),
-                                       **({"next": _stamp(now + w["every"])} if w.get("every") else {})})
+                                       **({"next": _stamp(following(w, now))} if w.get("every") else {})})
+
+
+def following(w, now):
+    step, first = w["every"], board.epoch(w["due"])
+    at = first + step * (max(0, int((now - first) // step)) + 1)
+    return at if at - now >= step / 2 else at + step
 
 
 def tick(now=None):

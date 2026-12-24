@@ -2,6 +2,7 @@
 import bisect
 import json
 import secrets
+import subprocess
 import tempfile
 import time
 from collections import Counter
@@ -390,6 +391,25 @@ def apply(root, target, members, reading, now, fresh, complete, reported):
     adopt_patterns(root, reading, now, fresh, complete)
 
 
+def born(root):
+    """When the project's records began: its weekly reading keeps that weekday and time, so no two projects' weeks
+    turn over together because a feature arrived for all of them on one day (six read within four minutes, Dec 23)."""
+    place = root / ".board"
+    place = place if place.is_dir() else root
+    try:
+        t = int(subprocess.run(["stat", "-c", "%W", str(place)], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        t = 0
+    return t if t > 0 else int(place.stat().st_mtime)          # a disk that keeps no birth times
+
+
+def due(last, start, now):
+    """Whether a weekly turn counted from `start` has come since `last`. A turn within half a week of it waits for the
+    next, so a move to the project's own time never reads twice in a few days."""
+    turn = start + (now - start) // WEEK * WEEK
+    return turn - last >= WEEK / 2
+
+
 def tick(root, target, members, now):
     path = root / ".board" / STATE
     try:
@@ -400,7 +420,10 @@ def tick(root, target, members, now):
     pending = state.get("pending")
     reported = state.setdefault("reported", {})
     if not pending or now - pending["now"] >= WEEK:
-        if now - last < WEEK or now - state.get("attempt_at", 0) < ws.REFRESH:
+        if now - state.get("attempt_at", 0) < ws.REFRESH:
+            return
+        start = state.setdefault("born", born(root))
+        if not due(last, start, now):
             return
         state.pop("pending", None)
         state["attempt_at"] = now

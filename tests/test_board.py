@@ -21166,7 +21166,7 @@ class WakeTest(BoardBase):
         self.assertEqual(len(self.rows("fired")), 1, "fired once")
         self.assertEqual(self.wakes.waiting(self.root), [])
 
-    def test_kept_across_a_restart_and_once_after_downtime_and_every_repeats_from_its_firing(self):
+    def test_kept_across_a_restart_and_once_after_downtime_and_every_keeps_its_own_hour(self):
         start = self.local(2026, 10, 28, 9, 0)
         self.wakes.make(self.root, "the queue", within="1h", every="1h", now=start)
         self.watch(start + 600)
@@ -21176,9 +21176,11 @@ class WakeTest(BoardBase):
         self.watch(back, monitor.Watcher())
         fired = self.rows("fired")
         self.assertEqual(len(fired), 1, "five missed hours fire once, not five times")
-        self.assertEqual(board.epoch(fired[0]["next"]), back + 3600, "the next is an hour from this firing")
+        self.assertEqual(board.epoch(fired[0]["next"]), start + 6 * 3600, "the next is on its own hour, not an hour from this firing")
         self.watch(back + 1800)
         self.assertEqual(len(self.rows("fired")), 1)
+        late = {"every": 3600, "due": fired[0]["next"]}
+        self.assertEqual(self.wakes.following(late, start + 6 * 3600 + 2400), start + 8 * 3600, "never again within half its time")
         self.watch(back + 3600)
         self.assertEqual(len(self.rows("fired")), 2)
         self.assertEqual(len([n for n in board.notes(self.root) if n.get("kind") == "wake"]), 2)
