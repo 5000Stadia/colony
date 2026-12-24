@@ -6227,8 +6227,10 @@ const {chromium} = require('/opt/colony-test-playwright');
                     patch.object(bench, "days_since_fetch", return_value=since), patch.object(bench, "refresh") as refresh, \
                     patch.object(bench, "fetched", return_value={"matched": []}), patch.object(bench, "name", return_value="New 7"), \
                     patch("colony.selection.reconcile"), patch.object(board, "rewire_projects"), \
-                    patch("colony.codex_remote.check_version"), patch.object(board, "notice") as notice:
+                    patch("colony.codex_remote.check_version"), patch.object(board, "notice") as notice, \
+                    patch.object(board, "colony_project", return_value=self.root), patch.object(board, "add_note") as note:
                 monitor.Watcher().models_daily()
+            self.assertIn("New 7. Check the list of what only one program can do", note.call_args[0][2])
             self.assertEqual(refresh.called, fetched, f"{since} days after the last fetch")
             self.assertIn("New to the lineup: New 7 (waiting for a comparable score and task cost", notice.call_args[0][0])
 

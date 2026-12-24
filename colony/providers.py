@@ -269,6 +269,9 @@ class Provider:
     #                                                 project's instructions from (two sharing a folder differ)
     accent = None                      # its maker's brand colour, for the bar of its week where Turbo and Throttle show
     models, efforts = (), ()           # suggestions, any value can be typed: models as (id, name) pairs
+    # What it can plainly do here that another program can't (R370): need: (what it does, how that was checked, and when).
+    # Only what a live check showed; better by degree is the model cards' to say. Checked again as each new model joins.
+    can = {}
     aliases, efforts_for = {}, {}      # names it takes for models; the efforts a model takes, where they differ
     reports_cost = True                # whether consult() reports dollars, not only tokens
     reset_restarts_week = True         # a manual refill also starts a new weekly window
@@ -2409,6 +2412,9 @@ class Codex(Provider):
     accent = "#10A37F"
     program, site = "codex", "https://developers.openai.com/codex"
     reports_cost = False                      # codex exec reports tokens, not dollars
+    can = {"pictures": ("make a picture with an image model", "one made and saved from codex exec, 2026-12-24"),
+           "reddit": ("search Reddit and read its threads",
+                      "threads found and one opened, 2026-12-24; Reddit refuses Claude's search and fetch")}
     aliases = {}
     efforts = ["low", "medium", "high", "xhigh", "max", ("ultra", "Ultra — delegates to subagents")]
     efforts_for = {"gpt-5.5": efforts[:4], "gpt-5.6-luna": efforts[:5], "gpt-6-luna": efforts[:5]}
@@ -4312,6 +4318,17 @@ def get(name, strict=False):
     if strict and name not in PROVIDERS:
         raise KeyError(name)
     return PROVIDERS.get(name or DEFAULT, PROVIDERS[DEFAULT])
+
+
+def able(need):
+    """The programs that can do what only some can (Provider.can), by key."""
+    return [k for k, p in PROVIDERS.items() if need in p.can]
+
+
+def beyond(root):
+    """What another program can do and this project's own can't: [(need, what it does, that program's key)]."""
+    mine = of(root).can
+    return [(need, what[0], k) for k, p in PROVIDERS.items() for need, what in p.can.items() if need not in mine]
 
 
 def of(root):

@@ -418,6 +418,10 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   report, branch and findings. Where the round needs what only that helper remembers (questions about its own
   session), its agent sends the same message again and it goes through, once. Every decision is logged in
   colony's home (`compactions.jsonl`).
+- **What only one program can do:** a short list kept with each program (today: Codex makes pictures and reads
+  Reddit). Each agent hears what the other can do that it can't, and `colony hand --start chores --needs reddit`
+  sends the step to a program that can, before pace and price. A new model's arrival asks colony's agent to check
+  the list.
 - **An item's running notes:** ordinary routine, step-up and chores helpers on a roadmap item read and add to
   one shared notes file for it (`.board/worknotes/R#.md`, never committed). Colony starts the file, with a head
   that says what belongs (a line earns its place when reading it costs less than not knowing it), and names it

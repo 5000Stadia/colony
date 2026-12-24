@@ -1840,6 +1840,30 @@ class CodexLedTest(unittest.TestCase):
         self.assertTrue(reserve("next", self.now + hand.KEPT_FOR))
         self.assertEqual(hand._kept(self.root)["routine"]["why"], "next")
 
+    def test_a_need_only_one_program_meets_settles_the_program_before_pace_and_price(self):
+        from colony import bench
+        claude, codex = providers.PROVIDERS["claude"], providers.PROVIDERS["codex"]
+        needs = {"maps": ("draw maps", "tried, 2026-12-24")}
+        with patch.object(claude, "can", needs), patch.object(codex, "can", {}), \
+                patch.object(providers, "usable", return_value=True), \
+                patch.object(hand, "start", return_value={"id": "h1", "program": "claude"}) as start, \
+                patch.object(hand, "told", return_value="started"):
+            self.assertEqual(hand.begin(self.root, "routine", "Draw one.", str(self.root), needs="maps", now=self.now),
+                             ("started", True))
+            choice = start.call_args[0][2]
+            self.assertEqual((choice["program"], choice["why"]), ("claude", "only Claude Code can draw maps"))
+            said, ok = hand.begin(self.root, "routine", "Draw one.", str(self.root), needs="songs", now=self.now)
+            self.assertFalse(ok); self.assertIn("one of maps", said)
+            self.assertIn("Claude Code can do what Codex can't here: draw maps (`maps`)", bench.plan_text(self.root))
+            self.assertIn("draw maps (`maps`)", bench.plan_text(self.root, "the file"), "also where the start is cut for size")
+        with patch.object(claude, "can", needs), patch.object(codex, "can", {}), patch.object(providers, "usable", return_value=False):
+            self.assertNotIn("draw maps", bench.plan_text(self.root), "a program not set up here is never offered")
+        with patch.object(claude, "can", {}), patch.object(codex, "can", needs), patch.object(hand, "start") as start:
+            said, ok = hand.begin(self.root, "routine", "Draw one.", str(self.root), needs="maps", now=self.now)
+            self.assertFalse(ok); start.assert_not_called()
+            self.assertIn("do it in this session", said)
+            self.assertNotIn("draw maps", bench.plan_text(self.root), "nothing to say to the program that can")
+
     def test_an_explicit_home_override_is_used_even_when_the_pool_already_picks_home(self):
         _, ok = hand.begin(self.root, "routine", "", str(self.root), program="codex", asked="Keep one on Codex.")
         self.assertTrue(ok)

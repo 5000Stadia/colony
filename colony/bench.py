@@ -493,13 +493,19 @@ def plan_text(root, kept=None):
     if not tiers:
         return ""
     p = providers.of(root)
+    others = {}
+    for need, what, key in providers.beyond(root) if hand.caught(p, root) else ():
+        if providers.usable(providers.get(key)):
+            others.setdefault(providers.get(key).label, []).append(f"{what} (`{need}`)")
+    beyond = "".join(f"\n{label} can do what {p.label} can't here: {'; '.join(can)}. Give such a step to a helper there, "
+                     "its brief on stdin: `colony hand --start chores --needs NAME`." for label, can in others.items())
     lines = [f"- {t}: {name(r['model'])} ({r['model']}) at {r['effort'] or 'its default'} effort"
              + (f", as the `{p.helper_name(t)}` helper" if p.helper_name(t) else "")
              + (" (this project's choice)" if r["own"] else "") for t, r in tiers.items()]
     if kept:
         return (f"Your helpers run at four tiers: routine, chores, rote, and step-up (one turn that diagnoses where "
                 f"work struggles). How to choose, brief and place them, and to record how each turned out, opens "
-                f"{kept}: read that part before you start a helper.\n" + "\n".join(lines))
+                f"{kept}: read that part before you start a helper.\n" + "\n".join(lines) + beyond)
     return ("Your helpers (subagents) run at four tiers, colony's default from the benchmark cards unless this "
             "project set its own (`colony models` shows them): routine for ordinary work; chores for simple work "
             "that takes minor discernment (small edits, short clear instructions, light checks); rote for clear, "
@@ -532,7 +538,7 @@ def plan_text(root, kept=None):
             # R194's notes on how models did are no longer handed back here, nor asked for: in two weeks 519 were
             # written and none was seen used (the Dec 9 reading; the person's yes, gate g0510370f); --note is still taken
             + (" " + trial if (trial := jobs.trial_guidance(root)) else "")
-            + "\n" + "\n".join(lines))
+            + "\n" + "\n".join(lines) + beyond)
 
 
 # ---------------------------------------------------------------- Artificial Analysis, the one source

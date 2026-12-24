@@ -220,13 +220,14 @@ def hook(stdin=None, stdout=None, console=None):
 
 
 def begin(root, tier, brief, cwd, worktree=False, description="", now=None, popen=None, program=None, asked="",
-          blind=False):
+          blind=False, needs=None):
     """colony hand --start (R202): a helper of a tier started on the program the pool picks, its brief given whole,
     for a program whose start hands colony no readable brief. (what to tell the agent, whether it started).
     blind: launch in the scratch folder even on the lead's program. The description stays in the job record.
     Neither the item's running notes nor the project's startup instructions belong in a blind review.
     program: the one the person named for this helper (asked: their ask, for its record), in place of the pool's pick
-    (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one)."""
+    (Dec 9, a project's report: the person asked for one Codex and one Claude helper, and no start could name one).
+    needs: something only some programs can do (Provider.can), which settles the program before pace and price."""
     from . import pool
     root, home = Path(root), providers.of(root)
     named = tiers(home)
@@ -235,6 +236,19 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         return f"No helper tier {tier!r} here: one of {', '.join(named.values())}.", False
     if program and program not in providers.PROVIDERS:
         return f"No program {program!r}: one of {', '.join(providers.PROVIDERS)}.", False
+    why = f"the person asked for {providers.get(program).label}: {asked.strip()}" if program else ""
+    if needs:
+        able = providers.able(needs)
+        if not able:
+            known = sorted({n for p in providers.PROVIDERS.values() for n in p.can})
+            return f"No need {needs!r}: one of {', '.join(known)}.", False
+        if program and program not in able:
+            return f"{providers.get(program).label} can't do that here ({needs}): leave --program out.", False
+        if providers.key(home) in able and not program:
+            return f"{home.label} can do that itself ({needs}): do it in this session, or start a helper by its name.", False
+        if not program:
+            program = next((k for k in able if providers.usable(providers.get(k))), able[0])
+            asked = why = f"only {providers.get(program).label} can {providers.get(program).can[needs][0]}"
     if program and not asked.strip():
         return "--program is for a program the person named: say their ask with --why.", False
     if program:
@@ -271,7 +285,7 @@ def begin(root, tier, brief, cwd, worktree=False, description="", now=None, pope
         except selection.Unavailable:
             return f"{providers.get(program).label} has no pick for the {tier} tier here.", False
         choice = dict(program=program, model=theirs["model"], effort=theirs.get("effort"),
-                      why=f"the person asked for {providers.get(program).label}: {asked.strip()}")
+                      why=why)
     else:
         choice = _review_choice(root, tier, description, pool.choose(root, tier, now), now)
     away = choice["program"] != providers.key(home)

@@ -750,7 +750,8 @@ def cmd_hand(a):
         from . import providers
         mine = not a.blind and a.program and a.program == providers.key(providers.of(root))
         said, started = hand.begin(root, a.start, "" if mine else sys.stdin.read(), os.getcwd(), a.worktree,
-                                   a.description, program=a.program, asked=a.why or "", blind=a.blind)
+                                   a.description, program=a.program, asked=a.why or "", blind=a.blind,
+                                   needs=a.needs)
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
     if a.tell:
@@ -2895,6 +2896,8 @@ def main(argv=None):
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask). On the lead's program without --blind, "
                    "reserve one native start per tier. Start it by name before reserving another of that tier.")
+    p.add_argument("--needs", metavar="NAME", help="with --start: what only some programs can do, as your session start "
+                   "names it (pictures, reddit); the helper goes to one that can, before pace and price")
     p.add_argument("--description", default="", help="with --start: a few words on its task, for its record and report")
     p.add_argument("--blind", action="store_true", help="with --start from an empty scratch folder outside the project, "
                    "run independently on the selected program without project startup instructions or shared notes")

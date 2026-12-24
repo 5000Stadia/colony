@@ -532,6 +532,10 @@ class Watcher:
             if mid not in charted:
                 board.notice(f"New to the lineup: {bench.name(mid)} (waiting for a comparable score and task cost).",
                              kind="lineup", models=[mid])
+        if joined and (own := board.colony_project()):
+            board.add_note(own, None, f"New to the lineup: {', '.join(map(bench.name, joined))}. Check the list of what only one "
+                           "program can do (`can` in colony/providers.py) against it, live: does it add an entry, or end one? "
+                           "Correct the list and its dates.", author="colony", quiet=True)
         if full or changed or refresh or joined:
             from . import selection
             selection.reconcile()
