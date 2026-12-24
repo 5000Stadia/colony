@@ -9411,6 +9411,16 @@ class ReaderTest(BoardBase):
         self.assertEqual(board.answered_line(self.root, text='(Replying to: "Words nobody said")\nHm.'), 1,
                          "a reply matching none answers all, as a message with no ↩ does")
 
+    def test_with_auto_on_a_send_leaves_every_unheard_reply_in_the_line(self):
+        # Dec 24: a reply 33 seconds old was marked answered by the person's next message, and Auto never read it
+        board.track(self.root)
+        for k, ago, text in (("old", 600, "The seed list is ready."), ("new", 33, "Yes, and the tomatoes go in first.")):
+            board.append(self.root, "line.jsonl", {"k": k, "t": k, "text": text, "author": "agent",
+                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))})
+        self.assertEqual(board.answered_line(self.root, began=board.AUTO, text="And the beans?"), 0)
+        self.assertEqual(board.answered_line(self.root, began=board.AUTO, text='(Replying to: "Yes, and the tomatoes go…")\nPeppers.'), 1)
+        self.assertEqual([r["k"] for r in board.read(self.root, "heard.jsonl")], ["new"], "only the one answered with ↩")
+
     def test_pin_notice_is_heard_once_and_library_mark_clears_on_a_persons_look(self):
         board.track(self.root)
         self.serve()
@@ -18467,7 +18477,9 @@ const fs = require('node:fs');
         with patch.object(console, "ensure", return_value="t"), patch.object(console, "paste_into", return_value=True), \
                 patch.object(board, "answered_line") as answered:
             self.assertEqual(self.post("/chat/send", p=k["Plants"], text="Written slowly.", held="120000")[0], 204)
-        self.assertAlmostEqual(answered.call_args[0][1], time.time() - 120, delta=5)
+            self.assertAlmostEqual(answered.call_args[0][1], time.time() - 120, delta=5)
+            self.assertEqual(self.post("/chat/send", p=k["Plants"], text="With Auto on.", held="auto")[0], 204)
+        self.assertEqual(answered.call_args[0][1], board.AUTO)
         self.assertIn("body.append('held', held)", board.PLAYER)
 
     def test_a_console_whose_model_cant_run_refuses_the_message_and_says_why(self):

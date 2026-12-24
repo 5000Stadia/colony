@@ -7202,7 +7202,7 @@ PLAYER = """
     busy: () => !!N || resting > 0, placed, placeSoon: soon, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
     queued, queueReply,
     writing: () => writing() || unsent(),
-    writtenFor: () => writingSince ? Date.now() - writingSince : 0,
+    writtenFor: () => aloud() ? 'auto' : writingSince ? Date.now() - writingSince : 0,   // Auto on: a send leaves every reply to be read
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
       fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
     setVoice(name, v, key) {
@@ -8950,6 +8950,9 @@ def replied_to(rec, text):
     return hit
 
 
+AUTO = 1.0          # answered_line's `began` from a page with Auto on, kept with a message that waits in the outbox
+
+
 def answered_line(root, began=None, text=""):
     """The person answered in a project's console: what its agent had said until then leaves the line, marked answered,
     so the player never reads them a reply they have dealt with; each can still be played from its Chat (the person's
@@ -8957,14 +8960,17 @@ def answered_line(root, began=None, text=""):
     was held for their writing, never heard, and stays to be read (Dec 14: a reply that landed while they typed was
     skipped by their send). A message answering one reply with ↩ (`text` begins with its words) answers it and what came
     before it: the replies after it stay to be read (Dec 15: a ↩ to an hour-old reply took the hour's replies they had
-    not heard out of the line, and the player read colony's notices among them alone). How many parts left."""
+    not heard out of the line, and the player read colony's notices among them alone). With Auto on (`began` is AUTO)
+    every reply waits to be read, whatever is sent meanwhile: only the one answered with ↩ leaves (the person's word,
+    Dec 24, in place of Nov 24's for Auto: a reply 33 seconds old left unheard at their next message). How many parts
+    left."""
     upto, at = min(time.time(), began or time.time()), now()
     with _RECLOCK:
         rec, hs = line_rows(root), heard_state(root)
-        if (k := replied_to(rec, text)) is not None:
-            upto = min(upto, rec["rows"][k]["e"])
-        rows = [{"k": k, "how": "answered", "at": at} for k in rec["order"]
-                if k not in rec["notices"] and rec["rows"][k]["e"] <= upto and not _gone(hs, k)
+        if (to := replied_to(rec, text)) is not None and began != AUTO:
+            upto = min(upto, rec["rows"][to]["e"])
+        rows = [{"k": k, "how": "answered", "at": at} for k in (rec["order"] if began != AUTO else [to] if to else [])
+                if k not in rec["notices"] and (began == AUTO or rec["rows"][k]["e"] <= upto) and not _gone(hs, k)
                 and not rec["rows"][k].get("queue_only")]
         if rows:
             append_rows(root, "heard.jsonl", rows)
@@ -15969,8 +15975,10 @@ class Handler(BaseHTTPRequestHandler):
                          + "\n" + forwarded(fwd, root, annotated), author="person", low=True)
             return 202, b"Left for its next turn: it goes in with that turn, and wakes no one."
         # how long they had been writing it, by the page's own clock (so the two clocks needn't agree)
+        # or that Auto is on there, so what they haven't heard stays to be read
+        held = values.get("held", ["0"])[0]
         try:
-            began = time.time() - min(max(float(values.get("held", ["0"])[0]), 0), 86400e3) / 1000
+            began = AUTO if held == "auto" else time.time() - min(max(float(held), 0), 86400e3) / 1000
         except ValueError:
             began = None
         return self._chat_deliver(src, text, copied, words, top=how == "top", began=began, mentions=mentions,
