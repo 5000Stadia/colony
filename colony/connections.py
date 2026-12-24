@@ -993,19 +993,37 @@ def apps_off(root):
             if c.get("id") and (not is_on(c, root) or slug(n) in through_colony)]
 
 
+def _codex_apps_off(root):
+    return [x for aid in apps_off(root) if re.fullmatch(r"[A-Za-z0-9_-]+", aid)
+            for x in ("-c", f"apps.{aid}.enabled=false")]
+
+
 def codex_args(root):
     """Codex's launch overrides: the granted connections as MCP servers, and the person's ChatGPT apps the project
     doesn't have switched off."""
     from .codex_remote import toml
-    out = []
-    for aid in (apps_off(root) if root else []):
-        if re.fullmatch(r"[A-Za-z0-9_-]+", aid):
-            out += ["-c", f"apps.{aid}.enabled=false"]
+    out = _codex_apps_off(root) if root else []
     for n in (servers(root) if root else {}):
         cmd = _server(n, root)
         out += ["-c", f"mcp_servers.{n}.command={toml(cmd[0])}", "-c", f"mcp_servers.{n}.args={toml(cmd[1:])}",
                 "-c", f"mcp_servers.{n}.env_vars={toml(['COLONY_BOARD_HOME', 'COLONY_SECRETS_HOME'])}"]   # Codex passes on only what it's told
     return out
+
+
+def for_helper(cmd, program, root):
+    """A handed helper's command (hand.py) with what its project has off taken out, as its console starts without it:
+    a helper on the other program would otherwise load every one of the person's own. PROVIDER: Claude Code keeps only
+    the last --settings it is given (checked on 2.1.358), so the list joins the one already there."""
+    cmd = list(cmd)
+    if program == "claude" and (deny := denied(root)):
+        if "--settings" in cmd:
+            at = cmd.index("--settings") + 1
+            cmd[at] = json.dumps({**json.loads(cmd[at]), "deniedMcpServers": deny})
+        else:
+            cmd += ["--settings", json.dumps({"deniedMcpServers": deny})]
+    elif program == "codex":                       # after `codex exec`, before `resume` where there is one
+        cmd[2:2] = _codex_apps_off(root)
+    return cmd
 
 
 # --- running one: the agent's side ---------------------------------------------------------------------------------

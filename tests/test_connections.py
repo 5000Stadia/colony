@@ -770,6 +770,26 @@ class ConnectorsOffTest(BoardBase):
         self.assertNotIn("apps.", " ".join(connections.codex_args(self.root)))
         self.assertIn("apps.connector_2020.enabled=false", connections.codex_args(self.other))
 
+    def test_a_handed_helper_starts_without_what_its_project_has_off(self):
+        from colony import providers
+        self.discover()
+        connections.change(lambda d: d["chatgpt"].update(Sites={"id": "connector_2020", "on": False, "projects": {}}))
+        args = ("m", "low", "/w", "/o.md", "all")
+        claude, codex = providers.get("claude"), providers.get("codex")
+        for cmd in (claude.hand_command(*args), claude.hand_resume_command(*args, "s1")):
+            held = connections.for_helper(cmd, "claude", self.root)
+            self.assertEqual(held.count("--settings"), 1, "Claude Code keeps only the last")
+            said = json.loads(held[held.index("--settings") + 1])
+            self.assertEqual(said["deniedMcpServers"], self.deny(self.root), "as its console starts")
+            self.assertIn("PreToolUse", said["hooks"], "beside its shell check")
+        connections.choose_path("gmail", self.root, "claude")
+        self.assertNotIn("gmailmcp", " ".join(connections.for_helper(claude.hand_command(*args), "claude", self.root)),
+                         "switched on for the project, its helper has it")
+        off = ["-c", "apps.connector_2020.enabled=false"]
+        self.assertEqual(connections.for_helper(codex.hand_command(*args), "codex", self.root)[:5], ["codex", "exec", *off, "-m"])
+        self.assertEqual(connections.for_helper(codex.hand_resume_command(*args, "s1"), "codex", self.root)[:5],
+                         ["codex", "exec", *off, "resume"])
+
     def test_a_service_found_on_the_other_sign_in_keeps_each_projects_choice(self):
         self.discover()
         connections.choose_path("gmail", self.other, "claude")

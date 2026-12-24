@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import board, providers
+from . import board, connections, providers
 
 LONGEST = 8 * 3600                  # a run that has not ended by then is stopped, and asked for its report
 # At four hours a run is checked in on, not stopped: its agent hears how it is going, and can stop it. Four was the
@@ -781,6 +781,7 @@ def run(root, ident, popen=None, resume=False):
             # The report needs to answer the amended brief, even if the previous turn wrote one as it ended.
             answer.unlink(missing_ok=True)
             report_at = progress.stat().st_size if progress.exists() else 0
+        cmd = connections.for_helper(cmd, job["program"], root)      # what the project has off, its helper has off
         with open(progress, "a") as said:
             proc = (popen or subprocess.Popen)(cmd, stdin=subprocess.PIPE, stdout=said, stderr=said, text=True,
                                                cwd=job["cwd"], env=dict(os.environ, **p.hand_env(), COLONY_HAND=ident))

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from colony import board, hand, jobs, lead_moves, pool, providers, selection, tokens, turbo, usage
+from colony import board, connections, hand, jobs, lead_moves, pool, providers, selection, tokens, turbo, usage
 
 
 def pick(model, effort, score, cost, target=None):
@@ -1918,10 +1918,14 @@ class CodexLedTest(unittest.TestCase):
             proc = MagicMock(returncode=0)
             proc.stdin.write = lambda brief: seen.setdefault("brief", brief)
             return proc
-        with patch.object(board, "project_settings", lambda root: ({"permissions": "edits"}, {})):
+        off = [{"serverUrl": "https://gmailmcp.googleapis.com/mcp/v1"}]
+        with patch.object(board, "project_settings", lambda root: ({"permissions": "edits"}, {})), \
+                patch.object(connections, "denied", return_value=off):
             done = hand.run(self.root, job["id"], popen=run)
         self.assertEqual(done["state"], "done")
         self.assertEqual(seen["cmd"][seen["cmd"].index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["deniedMcpServers"], off,
+                         "what its project has off is off for it too")
         self.assertEqual(seen["cwd"], str(self.root))
         self.assertTrue(seen["brief"].endswith("Build it."))
         self.assertIn("AGENTS.md", seen["brief"], "the project's instructions, named for its own program")
