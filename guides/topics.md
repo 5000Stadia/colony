@@ -2,6 +2,10 @@
 
 Close each topic within your reply once the conversation moves on and you no longer need its details.
 
+First go back over it for each idea the person raised that was neither built, planned nor dropped by them. Save each
+as its own line where you both look: your shared clipboard if the project has one, else `## Later` in `ROADMAP.md`.
+In a long brainstorm do this as each idea passes, and end the reply by naming what you saved.
+
 - `colony topic-closed --settled "what it settled"`
 - `colony topic-closed --parked "where it waits and its open question"`, for work the vision still needs. Use an
   existing item's notes where one fits.
