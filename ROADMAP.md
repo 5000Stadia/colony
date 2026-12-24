@@ -173,6 +173,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R363 Coming back to a waiting line: after half an hour of Auto not reading, with five or more replies waiting, the tap that resumes it offers a summary and then on, all of them, or only what is new (the person's direction, Dec 22) (related: R255, R361, R362)
 - [x] R368 Choose which projects a summary covers: the rest are read one by one after it, and the choice is kept for next time (the person's request, Dec 24) (related: R255, R362, R363, R275)
 - [x] R369 Workspace is the layout everyone starts with, Usage keeps the board's header and buttons, and each program's week is charted against its even pace (the person's yes, gc1cd398e) (related: R178, R310, R177)
+- [~] R370 What only one program can do, kept as a short list with each program: agents are told what the other can do that theirs can't, a helper can be started by such a need, and a new model's arrival asks for the list to be checked (the person's direction, Dec 24) (related: R266, R294)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
 - [x] R331 Split temporary disk space from each project’s files on the computer card (related: R209, R310, R311)
