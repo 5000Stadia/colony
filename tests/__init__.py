@@ -41,3 +41,6 @@ def patience(seconds):
     except OSError:
         load = 1.0
     return seconds * min(4.0, max(1.0, load))
+
+# The browser tests drive Classic unless they choose; COLONY_TEST_LAYOUT=workspace runs them all in the other one (R369).
+_board.DEFAULT_LAYOUT = os.environ.get("COLONY_TEST_LAYOUT", "classic")

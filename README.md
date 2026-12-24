@@ -80,8 +80,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
 
 ## What you get
 
-- **Two board layouts.** Classic is the default. Open **All projects** at the top left and choose
-  **Workspace** to try it. The same menu switches back. Each browser remembers its choice and follows
+- **Two board layouts.** Workspace is the default: named buttons along the bottom on a phone and a project list
+  you can search. **Settings → Layout** switches to Classic and back. Each browser remembers its choice and follows
   the device's light or dark setting. On a phone, swipe through one row of projects.
   The latest activity leads, followed by a divider and quiet projects. The two you last chose
   come first among quiet projects. Each opens on its last view, and following the player leaves
@@ -201,11 +201,12 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   Settings opens with a direct link to **Connections**. Five groups show current values under each row.
   Find **Reading aloud** under **Sound & alerts** and **Default intelligence** under **Agents & models**.
   The board remembers which rows you left open on that device.
-  To open **Usage**, tap the list at the left of the project tabs and
-  choose **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
+  To open **Usage**, tap the chart at the top, or in Classic the list at the left of the project tabs and
+  then **Usage** beside **Overview**. Settings → Usage also has a direct link. Along the bar's foot (on a desk, across the window's top) runs a hairline for
   each program: its week used, each project's share in its colour, the rest empty; Settings turns them off. A tap on
-  them opens **Usage**, a page of its own: each program's week and who spent it, beside this computer's processor,
-  memory, test slots and disk. On the header, Usage, Throttle and Turbo bars, white marks even pace and black
+  them opens **Usage**: each program's week and who spent it, beside this computer's processor,
+  memory, test slots and disk. A chart draws the week so far over the even pace to its reset; touch it to read one
+  moment. On the header, Usage, Throttle and Turbo bars, white marks even pace and black
   marks actual usage. Throttle uses a single colour per provider and a stronger outline around the white mark.
   Everywhere else each project’s colour includes a shaded end for Colony calls it triggered. The token tables
   count those calls once under **Colony itself**. Shared calls and older usage without a project stay separate.

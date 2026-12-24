@@ -3,11 +3,7 @@
 .layout-picker button { margin:0; flex:1; min-height:44px; padding:4px 10px; font:inherit; font-size:14px;
   font-weight:650; color:var(--muted); background:transparent; border:0; border-radius:9px; cursor:pointer }
 .layout-picker [aria-pressed=true] { background:var(--board-accent); color:var(--card) }
-.usage-header .layout-picker { margin:4px 0 }
-@media (max-width:540px) {
-  .usage-header > div { flex-wrap:wrap; gap:0 }
-  .usage-header .layout-picker { width:100%; margin:0 0 6px }
-}
+#set-layout .layout-picker { max-width:360px }
 .hair .hl .hl-track { background:transparent; flex:1; display:flex }
 .ws-grid, .navrow .ws-view, .ws-name, .ws-dock, .resource-links,
 html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws-empty),
@@ -83,6 +79,10 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .hair { grid-area:3 / 1 / 4 / -1; padding:1px 2px; gap:4px }
   .workspace .hair .hl { position:relative; display:block; font-size:8px; line-height:11px; font-weight:750 }
   .workspace .hair .hl .hl-track { height:11px }
+  /* In Chat the bars give their room to the conversation. */
+  .workspace body:has(.tabs[data-view=chat]) .hair .hl { line-height:4px }
+  .workspace body:has(.tabs[data-view=chat]) .hair .hl .hl-track { height:4px }
+  .workspace body:has(.tabs[data-view=chat]) .hair .hl::before, .workspace body:has(.tabs[data-view=chat]) .hair .hl::after { display:none }
   .workspace .hair .hl::before, .workspace .hair .hl::after {
     position:absolute; inset:0; z-index:1; padding-inline:6px; pointer-events:none;
     background:linear-gradient(to right,var(--card) var(--filled),var(--ink) var(--filled));
@@ -114,7 +114,6 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     font-weight:650; border:0; padding:4px 6px }
   .workspace .bandpop { top:auto; bottom:0; width:100%; left:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom));
     max-height:90dvh; border-radius:22px 22px 0 0 }
-  .workspace .bandpop .layout-picker { margin:6px 0 10px }
   .workspace .bandpop .bandrow { padding:9px }
   .workspace body:has(nav) #computer .uwin { scroll-margin-top:calc(var(--navh,0px) + 10px) }
   html.workspace:has(.ws-dock) { --board-foot:calc(58px + env(safe-area-inset-bottom)) }
@@ -134,10 +133,13 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace #thumb:not(.open), .workspace .thumbchat, .workspace body:has(.ws-dock) .cppill:not(.held) { display:none }
 
   .workspace #thumb.open .thumbbtn { display:none }
+  /* The player's open sheet covers the dock; under it, its last rows could not be tapped. */
+  .workspace .cplayer:has(> .cpsheet:not([hidden])) { z-index:58 }
   .workspace #thumb.open .thumbfan { max-height:calc(100dvh - var(--board-foot) - 14px) }
   .workspace body:has(#thumb.project):not(.typing) .toend { right:12px; bottom:calc(var(--stk, 64px) + var(--ndh,0px) + 12px) }
   html.workspace.thumbseat body:has(#thumb):not(.gctyping) .gchead { max-width:100% }
-  .workspace body:has(.ws-dock):not(.focus) main { padding-bottom:calc(26px + var(--board-foot)) }
+  /* Typing, the page keeps its own room below, so the latest reply can sit above the box. */
+  .workspace body:has(.ws-dock):not(.focus,.typing,.gctyping) main { padding-bottom:calc(26px + var(--board-foot)) }
   .workspace .chat details.needs { right:10px }
   html.workspace:is(.media-open,.answering) .ws-dock { visibility:hidden }
   @media (max-width:365px) {

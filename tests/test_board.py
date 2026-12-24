@@ -1410,7 +1410,7 @@ const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
     await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox']});
   try {
     const page = await browser.newPage(devices['iPhone 13']);
-    await page.addInitScript(() => localStorage.setItem('board-layout', 'workspace'));
+    await page.addInitScript(() => localStorage.setItem('layout', 'workspace'));
     const assets = process.env.COLONY_TEST_XTERM;
     if (assets) {
       await page.route('https://cdn.jsdelivr.net/npm/@xterm/**', route =>
@@ -5842,7 +5842,7 @@ class GlanceTest(BoardBase):
                 patch.object(board, "connections_summary", return_value="3 services · 1 waiting for keys"):
             page = board.settings_page(board.registry())
         self.assertEqual(page.count("<section class='setgroup'"), 5)
-        self.assertEqual(page.count("<details class='setsec'"), 14)
+        self.assertEqual(page.count("<details class='setsec'"), 15)
         self.assertIn("id='set-connections' class='setlink' href='/connections'", page)
         self.assertIn("3 services · 1 waiting for keys", page)
         self.assertIn("Claude Code signed out", page)
@@ -16808,13 +16808,11 @@ class UsagePageTest(BoardBase):
             fixture.start()
             self.addCleanup(fixture.stop)
 
-    def test_usage_has_programs_and_this_computer_without_the_project_list(self):
-        with patch.object(board, "sidebar") as sidebar:
-            page = board.usage_page(board.registry())
-        sidebar.assert_not_called()
-        self.assertIn("<a href='/'>← Back to board</a>", page)
-        self.assertNotIn("All projects", page)
-        self.assertNotIn("class='proj", page)
+    def test_usage_has_programs_and_this_computer_in_the_boards_own_frame(self):
+        # R369: it once had a header of its own, and in either layout the board's bar and buttons were gone from it
+        page = board.usage_page(board.registry())
+        self.assertIn("All projects", page)
+        self.assertIn("<div class='usage-page'>", page)
         self.assertIn("<h2>Programs</h2>", page)
         self.assertIn("href='#intelligence'", page)
         self.assertIn("data-preview='/usage/intelligence'", page)
@@ -16843,7 +16841,7 @@ class UsagePageTest(BoardBase):
         self.assertIn("18.0 GB of 32.0 GB in use · 14.0 GB free", page)
         self.assertIn("520 GB free", page)
         self.assertIn(f"{self.root.name} <b>120 GB</b>", page)
-        self.assertNotIn(board.PALETTE["amber"][0], page)
+        self.assertNotIn(board.PALETTE["amber"][0], page.split("<div class='usage-page'>")[1])
 
     def test_usage_header_and_turbo_keep_project_shares_but_throttle_only_shows_pace(self):
         from colony import notices, tokens
@@ -16906,6 +16904,52 @@ class UsagePageTest(BoardBase):
             self.assertNotIn("Even pace", bar)
             self.assertNotIn("g-tick", bar)
             self.assertIn("class='u-used' style='left:0%'", bar)
+
+    def test_a_programs_week_is_drawn_over_its_even_pace(self):
+        from colony import pool, usage
+        day, now = 86400, self.clock
+        reset = now + 3 * day
+        rows = [(-5, 90, reset - 7 * day), (.5, 10, reset), (1, 20, reset), (1.2, 0, reset), (1.4, 21, reset), (3, 40, reset)]
+        # the week before's last, and a low reading the next one went back on
+        write = lambda: (usage.folder() / "weeks.jsonl").write_text("not json\n" + "".join(
+            json.dumps(dict(p="codex", at=reset - 7 * day + d * day, used=u, resets_at=r)) + "\n" for d, u, r in rows))
+        write()
+        with patch.object(time, "time", return_value=now):
+            line = board.week_line("codex", 64, reset, now)
+            self.assertEqual([v for _, v in line["actual"]], [0, 10, 20, 21, 40, 64])
+            self.assertEqual([round(v) for _, v in line["even"]], [0, 100])
+            self.assertEqual((line["actual"][-1][0], line["start"]), (now, reset - 7 * day))
+            chart = board.week_chart("codex", "Codex", 64, reset, now)
+            self.assertIn("<b>64% used</b><span>this week, 7 points above pace</span>", chart)
+            self.assertIn("even pace 57%", chart)
+            self.assertNotIn("week-dot even", chart, "two dots this near would run together")
+            self.assertIn("week-dot even' style='left:57.14%;top:42.86%'", board.week_chart("codex", "Codex", 40, reset, now))
+            # cut back to 5% two days in: both lines start there, and pace runs from 5 to 100 over the five days left
+            rows[1:] = [(1, 30, reset), (2, 5, reset), (2.1, 6, reset), (3, 20, reset)]
+            write()
+            cut = board.week_line("codex", 30, reset, now)
+            self.assertEqual(cut["actual"][0], (reset - 5 * day, 5))
+            self.assertEqual(cut["even"], [(reset - 5 * day, 5), (reset, 100)])
+            self.assertEqual([v for _, v in cut["actual"]], [5, 6, 20, 30])
+            # a reset the person planned has a pace of its own, from when it was marked
+            mark = dict(use=True, at=now - day, used=20, expires=now + day, resets_at=reset, remaining=1)
+            with patch.object(pool, "early_mark", return_value=mark), patch.object(pool, "week", return_value=(30, reset)):
+                even = board.week_line("codex", 30, reset, now)["even"]
+                self.assertEqual(even[0], (now - day, 20))
+                (a, low), (b, high) = even
+                self.assertAlmostEqual(low + (high - low) * (now - a) / (b - a), board.usage_pace("codex", "weekly", reset, now))
+            (usage.folder() / "weeks.jsonl").unlink()
+            self.assertEqual([v for _, v in board.week_line("codex", 30, reset, now)["actual"]], [0, 30], "no readings kept yet")
+            self.assertEqual(board.week_chart("codex", "Codex", 30, now - 1, now), "")
+        page = board.usage_page(board.registry())
+        self.assertEqual(page.count("<figure class='week'"), 2, "a chart for each program's week")
+        self.assertNotIn("<figure class='week'", board.tokens_html(brief=True))
+
+    def test_a_browser_opens_in_workspace_until_classic_is_chosen_in_settings(self):
+        with patch.object(board, "DEFAULT_LAYOUT", "workspace"):
+            self.assertIn("(l || 'workspace') === 'workspace'", board.board_head())
+        self.assertIn(board.LAYOUT_PICKER, board.settings_page(board.registry()))
+        self.assertNotIn("layout-picker", board.sidebar(board.registry(), 0))
 
     def test_safe_pause_explains_what_triggers_it_and_when_work_resumes(self):
         for overall, cap, expected in (("98", "99", "98% of its 5-hour allowance or 98% of its week"),
@@ -17146,7 +17190,7 @@ const {chromium} = require('/opt/colony-test-playwright');
       const response = await page.goto(base + '/usage');
       assert.equal(response.status(), 200);
       assert.equal(await page.locator('h1').textContent(), 'Usage');
-      assert.equal(await page.locator('nav, .bandpop, .proj').count(), 0);
+      assert.equal(await page.locator('nav').count(), 1);                  // the board's own header (R369)
       assert.equal(await page.locator('table.tokens').count(), 2);
       await checkOverlap('.u-track .g-tick', 3);
       assert.match(await page.locator('#computer').innerText(), /8\.0 of 16 cores busy[\s\S]+3 of 16 reserved[\s\S]+520 GB free/);
@@ -17204,9 +17248,10 @@ const {chromium} = require('/opt/colony-test-playwright');
           if (anchor === 'week-limit') assert.match(await row.innerText(), /Blocking new work on|Blocking new work at/);
         }
       }
-      await Promise.all([page.waitForURL(base + '/'), page.getByRole('link', {name: 'Back to board'}).click()]);
-      await page.locator('.bandlist').click();
-      await page.locator('[data-layout=workspace]').click();
+      await page.goto(base + '/');
+      await page.evaluate(() => localStorage.setItem('layout', 'workspace'));
+      await page.reload();
+      await page.locator('.ws-usage').waitFor({state: 'attached'});
       const tracks = page.locator('nav .hl-track');
       const [first, second] = await tracks.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
       const nav = await page.locator('nav').boundingBox();
@@ -18727,9 +18772,10 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.waitForFunction(() => document.querySelector('#gc .gcsaid').textContent === 'Sent to Greenhouse nest, Cc Ledger');
   const third = new URLSearchParams(sent[2]);
   assert(third.get('nest') === 'Greenhouse' && third.get('p') === null && third.get('cc') === k.Ledger && third.get('text') === 'Frost tonight.', 'what went: ' + sent[2]);
-  // Usage keeps the message box but has no project sidebar.
-  await page.locator('.bandlist').tap();
-  await page.locator('[data-layout=workspace]').tap();
+  // Usage, opened from Workspace, keeps the message box and offers the same projects.
+  await page.evaluate(() => localStorage.setItem('layout', 'workspace'));
+  await page.reload();
+  await page.locator('.ws-usage').waitFor();
   await page.locator('#gc textarea').fill('Check ');
   await page.locator('.ws-usage').tap();
   await page.waitForURL(base + '/usage');
@@ -18847,18 +18893,18 @@ const {chromium} = require('/opt/colony-test-playwright');
     Array.from({length: lines}, (_, i) => `<p>Reply ${n}, line ${i + 1}: the seedlings by the window need water.</p>`).join('')
     }</div><div class='turnacts'><button class='reply' data-t='t${n}'>Reply</button></div></article>`;
   const feed = [turn(1, 6), turn(2, 2), turn(3, 40), turn(4, 3), turn(5, 12)].join('');
-  const run = async (aloud, n, pan) => {
-    const why = `box ${aloud === '1' ? 'player' : 'page'}, reply ${n}, pan ${pan}: `;
+  const run = async (aloud, n, pan, layout = 'classic') => {
+    const why = `${layout}, box ${aloud === '1' ? 'player' : 'page'}, reply ${n}, pan ${pan}: `;
     const assert = (ok, what) => { if (!ok) throw new Error(why + what); };
     const c = await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
-    await c.addInitScript(([a, pan]) => { localStorage.setItem('aloud', a);
+    await c.addInitScript(([a, pan, layout]) => { localStorage.setItem('aloud', a); localStorage.setItem('layout', layout);
       const v = window.visualViewport, typing = () => document.body && /typing/.test(document.body.className);
       let up = false;
       Object.defineProperty(v, 'height', {configurable: true, get: () => up && typing() ? 394 : 797});
       addEventListener('focusin', (ev) => { if (!ev.target.matches('textarea') || up) return;
         setTimeout(() => { up = true; scrollBy({top: pan, behavior: 'instant'}); v.dispatchEvent(new Event('resize')); }, 250); });
       addEventListener('focusout', () => setTimeout(() => { if (typing()) return; up = false; v.dispatchEvent(new Event('resize')); }, 100));
-    }, [aloud, pan]);
+    }, [aloud, pan, layout]);
     const page = await c.newPage(); let now = feed;
     await page.route('**/chat/feed**', (r) => r.fulfill({contentType: 'text/html', headers: {ETag: String(now.length)}, body: now}));
     await page.goto(base + '/?p=' + k.Plants + '&view=chat');
@@ -18896,7 +18942,8 @@ const {chromium} = require('/opt/colony-test-playwright');
     assert(Math.abs(q.y - moved.y) < 3 && Math.abs(q.gap - moved.gap) < 3, 'and stays there: ' + JSON.stringify([moved, q]));
     await c.close();
   };
-  await Promise.all([['1', 5, 403], ['1', 5, 0], ['1', 3, 403], ['1', 2, 0], ['0', 5, 403], ['0', 3, 0]].map((a) => run(...a)));
+  await Promise.all([['1', 5, 403], ['1', 5, 0], ['1', 3, 403], ['1', 2, 0], ['0', 5, 403], ['0', 3, 0],
+    ['1', 5, 403, 'workspace'], ['0', 5, 403, 'workspace']].map((a) => run(...a)));   // the newest reply needs the page's room below
   // typing with nothing answered, at the end: a new message shows above the box, not the blank kept for the keyboard
   const c = await browser.newContext({viewport: {width: 390, height: 797}, isMobile: true, hasTouch: true});
   await c.addInitScript(() => localStorage.setItem('aloud', '1'));
@@ -24549,14 +24596,33 @@ const assert = require('node:assert/strict');
       const tap = selector => page.locator(selector).tap();
       const pair = () => page.locator('.ws-slot').evaluateAll(links => links.map(a => new URL(a.href).searchParams.get('n')).sort());
       const fits = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
-      const layout = async name => { await tap('.bandlist'); await tap('[data-layout='+name+']'); };
-      await page.goto(base+'/?n=plants&view=chat');
+      const layout = async name => {
+        if (await page.evaluate(() => !!window.colonyNav)) await page.evaluate(() => colonyNav.go('/settings'));
+        else await page.goto(base+'/settings');
+        await page.waitForURL(base+'/settings');
+        await page.locator('#set-layout').evaluate(d => { d.open = true; });
+        await tap('[data-layout='+name+']');
+        await fits();
+      };
+      await page.goto(base+'/settings');
       assert.equal(await page.locator('html.workspace').count(),0);
+      await layout('workspace');
+      assert.equal(await page.locator('html.workspace').count(),1);
+      await page.goto(base+'/?n=plants&view=chat');
       const text = page.locator('#composer textarea');
       await text.fill('first draft'); await text.blur();
       await page.evaluate(() => { window.firstPlayer = colonyPlayer; });
-      await layout('workspace');
       await fits();
+      if (width<700) assert.equal((await page.locator('.ws-dock .ws-home').textContent()).trim(),'Overview');
+      if (width<700) {                                       // the player's sheet opens over the dock, its last row in reach
+        await tap('.ws-dock .ws-player');
+        const last = page.locator('.cpsheet .cpheardopen');
+        await last.waitFor();
+        assert(await last.evaluate(b => { b.scrollIntoView({block:'end'}); const r = b.getBoundingClientRect();
+          return r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.x + 20, r.y + r.height / 2)); }), 'History is under the dock');
+        await page.locator('.cpshade').tap({position:{x:20,y:20}});
+        await page.locator('.cpsheet').waitFor({state:'hidden'});
+      }
       if (width<700) {
         const roadmap = page.locator('.ws-dock .ws-roadmap');
         assert.equal(await roadmap.evaluate(a=>getComputedStyle(a).transform),'none');
@@ -24686,7 +24752,8 @@ const assert = require('node:assert/strict');
       await tap('.thumbgrab');
       await tap('.ws-usage'); await page.waitForURL(base+'/usage');
       await fits();
-      await tap('.usage-header a'); await page.waitForURL(base+'/');
+      assert.equal(await page.locator('.ws-dock').isVisible(),width<700);
+      await tap(width<700 ? '.ws-dock a[href="/"]' : 'nav a.proj.home'); await page.waitForURL(base+'/');
       assert.equal(await page.evaluate(() => colonyPlayer === firstPlayer),true);
       await layout('classic');
       assert.equal(await page.locator('.ws-dock').isVisible(),false);
@@ -25522,7 +25589,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   // a folded Needs you lay over the message box's own buttons, in both layouts and at a desk (Dec 24)
   await Promise.all(['classic', 'workspace'].flatMap((layout) => [390, 1100].map(async (width) => {
     const phone = width < 700, page = await (await browser.newContext({viewport: {width, height: 844}, isMobile: phone, hasTouch: phone})).newPage();
-    await page.addInitScript((l) => localStorage.setItem('board-layout', l), layout);
+    await page.addInitScript((l) => localStorage.setItem('layout', l), layout);
     await page.goto(base + '/?p=0&view=chat');
     await page.locator('.turnacts .ctx').last().waitFor({timeout: 8000});
     for (const up of [0, 500]) {

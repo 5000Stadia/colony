@@ -3,7 +3,7 @@ window.boardWorkspace = (() => {
   const enabled = () => document.documentElement.classList.contains('workspace');
   const get = key => { try { return localStorage.getItem(key); } catch { return null; } };
   const drafts = new Map(), positions = new Map();
-  const views = {overview:'Workspace', roadmap:'Roadmap', library:'Library', showcase:'Showcase',
+  const views = {overview:'Overview', roadmap:'Roadmap', library:'Library', showcase:'Showcase',
     console:'Console', chat:'Chat', connections:'Connections'};
   const icons = {
     home:'M3 3h18v18H3z M3 10h18 M10 10v11',

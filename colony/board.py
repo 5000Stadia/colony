@@ -4605,7 +4605,7 @@ def band_list(plist, pid, listed):
     return (f"<div class='bandshade' hidden></div><div class='bandpop' role='dialog' aria-label='All projects' hidden>"
             # (R264) on a phone the board's Overview is reached from here: the top bar's left names the page instead
             "<div class='bandlinks'><a class='bandhome' href='/'>Overview</a><a href='/usage'>Usage</a></div>"
-            f"{LAYOUT_PICKER}<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
+            f"<div class='bandsort' role='group' aria-label='Sort the list'>{sorts}</div>"
             f"<div class='bandrows'>{''.join(rows)}</div>{helper_legend()}</div>")
 
 
@@ -4799,6 +4799,10 @@ def voice_on(reg=None):
     return (reg or registry())["settings"].get("read_aloud", True) is not False
 
 
+# The layout a browser opens in until the person chooses one there (R369). The choice is kept as `layout`: `board-layout`
+# held it while Workspace was on trial, so a browser left on Classic then starts afresh.
+DEFAULT_LAYOUT = "workspace"
+
 LAYOUT_PICKER = (
     "<div class='layout-picker' role='group' aria-label='Board layout'>"
     "<button type='button' data-layout='classic'>Classic</button>"
@@ -4815,7 +4819,7 @@ LAYOUT = """
     window.colonyPlayer?.placeSoon?.();
   };
   document.querySelectorAll('.layout-picker button').forEach(b => b.addEventListener('click', () => {
-    try { localStorage.setItem('board-layout', b.dataset.layout); } catch (e) {}
+    try { localStorage.setItem('layout', b.dataset.layout); } catch (e) {}
     choose(b.dataset.layout);
   }));
   choose(root.classList.contains('workspace') ? 'workspace' : 'classic');
@@ -4828,8 +4832,8 @@ def board_head(title="Colony"):
             f"<title>{e(title)}</title><meta name='application-name' content='Colony'>"
             f"<meta name='apple-mobile-web-app-title' content='Colony'><meta name='colony-player' content='{player_version()}'>"
             f"<link rel='stylesheet' href='/static/board.css?v={css_version()}'>"
-            "<script>try { if (localStorage.getItem('board-layout') === 'workspace') "
-            "document.documentElement.classList.add('workspace'); } catch (e) {}</script>")
+            f"<script>{{ let l; try {{ l = localStorage.getItem('layout'); }} catch (e) {{}} "
+            f"if ((l || '{DEFAULT_LAYOUT}') === 'workspace') document.documentElement.classList.add('workspace'); }}</script>")
 
 
 def shell(reg, pid, body, wide=False, *, chat=False):
@@ -11194,6 +11198,103 @@ def usage_bar(key, name, used, reset, segments, now, *, brief=False):
             f"<div class='u-even'>Even pace · {expected:.0f}%</div></div>")
 
 
+def week_line(key, used, reset, now):
+    """A program's week as two lines, each a list of (time, percent): what was used, from the readings, and the even pace
+    to its reset. Both begin where the week did, or at a cut in it. A reading the next ones went back on is left out."""
+    from . import pool, tokens, turbo, usage
+    start, base = pool.began(key, now, reset)
+    if start is None or start >= now or reset <= now:
+        return None
+    seen = []
+    try:
+        lines = (usage.folder() / "weeks.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+    for raw in lines:
+        try:
+            x = json.loads(raw)
+        except ValueError:
+            continue
+        at, v = (x.get("at"), x.get("used")) if isinstance(x, dict) and x.get("p") == key else (None, None)
+        if (isinstance(at, (int, float)) and isinstance(v, (int, float)) and start < at < now
+                and abs((x.get("resets_at") or 0) - reset) <= 3600 and base <= v <= used):
+            seen.append((at, v))
+    actual = [(start, base)]
+    for at, v in seen:                                          # use only grows: a low one was a misreading
+        if v >= actual[-1][1]:
+            actual.append((at, v))
+    actual.append((now, used))
+    mark = pool.early_mark(key, now, expire=False)
+    if plan := pool.reset_pace(key, mark, now):                 # a planned reset has a pace of its own, from its marking
+        at, was = mark["at"], mark["used"]
+        rate = (plan["expected"] - was) / (now - at) if now > at else 0
+        end = min(reset, at + (100 - was) / rate) if rate > 0 else reset
+        even = [(max(at, start), was), (end, was + rate * (end - at))]
+    else:
+        even = [(start, base), (reset, turbo.expected(reset, reset, tokens.SPANS["weekly"], (start, base)))]
+    return {"start": start, "reset": reset, "now": now, "actual": actual, "even": even}
+
+
+def week_chart(key, label, used, reset, now):
+    """The week's use drawn over its even pace, under the figure it has come to (R369)."""
+    from . import providers
+    line = week_line(key, used, reset, now) if reset else None
+    expected = usage_pace(key, "weekly", reset, now)
+    if not line or expected is None:
+        return ""
+    start, span = line["start"], reset - line["start"]
+    x = lambda at: round((at - start) / span * 100, 2)
+    path = lambda pts: "M" + " L".join(f"{x(at):g} {100 - v:g}" for at, v in pts)
+    actual, at_now, gap = path(line["actual"]), x(now), round(used) - round(expected)
+    day = time.localtime(start)
+    midnights = [m for n in range(1, 9) if (m := time.mktime((day.tm_year, day.tm_mon, day.tm_mday + n, 0, 0, 0, 0, 0, -1))) < reset]
+    days = [f"<i style='left:{x(at):g}%'></i>" for at in midnights]
+    for a, b in zip([start, *midnights], [*midnights, reset]):  # each day named under its middle, where it has the room
+        if x(b) - x(a) >= 8:
+            days.append(f"<span style='left:{(x(a) + x(b)) / 2:g}%'>{time.strftime('%a', time.localtime(a))}</span>")
+    where = "on pace" if not gap else f"{abs(gap)} point{'s' * (abs(gap) != 1)} {'above' if gap > 0 else 'below'} pace"
+    when = resets_words(reset, now)
+    data = json.dumps({k: [[round(at), round(v, 1)] for at, v in line[k]] for k in ("actual", "even")}
+                      | {"start": round(start), "reset": round(reset), "now": round(now)}, separators=(",", ":"))
+    return (f"<figure class='week' style='--prov:{e(providers.get(key).accent or 'var(--ink)')}' data-week='{e(data)}'>"
+            f"<figcaption><b>{used:g}% used</b><span>this week, {where}</span></figcaption>"
+            f"<div class='week-plot' role='img' aria-label='{e(label)}: {used:g}% of the week used, even pace {expected:.0f}%"
+            f"{f', resets {e(when)}' if when else ''}'>"
+            "<svg viewBox='0 0 100 100' preserveAspectRatio='none' aria-hidden='true'>"
+            "<path class='week-grid' d='M0 0H100M0 50H100M0 100H100'/>"
+            f"<path class='week-fill' d='{actual} V100 H0Z'/><path class='week-even' d='{path(line['even'])}'/>"
+            f"<path class='week-used' d='{actual}'/></svg>"
+            f"<span class='week-y' style='top:0'>100%</span><span class='week-y' style='top:50%'>50%</span>"
+            + (f"<i class='week-dot even' style='left:{at_now:g}%;top:{100 - expected:.2f}%'></i>"
+               if abs(used - expected) >= 8 else "") +          # nearer than that the two dots would run together
+            f"<i class='week-dot' style='left:{at_now:g}%;top:{100 - min(used, 100):g}%'></i>"
+            "<i class='week-at' hidden></i><span class='week-tip' hidden></span></div>"
+            f"<div class='week-days' aria-hidden='true'>{''.join(days)}</div>"
+            f"<div class='week-key'><span><i></i>Used</span><span><i class='even'></i>Even pace to the reset</span></div></figure>")
+
+
+# A finger or pointer on a week's chart reads out that moment: what was used by then and the even pace.
+WEEK_TIP = """
+['pointermove', 'pointerdown', 'pointerleave'].forEach((t) => document.getElementById('programs').addEventListener(t, weekTip));
+function weekTip(ev) {
+  const plot = ev.target.closest?.('.week-plot');
+  document.querySelectorAll('.week-plot').forEach((p) => { if (p !== plot) p.querySelectorAll('.week-at,.week-tip').forEach((n) => { n.hidden = true; }); });
+  if (!plot) return;
+  const w = JSON.parse(plot.closest('.week').dataset.week), box = plot.getBoundingClientRect();
+  const t = w.start + Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)) * (w.reset - w.start);
+  const at = (pts) => { if (t < pts[0][0] || t > pts[pts.length - 1][0]) return null;
+    const i = Math.max(1, pts.findIndex((p) => p[0] >= t)), [a, b] = [pts[i - 1], pts[i]];
+    return b[0] === a[0] ? b[1] : a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]); };
+  const used = at(w.actual), even = at(w.even), tip = plot.querySelector('.week-tip'), line = plot.querySelector('.week-at');
+  const x = (t - w.start) / (w.reset - w.start) * 100;
+  tip.textContent = new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric'}) +
+    (used === null ? '' : ' · ' + Math.round(used) + '% used') + (even === null ? '' : ' · pace ' + Math.round(even) + '%');
+  line.hidden = tip.hidden = false; line.style.left = x + '%';
+  tip.style.left = Math.max(0, Math.min(box.width - tip.offsetWidth, x / 100 * box.width - tip.offsetWidth / 2)) + 'px';
+}
+"""
+
+
 def tokens_html(brief=False, *, heading=None, controls=""):
     """Tokens spent, a section for each program: its limit windows as bars, the part used split by who used it (each
     project in its own colour, colony itself, outside colony), and under them what each spent over 4 hours, a day and
@@ -11214,7 +11315,7 @@ def tokens_html(brief=False, *, heading=None, controls=""):
     for key, prov in pv.PROVIDERS.items():
         limits = usage.read(key)
         rows, totals, reads = tokens.windows(prog=key)
-        bars = []
+        bars, chart = [], ""
         for name, v in sorted(limits.items(), key=lambda x: x[0] != "5-hour"):      # the session's window first
             span, reset = tokens.SPANS.get(name), v.get("resets_at")
             if not span or v.get("used") is None:
@@ -11241,6 +11342,8 @@ def tokens_html(brief=False, *, heading=None, controls=""):
                 legend = "<span class='muted'>No tokens recorded from this machine in this window.</span>"
             if not brief and reset and reset > now:
                 has_pace = True
+                if name == "weekly":
+                    chart = week_chart(key, prov.label, min(used, 100), reset, now)
             when = f"resets {e(clock(reset))}" if reset else "reset time unavailable"
             bars.append(f"<div class='uwin'><div class='uhead'><b>{e(name.capitalize())} window</b><span class='muted'>"
                         f"{used:g}% used · {when}</span></div>"
@@ -11249,7 +11352,7 @@ def tokens_html(brief=False, *, heading=None, controls=""):
         if not bars and not (looked and any(totals.values())):
             continue
         title = f"<h3 class='uprog'>{e(prov.label)}</h3>"
-        out.append("<div class='usage-program'>" + title + "".join(bars) + "</div>")
+        out.append("<div class='usage-program'>" + title + chart + "".join(bars) + "</div>")
         if brief or not looked:
             continue
         of = lambda kind: sorted(((n, v) for (k, n), v in rows.items() if k == kind), key=lambda x: (-x[1]["7 d"], x[0]))
@@ -11266,10 +11369,10 @@ def tokens_html(brief=False, *, heading=None, controls=""):
                  + "</table>")
         tables.append(f"<div class='usage-program'>{title}{table}</div>")
     if has_pace:
-        start += ("<p class='muted u-explain'>Black marks actual usage. White shows the even pace "
+        out.append("<p class='muted u-explain'>Black marks actual usage. White shows the even pace "
                   "to reach 100% at reset.</p>")
     if has_tails and not brief:
-        start += ("<p class='muted u-explain'>Shaded ends show Colony work for each project. "
+        out.append("<p class='muted u-explain'>Shaded ends show Colony work for each project. "
                   "The tables count it once under Colony itself.</p>")
     if not looked:
         out.append("<p class='muted'>Counting tokens in the background. Back in a minute.</p>")
@@ -11299,23 +11402,17 @@ def usage_page(reg):
     """The programs' limits and the machine's resources, in a page of their own."""
     from . import balance_chart, pacing
     roots = projects(reg, adopt=False)
-    return (board_head("Usage · Colony") + "</head><body class='usage-page'>"
-            f"<header class='usage-header'><div><b>Colony</b><a href='/'>← Back to board</a>{LAYOUT_PICKER}</div></header>"
-            "<main><div class='usage-title'><h1>Usage</h1><div>"
-            "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a><a href='#intelligence'>Intelligence ↓</a></div></div>"
+    body = ("<div class='usage-page'><header class='usage-title'><h1>Usage</h1><div>"
+            "<a href='#pacing'>Pacing dials ↓</a><a href='#computer'>This computer ↓</a><a href='#intelligence'>Intelligence ↓</a></div></header>"
             f"{pacing.lean_control(time.time())}"
             f"<section id='programs'>{tokens_html(heading='Programs', controls=pacing.reset_controls(time.time()))}</section>"
             f"<section id='pacing'>{pacing.html(reg['settings'], roots, time.time())}</section>"
             f"<section id='computer'>{computer_html(roots, test_slots=True)}</section>"
             "<section id='intelligence'><h2>How Auto chooses models</h2>"
             "<div class='auto-balance card' data-preview='/usage/intelligence'>"
-            "<p role='status'>Loading model choices…</p>" + balance_chart.SCRIPT + "</div></section></main>"
-            f"<script>{LAYOUT}"
-            "document.querySelector('.usage-header a').addEventListener('click', ev => {"
-            "if (window.colonyNav && document.documentElement.classList.contains('workspace') && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {"
-            "ev.preventDefault(); colonyNav.go(ev.currentTarget.href); }});"
-            f"{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1');</script>"
-            "</body></html>")
+            "<p role='status'>Loading model choices…</p>" + balance_chart.SCRIPT + "</div></section></div>"
+            f"<script>{{ {WEEK_TIP}{KEEP_CURRENT}keepCurrent(document.getElementById('computer'), '/home/computer?slots=1'); }}</script>")
+    return shell(reg, -2, body, wide=True)
 
 
 def project_usage(root):
@@ -15682,6 +15779,10 @@ def settings_page(reg):
             section("bench", "Benchmark data", "Artificial Analysis: " + ("connected" if st["connected"] else "not connected"), card(keybox)),
         ),
         group("Board & device", "#536472", "M2 4h20v13H2z M12 17v4 M7 21h10",
+            section("layout", "Layout", "Workspace or Classic, on this device",
+                    card("<p class='muted'>Workspace has named buttons along the bottom on a phone, a project list you can "
+                         "search, and usage you can read at the top. Classic leaves more of a conversation in view. Each "
+                         "device keeps its own choice.</p>" + LAYOUT_PICKER)),
             section("board", "This board", e(f"{len(urls(port))} address{'es' * (len(urls(port)) != 1)} · "
                                              f"{'open on your network' if reach() else 'this machine only'}"),
                     card(f"<ul class='folders'>{where}</ul><p class='muted'>{e(app_reach())}</p>", phone_card(), board_fields)),
@@ -18838,12 +18939,33 @@ table.tokens tr.sub td:first-child { padding-left:16px; color:var(--muted) } tab
   background:repeating-linear-gradient(135deg,var(--muted) 0 2px,var(--sunk) 2px 4px) }
 table.tokens tr.sub td:has(> i.key) { position:relative; padding-left:30px } table.tokens i.key { position:absolute; left:14px; top:.62em }
 table.tokens tr.head td { padding-top:12px; font-size:12.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; text-align:left }
-.usage-page { display:block; --accent:var(--board-accent); --usage-width:1160px; --usage-gutter:clamp(12px, 3vw, 32px) }
-.usage-header { background:var(--card); border-bottom:1px solid var(--line); padding-top:env(safe-area-inset-top) }
-.usage-header > div, .usage-page main { max-width:var(--usage-width); margin-inline:auto; padding-inline:var(--usage-gutter) }
-.usage-header > div, .usage-title { display:flex; align-items:center; justify-content:space-between; gap:12px }
-.usage-header a, .usage-title a { display:inline-flex; align-items:center; min-height:44px; font-size:14px }
-.usage-page main { padding-top:16px }
+.usage-page { --accent:var(--board-accent); max-width:1160px; margin-inline:auto }
+.usage-title { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.usage-title a { display:inline-flex; align-items:center; min-height:44px; font-size:14px }
+/* A program's week (R369): used, solid, over the even pace, dashed. The lines are drawn; the words are the page's own text. */
+.week { margin:0 0 18px }
+.week figcaption { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; margin-bottom:12px; font-size:14px; color:var(--muted) }
+.week figcaption b { font-size:28px; line-height:1.2; color:var(--ink); font-variant-numeric:tabular-nums }
+.week-plot { position:relative; height:150px; touch-action:pan-y; cursor:crosshair }
+.week-plot svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible }
+.week-plot path { fill:none; vector-effect:non-scaling-stroke }
+.week-plot .week-grid { stroke:var(--line); stroke-width:1 }
+.week-plot .week-even { stroke:var(--muted); stroke-width:2; stroke-dasharray:5 5 }
+.week-plot .week-used { stroke:var(--prov); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round }
+.week-plot .week-fill { fill:var(--prov); opacity:.13 }
+.week-y { position:absolute; left:0; margin-top:3px; font-size:11px; line-height:1; color:var(--muted) }
+.week-dot { position:absolute; width:11px; height:11px; margin:-5.5px; border-radius:50%; background:var(--prov); box-shadow:0 0 0 2px var(--card) }
+.week-dot.even { width:9px; height:9px; margin:-4.5px; background:var(--card); border:2px solid var(--muted) }
+.week-at { position:absolute; inset-block:0; width:1px; background:var(--ink); opacity:.5; pointer-events:none }
+.week-tip { position:absolute; top:3px; padding:3px 8px; border-radius:7px; background:var(--ink); color:var(--card);
+  font-size:12px; line-height:1.4; white-space:nowrap; pointer-events:none; font-variant-numeric:tabular-nums }
+:is(.week-at,.week-tip)[hidden] { display:none }
+.week-days { position:relative; height:20px; font-size:11px; color:var(--muted) }
+.week-days i { position:absolute; top:0; width:1px; height:5px; background:var(--muted); opacity:.5 }
+.week-days span { position:absolute; top:4px; transform:translateX(-50%) }
+.week-key { display:flex; flex-wrap:wrap; gap:0 16px; font-size:13px; color:var(--muted) }
+.week-key span { display:inline-flex; align-items:center; gap:6px } .week-key i { width:18px; border-top:3px solid var(--prov); border-radius:2px }
+.week-key i.even { border-top:2px dashed var(--muted); border-radius:0 }
 .usage-title h1 { margin:0; font-size:28px }
 .usage-title > div { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:0 14px }
 .usage-page #intelligence .auto-balance { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);

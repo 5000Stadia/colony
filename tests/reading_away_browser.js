@@ -30,8 +30,8 @@ const assert = require('node:assert/strict');
     u.onstart(); u.onboundary({charIndex:u.text.indexOf(text)});
   },sentence(n));
   const cdp=await page.context().newCDPSession(page);
-  const swipe=async (dy, settle=true)=>{        // a finger's swipe: dy up the page is a scroll down it
-    const steps=Math.max(4,Math.ceil(Math.abs(dy)/60)), x=200, y0=dy>0?760:120;
+  const swipe=async (dy, settle=true)=>{        // a finger's swipe, clear of the player: dy up the page is a scroll down it
+    const steps=Math.max(4,Math.ceil(Math.abs(dy)/60)), x=200, y0=dy>0?600:120;
     let left=dy, y=y0;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
     while(Math.abs(left)>0.5){
