@@ -416,7 +416,7 @@ def with_discussion(text, span):
 
 
 def save_carry(root, st, sid, text, topics=None, discussion=None):
-    written = board.now()
+    text, written = board.keys_masked(text), board.now()
     entry = dict(text=text, at=written)
     if topics is not None:
         entry['topics'] = topics

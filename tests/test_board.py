@@ -24109,6 +24109,27 @@ class HibernateColdStartTest(HibernateBase):
         self.assertFalse(console.running(self.oldname), "and nothing is started")
 
 
+class KeysMaskedTest(unittest.TestCase):
+    """A service key pasted into Chat is masked in what the project's folder keeps (Accord's report, Dec 25)."""
+    def test_a_key_in_the_persons_words_is_not_kept(self):
+        fake = "sk_" + "test_" + "a1B2" * 12          # split, so no scanner takes the test for a real one
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("said.jsonl", "messages.jsonl"):
+                board.append(d, name, {"at": board.now(), "text": f"Here it is: {fake} use it", "to": "console"})
+                raw = (Path(d) / ".board" / name).read_text()
+                self.assertNotIn("a1B2", raw)
+                self.assertIn("Here it is: sk_test_…(key masked) use it", raw)
+            board.said(d, "x" * 960 + " " + fake)     # cut at 1,000 characters, part of the key left
+            self.assertNotIn("a1B2", (Path(d) / ".board" / "said.jsonl").read_text())
+
+    def test_ordinary_words_stay_as_they_are(self):
+        for text in ("the task-based sk-learn pipeline-of-many-long-words", "sk_test_ keys go in Connections",
+                     "commit 5fa0c1c0e3d9b7a6f4e2d1c0b9a8f7e6d5c4b3a2", "github_pat_ is a prefix"):
+            self.assertEqual(board.keys_masked(text), text)
+        for head in ("sk-ant-", "ghp_", "AKIA", "whsec_", "sk-"):
+            self.assertEqual(board.keys_masked(head + "Z9" * 20), head + "…(key masked)")
+
+
 class HibernateAnyMessageWakesTest(HibernateBase):
     """The person, 2026-11-01: "Sending any message in colony should wake". A project the person paused stays as is."""
     def told(self):

@@ -1294,9 +1294,22 @@ def newest(read):
     return get
 
 
+# keys whose own form gives them away: Stripe, Anthropic, OpenAI, GitHub, Slack, AWS, Google
+_KEYS = re.compile(r"\b((?:sk|rk)_(?:test|live)_|whsec_|sk-ant-|sk-proj-|sk-(?=[A-Za-z0-9]{32})|gh[pousr]_|github_pat_"
+                   r"|xox[abeprs]-|AKIA|AIza)[A-Za-z0-9_-]{16,}")
+
+
+def keys_masked(text):
+    """The text with any service key in it cut to its first letters. A key pasted into Chat reaches the agent as typed;
+    a record of what was said needs only that there was one, and a project's .board may be in its git."""
+    return _KEYS.sub(r"\1…(key masked)", text)
+
+
 def append(root, name, record):
     """One line, whole: agents and the board may write at the same moment, so each append holds a lock."""
     import fcntl
+    if name in ("said.jsonl", "messages.jsonl"):
+        record = {k: keys_masked(v) if isinstance(v, str) else v for k, v in record.items()}
     path = Path(root) / ".board" / name
     path.parent.mkdir(exist_ok=True)
     with path.open("a") as fh:
