@@ -17751,9 +17751,9 @@ class TokensTest(BoardBase):
         self.assertNotIn(("project", "plants"), linked)
         self.assertEqual(tokens.recent_spend([self.root], time.time()), {})
         self.assertEqual(board.window_parts("codex", 50, time.time()-3600), [(("project", "plants"), 50, 1, 50)])
-        self.assertEqual(tokens.spent("codex", time.time()-3600), {("overhead", "plants"): 86})
+        self.assertEqual(tokens.spent("codex", time.time()-3600), {("overhead", "plants"): 68})  # 40 new, 60 read at a twentieth, 5 out at five times
         with patch.object(board, "projects", return_value=[]):
-            self.assertEqual(tokens.spent("codex", time.time()-3600), {("colony", "Colony itself"): 86})
+            self.assertEqual(tokens.spent("codex", time.time()-3600), {("colony", "Colony itself"): 68})
 
     def test_mail_reader_charges_sender_only_and_does_not_leak_into_the_next_ask(self):
         from colony import mail, pool, tokens

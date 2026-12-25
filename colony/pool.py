@@ -618,7 +618,7 @@ def holds(key, now=None):
 
 
 def refit(write=False, now=None):
-    """R203, once: the dollars kept fitted to the old cache prices (what a program's week holds, holds.json; what a
+    """R203, after a change of cache prices: the dollars kept fitted to the old ones (what a program's week holds, holds.json; what a
     model's own week held at a run-out, usage's own-weeks.json), fitted again in today's prices from the ledger's
     counts behind them. Each is fitted from the counts afresh, not scaled, so a second run changes nothing. One whose
     counts the ledger no longer holds (it keeps tokens.KEEP), or whose week can't be told, is left, and says why.

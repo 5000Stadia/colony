@@ -115,6 +115,18 @@ def token_price(model):
     return None
 
 
+def cache_read(model):
+    """What a model's cache read costs as a share of its input price, from the latest Artificial Analysis reply; None
+    where it lists none. A new model's comes with it, so none waits on a table of names (R203)."""
+    data, _ = snapshot()
+    for e in data:
+        pr = e.get("pricing") or {}
+        hit, full = pr.get("price_1m_cache_hit_tokens"), pr.get("price_1m_input_tokens")
+        if match(model, e) is not None and hit and full and 0 < hit <= full:
+            return hit / full
+    return None
+
+
 def problems(r):
     """What's wrong with a record, if anything: every key present, a known domain and kind, a number, a URL."""
     out = [f"missing {k}" for k in KEYS if k not in r]

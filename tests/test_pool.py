@@ -1988,7 +1988,8 @@ class LedgerTest(unittest.TestCase):
         prices = {"claude-fable-5-2": (8, 40), "claude-opus-5-5": (4, 20), "claude-haiku-5-5": (0.1, 0.5),
                   "gpt-6.2-sol": (1, 8)}
         reads, write = (0, 1_000_000, 0, 0), (0, 0, 1_000_000, 0)
-        with patch.object(selection.bench, "token_price", prices.get):
+        with patch.object(selection.bench, "token_price", prices.get), \
+                patch.object(selection.bench, "cache_read", lambda m: None):         # none listed: the written tables
             tokens._PRICES.clear()
             self.assertAlmostEqual(tokens.price("claude", "claude-fable-5-2", reads), 8 * 0.1 / 4, msg="a quarter of before")
             self.assertAlmostEqual(tokens.price("claude", "claude-opus-5-5", reads), 4 * 0.1 / 2, msg="half of before")
@@ -1997,6 +1998,19 @@ class LedgerTest(unittest.TestCase):
             self.assertAlmostEqual(tokens.price("codex", "gpt-6.2-sol", (1_000_000, 1_000_000, 1_000_000, 1_000_000)),
                                    1 + 0.1 + 1 + 8, msg="another program's model prices as before")
         tokens._PRICES.clear()
+
+    def test_a_new_models_cache_reads_are_priced_as_the_source_lists_them(self):
+        # Dec 25: Opus 5.6 and GPT-6.3 were in no table of names, and every read of theirs counted double
+        entry = lambda slug, name, hit: dict(slug=slug, name=name, pricing=dict(
+            price_1m_input_tokens=8, price_1m_output_tokens=40, price_1m_cache_hit_tokens=hit))
+        listed = [entry("gpt-9-astra-high", "GPT-9 Astra (high)", 0.4), entry("claude-opus-9-high", "Claude Opus 9 (high)", 0.2),
+                  entry("claude-opus-5-6-high", "Claude Opus 5.6 (high)", None)]
+        reads = (0, 1_000_000, 0, 0)
+        with patch.object(selection.bench, "snapshot", lambda: (listed, "2026-12-25")), patch.dict(tokens._PRICES, clear=True):
+            self.assertAlmostEqual(tokens.price("codex", "gpt-9-astra", reads), 0.4)
+            self.assertAlmostEqual(tokens.price("claude", "claude-opus-9", reads), 0.2)
+            self.assertAlmostEqual(tokens.price("claude", "claude-opus-5-6", reads), 0.4, msg="none listed: the program's own table")
+            self.assertEqual(providers.get("codex").cache_rates("gpt-unheard-of"), (0.1, 1.0), "neither: a tenth of the input")
 
     def test_figures_kept_in_the_old_prices_are_fitted_again_from_the_ledger_once(self):
         prices = {"claude-opus-5-5": (4, 20), "claude-fable-5-2": (8, 40)}

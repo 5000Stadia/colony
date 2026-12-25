@@ -130,7 +130,7 @@ def _hourly_dollars(models, prog, since, now, model=None):
     return totals
 
 
-_PRICES = {}                    # each model's price, looked up once a minute
+_PRICES = {}                    # each program's price for a model, its cache rates with it, looked up once a minute
 
 
 def price(prog, model, counts, *, missing=0.0):
@@ -139,13 +139,14 @@ def price(prog, model, counts, *, missing=0.0):
     one-hour rate, the kind its consoles write, as the ledger keeps one write count). A model with no price costs
     nothing by default, or the supplied missing value."""
     from . import bench, providers
-    kept = _PRICES.get(model)
-    if not kept or time.time() - kept[1] > 60:
-        kept = _PRICES[model] = (bench.token_price(model) if model else None, time.time())
+    kept = _PRICES.get((prog, model))
+    if not kept or time.time() - kept[2] > 60:
+        each = bench.token_price(model) if model else None
+        rates = (providers.PROVIDERS.get(prog) or providers.Provider()).cache_rates(model) if each else None
+        kept = _PRICES[prog, model] = (each, rates, time.time())
     if not kept[0]:
         return missing
-    pin, pout = kept[0]
-    r, w = (providers.PROVIDERS.get(prog) or providers.Provider()).cache_rates(model)
+    (pin, pout), (r, w) = kept[:2]
     fresh, read, write, out = [int(n or 0) for n in counts]
     return (fresh * pin + read * pin * r + write * pin * w + out * pout) / 1e6
 
@@ -502,10 +503,9 @@ def _owner(cwd, roots, steward):
 
 
 # How a program's limits weigh its tokens, as its prices do: (new input, cache read, cache write, output). Per program,
-# as the hours by folder keep no model: Claude's at Opus 5.5's rates (its workhorse, 69% of its cache reads in the week
-# to Nov 30), a read a twentieth of new input and a write (one-hour) twice it; OpenAI's models a read a tenth. Output
-# several times new input (Claude 5x, OpenAI's models 8x).
-WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.1, 1, 8)}
+# as the hours by folder keep no model: each at its workhorse's rates (Opus 5.6 and GPT-6.3 Astra, Dec 25), a read a
+# twentieth of new input and output five times it on both; a Claude write (one-hour) twice it.
+WEIGHTS = {"claude": (1, 0.05, 2, 5), "codex": (1, 0.05, 1, 5)}
 # a limit window's length, by the name its program reports it under
 SPANS = {"5-hour": 5 * 3600, "weekly": 7 * 24 * 3600}
 

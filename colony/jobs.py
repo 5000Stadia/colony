@@ -42,7 +42,7 @@ FAR = 60 * 86400                        # how far back an item's jobs, or an id,
 VERDICT_LOCK_WAIT = 1
 VERDICT_TRANSCRIPT_LIMIT = 1024 * 1024
 BUCKET = 600                            # the agent's own cost is kept by ten minutes, to split among items
-PRICED = 3                              # the prices those are kept in: a transcript kept in others is read again
+PRICED = 4                              # the prices those are kept in: a transcript kept in others is read again
                                         # (2: R203's cache rates by model; 3, Dec 10: Codex counts a replay skipped)
 OUTCOMES = ("accepted", "corrected", "redone")
 FINDERS = ("builder", "review", "live", "person")

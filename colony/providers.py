@@ -755,9 +755,15 @@ class Provider:
     # --- what its prompt cache costs (tokens.price): a cache read and a cache write, each as a multiple of the input
     # price of the model that read or wrote it
     def cache_rates(self, model):
-        """(read, write) for a model: a tenth of the input price, and the input price itself, where the program says
-        no other."""
-        return (0.1, 1.0)
+        """(read, write) for a model: a read as the benchmark source lists it, else as this program's own table says,
+        else a tenth of the input price; a write at CACHE_WRITE."""
+        from . import bench
+        m = (model or "").lower()
+        read = bench.cache_read(m) if m else None
+        return (read or next((r for k, r in self.CACHE_READS if k in m), 0.1), self.CACHE_WRITE)
+
+    CACHE_READS = ()                    # (part of a model's id, its read's share of the input price), where none is listed
+    CACHE_WRITE = 1.0
 
 
     # --- the research room (room.py): one locked-down pass, prompt in, text out
@@ -911,16 +917,13 @@ class ClaudeCode(Provider):
     cache_life = 3600                   # PROVIDER: the leads' 1-hour cache (its prices: cache_rates).
     #                                     Codex has none here: its cache outlasted a quiet stretch unpredictably (half
     #                                     the calls after 20-60 minutes, a third after an hour; all rollouts, Nov 25)
-    # PROVIDER: Anthropic's listed cache prices (read Nov 28, R203), against the model's input price: a read 0.025x on
-    # Fable 5.2 and 5.1, 0.05x on Opus 5.5 and Sonnet 5.5, 0.1x on other models; a write 2x for the one-hour cache,
+    # PROVIDER: Anthropic's listed cache prices (read Dec 25, R203), against the model's input price: a read 0.025x on
+    # Fable 5.2 and 5.1, 0.05x on Opus and Sonnet 5.6 and 5.5, 0.1x on other models; a write 2x for the one-hour cache,
     # 1.25x for the five-minute. Its consoles and helpers write the one-hour kind (console_env; 0.13% of a week's
     # writes were five-minute, Nov 30), and colony's ledger keeps one write count: every write at the one-hour rate.
-    CACHE_READS = (("fable-5-2", 0.025), ("fable-5-1", 0.025), ("opus-5-5", 0.05), ("sonnet-5-5", 0.05))
+    CACHE_READS = (("fable-5-2", 0.025), ("fable-5-1", 0.025), ("opus-5-6", 0.05), ("opus-5-5", 0.05),
+                   ("sonnet-5-6", 0.05), ("sonnet-5-5", 0.05))
     CACHE_WRITE = 2.0
-
-    def cache_rates(self, model):
-        m = (model or "").lower()
-        return (next((r for k, r in self.CACHE_READS if k in m), 0.1), self.CACHE_WRITE)
 
     efforts = ["low", "medium", "high", "xhigh", "max"]
     mark = "❯"                                  # how it marks the highlighted option of a choice

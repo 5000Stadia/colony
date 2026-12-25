@@ -792,7 +792,8 @@ class ForecastTest(unittest.TestCase):
                                          ("one", "medium"), ("one", "low"), ("one", "low"), ("one", "low")]
         targets[root, "codex", "routine"][0] = ("two", "high")
         costs = {("codex", "one", "low"): 1, ("codex", "one", "medium"): 2, ("codex", "one", "high"): 4}
-        with patch("colony.bench.token_price", side_effect={"one": (2, 10), "two": (8, 40)}.get), patch.object(tokens, "_PRICES", {}):
+        with patch("colony.bench.token_price", side_effect={"one": (2, 10), "two": (8, 40)}.get), \
+                patch("colony.bench.cache_read", lambda m: None), patch.object(tokens, "_PRICES", {}):
             result = balance_usage.compare(sample, targets, costs)
         self.assertEqual((result["turns"], result["priced"], result["actual"]), (4, 3, 12))
         self.assertEqual(result["span"], (5, 8))
