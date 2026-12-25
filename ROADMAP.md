@@ -436,6 +436,16 @@ missing service. Both results appeared for the chosen project in From colony. Th
 stand-in in that check. A separate live documentation check returned a screened card. The milestone
 covers discovery and setup guidance. Hosted accounts remain off pending R179.
 
+## M15 — A finished change reaches its version sooner
+
+Purpose: What a project has finished waits less for the tests that let it out.
+Shown by: Over the busiest project's next two versions, the time from the last change to the version falls under 20 hours,
+from 28 to 40 over its last three, with no more faults getting through.
+
+- [~] R371 Room on the computer for the tests, the first thing in the way: on hold: the person's choice, ge76b6f0f (related: R239)
+- [ ] R372 The next full run read once: what two more test places and longer limits for the slowest tests saved, against what they cost the other projects; then kept or dropped (related: R371, R239)
+- [ ] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold (related: R365)
+
 ## M6 — Later
 
 - [x] R257 What waits in the person's boxes, at a glance: the Inbox opens on a short outline of what is in Needs you and Ready to try (and set aside), by project and version, so what is there shows at once; the bar counts only cards to act on now — the person's ask, Dec 10; at their look the same day, the full tree (held, building, done) suited the Overview better: it moves there (R258) and the Inbox keeps only what is in the boxes. At their next look the outline left the Inbox altogether: having confirmed a card they were left under it, not at the next card, and the top of the Inbox is for the next card. The tree is the Overview's alone (R258); the bar's counts stay (related: R258)
