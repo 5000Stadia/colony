@@ -442,9 +442,9 @@ Purpose: What a project has finished waits less for the tests that let it out.
 Shown by: Over the busiest project's next two versions, the time from the last change to the version falls under 20 hours,
 from 28 to 40 over its last three, with no more faults getting through.
 
-- [~] R371 Room on the computer for the tests, the first thing in the way: on hold: the person's choice, ge76b6f0f (related: R239)
-- [ ] R372 The next full run read once: what two more test places and longer limits for the slowest tests saved, against what they cost the other projects; then kept or dropped. On hold: that run, which follows the busiest project's design pass; it doesn't wait on R371's choice (related: R371, R239)
-- [ ] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold. On hold: the after figure comes from the same full run as R372; it doesn't wait on R371's choice (related: R365, R372)
+- [x] R371 Room on the computer for the tests: the person chose Dec 25 to leave it as it is, with no new hardware or cloud runs; the way on is tests that take less (R373) (related: R239, gate ge76b6f0f)
+- [ ] R372 The next full run read once: what two more test places and longer limits for the slowest tests saved, against what they cost the other projects; then kept or dropped. On hold: that run, which follows the busiest project's design pass (related: R371, R239)
+- [ ] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold. On hold: the after figure comes from the same full run as R372 (related: R365, R372)
 
 ## M6 — Later
 
