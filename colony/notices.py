@@ -129,6 +129,15 @@ def turbo_band(root, view, settings, now):
                 choices_tile=choices_tile, opened=opened)
 
 
+def turbo_rest(root, settings, now):
+    """Why Turbo, on for this project, adds nothing now: a line on its Overview, where a tap on the faint mark lands."""
+    if not (resting := turbo.project_resting(root, turbo.load(), settings, now)):
+        return ""
+    key, pace = resting
+    return (f"<div class='work-notice turbo rest' id='notice-turbo-rest'><span class='notice-tag'>TURBO</span> "
+            f"On for {e(providers.get(key).label)}, nothing to add here now: {e(turbo.resting_words(root, pace))}.</div>")
+
+
 def turbo_feedback(root, settings, now, result, program):
     """The way back, alongside the heading after an off choice removes the band."""
     if result == "off-project" and not turbo.options(root)["turbo_enabled"]:
@@ -217,7 +226,8 @@ def throttle_band(root, view, settings, now, hold, *, foot=False):
 def bands(root, view, settings, now):
     """The bands, chat card and status line from the same recorded hold."""
     hold = throttle.project_status(root, throttle.load(), settings, now)
-    return dict(work_bands=turbo_band(root, view, settings, now) + throttle_band(root, view, settings, now, hold),
+    rest = turbo_rest(root, settings, now) if view == "overview" and not hold else ""       # a hold says why itself
+    return dict(work_bands=turbo_band(root, view, settings, now) + rest + throttle_band(root, view, settings, now, hold),
                 throttle_turn=(throttle_turn(hold) or "waiting between turns") if hold else "",
                 throttle_lift_at=hold.get("lift_at") if hold else None,
                 chat_throttle=throttle_band(root, view, settings, now, hold, foot=True) if view == "chat" else "")
@@ -235,6 +245,8 @@ def pace_labels(root, state, settings, now, hold):
         labels["throttle"] = "Throttle: " + (throttle_turn(hold) or "waiting between turns")
     if root.is_dir() and turbo.project_status(root, state, settings, now):
         labels["turbo"] = "Turbo on"
+    elif not hold and root.is_dir() and turbo.project_resting(root, state, settings, now):
+        labels["turbo rest"] = "Turbo on, nothing to add now"
     return labels
 
 

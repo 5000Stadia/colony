@@ -928,6 +928,41 @@ def project_status(root, state, settings, now):
         return key, rec, acts
 
 
+def project_resting(root, state, settings, now):
+    """The program whose Turbo is on for a project it adds nothing to now, else None: the board marks it faintly, since
+    no mark read as Turbo being off (Dec 24)."""
+    if not options(root).get("turbo_enabled", True) or project_status(root, state, settings, now):
+        return None
+    key, rec, _ = project_pace(root, state, settings, now)
+    return (key, rec) if rec else None
+
+
+# held()'s words for colony's own use, as the person reads them on the board.
+RESTS = {"paused by the person": "you paused this project",
+         "no bounded version selected": "its agent hasn't set the next version yet",
+         "refreshing its context": "its agent is refreshing its context",
+         "waiting on the person": "what's left waits on you"}
+
+
+def resting_words(root, rec):
+    """Why Turbo adds nothing to a project it is on for, in plain words for the person."""
+    _, _, cross = project_pace(root, load(), board.registry()["settings"], time.time())
+    if not any(options(root)[k] for k in ("turbo_models", "turbo_deeper", "turbo_research")):
+        return "nothing is ticked for Turbo in this project's settings"
+    if not project_wanted(root, cross):
+        return "it has no approved work waiting to start"
+    if rec.get("hold"):
+        return "this week is on course to be used up before its reset"
+    if why := held(root):
+        for name in (board.name_of(root), Path(root).name):
+            if why.partition(": ")[0] == f"paused by {name}":
+                return "its agent asked Colony to hold extra prompts for now" + why[len(f"paused by {name}"):]
+        return RESTS.get(why, why)
+    if said_nothing(root):
+        return "its agent found nothing more worth doing until its plan changes"
+    return "it is already at work, and Turbo prompts it at its next free moment"
+
+
 def project_line(root):
     """What turbo does for a project now, in a line."""
     if not options(root)["turbo_enabled"]:

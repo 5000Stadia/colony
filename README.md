@@ -223,7 +223,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   replies within a turn count toward the wait, allowing a minute for each new burst. Task reports during
   a wait keep earlier usage in the calculation. At zero the next automatic turn waits for a usage check,
   so late helper usage can extend the wait. The pause bars overlay the project status
-  icon and Turbo lines sit just before it. Pacing stays on the board and out of the Inbox.
+  icon, and Turbo lines trail the project's icon: bright while Turbo pushes the project, faint while it is on with
+  nothing to add (a tap says why). Pacing stays on the board and out of the Inbox.
   **Inbox → From colony** links to each new model when it first appears on the Usage graph.
   Opening the link previews the model without changing Auto.
   From colony flags a week marked for an early reset when it is spent. The Inbox

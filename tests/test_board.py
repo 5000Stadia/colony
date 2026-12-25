@@ -25301,7 +25301,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     const assert = (ok, why) => { if (!ok) throw new Error(why); };
     const shot = (name) => page.screenshot({path: shots + '/r306-' + name + '.png'});
     const clock = (where) => page.locator(where + ' [data-lift-at]');
-    const turbo = page.locator('nav .proj .pace-mark.turbo'), pause = page.locator('nav .proj .pace-mark.throttle');
+    const turbo = page.locator('nav .proj .pace-mark.turbo:not(.rest)'), pause = page.locator('nav .proj .pace-mark.throttle');
     let liftAt;
     await page.route('**/status?*', async (route) => {
       if (liftAt === undefined) return route.continue();
@@ -25343,8 +25343,8 @@ const {chromium} = require('/opt/colony-test-playwright');
       const dot = mark.closest('.sdot').getBoundingClientRect(), r = mark.getBoundingClientRect();
       const logo = mark.closest('.pname').querySelector('.project-picture').getBoundingClientRect();
       return dot.left < logo.right && (mark.classList.contains('turbo') ?
-        r.right <= dot.left && r.left >= logo.left : r.left >= dot.left && r.right <= dot.right);
-    })), 'marks follow the corner status when a picture arrives');
+        r.right < logo.left && r.left >= mark.closest('.proj').getBoundingClientRect().left : r.left >= dot.left && r.right <= dot.right);
+    })), 'Throttle follows the corner status when a picture arrives, and Turbo trails the picture');
     await shot('strip-pictures');
     const header = clock('#notice-throttle');
     await page.locator('#notice-throttle').evaluate(el => { el.open = false; });
@@ -25360,6 +25360,12 @@ const {chromium} = require('/opt/colony-test-playwright');
     await page.waitForFunction(() => [...document.querySelectorAll('[data-lift-at]')]
       .every(el => el.textContent === 'waiting for the next usage check'));
     liftAt = undefined;
+    assert(await page.locator('nav .proj[data-p="0"] .pace-mark.turbo.rest').count() === 0, 'a hold speaks for itself');
+    await page.locator('nav .proj .pace-mark.turbo.rest').tap();
+    await page.locator('#notice-turbo-rest').waitFor();
+    assert(page.url().includes('view=overview') && (await page.locator('#notice-turbo-rest').innerText()).includes('nothing to add here now: '),
+      'the faint mark opens its project, which says why');
+    await shot('turbo-rest');
 
     await page.goto(base + '/?p=0&view=chat');
     await page.waitForFunction(() => window.firstFoot);

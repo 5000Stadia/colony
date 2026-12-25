@@ -980,6 +980,42 @@ class NoticeTest(TurboBase):
         turbo.tick(self.now + 120)
         self.assertIn(tag + " open", self.project(), "a new episode opens the tile again")
 
+    def test_a_project_turbo_is_on_for_but_adds_nothing_to_is_marked_faintly_and_says_why(self):
+        rest, line = "aria-label='Turbo on, nothing to add now'", "id='notice-turbo-rest'"
+
+        def marks():
+            board._STATUS.clear()
+            return json.loads(board.status_payload(board.registry(), [self.root]))["projects"][0]["pace_marks"]
+        overview = lambda: board.render(board.registry(), 0, "overview")
+        self.assertNotIn(rest, marks(), "Turbo is off: no mark")
+        self.assertNotIn(line, overview())
+        turbo.tick(self.now)
+        self.assertIn("aria-label='Turbo on'", marks())
+        self.assertNotIn(rest, marks(), "turned up: the bright mark alone")
+        self.assertNotIn(line, overview())
+        roadmap = (self.root / "ROADMAP.md").read_text()
+        (self.root / "ROADMAP.md").write_text(ROADMAP.replace("- [~] R2", "- [x] R2").replace("- [ ] R3", "- [x] R3"))
+        self.assertIn(rest, marks())
+        self.assertNotIn("aria-label='Turbo on'", marks())
+        self.assertIn("On for Claude Code, nothing to add here now: it has no approved work waiting to start.", overview())
+        self.assertNotIn(line, board.render(board.registry(), 0, "chat"), "Chat keeps its room")
+        (self.root / "ROADMAP.md").write_text(roadmap)
+        state = turbo.load()
+        state["claude"]["projects"] = {}
+        self.patch(turbo, "load", lambda: state)
+        board.pause_project(self.root)
+        self.assertIn("nothing to add here now: you paused this project.", overview())
+        board.resume_project(self.root)
+        self.patch(turbo, "held", lambda root, snap=None: "no bounded version selected")
+        self.assertIn("nothing to add here now: its agent hasn&#x27;t set the next version yet.", overview())
+        self.patch(turbo, "held", lambda root, snap=None: "paused by plants")
+        self.assertIn("nothing to add here now: its agent asked Colony to hold extra prompts for now.", overview())
+        self.patch(turbo, "held", lambda root, snap=None: None)
+        self.assertIn("nothing to add here now: it is already at work, and Turbo prompts it at its next free moment.", overview())
+        board.project_settings(self.root, {"turbo_enabled": "off"})
+        self.assertNotIn(rest, marks(), "off for this project: no mark")
+        self.assertNotIn(line, overview())
+
     def test_the_gauge_omits_a_week_without_expected_pace(self):
         turbo.tick(self.now)
         state = turbo.load()

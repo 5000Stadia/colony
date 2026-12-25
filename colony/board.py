@@ -3589,8 +3589,9 @@ def also_called(root, settings=False):
 
 def pace_marks(labels):
     return "".join(
-        f"<span class='pace-mark {kind}' role='img' aria-label='{e(labels[kind])}' title='{e(labels[kind])}'></span>"
-        for kind in ("turbo", "throttle") if kind in labels)
+        f"<span class='pace-mark {kind}' role='img' aria-label='{e(labels[kind])}' title='{e(labels[kind])}'"
+        + (" onclick='return whyTurbo(event, this)'" if kind == "turbo rest" else "") + "></span>"
+        for kind in ("turbo", "turbo rest", "throttle") if kind in labels)
 
 
 def project_row(i, p, sub="", *, marks=""):
@@ -7502,6 +7503,12 @@ PROJECT_ACTIONS = """
 function pinProject(ev, p, on) {
   ev.preventDefault(); ev.stopPropagation();
   fetch('/project/pin', {method: 'POST', body: new URLSearchParams({p, on})}).then(() => window.colonyNav ? colonyNav.reload() : location.reload()).catch(() => {});
+  return false;
+}
+function whyTurbo(ev, mark) {                       // the faint Turbo mark: its project's Overview, which says why
+  ev.preventDefault(); ev.stopPropagation();
+  const to = mark.closest('a[href]').href + '&view=overview#notice-turbo-rest';
+  if (window.colonyNav) colonyNav.go(to); else location.href = to;
   return false;
 }
 function renameProject(ev, button) {
@@ -19164,15 +19171,27 @@ header.slim:has(> .work-notices .work-notice) { flex-wrap:wrap; row-gap:4px }
 .sdot:has(.pace-mark) { position:relative }
 .pace-marks { position:absolute; inset:0; z-index:1 }
 .pace-mark { position:absolute; top:50%; width:9px; height:9px; transform:translateY(-50%); color:var(--pace) }
-.pname .project-picture:empty + .sdot:has(.pace-mark.turbo) { margin-left:11px }
-.pace-mark.turbo { right:calc(100% + 2px); filter:drop-shadow(0 0 1px var(--card)) }
+/* Turbo's speed lines trail the project's icon: its status where it has no picture, else its picture (Dec 24: over the
+   picture, on a plate of their own, they hid it) */
+.pname .project-picture:empty + .sdot:has(.pace-mark.turbo), .pname .project-picture:not(:empty):has(+ .sdot .pace-mark.turbo),
+.prowline .project-picture:has(+ .sdot .pace-mark.turbo) { margin-left:11px }
+.pace-mark.turbo { right:calc(100% + 2px) }
+.pname .project-picture:not(:empty) + .sdot .pace-mark.turbo { right:calc(100% + 16px); top:calc(50% + 6px) }
+.prowline .project-picture + .sdot .pace-mark.turbo { right:calc(100% + 25px); top:calc(50% - 9px) }
+.workspace .bandrow .prowline .project-picture + .sdot .pace-mark.turbo { right:calc(100% + 21px) }
 .pace-mark.turbo::before, .pace-mark.turbo::after { content:''; position:absolute; right:0; height:2px; background:currentColor; border-radius:2px }
 .pace-mark.turbo::before { top:2px; width:7px }
 .pace-mark.turbo::after { top:6px; width:9px }
+/* on, with nothing to add: the same lines, faint; its tap reaches a little past them */
+.pace-mark.turbo.rest { color:color-mix(in srgb,var(--pace) 42%,var(--card)); cursor:pointer }
+.pace-mark.turbo.rest::before { inset:-6px; width:auto; height:auto; background:
+  linear-gradient(currentColor,currentColor) right 6px top 8px/7px 2px no-repeat,
+  linear-gradient(currentColor,currentColor) right 6px top 12px/9px 2px no-repeat }
+.pace-mark.turbo.rest::after { display:none }
+.work-notice.turbo.rest { padding:7px 14px; color:var(--muted); font-size:14px }
+.work-notice.turbo.rest .notice-tag { margin-right:6px; opacity:.75 }
 .pace-mark.throttle { left:50%; transform:translate(-50%,-50%); width:6px; height:8px;
   border-inline:2px solid currentColor; background:var(--card); box-shadow:0 0 0 1px var(--card) }
-nav .proj.on .pace-mark.turbo, .project-picture:not(:empty) + .sdot .pace-mark.turbo,
-.prowline .pace-mark.turbo { background:var(--card); border-radius:3px; box-shadow:0 0 0 1px var(--card) }
 .notice-tag { padding:2px 8px; border:1.5px solid currentColor; border-radius:5px; font-size:13px; font-weight:800; letter-spacing:.08em }
 .work-notice.throttle .notice-tag::before { content:""; display:inline-block; width:3px; height:10px; margin-right:6px;
   border-inline:3px solid currentColor; box-sizing:content-box }
@@ -19692,6 +19711,7 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
   nav .proj { flex:none; flex-direction:row; align-items:center; margin:0; padding:0 13px; min-height:42px; border:0;
     border-radius:0; background:var(--card) }
   nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot.working, nav .proj.on .sdot.asleep { --mk:var(--card) }
+  nav .proj.on .pace-mark.turbo { color:var(--card) } nav .proj.on .pace-mark.turbo.rest { color:color-mix(in srgb,var(--card) 55%,transparent) }
   nav .proj.on .sdot.off:not(.asleep), nav .proj.on .sdot.needs-you { background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
   nav .sline, nav .badge.new { display:none }
   /* the front page's link is no project: a slim bar of its own across the top, the board's links at its right */
