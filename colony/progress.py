@@ -467,6 +467,8 @@ CARRY_ON = ('the roadmap toward the vision is the standing goal, so carry on: pl
 STOPPED = ('the person chose to pause after this version, so the project is paused here until they resume it or '
            'say what comes next.')
 PAUSE = 'pause'                                 # the review's "after approval" choice that stops the work
+TAKEN_BACK = (' This takes back their approval: mark again, in ROADMAP.md, the items it had marked done that are still '
+              'theirs to judge ([?]).')
 ONWARD = 'the version under way carries on.'
 SETTLED = ('your own checks settled every item in this version (none is at [?]), so it is accepted and nothing waits '
            'on the person; ' + CARRY_ON)
@@ -489,6 +491,12 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     # only one waiting with that id (one card then, on a held project), never where two versions share it
     match = [v for v in g['checkpoints'] if v['state'] == 'review' and v['candidate']['id'] == candidate]
     c = match[0] if len(match) == 1 or candidate.startswith(REVIEW_ID_PREFIX) and match else None
+    # Dec 26, dev report: an Approve tapped by mistake couldn't be taken back. Their corrections reopen a version they
+    # approved; one settled on its own checks was never theirs to take back.
+    taken_back = None if c or action != 'changes' or not candidate.startswith(REVIEW_ID_PREFIX) else next(
+        (v for v in g['checkpoints'] if v['state'] == 'accepted' and not v.get('settled')
+         and v.get('decided_candidate') == candidate), None)
+    c = c or taken_back
     if not c:
         raise ValueError('This review is no longer current; inspect the current completed candidate.')
     building = under_way(root)                      # another version, started while this one waited on the person
@@ -511,7 +519,7 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
         if g.get('handoff'):
             raise ValueError('The lead handoff is still landing; decide after it lands.')
         value = next((v for v in g['checkpoints'] if v['id'] == c['id']), None)
-        if not value or value['state'] != 'review' or value['candidate']['id'] != candidate:
+        if not value or value['state'] != c['state'] or value['candidate']['id'] != candidate:
             raise ValueError('The review changed; inspect its current candidate.')
         value.update(state='accepted' if action == 'approve' else 'corrections', decision=text,
                      decided_at=board.now(), decided_candidate=candidate)
@@ -540,7 +548,7 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     if source is None or str(Path(source).resolve()) != updated['lead']:
         # Colony's own sentence is marked as colony's: in a note from the person, an unmarked one reads as their words.
         after = (('' if not building else f"{building['outcome']} is under way, so these corrections start once it is "
-                  f"presented: colony progress --start {c['id']}.") if action != 'approve' else
+                  f"presented: colony progress --start {c['id']}.") + (TAKEN_BACK if taken_back else '') if action != 'approve' else
                  '' if next_checkpoint else STOPPED if stop else ONWARD if building else CARRY_ON)
         asked = (c.get('candidate') or {}).get('ask')     # (R199) the question their answer settles, in the record
         board.add_note(Path(updated['lead']), None, f"The person {'approved' if action == 'approve' else 'requests corrections to'} "

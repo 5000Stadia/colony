@@ -1677,6 +1677,28 @@ class LeadTest(unittest.TestCase):
         items = board.items(board.roadmap(self.root))
         self.assertEqual((items['R2']['state'], items['R4']['state']), ('verify', 'done'))
 
+    def test_an_approval_tapped_by_mistake_is_taken_back(self):
+        # Dec 26, dev report: the person tapped Approve on a version that hadn't opened for them
+        c = self.completed_candidate()
+        ident = c['candidate']['id']
+        progress.decide(self.root, ident, 'approve', text="It didn't open.")
+        self.assertIsNone(progress.current(self.root))
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            progress.decide(self.root, ident, 'approve')                     # approved already
+        with patch.object(board, 'root_of', return_value=self.root), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertFalse(cli.main(['progress', '--changes', ident, '--text', 'Not approved: it never opened.']))
+        self.assertIn('takes back their approval', err.getvalue())
+        back = progress.current(self.root)
+        self.assertEqual((back['id'], back['state'], back['run']), (c['id'], 'corrections', c['run'] + 1))
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            progress.decide(self.root, ident, 'changes')                     # taken back once
+        # what its own checks settled was never the person's to take back
+        lead.update(self.root, lambda g: g['checkpoints'][0].update(state='accepted', settled='own checks',
+                                                                    decided_candidate=ident))
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            progress.decide(self.root, ident, 'changes')
+
     def test_changing_the_approval_question_invalidates_the_previous_card(self):
         first = self.completed_candidate()
         evidence = first['candidate']

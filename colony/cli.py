@@ -2273,10 +2273,14 @@ def cmd_progress(a):
             elif not a.version:
                 print(progress.review_handoff(root), file=sys.stderr)
         if a.approve or a.changes:
+            back = a.changes and any(v['state'] == 'accepted' and v.get('decided_candidate') == a.changes
+                                     for v in lead.info(root)['checkpoints'])
             progress.decide(root, a.approve or a.changes, 'approve' if a.approve else 'changes',
                             text=a.text or '', next_checkpoint=a.next, source=source)
             if a.approve and not a.next:
                 print('After this approval: ' + progress.CARRY_ON, file=sys.stderr)
+            if back:
+                print('Reopened.' + progress.TAKEN_BACK, file=sys.stderr)
         first_pause = a.pause and not a.resume and not lead.info(root).get('paused')
         if a.pause:
             progress.pause(root, True, by=root, why=a.text or '')
@@ -3110,7 +3114,7 @@ def main(argv=None):
                    "sentence ending in '?' (R199)")
     p.add_argument('--version', metavar='ID', help="with --ready, a version set aside in review, presented again (its "
                    "lead is told when one leaves the person's Inbox)")
-    p.add_argument('--deployed', action='store_true'); p.add_argument('--approve', metavar='CANDIDATE'); p.add_argument('--changes', metavar='CANDIDATE')
+    p.add_argument('--deployed', action='store_true'); p.add_argument('--approve', metavar='CANDIDATE'); p.add_argument('--changes', metavar='CANDIDATE', help='send a version back; one the person approved by mistake too')
     p.add_argument('--next'); p.add_argument('--text'); p.add_argument('--pause', action='store_true'); p.add_argument('--resume', action='store_true')
     p.add_argument('--adopt-goal', action='store_true'); p.add_argument('--clear-goal', action='store_true'); p.set_defaults(fn=cmd_progress)
     p = sub.add_parser("context", help="context refresh status")
