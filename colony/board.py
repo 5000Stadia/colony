@@ -2042,8 +2042,8 @@ def gates(root):
     later, clock = None, now()
     # one the person replied on is the agent's to take up: off their list until it settles it, asks it again, or
     # finishes with their reply and leaves it as it was (then it is theirs again)
-    replied = {(n.get("anchor") or {}).get("gate") for n in _notes_view(root)
-               if n.get("author") == "person" and not n.get("addressed_at") and not n.get("reply")}
+    replied = {(n.get("anchor") or {}).get("gate") for n in _notes_view(root)          # there, or on its page (R377)
+               if n.get("author") in ("person", "page") and not n.get("addressed_at") and not n.get("reply")}
     result = []
     for base in out:
         g = plain_copy(base)
@@ -11830,20 +11830,35 @@ def page_name(root, path):
     return str(path.relative_to(root)) if path.is_relative_to(root) else path.name
 
 
+def asks_on(root, path):
+    """The questions open on the person's list whose cards open a place in this page (R377), each with that place."""
+    here, out = page_name(root, path), []
+    ours = {x["id"] for x in pins.pins(root) if x["kind"] == "file" and page_name(root, Path(root) / x["target"]) == here}
+    for g in gates(root) if ours else ():
+        m = PLACE.fullmatch(g.get("open") or "")
+        if m and m[1] in ours and due(g):
+            out.append({"id": g["id"], "at": m[2], "question": g["question"], "why": g.get("why", ""),
+                        "options": g.get("options") or [], "recommended": g.get("recommended") or ""})
+    return out
+
+
 def page_with_send(key, root, path, data):
     """A page as the board serves it: with colony.send(what) ready, which brings what the person did on the page back to
     the project's agent as a note from the page (a string, or anything JSON can hold). colony.send(what, {next: true})
     leaves it for the agent's next turn, waking no one. colony.waiting: what this page sent that the agent has not yet
-    acted on, oldest first, so a page opened again can still show it ({at, text, handed})."""
+    acted on, oldest first, so a page opened again can still show it ({at, text, handed}). colony.asks: the questions
+    on the person's list whose cards open a place in this page (R377: {id, at, question, why, options, recommended}), so
+    the place can show it is asked about; colony.send(what, {gate: id}) names the one it answers."""
     url = f"/page/send?p={urllib.parse.quote(str(key))}&f={urllib.parse.quote(str(path))}&sig={page_sig(root, path)}"
     waiting = [{"at": n["at"], "text": n["text"].partition("\n")[2], "handed": bool(n["delivered_at"])}
                for n in notes(root) if n["author"] == "page" and not n["addressed_at"]
                and (n["anchor"] or {}).get("page") == page_name(root, path)]
     script = ("<script>window.colony={send:function(d,o){return fetch(" + json.dumps(url)
-              + "+(o&&o.next?'&next=1':''),{method:'POST',"
+              + "+(o&&o.next?'&next=1':'')+(o&&o.gate?'&gate='+encodeURIComponent(o.gate):''),{method:'POST',"
               "headers:{'Content-Type':'text/plain'},body:typeof d==='string'?d:JSON.stringify(d)}).then(function(r){"
               "return r.ok}).catch(function(){return false})},waiting:"
-              + json.dumps(waiting).replace("<", "\\u003c") + "};</script>").encode()
+              + json.dumps(waiting).replace("<", "\\u003c") + ",asks:"
+              + json.dumps(asks_on(root, path)).replace("<", "\\u003c") + "};</script>").encode()
     from . import read_aloud, relay
     script += read_aloud.tag(root).encode()                # and the ▷ that reads it in the project's voice (R173)
     return relay.place(data, script, True)    # never before the doctype (quirks mode) nor inside the page's content
@@ -12755,8 +12770,13 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
              + "".join(f"<details class='round'><summary>You asked: {e(short(a or '…', 90))}</summary>{exchange(a, t)}</details>"
                        for a, t in rounds[:-1])
              + f"<div class='round now'>{exchange(*rounds[-1])}</div>") if first and any(a or t for a, t in rounds) else "")
+    # one asked about a place in a page: the question itself goes there too (R377, the person's design)
+    asked, place = e(gate["question"]), card_link(root, gate["open"]) if PLACE.fullmatch(gate.get("open") or "") else None
+    if place and place[0] == "pin" and place[1].get("place") and (reach := place_link(pid, root, place[1])):
+        from . import opener
+        asked = f"<a class='askedat' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''}>{asked}</a>"
     body += (f"<span class='num'>{e(number)}</span> " if number else "") + (
-        f"<b>{e(gate['question'])}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""))
+        f"<b>{asked}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""))
     if bare:
         body = ""
     if gate.get("by") and not gate["answer"]:
@@ -14244,6 +14264,7 @@ def board_things(p):
             for x in xs if (x.get("title") or "").strip()]
 
 
+PLACE = re.compile(r"pin:([^#]+)#(.+)", re.S)            # a card's link to a place in a page of the Library (R377)
 FILE_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\((?![a-z][a-z0-9+.-]*:|/)([^)\s]+)\)", re.I)   # [words](a path of the project)
 
 
@@ -14263,10 +14284,13 @@ def card_link(p, given="", *words):
     if re.match(r"https?://", given):
         return "url", given
     if given:
+        at = PLACE.fullmatch(given)
+        if at:
+            given = f"pin:{at[1]}"
         kind, _, ident = given.partition(":")
         hit = next((x for _, k, x in board_things(p) if k == kind and x["id"] == ident), None)
         if hit:
-            return kind, hit
+            return kind, dict(hit, place=at[2]) if at else hit
     for text in words:
         # the first address, or file of the project its words link to ([workshop page](notes/w.html): the person, Dec 1,
         # tapped "Open its links" on such a card and got the Library)
@@ -14293,7 +14317,7 @@ def opens_line(p, given="", *words, decision=False):
               "Library link)")
     what = (got[1] if got[0] == "url" else got[1][0] if got[0] == "file" else f"“{got[1]['title']}” on its board") if got else None
     if got and (given or "").strip():
-        return f"Its card opens {what}."
+        return f"Its card opens {what}{', at ' + got[1]['place'] if got[0] == 'pin' and got[1].get('place') else ''}."
     if got:
         return (f"Its card opens {what}, the first "
                 + {"url": "address its words name", "file": "file of the project its words link to"}.get(
@@ -14313,7 +14337,13 @@ def link_given(p, given):
     if not given or re.match(r"https?://", given):
         return given
     things = board_things(p)
-    hit = next(((k, x) for title, k, x in things if given == x["id"] or given.lower() == title.lower()), None)
+    named = lambda s: next(((k, x) for title, k, x in things if s == x["id"] or s.lower() == title.lower()), None)
+    hit = named(given)
+    title, _, at = given.rpartition("#")
+    if not hit and title and at and (page := named(title)):         # a place in a page of the Library: "Clipboard#C3" (R377)
+        if page[0] != "pin" or page[1]["kind"] != "file":
+            raise ValueError("Only a page of the project in its Library has places a card can open (TITLE#PLACE).")
+        return f"pin:{page[1]['id']}#{at}"
     if not hit:
         raise ValueError("--open takes an address (https://...) or the title of a Showcase entry or Library link; "
                          "this project's: " + (", ".join(repr(t) for t, _, _ in things[:12]) or "none"))
@@ -14427,6 +14457,13 @@ def cards_opening(p, https):
     return out
 
 
+def place_link(pid, p, x):
+    """Where a place in a page of the Library opens (R377): the page's own link, ending in the place."""
+    from . import opener
+    reach = opener.pin_link(pid, p, x)
+    return (f"{reach[0]}#{urllib.parse.quote(x['place'])}", reach[1]) if reach else None
+
+
 def open_html(pid, p, got=None):
     """A card's one Open (R170): to its own link (card_link), else to the project's live address, else to its links
     where it has several (its Library, the link board). Nothing where the project has none."""
@@ -14439,7 +14476,7 @@ def open_html(pid, p, got=None):
             reach = file_linked(p, x[0])
             return (f"<a class='go' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''} title='{e(x[0])}'>"
                     f"Open “{_inline(x[1])}” →</a>") if reach else ""
-        reach = (opener.entry_link if kind == "entry" else opener.pin_link)(pid, p, x)
+        reach = place_link(pid, p, x) if x.get("place") else (opener.entry_link if kind == "entry" else opener.pin_link)(pid, p, x)
         if reach:
             return (f"<a class='go' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''}>"
                     f"Open “{e(x['title'])}” →</a>")
@@ -16250,8 +16287,10 @@ class Handler(BaseHTTPRequestHandler):
         text = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 16 * 1024)).decode("utf-8", "replace").strip()
         if not text:
             return self._send(400, b"nothing sent")
-        name = page_name(root, path)
-        add_note(root, {"page": name}, f"From your page {name}, what the person did on it:\n{text}", author="page",
+        name, gate = page_name(root, path), (q.get("gate") or [""])[0]
+        if gate and gate not in {g["id"] for g in asks_on(root, path)}:
+            gate = ""                                # answered or withdrawn since the page was opened: still said, as a comment
+        add_note(root, {"page": name, **({"gate": gate} if gate else {})}, f"From your page {name}, what the person did on it:\n{text}", author="page",
                  low=bool(q.get("next")))
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")

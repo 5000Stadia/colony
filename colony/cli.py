@@ -2868,7 +2868,8 @@ def main(argv=None):
     p.add_argument("--recommended", help="the option you recommend: shown first, marked, one tap to choose")
     p.add_argument("--because", help="with --recommended: why that one over the others")
     p.add_argument("--open", metavar="LINK", help="what its card opens for the person: a page this project serves now "
-                   "(colony serve), never localhost, or a Library link's title (default: the first address in its words)")
+                   "(colony serve), never localhost, or a Library link's title, with #PLACE for a place in that page "
+                   "(default: the first address in its words)")
     p.add_argument("--reframes", metavar="ID", help="this question replaces gate ID, asked again with what it was missing")
     p.add_argument("--told", help="with --reframes: your answer to the person's question, shown with the decision")
     p.add_argument("--answered", metavar="ID", help="the person answered gate ID in conversation; QUESTION is their answer")

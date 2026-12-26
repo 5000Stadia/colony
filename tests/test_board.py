@@ -4009,7 +4009,7 @@ class LibraryTest(BoardBase):
         self.assertEqual(post(url + "&next=1", b"later </script> is fine").status, 204)
         later = [n for n in board.notes(self.root) if n["author"] == "page"][1]
         self.assertTrue(later.get("low") and later.get("quiet"), "left for the next turn, it wakes no one")
-        carried = lambda: json.loads(_re.search(r"waiting:(\[.*?\])};</script>", board.page_with_send(
+        carried = lambda: json.loads(_re.search(r"waiting:(\[.*?\]),asks:", board.page_with_send(
             0, self.root, self.root / "picks.html", b"<main></main>").decode()).group(1))
         self.assertEqual([w["text"] for w in carried()], ['{"layout": "B"}', "later </script> is fine"],
                          "opened again, the page can show what still waits")
@@ -4018,6 +4018,52 @@ class LibraryTest(BoardBase):
         with self.assertRaises(urllib.error.HTTPError) as no:
             post(url.replace("picks.html", "LIBRARY.md"), b"x")
         self.assertEqual(no.exception.code, 403, "another file can't borrow this page's address")
+
+    def test_a_question_about_a_place_in_a_page_opens_there_and_can_be_answered_there(self):
+        board.track(self.root)
+        page = self.root / "list.html"
+        page.write_text("<main>what is open</main>")
+        pin = pins.add(self.root, "list.html", "What is open")
+        pins.add(self.root, "https://example.com/a", "Elsewhere")
+        self.assertEqual(board.link_given(self.root, "what is open#C3"), f"pin:{pin['id']}#C3")
+        with self.assertRaises(ValueError):
+            board.link_given(self.root, "Elsewhere#C3")
+        self.assertEqual(board.link_given(self.root, "What is open"), f"pin:{pin['id']}", "a page by itself, as before")
+        gate = board.add_gate(self.root, "Weekly?", why="It came back clean.", options=["Yes", "No"], recommended="Yes",
+                              link=board.link_given(self.root, "What is open#C3"))
+        [group] = board.moments(self.root)
+        card = board.moment_html(0, self.root, group, "/inbox")
+        self.assertRegex(card, r"<a class='askedat' href='[^']+#C3'[^>]*>Weekly\?</a>", "the question goes to its place")
+        self.assertRegex(card, r"<a class='go' href='[^']+#C3'", "and so does its button")
+        self.assertIn("at C3.", board.opens_line(self.root, gate["open"]))
+        served = lambda: board.page_with_send(0, self.root, page, page.read_bytes()).decode()
+        asks = lambda: json.loads(re.search(r",asks:(\[.*?\])};</script>", served()).group(1))
+        self.assertEqual(asks(), [{"id": gate["id"], "at": "C3", "question": "Weekly?", "why": "It came back clean.",
+                                   "options": ["Yes", "No"], "recommended": "Yes"}])
+        other = self.root / "other.html"
+        other.write_text("<main></main>")
+        self.assertIn(",asks:[]}", board.page_with_send(0, self.root, other, b"<main></main>").decode(), "no other page hears of it")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_address[1]}"
+        def send(html, body, ident):
+            url = "http://" + host + re.search(r'fetch\("([^"]+)"', html).group(1) + "&gate=" + ident
+            return urllib.request.urlopen(urllib.request.Request(url, data=body, headers={"Host": host, "Origin": "null"})).status
+        borrowed = board.page_with_send(0, self.root, other, b"<main></main>").decode()
+        self.assertEqual(send(borrowed, b"Yes", gate["id"]), 204)
+        self.assertEqual(board.notes(self.root)[-1]["anchor"], {"page": "other.html"}, "a page speaks only for what is asked in it")
+        self.assertTrue(asks())
+        self.assertEqual(send(served(), b"Yes, weekly", gate["id"]), 204)
+        note = board.notes(self.root)[-1]
+        self.assertEqual((note["author"], note["anchor"]), ("page", {"page": "list.html", "gate": gate["id"]}))
+        self.assertEqual((asks(), board.moments(self.root)), ([], []), "answered there, it leaves their Inbox at once")
+        self.assertIsNone(board.gates(self.root)[0]["answer"], "a page's word is never recorded as their answer by itself")
+        board.append(self.root, "notes.jsonl", {"type": "addressed", "of": note["id"], "at": board.now(), "text": "read"})
+        self.assertTrue(asks() and board.moments(self.root), "left unsettled by the agent, it is theirs again")
+        board.answer_gate(self.root, gate["id"], "Yes")
+        self.assertEqual(asks(), [], "answered on its card, the place no longer asks")
 
     def test_the_library_opens_on_its_newest_first_each_naming_its_heading_and_under_headings_a_tap_away(self):
         board.track(self.root)
