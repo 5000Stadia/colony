@@ -3002,7 +3002,7 @@ def take_back_notes(root, idents, text, anchor=None):
     """Close the notes that carried what the person took back (R376). Where one had reached the agent, text tells it,
     mid-turn too, as it may be at work on it; otherwise it never hears of either."""
     said = [n for n in notes(root) if n["id"] in idents]
-    for n in said:
+    for n in said:                              # a delivered one too: left open, it would keep the question off their list
         if not n["addressed_at"]:
             append(root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": now(), "text": "Taken back by the person.",
                                          **({} if n["delivered_at"] else {"taken_back": text})})
