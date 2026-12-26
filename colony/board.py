@@ -4915,6 +4915,7 @@ THUMB = """
   const paths = {
     overview: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
     roadmap: '<path d="M5 4v16m4-16h10M9 12h7m-7 8h10"/>',
+    clipboard: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 3h6v4H9zM9 12h6m-6 4h4"/>',
     library: '<path d="M4 4v16m5 0V4m5 16V4m2 1 5 14"/>',
     showcase: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
     chat: '<path d="M4 4h16v12H9l-5 4z"/>',
@@ -4947,7 +4948,7 @@ THUMB = """
       const label = b.querySelector('.thumbsay');
       const current = link.matches('.on');
       if (current) b.setAttribute('aria-current', 'page');
-      const go = () => { fanned(false); colonyNav.go(link.href); };
+      const go = () => { fanned(false); if (link.target) link.click(); else colonyNav.go(link.href); };   // the clipboard, a page of its own
       b.addEventListener('click', go);
       let chat;
       if (link.dataset.view === 'chat' && !current) {
@@ -7945,8 +7946,15 @@ def tabs(pid, view, root=None):
     road_root, milestones = milestones_seen(root)
     road = entry_activity(road_root, "roadmap", milestones, view == "roadmap")
     library = entry_activity(root, "library", pins.announced(root), view == "library")
+    # (R375) a project that keeps a clipboard has it among its views: in the Library alone, the person had no way to it
+    # at hand. It is a page of the project's own, so it opens as the Library opens it.
+    from . import opener
+    clip = next((x for x in pins.pins(root) if x["kind"] == "file" and Path(x["target"]).name == "clipboard.html"), None)
+    clip = clip and opener.pin_link(pid, root, clip)
+    clipboard = (f"<a data-view='clipboard' href='{e(clip[0])}'{opener.NEW_TAB if clip[1] else ''}><span class='tablabel'>"
+                 "Clipboard</span></a>") if clip else ""
     return (f"<div class='tabs' data-view='{view}' data-key='{e(root.name)}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
-            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap", mark("Roadmap", road))
+            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap", mark("Roadmap", road)) + clipboard
             + tab("library", "Library", f"{project_url(root)}&view=library", mark("Library", library))
             + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark("Showcase", new)) if shown or always_show else "")
             + tab("chat", "Chat", f"{project_url(root)}&view=chat")
