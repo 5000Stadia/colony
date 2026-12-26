@@ -183,6 +183,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     --tone:var(--board-accent); background:var(--bg); border:1px solid var(--line); border-radius:16px; min-height:100px }
   .workspace .thumbfan .thumbgo[aria-current] { background:color-mix(in srgb,var(--tone) 10%,var(--card)); border-color:var(--tone) }
   .workspace .thumbgo[data-view=roadmap] { --tone:#4275bc }
+  .workspace .thumbgo[data-view=clipboard] { --tone:#7a7432 }
   .workspace .thumbgo[data-view=library] { --tone:#ac6040 }
   .workspace .thumbgo[data-view=showcase] { --tone:#b34f80 }
   .workspace .thumbgo[data-view=chat] { --tone:#238269 }
