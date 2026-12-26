@@ -23992,6 +23992,21 @@ class HibernateViewingTest(HibernateBase):
         mask = b"\x01\x02\x03\x04"
         return bytes([0x80 | opcode, 0x80 | len(data)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data))
 
+    def test_a_console_refused_by_a_tmux_server_on_its_way_out_is_started_again(self):
+        name = console.session_name(self.root)
+        subprocess.run(["tmux", "kill-session", "-t", name], check=True)
+        real, refused = subprocess.run, []
+
+        def run(args, *a, **k):
+            if args[:2] == ["tmux", "new-session"] and not refused:
+                refused.append(args)
+                raise subprocess.CalledProcessError(1, args)
+            return real(args, *a, **k)
+        with patch.object(console.subprocess, "run", side_effect=run):
+            console.ensure(self.root)
+        self.assertTrue(refused)
+        self.assertTrue(console.running(name))
+
     def test_its_console_page_waits_for_a_key_before_waking_it(self):
         self.sleep_now()
         page, client = socket.socketpair()
