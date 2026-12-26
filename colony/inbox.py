@@ -728,7 +728,8 @@ ANSWER = r"""
       if (words) hidden('comment', words);
       if (file?.files.length) { form.append(file); form.enctype = 'multipart/form-data'; }
     }
-    const data = new FormData(form);
+    const data = new FormData(form), was = location.href;
+    const words = (note ? note.value : form.querySelector('input[name=text]:not([type=hidden])')?.value || '').trim();
     const multipart = [...data.values()].some((x) => x instanceof File && x.name);
     const body = multipart ? data : new URLSearchParams([...data].filter(([, value]) => typeof value === 'string'));
 
@@ -770,6 +771,7 @@ ANSWER = r"""
     const at = Number(stack.querySelector('.incount')?.dataset.at || 1);
     const to = at > 1 ? base + (base.includes('?') ? '&' : '?') + 'at=' + at : base;
     history.replaceState(history.state, '', to);
+    window.colonyUndo(form, button, words, was);
     const scroll = () => {
       const incoming = stack.querySelector('.incard');
       if (incoming) incoming.scrollIntoView({block: 'start', behavior: 'instant'});

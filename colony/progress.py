@@ -531,9 +531,10 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
         elif action == 'changes' and (not active or active['state'] in ('accepted', 'review')) and active is not value:
             g['active_checkpoint'] = c['id']         # nothing else under way: its corrections go on at once, as before
     updated = lead.update(root, change, generation=g['generation'])
+    marked = []
     if action == 'approve':
         try:
-            approve_plan(root, c, source)  # The person's explicit bundled approval, never a dismissed gate.
+            marked = mark_plan(root, c['items'], '?', 'x', 'Approve ' + c['id'] + ' completed version', source)  # The person's explicit bundled approval, never a dismissed gate.
         except Exception:
             # The plan could not be committed: put the review back as it was, so the same approval can be retried.
             def restore(g):
@@ -545,53 +546,115 @@ def _decide(root, candidate, action, *, text='', next_checkpoint=None, source=No
     # Keep the decision in the checkpoint history without echoing it to the
     # agent that just recorded it. An outside decision still reaches the lead,
     # and the words in it are the person's own; an approval that leaves the way on to the lead wakes it.
+    note = None
     if source is None or str(Path(source).resolve()) != updated['lead']:
         # Colony's own sentence is marked as colony's: in a note from the person, an unmarked one reads as their words.
         after = (('' if not building else f"{building['outcome']} is under way, so these corrections start once it is "
                   f"presented: colony progress --start {c['id']}.") + (TAKEN_BACK if taken_back else '') if action != 'approve' else
                  '' if next_checkpoint else STOPPED if stop else ONWARD if building else CARRY_ON)
         asked = (c.get('candidate') or {}).get('ask')     # (R199) the question their answer settles, in the record
-        board.add_note(Path(updated['lead']), None, f"The person {'approved' if action == 'approve' else 'requests corrections to'} "
+        note = board.add_note(Path(updated['lead']), None, f"The person {'approved' if action == 'approve' else 'requests corrections to'} "
                        f"{c['outcome']} (candidate {candidate}" + (f"; asked: {asked}" if asked else '') + ")."
                        + (f" Their words: {text.strip()}" if text.strip() else '')
                        + (f" (Colony, not the person: {after})" if after else ''),
                        author='person' if text.strip() else 'colony', quiet=action == 'approve' and (stop or bool(next_checkpoint)),
                        kind='checkpoint-decision', low=low)
+    paused = None
     if stop:
         # the person's own pause of the project, with Resume on its every tab: the idle carry-on wake honours it, where
         # a pause said only in a note was overridden ten minutes later (carryon.py)
-        board.pause_project(Path(updated['lead']), by='person')
+        if board.pause_project(Path(updated['lead']), by='person') == 'paused':
+            paused = (board.paused(updated['lead']) or {}).get('at')
+    if action == 'approve' and note:
+        # what this approval changed, so the person's Undo puts back exactly that (R376)
+        approval = dict(note=note['id'], lead=updated['lead'], items=marked, active=was_active, paused=paused,
+                        was={k: c[k] for k in DECIDED if k in c})
+        def record(g):
+            for value in g['checkpoints']:
+                if value['id'] == c['id'] and value.get('decided_candidate') == candidate:
+                    value['approval'] = approval
+        updated = lead.update(root, record)
     if next_checkpoint:
         start(root, next_checkpoint, source=source)
     return updated
 
 
-def approve_plan(root, c, source):
+DECIDED = ('decision', 'decided_at', 'decided_candidate')
+
+
+def take_back(root, candidate):
+    """The person's Undo on Approve version (R376): it waits on their review again with the same candidate, and what
+    the approval changed, and only that, is put back. A version started since carries on. A second tap finds it in
+    review and does nothing."""
+    with lead.operation_lock(root, 'integration'):
+        g = lead.info(root)
+        if any(v['state'] == 'review' and v['candidate']['id'] == candidate for v in g['checkpoints']):
+            return
+        c = next((v for v in g['checkpoints'] if v['state'] == 'accepted' and v.get('approval')
+                  and v.get('decided_candidate') == candidate), None)
+        if not c or board.undo_over(c['decided_at']):
+            raise ValueError(board.UNDO_OVER)
+        done = c['approval']
+        def change(g):
+            if g.get('handoff'):
+                raise ValueError('The lead handoff is still landing; undo this after it lands.')
+            value = next((v for v in g['checkpoints'] if v['id'] == c['id']), None)
+            if value != c:
+                raise ValueError(board.UNDO_OVER)
+            for key in (*DECIDED, 'approval'):
+                value.pop(key, None)
+            value.update(done['was'], state='review')
+            # back in the active slot only as it was shown: with newer work integrated, it stands set aside (stale)
+            if done['active'] and not g.get('active_checkpoint') and g.get('integrated', '') == c['candidate']['commit']:
+                g['active_checkpoint'] = c['id']
+        lead.update(root, change, generation=g['generation'])
+        try:
+            mark_plan(root, done['items'], 'x', '?', 'Take back approval of ' + c['id'], None)
+        except Exception:
+            def restore(g):                     # the plan could not be committed: approved still, to be tried again
+                g['checkpoints'] = [deepcopy(c) if v['id'] == c['id'] else v for v in g['checkpoints']]
+                if g.get('active_checkpoint') == c['id']:
+                    g.pop('active_checkpoint')
+            lead.update(root, restore)
+            raise
+        items = ', '.join(done['items'])
+        board.take_back_notes(Path(done['lead']), [done['note']], f"(Colony, not the person:) The person took back their "
+                              f"approval of {c['outcome']} (candidate {candidate}). It waits for their review again, "
+                              "unchanged" + (f"; at [?] again: {items}" if items else '') + ". Stop, and put right what you "
+                              "began on that approval." + (' ' + ONWARD.capitalize() if under_way(root) else ''))
+        if done['paused'] and (board.paused(done['lead']) or {}).get('at') == done['paused']:
+            board.resume_project(Path(done['lead']))
+
+
+def mark_plan(root, ids, was, mark, message, source):
+    """Those of these items marked `was` in the plan marked `mark` instead, and the plan committed: the ones changed."""
     path = lead.plan_path(root)
     old_bytes = path.read_bytes()
     files = lead.details(root)                  # the items' details are part of the plan's revision (R143)
     old = old_bytes.decode('utf-8')
-    lines = []
+    lines, changed = [], []
     for line in old.splitlines(keepends=True):
         match = board.ITEM.match(line.rstrip('\n'))
-        if match and match[2] in c['items'] and match[1] == '?':
-            line = line.replace('[?]', '[x]', 1)
+        if match and match[2] in ids and match[1] == was:
+            line = line.replace(f'[{was}]', f'[{mark}]', 1)
+            changed.append(match[2])
         lines.append(line)
-    approved = ''.join(lines)
-    if approved == old:
-        return
-    path.write_text(approved, encoding='utf-8')
+    if not changed:
+        return []
+    marked = ''.join(lines)
+    path.write_text(marked, encoding='utf-8')
     if lead.git(path.parent, 'rev-parse', '--is-inside-work-tree', check=False) != 'true':
-        return
+        return changed
     try:
-        lead.commit_plan(root, 'Approve ' + c['id'] + ' completed version', source=source,
+        lead.commit_plan(root, message, source=source,
                          before_revision=lead.revision_of(old_bytes, files),
-                         expected_revision=lead.revision_of(approved.encode('utf-8'), files))
+                         expected_revision=lead.revision_of(marked.encode('utf-8'), files))
     except ValueError:
         # A plan left dirty would block integration and the handoff that interrupted it.
         path.write_bytes(old_bytes)
         lead.git(path.parent, 'reset', '-q', '--', 'ROADMAP.md', *files, check=False)
         raise
+    return changed
 
 
 def pause(root, on, by=None, why=''):

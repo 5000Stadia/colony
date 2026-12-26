@@ -1699,6 +1699,66 @@ class LeadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no longer current'):
             progress.decide(self.root, ident, 'changes')
 
+    def test_undo_puts_an_approved_version_back_in_review_as_it_was(self):
+        # R376 (meec9f5ad): Undo beside the tap, for ten minutes; R4 was done before, and stays so
+        c = self.completed_candidate()
+        ident, plan = c['candidate']['id'], (self.root / 'ROADMAP.md').read_text()
+        before = len(board.notes(self.root))
+        progress.decide(self.root, ident, 'approve')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+        progress.take_back(self.root, ident)
+        self.assertEqual(progress.current(self.root), c, 'the same version, in every field')
+        self.assertEqual((self.root / 'ROADMAP.md').read_text(), plan)
+        self.assertEqual(lead.git(self.root, 'status', '--porcelain', '--', 'ROADMAP.md'), '', 'the plan is committed')
+        self.assertIsNone(progress.stale(self.root, progress.current(self.root)))
+        self.assertEqual(len(progress.waiting(self.root)), 1)
+        self.assertEqual(len(board.notes(self.root)), before + 1, 'nothing more is said')
+        self.assertFalse(any('approved' in n['text'] for n in board.deliver(self.root)[0]), 'it never reaches the lead')
+        progress.take_back(self.root, ident)                                 # tapped twice
+        # approved again, and heard this time
+        progress.decide(self.root, ident, 'approve')
+        board.deliver(self.root)
+        progress.take_back(self.root, ident)
+        [told] = board.deliver(self.root)[0]
+        self.assertIn('took back their approval', told['text'])
+        self.assertIn('at [?] again: R2', told['text'])
+        self.assertEqual((told['author'], told['urgent']), ('colony', True))
+        # past ten minutes it stands
+        progress.decide(self.root, ident, 'approve')
+        late = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 601))
+        with patch.object(board, 'now', return_value=late), self.assertRaisesRegex(ValueError, "can't be taken back"):
+            progress.take_back(self.root, ident)
+        self.assertIsNone(progress.current(self.root))
+
+    def test_undo_of_an_approval_leaves_the_next_version_going_and_lifts_its_own_pause(self):
+        c = self.completed_candidate()
+        ident = c['candidate']['id']
+        progress.decide(self.root, ident, 'approve', next_checkpoint=progress.PAUSE)
+        self.assertTrue(board.paused(self.root))
+        progress.take_back(self.root, ident)
+        self.assertFalse(board.paused(self.root))
+        following = progress.define(self.root, 'M2', 'Sharing works', 'R4 works', items=['R4'])
+        progress.decide(self.root, ident, 'approve', next_checkpoint=following['id'])
+        board.deliver(self.root)
+        progress.take_back(self.root, ident)
+        self.assertEqual(progress.current(self.root)['id'], following['id'])
+        self.assertEqual([v['id'] for v in progress.reviews(self.root)], [c['id']])
+        self.assertIn('The version under way carries on', board.notes(self.root)[-1]['text'])
+        progress.decide(self.root, ident, 'approve')
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+
+    def test_undo_whose_plan_cannot_be_committed_leaves_the_approval_standing(self):
+        c = self.completed_candidate()
+        ident = c['candidate']['id']
+        progress.decide(self.root, ident, 'approve')
+        after = lead.info(self.root)
+        with patch.object(lead, 'commit_plan', side_effect=ValueError('no commit')), self.assertRaises(ValueError):
+            progress.take_back(self.root, ident)
+        self.assertEqual(lead.info(self.root)['checkpoints'], after['checkpoints'])
+        self.assertEqual(board.items(board.roadmap(self.root))['R2']['state'], 'done')
+        progress.take_back(self.root, ident)
+        self.assertEqual(progress.current(self.root), c)
+
     def test_changing_the_approval_question_invalidates_the_previous_card(self):
         first = self.completed_candidate()
         evidence = first['candidate']

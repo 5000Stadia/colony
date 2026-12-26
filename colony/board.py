@@ -2071,12 +2071,17 @@ def _gates_at(path, stamp):
                 from . import connections
                 e["why"] = connections.held_summary(e["hold"])
             out[e["id"]] = dict(e, answer=None, answered_at=None, point_decisions=None, note_id=None, comment="",
-                                cleared=False, answered_by=None)
+                                cleared=False, answered_by=None, note_ids=[])
         elif e["type"] == "answer" and e["of"] in out:
             out[e["of"]].update(answer=e["text"], answered_at=e["at"],
                                 point_decisions=e.get("point_decisions"), note_id=e.get("note_id"),
                                 comment=e.get("comment", ""), cleared=e.get("cleared", False),
                                 answered_by=e.get("author", "person"))
+            if e.get("note_id"):
+                out[e["of"]]["note_ids"].append(e["note_id"])
+        elif e["type"] == "taken-back" and e["of"] in out:      # their Undo (R376): unanswered, as it was put
+            out[e["of"]].update(answer=None, answered_at=None, point_decisions=None, note_id=None, comment="",
+                                cleared=False, answered_by=None, note_ids=[])
         elif e["type"] == "held" and e["of"] in out:            # the person's hours changed: released at the new ones
             out[e["of"]]["held_until"] = e["until"]
     return list(out.values())
@@ -2960,6 +2965,41 @@ def _answer_gate(root, gate_id, text, *, tell, decisions, via=None, comment="", 
         said = f"\nTheir comment with it: {comment}" if comment else ""
         _gate_note(root, gate, answer["note_id"], answer["text"] + said + changed, answer["at"], author="person", low=low)
     return answer
+
+
+UNDO_FOR = 600           # seconds the board takes back an answer or an approval after its tap (R376)
+UNDO_OVER = "This can't be taken back here any more: tell its agent in Chat."
+
+
+def undo_over(at):
+    return epoch(now()) - epoch(at) > UNDO_FOR
+
+
+def take_back_answer(root, gate_id, text):
+    """The person's Undo on an answer they tapped (R376): the decision is open again. text: the answer their Undo
+    names, so one left on another screen never takes back a later answer. A second tap finds it open and does nothing."""
+    with gate_lock(root):
+        g = next((g for g in gates(root) if g["id"] == gate_id), None)
+        if g and not g["answer"]:
+            return
+        # a held call ran, or was refused, on their answer; one settled in conversation (no note) is its agent's record
+        if not g or g.get("hold") or not g["note_ids"] or g["answer"] != text.strip() or undo_over(g["answered_at"]):
+            raise ValueError(UNDO_OVER)
+        append(root, "gates.jsonl", {"type": "taken-back", "of": gate_id, "at": now()})
+        take_back_notes(root, g["note_ids"], f"(Colony, not the person:) The person took back their answer to "
+                        f"\"{g['question']}\" (it was: {g['answer']}). The question is open again, on their list. Stop, "
+                        "and put right what you began on that answer.", {"gate": gate_id, "item": g.get("item")})
+
+
+def take_back_notes(root, idents, text, anchor=None):
+    """Close the notes that carried what the person took back (R376). Where one had reached the agent, text tells it,
+    mid-turn too, as it may be at work on it; otherwise it never hears of either."""
+    said = [n for n in notes(root) if n["id"] in idents]
+    for n in said:
+        if not n["addressed_at"]:
+            append(root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": now(), "text": "Taken back by the person."})
+    if any(n["delivered_at"] or n["addressed_at"] for n in said):
+        add_note(root, anchor, text, author="colony", urgent=True)
 
 
 def withdraw_gate(root, gate_id, why):
@@ -7652,6 +7692,48 @@ const cardField = (f, name, value) => {
   input.type = 'hidden'; input.name = name; input.value = value;
   if (!input.parentNode) f.append(input);
 };
+// What was tapped, said in a strip with Undo (R376), for a minute, until the next answer, or its ×. Kept in the tab, as
+// the page may change behind the answer. Never for a held call: it has already run.
+const undoCard = (r) => [...document.querySelectorAll('form[action="' + (r.gate ? '/answer' : '/progress/decision') + '"]')]
+  .filter((x) => (x.querySelector('input[name=' + (r.gate ? 'gate' : 'candidate') + ']') || {}).value === (r.gate || r.candidate));
+let undoBack = null, undoTimer = 0;                    // undoBack: puts back what this page took away
+const undoSaved = (r) => { try { r ? sessionStorage.setItem('undo', JSON.stringify(r)) : sessionStorage.removeItem('undo'); } catch (e) {} };
+const undoGone = () => { clearTimeout(undoTimer); undoSaved(null); undoBack = null; document.querySelector('.undostrip')?.remove(); };
+const undoShow = (r) => {
+  document.querySelector('.undostrip')?.remove(); clearTimeout(undoTimer);
+  const el = document.createElement('div'), said = document.createElement('span'), b = document.createElement('button'), x = document.createElement('button');
+  el.className = 'undostrip'; el.setAttribute('role', 'status'); said.textContent = r.said;
+  b.type = x.type = 'button'; b.className = 'undobtn'; b.textContent = 'Undo'; x.className = 'undox'; x.textContent = '×'; x.setAttribute('aria-label', 'Dismiss');
+  el.append(said, b, x); document.body.append(el);
+  undoTimer = setTimeout(undoGone, r.until - Date.now());
+  x.addEventListener('click', undoGone);
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    const sent = new URLSearchParams({p: r.p, text: r.text, [r.gate ? 'gate' : 'candidate']: r.gate || r.candidate});
+    const got = await fetch('/undo', {method: 'POST', body: sent}).catch(() => null);
+    if (!got || !got.ok) { said.textContent = got && got.status === 409 ? await got.text() : 'Not undone: the board could not be reached.';
+      b.disabled = false; b.hidden = !!got && got.status === 409; return; }
+    const back = undoBack; undoGone(); if (back) back();
+    if (undoCard(r).some((f) => f.getClientRects().length || f.closest('details')?.getClientRects().length)) return;
+    // words being written on this page stay: the card is on their list, and the page says so
+    if ([...document.querySelectorAll('main :is(textarea, input[name=text]:not([type=hidden]))')].some((t) => t.value.trim())) {
+      undoShow({said: 'Undone. It is on your list again.', until: Date.now() + 6000}); document.querySelector('.undobtn').hidden = true; return; }
+    undoSaved({...r, until: 0});                       // what they had written goes back in the card's box as it opens
+    const to = r.href.split('#')[0]; if (window.colonyNav) colonyNav.go(to); else location.href = to;
+  });
+};
+window.colonyUndo = (f, b, words, href, back) => {
+  const of = (name) => (f.querySelector('input[name=' + name + ']') || {}).value || '', gate = of('gate'), candidate = of('candidate');
+  if (f.closest('[data-held-gate]') || !(gate ? b?.matches('button.choice') : candidate && b?.value === 'approve')) return;
+  const text = gate ? of('text') : '', what = (gate ? b.querySelector('b') || [...b.childNodes].pop() : f.closest('.need')?.querySelector('b'))?.textContent || '';
+  const r = {p: of('p'), gate, candidate, text, words, href, said: (gate ? 'Sent: ' : 'Approved: ') + what + (words ? ', with your comment' : ''), until: Date.now() + 60000};
+  undoSaved(r); undoBack = back || null; undoShow(r);
+};
+try { const r = JSON.parse(sessionStorage.getItem('undo')); if (r && r.until > Date.now()) undoShow(r);
+  else if (r) { undoSaved(null); if (!r.until && r.words) for (const f of undoCard(r)) {
+    const t = f.querySelector('textarea[name=text], input[name=text]:not([type=hidden])'); if (t && !t.value) { t.value = r.words; noteMarks(t); } } }
+} catch (e) {}
+document.addEventListener('submit', (ev) => { if (ev.target.matches?.(cardAnswer)) undoGone(); }, true);
 document.addEventListener('submit', (ev) => {
   const f = ev.target; if (ev.defaultPrevented || !f.matches?.(cardAnswer)) return;
   const card = f.closest('.incard') || f.closest('.need'), clock = card?.querySelector('[data-card-when]');
@@ -7688,6 +7770,8 @@ document.addEventListener('submit', async (ev) => {
     inReport.replaceChildren(said); }
   const r = await fetch('/answer', {method: 'POST', body, redirect: 'manual'}).catch(() => null);
   if (r && (r.ok || r.type === 'opaqueredirect')) { if (inReport && inReport.closest('.rneed')) inReport.closest('.rneed').classList.add('answered');
+    window.colonyUndo(f, b, words, location.href, () => { rule.remove();
+      if (inReport) { inReport.replaceChildren(...kept); inReport.closest('.rneed')?.classList.remove('answered'); } });
     return; }
   rule.remove();
   if (inReport) inReport.replaceChildren(...kept);
@@ -7698,6 +7782,22 @@ document.addEventListener('submit', async (ev) => {
   }
   const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Not sent: the board could not be reached. Tap again.';
   f.closest('.gatechoices') ? f.closest('.gatechoices').after(p) : f.after(p);
+}, true);
+// Approve version outside the Inbox goes behind the page too, so its Undo comes only once the board has taken it (R376).
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target, b = ev.submitter;
+  if (ev.defaultPrevented || !f.matches?.('form[action="/progress/decision"]') || b?.value !== 'approve') return;
+  ev.preventDefault(); ev.stopPropagation();
+  const sent = new URLSearchParams(new FormData(f)), href = location.href; sent.set('action', 'approve');
+  f.parentNode.querySelector('p.notsent')?.remove(); b.disabled = true;
+  const r = await fetch('/progress/decision', {method: 'POST', body: sent, redirect: 'manual'}).catch(() => null);
+  b.disabled = false;
+  if (r && (r.ok || r.type === 'opaqueredirect')) {
+    window.colonyUndo(f, b, (sent.get('text') || '').trim(), href);
+    const to = sent.get('back') || href; if (window.colonyNav) colonyNav.go(to); else location.href = to;
+    return; }
+  const p = document.createElement('p'); p.className = 'muted notsent';
+  p.textContent = r ? await r.text() : 'Not sent: the board could not be reached. Tap again.'; f.after(p);
 }, true);
 """
 
@@ -17972,6 +18072,17 @@ class Handler(BaseHTTPRequestHandler):
                 continuation.tick(Path(lead.info(root)['lead']))
             except (OSError, ValueError, RuntimeError) as err:
                 return self._send(409, str(err).encode())
+        elif path == '/undo':                            # an answer or an approval, tapped by mistake (R376)
+            from . import lead, progress, continuation
+            try:
+                if form.get('candidate'):
+                    progress.take_back(root, form['candidate'])
+                    continuation.tick(Path(lead.info(root)['lead']))
+                else:
+                    take_back_answer(root, form.get('gate'), text)
+            except (OSError, ValueError, RuntimeError) as err:
+                return self._send(409, str(err).encode())
+            return self._send(204, b"")
         elif path == '/vision':
             from . import vision
             try:
@@ -18921,6 +19032,17 @@ body.cpon:not(.typing) .toend { bottom:calc(var(--down-base, 190px) + var(--cph,
 .cpsumsay { margin:8px 0 0; font-size:14px; color:var(--muted) }
 .cpundo { display:flex; align-items:center; gap:10px; margin-top:8px; font-size:14px; color:var(--muted) }
 .cpundo button { width:auto; height:32px; min-height:32px; padding:0 14px; border:0; border-radius:999px; background:var(--sunk); color:var(--accent); font-weight:600; cursor:pointer }
+/* What was just tapped, with Undo (R376): over the top of the page, clear of the boxes at its foot, and gone while a box
+   is written in. */
+.undostrip { position:fixed; z-index:43; top:12px; left:50%; transform:translateX(-50%); display:flex; align-items:center;
+  gap:10px; width:max-content; max-width:min(560px, calc(100vw - 20px)); padding:6px 6px 6px 14px; border:1px solid var(--line); border-radius:14px;
+  background:var(--card); color:var(--ink); font-size:14px; box-shadow:0 3px 12px rgba(0,0,0,.16) }
+.undostrip span { min-width:0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere }
+.undostrip button { flex:none; width:auto; height:40px; min-height:40px; margin:0; padding:0 14px; border:0; border-radius:999px; background:var(--sunk);
+  color:var(--accent); font-weight:600; cursor:pointer } .undostrip [hidden] { display:none }
+.undostrip .undox { width:40px; padding:0; background:transparent; color:var(--muted); font-size:20px }
+body:has(:is(textarea, input, select, [contenteditable]):focus) .undostrip { display:none }
+@media (max-width:700px) { .undostrip { top:calc(var(--navh, 0px) + 8px) } body:has(.undostrip) .incard { scroll-margin-top:calc(var(--navh, 0px) + 72px) } }
 .cpsw { position:relative; display:flex; align-items:center; gap:12px; margin:12px 0 0; padding:12px 0; border-top:1px solid var(--line);
   border-bottom:1px solid var(--line); cursor:pointer }
 .cptxt { flex:1; display:flex; flex-direction:column } .cptxt b { font-size:16px } .cptxt span { font-size:13px; color:var(--muted) }

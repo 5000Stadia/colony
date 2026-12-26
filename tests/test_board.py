@@ -8649,6 +8649,55 @@ class NeedsYouTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_a_tapped_answer_is_taken_back_and_its_question_is_open_again(self):
+        # R376: before its note was handed over the agent never hears of it; after, one note tells it to stop
+        gate = board.add_gate(self.root, "Keep the old export?", options=["Keep it", "Drop it"])["id"]
+        now = lambda: next(g for g in board.gates(self.root) if g["id"] == gate)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = httpd.server_address[1]
+        def refused(**form):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post(port, "/undo", p=0, **form)
+            self.assertEqual(err.exception.code, 409)
+            self.assertIn("can't be taken back", err.exception.read().decode())
+        self.post(port, "/answer", p=0, gate=gate, text="Keep it", comment="for now")
+        refused(gate=gate, text="Drop it")                       # another screen's answer
+        self.post(port, "/undo", p=0, gate=gate, text="Keep it")
+        self.assertEqual((now()["answer"], now()["comment"], board.due(now())), (None, "", True))
+        self.assertEqual(board.deliver(self.root)[0], [])
+        self.post(port, "/undo", p=0, gate=gate, text="Keep it")                 # tapped twice
+        # changed before either was read, then taken back: neither reaches it
+        self.post(port, "/answer", p=0, gate=gate, text="Keep it")
+        self.post(port, "/answer", p=0, gate=gate, text="Drop it")
+        self.post(port, "/undo", p=0, gate=gate, text="Drop it")
+        self.assertEqual(board.deliver(self.root)[0], [])
+        self.post(port, "/answer", p=0, gate=gate, text="Drop it")
+        self.assertEqual(len(board.deliver(self.root)[0]), 1)
+        self.post(port, "/undo", p=0, gate=gate, text="Drop it")
+        self.assertTrue(board.due(now()), "the answer it was handed no longer holds the question off the list")
+        [told] = board.deliver(self.root)[0]
+        self.assertIn("took back their answer", told["text"])
+        self.assertEqual((told["author"], told["urgent"]), ("colony", True))
+        self.assertEqual(board.deliver(self.root, session=True)[1], [told | {"delivered_at": unittest.mock.ANY, "batch_ids": unittest.mock.ANY}],
+                         "a new session hears only that it was taken back")
+        self.post(port, "/answer", p=0, gate=gate, text="Keep it")
+        late = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 601))
+        with patch.object(board, "now", return_value=late):
+            refused(gate=gate, text="Keep it")
+        self.assertEqual(now()["answer"], "Keep it")
+        # a held call acts on its answer at once, and one settled in conversation is the agent's own record
+        with patch("colony.connections.answered"), patch.object(board, "check_approval"), \
+                patch("colony.connections.held_summary", return_value="A call"):
+            held = board.add_gate(self.root, "Send it?", options=["Yes", "No"], hold={"service": "x"})["id"]
+            board.answer_gate(self.root, held, "No")
+            refused(gate=held, text="No")
+        told = board.add_gate(self.root, "Which day?")["id"]
+        board.answer_gate(self.root, told, "Monday", tell=False)
+        refused(gate=told, text="Monday")
+
     def test_what_is_written_in_a_decisions_box_goes_with_whichever_answer_is_tapped(self):
         # the person, 2026-11-27: a tap sent only its option, and what they had written in the box was lost
         board.append(self.root, "gates.jsonl", {"type": "gate", "id": "g1", "at": board.now(), "question": "Keep the old export?",
@@ -14256,6 +14305,98 @@ const {chromium} = require('/opt/colony-test-playwright');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(any("Their comment with it: and rename it" in n["text"] for n in board.notes(self.root)),
                         "what was written went with the tap")
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_undo_beside_a_tapped_answer_brings_its_card_back_to_be_answered(self):
+        # R376: on the Inbox and on a project's page, in both layouts, light and dark
+        from colony import lead, progress
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+(async () => {
+  const [base, shots] = process.argv.slice(1);
+  const browser = await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const assert = (ok, why) => { if (!ok) throw new Error(why); };
+  for (const [layout, colorScheme] of [['workspace', 'light'], ['workspace', 'dark'], ['classic', 'light'], ['classic', 'dark']]) {
+    const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, colorScheme, reducedMotion: 'reduce'});
+    await context.addInitScript((l) => localStorage.setItem('layout', l), layout);
+    const page = await context.newPage(); page.setDefaultTimeout(6000);
+    const strip = page.locator('.undostrip'), name = layout + '-' + colorScheme;
+    const shot = async (what) => { if (shots) await page.screenshot({path: `${shots}/undo-${name}-${what}.png`}); };
+    const undo = async () => { const got = page.waitForResponse((r) => r.url().endsWith('/undo'));
+      await strip.getByRole('button', {name: 'Undo'}).tap(); assert((await got).status() === 204, 'the board took it back'); };
+    // the Inbox: the first card goes, the next comes, and Undo brings the first back with what was written
+    await page.goto(base + '/inbox');
+    const card = page.locator('.incard', {hasText: 'Email or'}), box = card.locator('form.add textarea');
+    await box.fill('only on weekdays');
+    await card.locator('button.choice', {hasText: 'Email'}).first().tap();
+    await page.locator('.incard', {hasText: 'Weekly?'}).waitFor();
+    assert(await strip.locator('span').textContent() === 'Sent: Email, with your comment', 'says what was sent: ' + await strip.locator('span').textContent());
+    await page.waitForTimeout(500);
+    const [s, head] = [await strip.boundingBox(), await page.locator('.incard .inhead').boundingBox()];
+    assert(s.x >= 0 && s.x + s.width <= 390 && s.y + s.height <= head.y, 'inside the screen, clear of the card: ' + JSON.stringify([s, head]));
+    await shot('inbox-sent');
+    await page.locator('.incard form.add textarea').focus();
+    assert(!await strip.isVisible(), 'out of the way while a box is written in');
+    await page.evaluate(() => document.activeElement.blur());
+    await undo();
+    await card.waitFor(); await strip.waitFor({state: 'detached'});
+    await page.waitForFunction(() => document.querySelector('.incard form.add textarea').value === 'only on weekdays');
+    await shot('inbox-back');
+    await box.fill('');
+    // answered again, and the strip dismissed; then the next answer's strip takes the place of the last
+    await card.locator('button.choice', {hasText: 'SMS'}).first().tap();
+    await page.locator('.incard', {hasText: 'Weekly?'}).waitFor();
+    await strip.getByRole('button', {name: 'Dismiss'}).tap();
+    assert(await strip.count() === 0, 'its × puts it away');
+    // a project's page: the card is hidden in place, and back in place
+    await page.goto(base + '/?n=plants&view=overview');
+    const need = page.locator('.need', {hasText: 'Weekly?'}).first();
+    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { if (d.querySelector('.gatechoices')) d.open = true; }));
+    await need.locator('button.choice', {hasText: 'Yes'}).first().tap();
+    await strip.waitFor(); assert(!await need.isVisible(), 'gone at once');
+    await shot('project-sent');
+    await undo(); await need.waitFor();
+    // a version, from the project's page: the page it goes to still offers Undo
+    const version = page.locator('.need', {hasText: 'Water log works'}).first(), approve = version.getByRole('button', {name: 'Approve version'});
+    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { if (d.querySelector('[name=candidate]')) d.open = true; }));
+    await approve.tap();
+    await strip.getByText('Approved: Water log works').waitFor(); await version.waitFor({state: 'detached'});
+    await shot('version-approved');
+    await undo(); await page.locator('.need', {hasText: 'Water log works'}).first().waitFor({state: 'attached'});
+    // and from the Inbox
+    await page.goto(base + '/inbox?at=2');
+    const tried = page.locator('.incard', {hasText: 'Water log works'});
+    await tried.getByRole('button', {name: 'Approve version'}).tap();
+    await strip.getByText('Approved: Water log works').waitFor();
+    await undo(); await tried.waitFor(); await shot('version-back');
+    // left alone it goes by itself, at a page opened later too
+    await tried.getByRole('button', {name: 'Approve version'}).tap(); await strip.waitFor();
+    await page.evaluate(() => { const r = JSON.parse(sessionStorage.getItem('undo')); r.until = Date.now() + 1500; sessionStorage.setItem('undo', JSON.stringify(r)); });
+    await page.reload(); await strip.waitFor(); await strip.waitFor({state: 'detached'});
+    await fetch(base + '/undo', {method: 'POST', body: new URLSearchParams({p: 0, candidate: process.argv[3]})});
+    await fetch(base + '/undo', {method: 'POST', body: new URLSearchParams({p: 0, gate: process.argv[4], text: 'SMS'})});
+    await context.close();
+  }
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        self.two_cards()
+        board.add_gate(self.root, "Weekly?", options=["Yes", "No"])
+        first = next(g["id"] for g in board.gates(self.root) if g["question"].startswith("Email"))
+        c = progress.define(self.root, "M1", "Water log works", "R2 works", items=["R2"])
+        progress.start(self.root, c["id"], source=self.root)
+        subprocess.run(["git", "-C", self.root, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.root, "commit", "-qm", "built"], check=True)
+        commit = lead.git(self.root, "rev-parse", "HEAD")
+        lead.tested(self.root, commit, "passed")
+        made = Path(self.tmp.name) / "log.txt"
+        made.write_text("A water log")
+        c = progress.ready(self.root, str(made), commit, "passed", ask="Does it work as you expect?")
+        port = self.server()
+        result = subprocess.run(['node', '-e', script, f'http://127.0.0.1:{port}', os.environ.get('COLONY_TEST_ARTIFACTS', ''),
+                                 c["candidate"]["id"], first], capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(all(not g["answer"] for g in board.gates(self.root)), "every answer taken back")
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_a_versions_approve_on_its_card_reaches_the_board_and_the_card_goes(self):
