@@ -174,6 +174,8 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R368 Choose which projects a summary covers: the rest are read one by one after it, and the choice is kept for next time (the person's request, Dec 24) (related: R255, R362, R363, R275)
 - [x] R369 Workspace is the layout everyone starts with, Usage keeps the board's header and buttons, and each program's week is charted against its even pace (the person's yes, gc1cd398e) (related: R178, R310, R177)
 - [x] R374 A working note left open in Chat says it is one, and Auto can read those too, off to start (the person's request, Dec 26) (related: R154, R275, R123)
+- [x] R375 A project that keeps a clipboard has it among its views: in More on a phone, among the tabs on a computer (the person's request, Dec 26) (related: R259, R369)
+- [~] R376 Undo on an answer or an Approve, for a few minutes, where it was tapped: two were tapped by mistake in three days (meec9f5ad) (related: R212)
 - [x] R370 What only one program can do, kept as a short list with each program: agents are told what the other can do that theirs can't, a helper can be started by such a need, and a new model's arrival asks for the list to be checked (the person's direction, Dec 24) (related: R266, R294)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
