@@ -348,12 +348,18 @@ def ensure(root, name=None, settle=0):
         launch = command(Path(root).name, root, main=main)
         fp = fingerprint(root, launch=launch)
         models = model_fingerprint(root, main) if main else None
-        subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(board.workdir(root)), "-x", "200", "-y", "50",
-                        "-e", f"COLONY_CONSOLE={name}", "-e", f"COLONY_PROJECT={Path(root)}", *extra,
-                        contained(lingers(launch), name),
-                        # in the same breath, before the program can end: if it does, its screen stays to be read
-                        ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"],
-                       check=True)
+        start = ["tmux", "new-session", "-d", "-s", name, "-c", str(board.workdir(root)), "-x", "200", "-y", "50",
+                 "-e", f"COLONY_CONSOLE={name}", "-e", f"COLONY_PROJECT={Path(root)}", *extra,
+                 contained(lingers(launch), name),
+                 # in the same breath, before the program can end: if it does, its screen stays to be read
+                 ";", "set-option", "-w", "-t", name, "remain-on-exit", "on"]
+        # Dec 26: a tmux server whose last session has just ended refuses one starting as it goes ("server exited
+        # unexpectedly", twice in one night's tests). Nothing started, so it is asked once more of a new server.
+        try:
+            subprocess.run(start, check=True)
+        except subprocess.CalledProcessError:
+            time.sleep(0.3)
+            subprocess.run(start, check=True)
         subprocess.run(["tmux", "set-option", "-t", name, "status", "off"], capture_output=True)
         _started(name, fp, providers.key(provider), at=began, models=models, helpers=helpers,
                  main=selection.pair(main))
