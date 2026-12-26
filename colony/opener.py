@@ -5,7 +5,7 @@ pictures found from its own folder; a text file shows as written; a folder lists
 tables inside a document use the same expandable viewer as Chat. Showcase and Library media links ask for a viewer
 page explicitly; the underlying file addresses still return raw bytes (web pages sandboxed, as Chat gives them). An address on this
 machine goes through the localhost rewrite, so a phone reaches it. At the foot of a reading page: Comment, and Edit for
-a pinned text file. Nothing outside the project is opened (pins.inside); a path refused there is not found.
+a pinned text file; a draft a page of the Library names is changed where it is read (drafts.py). Nothing outside the project is opened (pins.inside); a path refused there is not found.
 
 R126, option B. The person (2026-10-28): "Im also open to considering a rework of cleanest presentation and utility of
 the library, showcase, roadmap and overview sections. They all have value but may need that ladt bit of utility polish
@@ -360,7 +360,10 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
         text = path.read_text(errors="replace")
         if len(text) > LONG and not whole:                 # its first part, cut at a line; the rest a tap away
             cut, text = True, text[:text.rfind("\n", 0, LONG) + 1 or LONG]
-        body = doc_html(text, key, root, path.parent) if how == "doc" else f"<pre class='plain'>{e(text)}</pre>"
+        from . import drafts
+        draft = not cut and drafts.named(root, from_page(root, came), path)       # one to change here, a part at a time (R378)
+        body = (drafts.body(root, key, path, from_page(root, came)) if draft else
+                doc_html(text, key, root, path.parent) if how == "doc" else f"<pre class='plain'>{e(text)}</pre>")
         if cut:
             body += (f"<p class='cut'>The first {size(len(text.encode()))} of {size(path.stat().st_size)} is shown. "
                      f"<a href='{e(ref(key, rel, pin_id, entry_id, whole=True) + onward)}'>Open the whole file</a></p>")

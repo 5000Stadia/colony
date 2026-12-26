@@ -18058,6 +18058,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/open/draft":                         # one paragraph of a draft, changed or commented on (drafts.py)
+            from . import drafts, opener
+            key, text = form.get("p", ""), form.get("text", "").replace("\r\n", "\n")
+            try:
+                root = projects(reg)[int(key)] if key.isdigit() else None
+            except IndexError:
+                root = None
+            found = pins.inside(root, form.get("f", "")) if root else None
+            if not found or not drafts.named(root, opener.from_page(root, form.get("from", "")), found):
+                return self._send(404, b"No such draft")
+            if not text.strip() or len(text) > drafts.LIMIT:
+                return self._send(400, b"Nothing to save, or too much")
+            try:
+                got = drafts.act(root, key, found, form, text)
+            except (OSError, UnicodeDecodeError):
+                return self._send(500, b"The file could not be read or written")
+            return self._send(200, json.dumps(got).encode()) if got else self._send(409, b"This paragraph changed since it was opened")
         if path in ("/reports/new", "/reports/schedule"):        # status reports (R150): one now, or the schedule
             from . import reports
             if path == "/reports/new":
@@ -19834,6 +19851,15 @@ details.fold[open] > summary { margin-bottom:8px }
 .readcomment { flex:1; min-width:0 } .readcomment > summary { display:inline-block; list-style:none; cursor:pointer }
 .readcomment > summary::-webkit-details-marker { display:none }
 .readcomment > summary, a.readedit { padding:11px 18px; border:1px solid var(--line); border-radius:10px; background:var(--card); text-decoration:none }
+/* a draft changed where it is read (drafts.py): a part answers a tap, and opens its own box under it */
+.dhint { color:var(--muted); font-size:14px } .dpart { margin:0 -10px 0 -13px; padding:0 10px; border-left:3px solid transparent; border-radius:4px }
+.dtext { cursor:pointer } .dtext:focus-visible { outline:2px solid var(--accent); outline-offset:2px } .dpart.on { border-left-color:var(--accent); background:var(--card) }
+@media (hover:hover) { .dpart:hover { border-left-color:var(--line) } .dpart.on:hover { border-left-color:var(--accent) } }
+.dtext blockquote { margin-top:0; margin-bottom:0; padding-bottom:12px } .dtext blockquote > :last-child { margin-bottom:0 }
+.dbox { padding:4px 0 14px; scroll-margin-bottom:96px } .dbox textarea { display:block; width:100%; min-height:88px; font:inherit; font-size:16px; line-height:1.5; padding:10px; border-radius:8px;
+  border:1px solid var(--line); background:var(--sunk); color:var(--ink); margin:0 0 8px } .drow { display:flex; flex-wrap:wrap; gap:8px } .drow button { min-height:44px } .drow button:not(.p, .quiet) { background:var(--card); color:var(--ink); border:1px solid var(--line) }
+.dfault { color:var(--needs); font-size:14px; margin:12px 0 0 } .dfault:empty { display:none } .dfault .drow { margin-top:8px }
+.dsaid { border-left:2px solid var(--line); padding-left:10px; font-size:15px; white-space:pre-wrap } .dsaid small { display:block; color:var(--muted); font-size:13px }
 .readcomment[open] > summary { margin-bottom:8px } .sent { color:var(--accent) }
 .folder a.frow { display:block; padding:10px 0; border-top:1px solid var(--line); text-decoration:none; overflow-wrap:anywhere }
 .fpics { display:grid; gap:14px; margin-top:12px } .fpic { margin:0 } .fpic img { display:block; max-width:100%; max-height:70vh; border-radius:8px }

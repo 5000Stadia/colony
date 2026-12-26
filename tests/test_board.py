@@ -9305,6 +9305,71 @@ class ReaderTest(BoardBase):
         self.assertNotIn("/pin/edit", loose, "unpinned: read-only, so a phone can't write any file in the project")
         self.assertIn("action='/open/comment'", loose, "Comment only")
 
+    def draft_board(self):
+        board.track(self.root)
+        (self.root / "work").mkdir()
+        (self.root / "work" / "letter.md").write_text("# Letter\n\nDear all, this line\nwraps in the file.\n\n> First of two.\n>\n> Second of two.\n\n- one\n- two\n")
+        (self.root / "work" / "other.md").write_text("# Other\n\nNot named.\n")
+        (self.root / "work" / "page.html").write_text('<!doctype html><title>Clipboard</title><meta name="colony-draft" content="letter.md"><meta name="colony-draft" content="../../out.md">')
+        self.serve()
+        return "/open?n=plants&f=work/letter.md&from=work/page.html"
+
+    def part(self, page, has):
+        got = next(m for m in re.finditer(r"<section class='dpart' data-n='(\d+)' data-was='(\w+)' data-words='([^']*)'", page) if has in m[3])
+        return {"p": 0, "f": "work/letter.md", "from": "work/page.html", "at": got[1], "was": got[2]}
+
+    def test_a_draft_a_library_page_names_is_changed_where_it_is_read_and_no_other_file_is(self):
+        url = self.draft_board()
+        self.assertNotIn("dpart", self.fetch(url)[2], "a page not in the Library gives no say over a file")
+        pins.add(self.root, "work/page.html", "Clipboard", by="agent")
+        for other in ("/open?n=plants&f=work/letter.md", "/open?n=plants&f=work/other.md&from=work/page.html"):
+            self.assertNotIn("dpart", self.fetch(other)[2], other)
+        page = self.fetch(url)[2]
+        line = self.part(page, "Dear all")
+        self.assertIn("data-words='Dear all, this line wraps in the file.'", page, "its own line breaks aren't shown to edit")
+        letter = self.root / "work" / "letter.md"
+        status, got = self.post("/open/draft", what="change", text="Dear all, this is better.", **line)
+        self.assertEqual(status, 200)
+        self.assertEqual(letter.read_text(), "# Letter\n\nDear all, this is better.\n\n> First of two.\n>\n> Second of two.\n\n- one\n- two\n")
+        note = board.notes(self.root)[-1]
+        self.assertEqual((note["author"], note["low"]), ("person", True), "waits for the agent's next turn unless told now")
+        self.assertIn("It was:\nDear all, this line wraps in the file.\n\nIt is now:\nDear all, this is better.", note["text"])
+        self.assertIn("You changed this: the agent sees it on its next turn", self.fetch(url)[2], "shown until the agent has acted on it")
+        # Undo: the file as it was, its own line breaks with it
+        fresh = json.loads(got)
+        status, _ = self.post("/open/draft", what="back", text=fresh["raw"], **self.part(fresh["html"], "better"))
+        self.assertEqual((status, letter.read_text().split("\n\n")[1]), (200, "Dear all, this line\nwraps in the file."))
+        # a paragraph of a quote stays in it
+        self.post("/open/draft", what="change", text="The second,\n\nin two.", now="1", **self.part(self.fetch(url)[2], "Second"))
+        self.assertIn("> First of two.\n>\n> The second,\n>\n> in two.\n\n- one", letter.read_text())
+        self.assertFalse(board.notes(self.root)[-1].get("low"), "told now")
+        # what may not be written: a file not named, one outside, a page not kept, nothing at all
+        before = letter.read_text()
+        for wrong in ({"f": "work/other.md"}, {"f": "../out.md"}, {"from": "work/none.html"}, {"from": ""}):
+            self.assertEqual(self.post("/open/draft", what="change", text="x", **{**line, **wrong})[0], 404, wrong)
+        self.assertEqual(self.post("/open/draft", what="change", text="  ", **line)[0], 400)
+        self.assertEqual((letter.read_text(), (self.root / "work" / "other.md").read_text()), (before, "# Other\n\nNot named.\n"))
+
+    def test_a_paragraph_of_a_draft_changed_meanwhile_is_not_overwritten_and_a_comment_says_what_it_is_on(self):
+        url = self.draft_board()
+        pins.add(self.root, "work/page.html", "Clipboard", by="agent")
+        page, letter = self.fetch(url)[2], self.root / "work" / "letter.md"
+        line = self.part(page, "Dear all")
+        # the agent changed another paragraph and moved this one: it is still found
+        letter.write_text(letter.read_text().replace("# Letter\n", "# Letter\n\nNew, above.\n"))
+        self.assertEqual(self.post("/open/draft", what="change", text="Found all the same.", **line)[0], 200)
+        self.assertIn("New, above.\n\nFound all the same.\n\n>", letter.read_text())
+        # and this one changed: nothing is written, and the words can go as a comment
+        before, told = letter.read_text(), len(board.notes(self.root))
+        self.assertEqual(self.post("/open/draft", what="change", text="Too late.", **line)[0], 409)
+        self.assertEqual((letter.read_text(), len(board.notes(self.root))), (before, told))
+        self.assertEqual(json.loads(self.post("/open/draft", what="comment", text="Too late.", **line)[1])["html"], None)
+        self.assertIn("at a paragraph since changed:\nToo late.", board.notes(self.root)[-1]["text"])
+        status, got = self.post("/open/draft", what="comment", text="Warmer, please.", **self.part(self.fetch(url)[2], "one"))
+        self.assertIn("Warmer, please.", json.loads(got)["html"])
+        self.assertEqual(board.notes(self.root)[-1]["text"], "On work/letter.md, at “- one - two”:\nWarmer, please.")
+        self.assertEqual(letter.read_text(), before)
+
     def test_each_tab_shows_its_own_thing_once_and_a_row_its_title_and_why(self):
         board.track(self.root)
         reg = board.registry()
