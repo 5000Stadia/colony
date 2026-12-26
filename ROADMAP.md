@@ -177,7 +177,7 @@ the default intelligence slider. The person approved the revised layout on Dec 1
 - [x] R375 A project that keeps a clipboard has it among its views: in More on a phone, among the tabs on a computer (the person's request, Dec 26) (related: R259, R369)
 - [x] R376 Undo on an answer or an Approve, for a few minutes, where it was tapped: two were tapped by mistake in three days (meec9f5ad) (related: R212)
 - [x] R377 An item on a clipboard can be flagged as needing the person: it becomes a card in their Inbox, and the card opens that item on the clipboard (the person's design, Dec 26, gc470399c) (related: R375, R170)
-- [~] R378 A draft behind a clipboard item can be changed or commented on where it is read, tried on one real item first (the person's yes, Dec 26, g92095609) (related: R377, R126)
+- [~] R378 A draft behind a clipboard item can be changed or commented on where it is read, on hold: live Dec 26 on one real item, the person's own use of it decides whether it spreads (the person's yes, Dec 26, g92095609) (related: R377, R126)
 - [x] R370 What only one program can do, kept as a short list with each program: agents are told what the other can do that theirs can't, a helper can be started by such a need, and a new model's arrival asks for the list to be checked (the person's direction, Dec 24) (related: R266, R294)
 - [x] R356 Download a file from the Library, Overview or document reader (related: R272, R265)
 - [x] R355 Announce new models on the intelligence graph in From colony and leave pacing on the board (related: R266, R306, R330)
