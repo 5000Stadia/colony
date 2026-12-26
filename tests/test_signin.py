@@ -339,7 +339,10 @@ class SigninTest(unittest.TestCase):
         until = time.monotonic() + patience(2)
         while time.monotonic() < until:
             status = Path('/proc') / str(child) / 'stat'
-            if not status.exists() or status.read_text().split()[2] == 'Z':
+            try:
+                if status.read_text().split()[2] == 'Z':
+                    break
+            except (FileNotFoundError, ProcessLookupError):    # gone, even between a look and the read
                 break
             time.sleep(.01)
         else:
