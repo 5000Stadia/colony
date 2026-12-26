@@ -3932,6 +3932,16 @@ const {chromium} = require('/opt/colony-test-playwright');
 
 
 class LibraryTest(BoardBase):
+    def test_a_project_that_keeps_a_clipboard_has_it_among_its_views(self):
+        self.assertNotIn("data-view='clipboard'", board.tabs(0, "chat", self.root))
+        (self.root / "clipboard.html").write_text("<title>Clipboard</title>")
+        pinned = pins.add(self.root, "clipboard.html", "Clipboard")
+        tab = board.tabs(0, "chat", self.root).split("data-view='clipboard'", 1)[1].split("</a>", 1)[0]
+        self.assertIn("clipboard.html", tab)
+        self.assertIn("target='_blank'", tab, "a page of its own, opened as the Library opens it")
+        pins.archive(self.root, pinned["id"])
+        self.assertNotIn("data-view='clipboard'", board.tabs(0, "chat", self.root), "put away, it leaves the views too")
+
     def test_the_library_starts_empty_and_holds_what_is_kept_on_purpose_under_headings(self):
         import subprocess
         board.track(self.root)
@@ -25064,6 +25074,8 @@ const {chromium} = require('/opt/colony-test-playwright');
         showcase.add(self.root, "The planting plan", "The next planting dates.")
         pinned = self.cli("pin", "https://example.test/planting", "--title", "Planting calendar")
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        (self.root / "clipboard.html").write_text("<title>Clipboard</title><h1>What is open</h1>")
+        pins.add(self.root, "clipboard.html", "Clipboard")
         board.milestones_seen(self.root)
         with (self.root / "ROADMAP.md").open("a") as out:
             out.write("\n## M12 — The spring garden\n- [ ] R94 Start the seeds\n")
@@ -25100,7 +25112,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await more.focus();
   await page.keyboard.press('Enter');
   const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
-  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try, New in Roadmap|Library, New in Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
+  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try, New in Roadmap|Clipboard|Library, New in Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Chat', 'Chat is marked as the current view');
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
@@ -25113,6 +25125,11 @@ const {chromium} = require('/opt/colony-test-playwright');
   ]));
   await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
   const reading = await page.evaluate(() => colonyPlayer.state().reading);
+  await more.tap();
+  const opened = page.waitForEvent('popup', {timeout: 5000});
+  await fan.getByRole('button', {name: 'Clipboard'}).tap();
+  const clip = await opened; await clip.getByText('What is open').waitFor({timeout: 5000}); await clip.close();
+  assert(new URL(page.url()).searchParams.get('view') === 'chat', 'the clipboard opens beside the board');
   await more.tap();
   const road = fan.getByRole('button', {name: /^Roadmap, 2 ready to try/});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
