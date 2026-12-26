@@ -2116,6 +2116,8 @@ def _notes_at(root, version):
             out.setdefault(e["id"], dict(e, anchor=anchor, reply=None, addressed_at=None, delivered_at=None))
         elif e["type"] == "addressed" and e["of"] in out:
             out[e["of"]].update(reply=e["text"], addressed_at=e["at"])
+            if e.get("taken_back"):
+                out[e["of"]]["taken_back"] = e["taken_back"]
         elif e["type"] == "delivered" and e["of"] in out:
             out[e["of"]]["delivered_at"] = e["at"]
             if e.get('batch_ids'):
@@ -2149,6 +2151,11 @@ def delivered(root, handed, own=()):
         batch = n.get('batch_ids') or [n['id']]
         for ident in batch:
             append(root, 'notes.jsonl', dict(type='delivered', of=ident, at=now(), batch_ids=batch))
+    # taken back by the person while it was being handed over (R376): the agent has it after all, so it is told
+    ids = {n['id'] for n in handed}
+    for n in notes(root) if ids else ():
+        if n['id'] in ids and n.get('taken_back'):
+            add_note(root, n['anchor'], n['taken_back'], author='colony', urgent=True)
     for n in own:
         append(root, 'notes.jsonl', dict(type='addressed', of=n['id'], at=now(),
                                        text='Recorded as this agent’s own change; no notification needed.'))
@@ -2997,7 +3004,8 @@ def take_back_notes(root, idents, text, anchor=None):
     said = [n for n in notes(root) if n["id"] in idents]
     for n in said:
         if not n["addressed_at"]:
-            append(root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": now(), "text": "Taken back by the person."})
+            append(root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": now(), "text": "Taken back by the person.",
+                                         **({} if n["delivered_at"] else {"taken_back": text})})
     if any(n["delivered_at"] or n["addressed_at"] for n in said):
         add_note(root, anchor, text, author="colony", urgent=True)
 

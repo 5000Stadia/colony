@@ -8649,6 +8649,17 @@ class NeedsYouTest(BoardBase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_an_answer_taken_back_while_it_is_handed_over_is_said_to_the_agent(self):
+        gate = board.add_gate(self.root, "Keep the old pots?", options=["Keep them", "Drop them"])["id"]
+        note = board.answer_gate(self.root, gate, "Keep them")["note_id"]
+        handed = [n for n in board.notes(self.root) if n["id"] == note]
+        board.take_back_answer(self.root, gate, "Keep them")
+        self.assertEqual(len(board.notes(self.root)), 1, "not handed over yet: nothing more to say")
+        board.delivered(self.root, handed)                       # its receipt comes after the person's Undo
+        self.assertIn("took back their answer", board.notes(self.root)[-1]["text"])
+        board.delivered(self.root, [board.notes(self.root)[-1]])
+        self.assertEqual(len(board.notes(self.root)), 2, "told once")
+
     def test_a_tapped_answer_is_taken_back_and_its_question_is_open_again(self):
         # R376: before its note was handed over the agent never hears of it; after, one note tells it to stop
         gate = board.add_gate(self.root, "Keep the old export?", options=["Keep it", "Drop it"])["id"]
