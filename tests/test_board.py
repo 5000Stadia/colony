@@ -19388,10 +19388,49 @@ class LineTest(BoardBase):
                   ("step", self.at(11, 2), "ls docs"), ("say", self.at(11, 3), "Two pages name the old flag: fixing both."),
                   ("step", self.at(11, 4), "sed -i s/a/b/ docs/*.md"))
         mine = board.chat_feed("0", self.root).split("And the docs?")[1]
-        self.assertEqual(mine.count("class='say'"), 1)
-        self.assertIn("Two pages name the old flag", mine.split("class='say'")[1].split("class='turnacts'")[0])
+        self.assertEqual((mine.count("class='say'"), mine.count("class='say noted'")), (0, 1), "named as a note (R374)")
+        self.assertIn("Two pages name the old flag", mine.split("class='say noted'")[1].split("class='turnacts'")[0])
         self.assertIn("<li class='note'>Reading the docs folder first.</li>", mine)
         self.assertIn(f"<button class='reply' data-t='{u}'", mine)
+
+    def test_auto_reads_the_note_chat_leaves_open_only_once_asked_to(self):
+        """R374, the person's ask, Dec 26: the working note left open in a turn that stopped before its reply. Off to start;
+        on, the ones said from then on wait in the line, as notes; a turn that said more than notes gives none."""
+        port = self.serve()
+        def switch(on):
+            base = f"http://127.0.0.1:{port}"
+            req = urllib.request.Request(base + "/chat/auto-notes", data=f"on={on}".encode(), headers={"Origin": base})
+            with urllib.request.urlopen(req) as r:
+                return json.load(r)["notes"]
+        def cut_short(hour):
+            t = self.at(hour, 0)
+            self.talk(self.root, ("you", t, "Look into it"), ("say", self.at(hour, 1), "Reading the terms first."),
+                      ("step", self.at(hour, 2), "cat terms"), ("say", self.at(hour, 3), "Two of them won't take small shops."),
+                      ("step", self.at(hour, 4), "cat more"), ("you", self.at(hour, 5), "And this"))
+            board.line_feed(self.root)
+            return f"s{t}-2"
+        cut_short(9)
+        self.assertEqual((self.line()["notes"], self.keys(self.line())), (False, []), "off: as before")
+        with patch.object(board, "now", return_value=self.at(9, 30)):
+            self.assertTrue(switch(1))
+        self.assertEqual(self.keys(self.line()), [], "nothing from before it was turned on")
+        k = cut_short(10)
+        got = self.line()
+        self.assertEqual((got["notes"], self.keys(got)), (True, [k]), "the last note alone")
+        self.assertTrue(got["line"][0]["note"])
+        self.assertFalse(switch(0))
+        self.assertEqual(self.keys(self.line()), [], "off again: it waits no more")
+        with patch.object(board, "now", return_value=self.at(9, 30)):
+            switch(1)
+        self.assertEqual(self.mark("heard", {"0": [k]})["marked"], {"0": [k]})
+        self.assertEqual(self.keys(self.line()), [], "heard, it leaves for good")
+        # a turn that also gave a report keeps its notes folded
+        t = self.at(11, 0)
+        self.talk(self.root, ("you", t, "Go on"), ("say", self.at(11, 1), "Where it stands:\n- one\n- two"),
+                  ("step", self.at(11, 2), "ls"), ("say", self.at(11, 3), "One more look."), ("step", self.at(11, 4), "ls"),
+                  ("you", self.at(11, 5), "Thanks"))
+        board.line_feed(self.root)
+        self.assertEqual(self.keys(self.line()), [f"s{t}-0"])
 
     def test_a_first_seen_historical_session_starts_at_its_end_and_keeps_new_work(self):
         path = self.talk(self.root, ('you', self.at(8, 0), 'Old work'), ('say', self.at(8, 1), 'Old reply'))
@@ -20256,6 +20295,11 @@ const {chromium} = require('/opt/colony-test-playwright');
   await page.locator('.cpwhichopen').waitFor({state: 'visible', timeout: 5000});
   assert(/All/.test(await page.locator('.cpwhichn').textContent()), 'every project to start');
   assert(/from every project/.test(await page.locator('.cpautofrom').textContent()), 'Auto says whose it reads');
+  assert(!await page.locator('.cpnotes').isChecked(), 'working notes unread to start (R374)');
+  const noteAnswer = page.waitForResponse((r) => r.url().includes('/chat/auto-notes'));
+  await page.locator('.cpsw', {has: page.locator('.cpnotes')}).tap();
+  assert((await (await noteAnswer).json()).notes === true, 'the board keeps the choice');
+  await page.waitForFunction(() => { const n = document.querySelector('.cpnotes'); return n.checked && !n.disabled; }, null, {timeout: 5000});
   await page.locator('.cpwhichopen').tap();
   await page.locator('.cpprojs input[type=checkbox]').first().waitFor({state: 'visible', timeout: 5000});
   const ticks = await page.evaluate(() => [...document.querySelectorAll('.cpprojs label')].map((l) => [l.textContent, l.querySelector('input').checked]));

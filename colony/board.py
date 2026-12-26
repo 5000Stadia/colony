@@ -6335,6 +6335,9 @@ PLAYER = """
     + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Show and read Roadmap, Library and Showcase notices in the player</span></span>"
     + "<input type='checkbox' class='cpstatus' role='switch' aria-label='Automatically read status updates'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<span class='cpstatuserror' role='alert' hidden>Couldn’t save. Try again.</span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Read working notes</b><span>Also read the note Chat leaves open when a turn stops before its reply</span></span>"
+    + "<input type='checkbox' class='cpnotes' role='switch' aria-label='Automatically read working notes'><span class='cptoggle' aria-hidden='true'></span></label>"
+    + "<span class='cpnoteserror' role='alert' hidden>Couldn’t save. Try again.</span>"
     + "<button type='button' class='cplink cpwhichopen'>Projects in Auto<span><small class='cpwhichn'></small> ›</span></button>"
     + "<button type='button' class='cplink cpsetopen'>Voice, speed, mode<span>›</span></button>"
     + "<button type='button' class='cplink cpheardopen'>History<span>›</span></button></div>"
@@ -6381,7 +6384,7 @@ PLAYER = """
   const begun = () => { const t = Date.parse(L.since); return t && Date.now() - t < 3 * 86400e3 ? ' The line began ' + when(L.since) + ': replies from before then count as heard.' : ''; };
   const row = (x, info) => { const li = document.createElement('li'); li.dataset.id = id(x);
     const a = document.createElement('span'); a.className = 'cpat'; a.textContent = when(x.at);
-    const w = document.createElement('span'); w.className = 'cpwords'; const b = document.createElement('b'); b.textContent = (info && info.name) || '';
+    const w = document.createElement('span'); w.className = 'cpwords'; const b = document.createElement('b'); b.textContent = ((info && info.name) || '') + (x.note ? ' · working note' : '');
     w.append(b, document.createTextNode(' ' + x.w)); li.append(a, w); return li; };
   const paintQueue = (button, on) => {
     if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on)); };
@@ -6498,6 +6501,7 @@ PLAYER = """
     }
     $('.cpauto').checked = aloud();
     if (!savingStatus) $('.cpstatus').checked = !!L.statusSince;
+    if (!$('.cpnotes').disabled) $('.cpnotes').checked = !!L.notes;
     const names = L.names || {}, all = Object.keys(names).length, left = (L.out || []).filter((k) => k in names).length;
     $('.cpautofrom').textContent = 'Reads oldest first, from ' + (left ? (all - left) + ' of ' + all + ' projects' : 'every project');
     $('.cpwhichn').textContent = left ? (all - left) + ' of ' + all : 'All';
@@ -6610,6 +6614,13 @@ PLAYER = """
     target.checked = !!L.statusSince;
     savingStatus = target.disabled = false;
     changed(); tag = ''; look();
+  });
+  on($('.cpnotes'), 'change', async ({target}) => {
+    target.disabled = true; $('.cpnoteserror').hidden = true;
+    const r = await fetch('/chat/auto-notes', {method: 'POST', body: new URLSearchParams({on: target.checked ? '1' : '0'})}).catch(() => null);
+    const got = r && r.ok ? await r.json().catch(() => null) : null;
+    if (got) L.notes = got.notes; else $('.cpnoteserror').hidden = false;
+    target.checked = !!L.notes; target.disabled = false; tag = ''; look();
   });
   on($('.cpsetopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpset').hidden = false; sets(); });
   on($('.cpheardopen'), 'click', () => { $('.cpmain').hidden = true; $('.cpheard').hidden = false; heardList(); });
@@ -8490,6 +8501,12 @@ def _marked(kept, row, at):
     elif how == "folded" and k:                  # a working note folded with the work: out of the line, never "recent"
         kept["marks"].setdefault(k, how)
         kept["folded"].add(k)
+    elif how == "leftopen" and k:                # the note Chat shows in a turn that said nothing else: Auto may read it (R374)
+        if kept["marks"].get(k) == "folded":
+            del kept["marks"][k]
+            kept["folded"].discard(k)
+            kept["leftopen"].add(k)
+            kept["reopened"] += 1
     elif how == "wide" and k:                    # a reply to a broadcast, never "recent"
         kept["wide"].setdefault(k, set()).add(row.get("at"))
     elif how == "unwide" and k:
@@ -8514,7 +8531,7 @@ def _marked(kept, row, at):
 def heard_state(root):
     """The project's heard parts, Clears, broadcast marks and explicit queue, with their reversals applied."""
     return _record(Path(root) / ".board" / "heard.jsonl",
-                   lambda: {"marks": {}, "cleared": {}, "undone": set(), "clears": {}, "recent": [], "folded": set(),
+                   lambda: {"marks": {}, "cleared": {}, "undone": set(), "clears": {}, "recent": [], "folded": set(), "leftopen": set(),
                             "wide": {}, "reopened": 0, "queue": {}, "queued_parts": {}}, _marked)
 
 
@@ -8672,14 +8689,17 @@ def _feed_file(root, st, since):
                     try:
                         # Each batch fits the native Chat reader's tail and entry limits. Its turn continues in st.
                         evs = chat.events(st["provider"], scratch)
-                        notes = []
-                        rows = _parts_of(evs, st, since, known, [], root, notes)
+                        notes, left = [], []
+                        rows = _parts_of(evs, st, since, known, [], root, notes, left)
                         if rows:
                             append_rows(root, "line.jsonl", rows)
                             known.update(r["k"] for r in rows)
                         notes = [k for k in notes if k in known]
                         if notes:                # out of the line, as Chat folds them; one being read ends as marked elsewhere
                             append_rows(root, "heard.jsonl", [{"k": k, "how": "folded", "at": now(), "dev": "colony"} for k in notes])
+                        left = [k for k in left if k in known]
+                        if left and _voices().get("notes_since"):
+                            append_rows(root, "heard.jsonl", [{"k": k, "how": "leftopen", "at": now(), "dev": "colony"} for k in left])
                     finally:
                         chat.forget(scratch)
                     out.seek(0)
@@ -8711,16 +8731,19 @@ def _feed_file(root, st, since):
             scratch.unlink(missing_ok=True)
 
 
-def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
+def _parts_of(evs, st, since, known, fresh, root=None, folded=None, left=None):
     """A transcript's new events, as the line's rows: its prose part by part with the keys and times Chat gives them (a
     turn begun by the person's message, colony's or a compaction, its items counted in order), going on from the turn
-    the last look ended in. What colony's notices carried over a refresh is never read aloud."""
+    the last look ended in. What colony's notices carried over a refresh is never read aloud. `left` takes the last
+    working note of each turn that ended having said nothing else, the one Chat leaves open."""
     out, have, t = [], {r["k"] for r in fresh}, st.get("turn")
     for kind, text, at in evs:
         if kind == "queued":
             continue                         # sent mid-turn, not taken up yet: listed after all, never a turn's start
         if kind in ("you", "colony", "compact"):
             previous = (t.get("last") or t["at"]) if t else ""
+            if left is not None and t and t.get("note") and not t.get("notes") and not t.get("told") and not t.get("carry"):
+                left.append(t["note"])
             t = {"at": at, "n": 0, "last": "",
                  "carry": kind == "colony" and text.lstrip().startswith("[colony] Context carry-over (")}
             if kind == "colony" and (prompt := _wide_prompt(text.lstrip())):
@@ -8741,9 +8764,11 @@ def _parts_of(evs, st, since, known, fresh, root=None, folded=None):
         if kind == "step" and t.get("notes"):          # work went on after them: they were working notes (a_note)
             if folded is not None:
                 folded.extend(t["notes"])
-            t["notes"] = []
+            t["note"], t["notes"] = t["notes"][-1], []
         elif kind == "say" and a_note(text):
             t.setdefault("notes", []).append(k)
+        elif kind == "say":
+            t["told"] = True
         if kind != "say" or t.get("carry") or not t["at"] or k in known or k in have or iso_epoch(when) < since:
             continue
         if words := spoken_text(text, root):
@@ -8833,6 +8858,8 @@ def line(plist, dev="", arm=""):
     if PERSONS_LOOK.get():
         feed_all(plist, wait=False)
     since, items, info = iso_epoch(line_since()), [], {}
+    settings = _voices()
+    noted = iso_epoch(settings.get("notes_since"))
     with _RECLOCK:
         got = [(str(i), root, line_rows(root), heard_state(root)) for i, root in enumerate(plist) if Path(root).exists()]
         # a notice colony gave them all is answered by each: none of those replies is read among the projects
@@ -8850,13 +8877,16 @@ def line(plist, dev="", arm=""):
                 if r.get("broadcast") in wide:
                     same.append(k)
                     continue
-                if r["e"] < since:
+                note = k in hs["leftopen"]
+                if r["e"] < since or (note and not 0 < noted <= r["e"]):
                     continue
                 if r["t"] not in mine:
                     words = first_words(speak_items(r["w"], root, titles))
                     mine[r["t"]] = {"p": p, "t": r["t"], "b": [], "at": r["at"], "w": words, "e": r["e"]}
                     if boundaries:
                         mine[r["t"]]["slot"] = 2 * bisect_left(boundaries, r["pos"])
+                    if note:
+                        mine[r["t"]]["note"] = True
                 it = mine[r["t"]]
                 it["b"].append([k, r["at"]])
             if same and PERSONS_LOOK.get():
@@ -8882,12 +8912,11 @@ def line(plist, dev="", arm=""):
     # every project's, since a document or a reply heard before comes from one with nothing waiting
     colors = {p: PALETTE.get(colour(root)) or PALETTE["green"] for p, root, _, _ in got}
     # every project by name, for the player's choice of those Auto reads (R275), and those it leaves out
-    settings = _voices()
     out = set(settings["out"])
     return {"since": line_since(), "ready": voice.ready(), "total": len(items), "projects": info, "colors": colors,
             "names": {p: name_of(root) for p, root, _, _ in got},
             "out": [p for p, root, _, _ in got if str(Path(root).resolve()) in out],
-            "statusSince": settings.get("status_since", ""), "pace": settings.get("pace"),
+            "statusSince": settings.get("status_since", ""), "notes": bool(noted), "pace": settings.get("pace"),
             "line": [{k: v for k, v in x.items() if k != "e"} for x in items]}
 
 
@@ -9337,12 +9366,13 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
         elif t["from"] == "compact":
             out.append("<div class='msg colony'>The conversation was compacted here</div>")
         run, last_step = [], max((j for j, (kind, _) in enumerate(t["items"]) if kind == "step"), default=-1)
-        notes = {j for j, (kind, text) in enumerate(t["items"]) if kind == "say" and j < last_step and a_note(text)}
+        notes, left_open = {j for j, (kind, text) in enumerate(t["items"]) if kind == "say" and j < last_step and a_note(text)}, None
         # a turn never folds all it said: where every line was a working note (a turn at work, or one cut short by the
         # next message), the latest stays open. With none open, the turn showed only "Ran 9 commands", and ↩ and copy
         # under it had nothing to take (the person, 2026-11-10: the reply button did nothing)
         if notes and all(j in notes for j, (kind, _) in enumerate(t["items"]) if kind == "say"):
-            notes.discard(max(notes))
+            left_open = max(notes)                      # and says what it is (R374): it read as a reply, though Auto left it out
+            notes.discard(left_open)
         for j, (kind, text) in enumerate(t["items"] + [("end", "")]):
             # a working note (one short line, work going on after it) folds with the work around it; the newest line of
             # a turn at work has nothing after it yet, so it shows until more work comes
@@ -9372,7 +9402,7 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
                     words = html.unescape(re.sub(r"<[^>]*>", "", blocks)).split(None, 8)
                     quote = " ".join(words[:8]) + ("…" if len(words) > 8 else "")
                     source = f" data-reply='{e(quote)}'" if quote else ""
-                out.append(f"<div class='say' data-t='{k}' data-k='s{k}-{j}' data-at='{e(when)}'{source}>{shown_text}</div>")
+                out.append(f"<div class='say{' noted' if j == left_open else ''}' data-t='{k}' data-k='s{k}-{j}' data-at='{e(when)}'{source}>{shown_text}</div>")
         if any(kind == "say" for kind, _ in t["items"]):
             out.append(f"<div class='turnacts'><button class='copy' data-t='{k}' aria-label='Copy this reply'>{ICONS['copy']}</button>"
                        f"<button class='reply' data-t='{k}' aria-label='Reply to this'>{ICONS['reply']}</button>"
@@ -9604,6 +9634,7 @@ def _voices():
     from . import voice
     return {"voice": v.get("voice") or voice.DEFAULT, "pins": v.get("pins") or {},
             **({"status_since": v["status_since"]} if iso_epoch(v.get("status_since")) else {}),
+            **({"notes_since": v["notes_since"]} if iso_epoch(v.get("notes_since")) else {}),
             **({"pace": v["pace"]} if v.get("pace") in PACES else {}),
             "out": [x for x in v.get("out") or [] if isinstance(x, str)]}
 
@@ -9618,6 +9649,19 @@ def set_auto_status(on):
     home().mkdir(parents=True, exist_ok=True)
     (home() / "voice.json").write_text(json.dumps(v, indent=1))
     return v.get("status_since", "")
+
+
+def set_auto_notes(on):
+    """Whether Auto also reads the working note Chat leaves open where a turn said nothing else (R374, the person's ask,
+    Dec 26): off until they turn it on, one choice for every device; only what is said from then on."""
+    v = _voices()
+    if on:
+        v.setdefault("notes_since", now())
+    else:
+        v.pop("notes_since", None)
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / "voice.json").write_text(json.dumps(v, indent=1))
+    return bool(on)
 
 
 def auto_reads(root, on=None):
@@ -17582,6 +17626,11 @@ class Handler(BaseHTTPRequestHandler):
             if on not in ("0", "1"):
                 return self._send(400, b"expected 0 or 1")
             return self._send(200, json.dumps({"statusSince": set_auto_status(on == "1")}).encode())
+        if path == "/chat/auto-notes":                   # whether Auto reads the working note Chat leaves open (R374)
+            on = values.get("on", [""])[0]
+            if on not in ("0", "1"):
+                return self._send(400, b"expected 0 or 1")
+            return self._send(200, json.dumps({"notes": set_auto_notes(on == "1")}).encode())
         if path == "/chat/auto":                         # a project ticked in or out of what Auto reads (R275)
             plist = projects(registry())
             try:
@@ -18667,6 +18716,9 @@ body:has(.qeditor) .gc, body:has(.qeditor) .composer, body:has(.qeditor) .cplaye
 .chat a.shot { display:block; margin-top:8px } .chat a.shot img { display:block; max-width:100%; max-height:420px; border-radius:12px;
   border:1px solid var(--line) } .chat a.file { display:inline-block; padding:2px 10px; border-radius:999px; background:var(--sunk) }
 .chat .say { overflow-wrap:anywhere } .chat .say p { margin:0 0 10px } .chat .say p:last-child { margin-bottom:0 }
+/* the working note left open in a turn that stopped before its reply (R374): its words as ever, named and set aside */
+.chat .say.noted { display:flex; flex-direction:column; border-left:2px solid var(--line); padding-left:12px }
+.chat .say.noted::after { content:'Working note'; order:-1; color:var(--muted); font-size:12.5px; margin-bottom:2px }
 .chat .say pre { overflow-x:auto; padding:10px; border-radius:8px; background:var(--sunk); font-size:13px }
 .chat .say h3 { font-size:16px; margin:12px 0 6px }
 .chat details.ran > summary { list-style:none; cursor:pointer; color:var(--muted); font-size:15px; padding:4px 0 }
