@@ -3097,8 +3097,8 @@ def main(argv=None):
     p.add_argument('--check', help="with --define, what the person does to look at it, in plain words (open it, try one "
                    "thing): their card shows it as For you to look at. Not your own tests: those go in --checks")
     p.add_argument('--mode', choices=('approval', 'check-in'),
-                   help="with --define, how the version is settled (approval unless named; a version restated "
-                   "keeps its own)")
+                   help="with --define, a label kept with the version; it changes nothing about who settles it: "
+                   "your own checks do, unless an item is at [?] or the person sent the version back (then --ready --ask)")
     p.add_argument('--words', help="with --define, the person's own words for it; with --define naming the milestone of "
                    "the version under way, paused, they restate what done means for it in place (its items stay as they "
                    "are); with --items naming its items and more approved ones of its milestone, paused or not, they add "
