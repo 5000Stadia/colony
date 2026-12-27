@@ -17,8 +17,9 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
 .workspace #computer .uwin:target { outline:2px solid var(--board-accent); outline-offset:4px; border-radius:6px }
 .workspace .bandpop { border-radius:18px; padding:12px; width:min(500px, calc(100vw - 16px)); line-height:1.3 }
 .workspace .bandshade { background:rgba(5,15,19,.53) }
-.ws-heading { display:flex; justify-content:space-between; align-items:center; font-size:18px; font-weight:720; margin-bottom:8px }
-.ws-heading button, .ws-extra:is(button) { min-height:44px; font-size:13px; padding:6px 12px; border:0; border-radius:10px; font-weight:700;
+.ws-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:18px; font-weight:720; margin-bottom:8px }
+.ws-heading .ws-add { display:flex; align-items:center; margin-left:auto; text-decoration:none; white-space:nowrap }
+.ws-heading :is(button,.ws-add), .ws-extra:is(button) { min-height:44px; font-size:13px; padding:6px 12px; border:0; border-radius:10px; font-weight:700;
   background:var(--sunk); color:var(--board-accent); cursor:pointer }
 .ws-search { width:100%; min-height:44px; padding:8px 12px; border:1px solid var(--line); border-radius:12px;
   color:var(--ink); background:var(--bg); font-size:16px; margin-bottom:8px }
@@ -54,9 +55,10 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
 .workspace nav .proj.on .pace-mark.turbo.rest { color:color-mix(in srgb,var(--card) 55%,transparent) }
 .workspace .navrow .proj { margin:0; overflow:hidden }
 .workspace nav .bandlist { border-radius:12px; color:var(--board-accent); font-weight:700 }
+.workspace nav .bandlist[aria-expanded=true] { color:var(--card) }
 @media (min-width:701px) {
   .workspace nav { display:flex; flex-direction:column; gap:6px; width:236px; padding:10px }
-  .workspace nav :is(.proj,.navfoot,.sline,.hair,.bandlist) { flex-shrink:0 }
+  .workspace nav :is(.proj,.navadd,.navfoot,.sline,.hair,.bandlist) { flex-shrink:0 }
   .workspace nav .navfoot a { justify-content:flex-start }
   .workspace nav .bandlist { order:-3; min-height:44px; margin:0 }
   .workspace nav .hair { order:-2 }
@@ -105,6 +107,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace nav .navrow:not(:has(.proj)) { display:contents }
   .workspace nav .navrow .proj { min-width:96px; max-width:168px; flex:1 0 auto; min-height:48px; border-radius:11px;
     align-items:center; justify-content:center; padding:4px 8px; font-size:13px; line-height:1.25 }
+  .workspace nav .navadd { width:48px; border-radius:11px; background:var(--sunk) }
   .workspace nav .navrow .proj.ws-boundary { position:relative; margin-left:11px; overflow:visible }
   .workspace nav .navrow .proj.ws-boundary::before { content:''; position:absolute; left:-8px; width:1px; height:28px;
     background:color-mix(in srgb,var(--muted) 60%,transparent) }

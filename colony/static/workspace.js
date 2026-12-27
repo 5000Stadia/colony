@@ -211,7 +211,8 @@ window.boardWorkspace = (() => {
       activity(); nav.addEventListener('colony-activity', activity);
       const heading = el('div', 'ws-heading', 'Switch projects'), close = el('button', '', 'Close');
       close.addEventListener('click', () => { list.click(); list.focus({preventScroll:true}); });
-      heading.append(close); menu.prepend(heading);
+      const add = el('a', 'ws-add', '+ Add project'); add.href = '/add';
+      heading.append(add, close); menu.prepend(heading);
       const filter = el('input', 'ws-search'); filter.type = 'search'; filter.placeholder = 'Find a project';
       filter.setAttribute('aria-label',filter.placeholder);
       menu.querySelector('.bandsort').before(filter);

@@ -17072,7 +17072,9 @@ class FrontPageTest(BoardBase):
                          "the bar: the Inbox, a link to each of its parts (R208), and Settings")
         # Overview still has the usage summary below the projects. Its usage link opens the full page.
         home = board.home_page(board.registry())
-        self.assertIn("href='/add'>+ Add project</a>", home, "Add project is at the front page's foot")
+        row = side.split("<div class='navrow'>")[1]
+        self.assertEqual(home.count("href='/add'"), 1, "one place on the page, not again at its foot")
+        self.assertLess(row.rindex("class='project-label'"), row.index("<a class='navadd' href='/add'"), "after the last project")
         self.assertIn("<section id='usage'>", home)
         self.assertLess(home.index("id='home'"), home.index("<section id='usage'>"), "under the projects")
         self.assertIn("href='/models'", board.settings_page(board.registry()), "Models is reached from Settings")
@@ -25093,6 +25095,8 @@ const assert = require('node:assert/strict');
         assert.equal(await roadmap.evaluate(a=>getComputedStyle(a).transform),'none');
         assert.equal(await roadmap.locator('svg').evaluate(s=>getComputedStyle(s).transform),'matrix(0, 1, -1, 0, 0, 0)');
         assert.equal(await roadmap.locator('rect[width="6"][height="6"]').count(),3);
+        // The states set below are the test's own: on a busy machine the board's next reading would come and take them back.
+        await page.evaluate(() => { clearInterval(pollTimer); pollAbort?.abort(); });
         const strip = await page.locator('.navrow').evaluate(row => {
           const chips = [...row.querySelectorAll('.proj')];
           const top = document.querySelector('.ws-grid').getBoundingClientRect().top;
@@ -25172,13 +25176,22 @@ const assert = require('node:assert/strict');
         await page.evaluate(() => new Promise(requestAnimationFrame));
         assert.deepEqual(await waveSamples(),[1,1]);
         await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.evaluate(() => { pollTimer = setInterval(poll, 2500); });
       }
       assert.equal(await text.inputValue(),'first draft');
       await tap('#composer .gccc');
       await tap('#composer .gclist button:has-text("ferns")');
       await tap('#composer .gccc');
       await page.locator('#composer input[type=file]').setInputFiles({name:'example.txt',mimeType:'text/plain',buffer:Buffer.from('trial')});
+      // Add a project: after the last one in the row, whatever order they take, and in the menu's heading.
+      assert.deepEqual(await page.locator('.navrow').evaluate(row => {
+        const back = [...row.querySelectorAll('.proj')].reverse();
+        delete row.dataset.touched; delete row.arrangeProjects; reorder(back.map(a => ['p',a.dataset.p]));
+        const now = [...row.querySelectorAll('.proj, .navadd')];
+        return [now.pop().className, now.every((a,i) => a === back[i])];
+      }),['navadd',true]);
       await tap('.bandlist');
+      assert.deepEqual(await page.locator('.bandpop .ws-heading > *').evaluateAll(ns => ns.map(n => n.textContent)),['+ Add project','Close']);
       await page.locator('.ws-search').fill('fern');
       assert.equal(await page.locator('.bandrow:visible').count(),1);
       await tap('.bandrow:visible');

@@ -4083,14 +4083,13 @@ def home_page(reg, told=""):
 
 def home_foot(reg):
     """The front page's foot, where the All projects page was (the person, 2026-11-27: one Projects page, the usage
-    card brought in as it was): the weeks' use split by project, the archived folded to a line as Resting is, what
-    ended consoles left running, and Add project."""
+    card brought in as it was): the weeks' use split by project, the archived folded to a line as Resting is, and what
+    ended consoles left running."""
     plist = projects(reg)
     here = computer_html(plist)
     return ((f"<section id='usage'>{tokens_html(brief=True)}</section>" if plist else "")
             + (f"<section id='computer'>{here}</section>" if here else "")
-            + archived_shelf(folded=True) + left_shelf()
-            + "<p class='homeadd'><a class='go' href='/add'>+ Add project</a></p>")
+            + archived_shelf(folded=True) + left_shelf())
 
 
 def computer_html(plist, *, test_slots=False):
@@ -4659,6 +4658,10 @@ def sidebar(reg, pid):
         side += [c.replace("class='proj", "class='proj pinchip", 1) for c in chips] if here == PINNED else chips
     # the front page first: on a phone it is a slim bar of its own above the band, the board's links at its right;
     # Overview, not Projects (the person, Nov 29: the page holds more than the projects now, usage and this computer)
+    if listed:                                  # after the last project, where one more would go; the menu's heading has it too
+        side.append("<a class='navadd' href='/add' title='Add a project' aria-label='Add a project'><svg viewBox='0 0 24 24' "
+                    "width='20' height='20' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' "
+                    "aria-hidden='true'><path d='M12 5v14M5 12h14'/></svg><span>Add project</span></a>")
     side.insert(0, f"<a class='proj home{' on' if pid == HOME_PAGE else ''}' href='/'><span class='pname'>Overview</span></a>")
     from . import providers as pv, usage
     for k, prov in pv.PROVIDERS.items():
@@ -4670,7 +4673,7 @@ def sidebar(reg, pid):
     # project, its count glowing, shown while anything does
     # (R188) the count that glows is what needs them; what is ready to try shows beside it, quietly
     # (R200) the bar is the Inbox, always in view with its count, and Settings: Reports is Catch me up on the front page,
-    # Add project is at the foot of the front page, Connections and Models are rows of Settings (none opened in two weeks)
+    # Add project is at the end of the projects' row, Connections and Models are rows of Settings (none opened in two weeks)
     # (R200) what colony itself asks has a count of its own, the third, outlined: it doesn't make the Inbox glow
     # (R208) each of the three kinds its own icon, its count in a bubble on it
     own = own_rows()
@@ -8120,7 +8123,7 @@ function reorder(nav) {
   row.arrangeProjects?.(els);
   const now = [...row.children].filter((x) => els.includes(x));
   if (now.every((x, j) => x === els[j])) return;
-  const end = row.querySelector(':scope > div.sline, :scope > .navfoot');
+  const end = row.querySelector(':scope > .navadd, :scope > div.sline, :scope > .navfoot');
   // each box slides from where it was to its new place, the one that stirred snapping in at the left (R135)
   const was = new Map(els.map((x) => [x, x.getBoundingClientRect()]));
   els.forEach((x) => row.insertBefore(x, end));
@@ -19559,7 +19562,7 @@ details.chatlive > summary::-webkit-details-marker { display:none } details.chat
 .composer { position:sticky; bottom:12px; z-index:30; display:flex; align-items:flex-end; gap:8px; max-width:760px; margin:14px auto 0;
   padding:8px 8px 8px 14px; border:1px solid var(--line); border-radius:24px; background:var(--card); box-shadow:0 2px 12px rgba(0,0,0,.08) }
 .composer { flex-wrap:wrap; padding:8px 8px 6px 14px; border-radius:22px } .composer textarea { flex:1 1 100% }
-.composerbar { flex:1 1 100%; display:flex; align-items:center; gap:6px; margin-left:-6px }
+.composerbar { flex:1 1 100%; min-width:0; display:flex; align-items:center; gap:6px; margin-left:-6px }
 .composerbar .gap { flex:1 } .composerbar .aloud { display:flex; align-items:center; gap:5px; margin:0; color:var(--muted); font-size:13px;
   white-space:nowrap } .composerbar .aloud input { width:18px; height:18px; margin:0 }
 .composerbar .rate, .composerbar select { height:30px; min-height:30px; padding:0 10px; border-radius:999px; background:var(--sunk);
@@ -20157,6 +20160,8 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
 .dot { position:absolute; top:6px; right:8px; width:8px; height:8px; border-radius:50%; background:var(--flag) }
 .st.done { color:var(--muted) } .st.doing { color:var(--accent); font-weight:600 } .st.todo { color:var(--ink) }
 .navfoot .short { display:none } nav .navrow { display:contents }
+.navadd { display:flex; align-items:center; gap:8px; min-height:40px; padding:4px 10px; border-radius:8px; color:var(--board-accent);
+  font-size:14px; font-weight:600; text-decoration:none } .navadd svg { flex:none } .navadd:is(:hover,:focus-visible) { background:var(--sunk) }
 /* A phone: the sidebar becomes one row of chips (dot, name, waiting count), then + and ⚙; it scrolls sideways. */
 @media (max-width: 700px) { body { display:block }
   nav { width:auto; border-right:0; border-bottom:1px solid var(--line); padding:0; white-space:nowrap }
@@ -20167,6 +20172,7 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
   /* names at the top of their tabs, with room kept under them for helpers' signs: a sign coming or going moves no
      name and no page (the person's picture, Dec 10: a name centred in its tab jumped up as its signs came) */
   nav .navrow::-webkit-scrollbar { display:none } nav .navrow .proj { flex-direction:column; align-items:flex-start; justify-content:flex-start; padding-top:7px; padding-bottom:4px; min-height:50px } nav .navrow .rename-project { display:none }   /* renamed from its page's title */
+  .navadd { flex:none; justify-content:center; width:48px; padding:0; border-radius:0; background:var(--card) } .navadd span { display:none }
   nav .pinjump:not([hidden]) { display:flex; position:absolute; left:52px; bottom:4px; z-index:2; width:34px; height:34px;
     align-items:center; justify-content:center; border-radius:50%; border:1px solid var(--line); background:var(--card);
     box-shadow:0 2px 8px rgba(0,0,0,.18); font-size:15px; padding:0; cursor:pointer }
