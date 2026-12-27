@@ -2146,7 +2146,7 @@ def left_answers(root):
     """The person's answers left for the agent's next turn (R214) and not yet handed over, oldest first."""
     # Internal updates share the delivery timing. Only the person's replies and decisions belong
     # in their chat queue. A tap without a comment leaves the wording of the decision to Colony.
-    return [n for n in notes(root) if n.get("low") and not n["delivered_at"] and not n["addressed_at"]
+    return [n for n in notes(root) if n.get("low") and not n["delivered_at"] and not n["addressed_at"] and n.get("kind") != "chat-keep"
             and (n["author"] == "person" or n.get("kind") in ("approved", "not-yet", "checkpoint-decision"))]
 
 
@@ -2160,7 +2160,7 @@ def delivered(root, handed, own=()):
     ids = {n['id'] for n in handed}
     for n in notes(root) if ids else ():
         if n['id'] in ids and n.get('taken_back'):
-            add_note(root, n['anchor'], n['taken_back'], author='colony', urgent=True)
+            _tell_taken_back(root, n['anchor'], n['taken_back'], [n])
     for n in own:
         append(root, 'notes.jsonl', dict(type='addressed', of=n['id'], at=now(),
                                        text='Recorded as this agent’s own change; no notification needed.'))
@@ -3003,6 +3003,14 @@ def take_back_answer(root, gate_id, text):
                         "and put right what you began on that answer.", {"gate": gate_id, "item": g.get("item")})
 
 
+def _tell_taken_back(root, anchor, text, said):
+    # Undo on a Keep, like Keep itself, waits for the next turn, even if delivery crossed the Undo.
+    if len(said) == 1 and said[0].get("kind") == "chat-keep":
+        add_note(root, {"unkept": said[0]["id"]}, text, author="colony", low=True)
+    else:
+        add_note(root, anchor, text, author="colony", urgent=True)
+
+
 def take_back_notes(root, idents, text, anchor=None):
     """Close the notes that carried what the person took back (R376). Where one had reached the agent, text tells it,
     mid-turn too, as it may be at work on it; otherwise it never hears of either."""
@@ -3012,7 +3020,7 @@ def take_back_notes(root, idents, text, anchor=None):
             append(root, "notes.jsonl", {"type": "addressed", "of": n["id"], "at": now(), "text": "Taken back by the person.",
                                          **({} if n["delivered_at"] else {"taken_back": text})})
     if any(n["delivered_at"] or n["addressed_at"] for n in said):
-        add_note(root, anchor, text, author="colony", urgent=True)
+        _tell_taken_back(root, anchor, text, said)
 
 
 def withdraw_gate(root, gate_id, why):
@@ -9400,6 +9408,11 @@ def _carry_fold(key, root, k, said):
             f"<div>{chat_prose((m[1] if m else said).strip(), key, root)}</div></details>")
 
 
+def _keep_button(key):
+    return (f"<button type='button' class='chatkeep' data-keep='{e(key)}' aria-pressed='false' "
+            f"aria-label='Keep on the Clipboard' title='Keep on the Clipboard'>{ICONS['keep']}</button>")
+
+
 def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
     """The conversation, as the app shows one: the person's messages, the agent's prose in full, each run of work
     between folded to a line (Ran 6 commands), colony's own notices small; then what it is doing now. The latest
@@ -9470,10 +9483,11 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
             said, passed = forward_fold(said)          # another project's reply they forwarded, folded the same way
             fold = passed + fold
             out.append(f"<div class='msg you'>" + (f"<div class='re'>↩ {e(to.group(1))}</div>" if to else "")
-                       + f"{live_addresses(e(said), key)}{fold}{shots}{said_at(t['at'])}</div>")
+                       + f"{live_addresses(e(said), key)}{fold}{shots}{said_at(t['at'])}{_keep_button('y' + t['at'])}</div>")
         elif t["from"] == "queued":                      # sent mid-turn, not yet taken up
             said, passed = forward_fold(t["text"])
-            out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>{live_addresses(e(said), key)}{passed}</div>")
+            out.append(f"<div class='msg you pending queued' title='queued: it reaches the agent within this turn'>"
+                       f"{live_addresses(e(said), key)}{passed}{_keep_button('y' + t['at'])}</div>")
         elif t["from"] == "colony" and t["text"].lstrip().startswith("[colony] Context carry-over ("):
             # what it wrote down before a context refresh: one line, opened to read; never read aloud
             said = "\n\n".join(x for kind, x in t["items"] if kind in ("say", "carry"))
@@ -9527,6 +9541,7 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
         if any(kind == "say" for kind, _ in t["items"]):
             out.append(f"<div class='turnacts'><button class='copy' data-t='{k}' aria-label='Copy this reply'>{ICONS['copy']}</button>"
                        f"<button class='reply' data-t='{k}' aria-label='Reply to this'>{ICONS['reply']}</button>"
+                       f"{_keep_button(t['at'])}"
                        # ▷ alone: it holds the reply as it is read and goes on where it stopped; Auto is the line's (R123)
                        f"<button class='listen' data-t='{k}' aria-label='Read this reply aloud'>{ICONS['play']}</button>"
                        f"<button type='button' class='readqueue' data-t='{k}' aria-label='Queue this reply for Auto' "
@@ -9728,6 +9743,7 @@ def tasks_html(tasks, shown=15):
 # would not match.
 _SVG = "<svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>{}</svg>"
 ICONS = {"copy": _SVG.format("<rect x='8' y='8' width='12' height='12' rx='2.5'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/>"),
+         "keep": _SVG.format("<path d='M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4z'/>"),
          "play": _SVG.format("<path d='M7 4.5v15l12.5-7.5z'/>"),
          "stop": _SVG.format("<rect x='6' y='6' width='12' height='12' rx='2' fill='currentColor'/>"),
          "load": _SVG.format("<path class='spin' d='M12 3.5a8.5 8.5 0 1 0 8.5 8.5'/>"),
@@ -10084,23 +10100,24 @@ CHAT = """
   workTime();
   // caught on the way down: a scroll inside a part (the floating Needs you scrolls in itself) never reaches the window
   ['touchstart', 'touchmove', 'scroll', 'wheel'].forEach((t) => window.addEventListener(t, () => { moving = Date.now(); }, {passive: true, capture: true}));
+  // An answer in progress waits. Keep reattaches its own filled fields once the keyboard is down.
+  const writingHere = () => [...box.querySelectorAll('textarea:not(.keeptitle)')].some(t => t.value.trim()) ||
+    box.contains(document.activeElement) && document.activeElement.matches('textarea, select, input:not(.keeprow input)');
   async function refresh() {
     if (refreshLeft || !box.isConnected || document.documentElement.classList.contains('media-open') || Date.now() - moving < 1200) return;
     if (refreshing) { refreshAgain = true; return; }
-    // an answer being written in the conversation (to what it needs of the person) is never redrawn away
-    if ([...box.querySelectorAll('textarea')].some((t) => t.value.trim()) || box.contains(document.activeElement) &&
-        document.activeElement.matches('textarea, select, input')) return;
+    if (writingHere()) return;
     refreshing = true; refreshAbort = new AbortController();
     const checked = Date.now();
     try {
-      const r = await fetch('/chat/feed?p=' + key + (shown ? '&n=' + shown : '') + (to ? '&to=' + encodeURIComponent(to) : ''), {cache: 'no-store', signal: refreshAbort.signal,
+      const reachTo = to || box.querySelector('[data-keep-to]')?.dataset.keepTo;
+      const r = await fetch('/chat/feed?p=' + key + (shown ? '&n=' + shown : '') + (reachTo ? '&to=' + encodeURIComponent(reachTo) : ''), {cache: 'no-store', signal: refreshAbort.signal,
         headers: tag ? {'If-None-Match': tag} : {}});
       if (refreshLeft || !box.isConnected) return;
       if (r.status === 304) return lost(checked);
       if (!r.ok) return;
       const html = await r.text(); if (refreshLeft || !box.isConnected || document.documentElement.classList.contains('media-open')) return;
-      if (Date.now() - moving < 1200 || [...box.querySelectorAll('textarea')].some((t) => t.value.trim()) ||
-          box.contains(document.activeElement) && document.activeElement.matches('textarea, select, input')) return;
+      if (Date.now() - moving < 1200 || writingHere()) return;
       tag = r.headers.get('ETag') || ''; if (html === last) return lost(checked);
       // a part being read stays in view as replies land under it: the page keeps its place rather than following them
       const open = [...box.querySelectorAll('details[open]')].map((d) => d.dataset.k), end = stick && !box.querySelector('.say.reading'), was = lastBottom();
@@ -10108,8 +10125,8 @@ CHAT = """
       // what the reader is looking at stays where it is, though the oldest turns above drop away as new ones come
       const seen = [...box.querySelectorAll('[data-k]')].find((x) => x.getBoundingClientRect().bottom > 0);
       const mark0 = seen && [seen.dataset.k, seen.getBoundingClientRect().top];
-      // and where they were in a part that scrolls in itself (Needs you), should it come in new
-      const inner = [...box.querySelectorAll('details[data-k]')].filter((d) => d.scrollTop).map((d) => [d.dataset.k, d.scrollTop]);
+      // and where they were in a part that scrolls in itself (Needs you or Keep), should it come in new
+      const inner = [...box.querySelectorAll('details[data-k], .keeplist')].filter((d) => d.scrollTop).map((d) => [d.dataset.k, d.scrollTop]);
       // only what changed is redrawn: a part already there stays as it is (a picture is not loaded again, so nothing
       // blinks or shifts), the rest comes in new
       const t = document.createElement('template'); t.innerHTML = last = html;
@@ -10120,7 +10137,7 @@ CHAT = """
         .replace(/<span class="media-pdf-preview"[^>]*>[\\s\\S]*?<\\/span>/g, '<span class="media-pdf-preview"></span>')
         .replace(/(<span data-work-start="[^"]+">)[^<]*/g, '$1')
         .replace(/^(<details[^>]*?) style="[^"]*"/, '$1').replace(/ data-on="play"| data-p="false"/g, '')
-        .replace(/(class="readqueue"[^>]* aria-pressed=)"true"/, '$1"false"');
+        .replace(/(class="(?:readqueue|chatkeep)"[^>]* aria-pressed=)"true"/g, '$1"false"');
       [...box.children].forEach((c) => { if (!c.classList.contains('mine')) {
         const k = as(c.outerHTML); have.set(k, (have.get(k) || []).concat([c])); } });
       const throttle = box.querySelector('#chat-throttle');
@@ -10128,10 +10145,10 @@ CHAT = """
         if (n.id === 'chat-throttle' && throttle) return throttle;
         const same = have.get(as(n.outerHTML)); return same && same.length ? same.shift() : n;
       }));
-      workTime(); keep(); lost(checked); if (window.colonyPlayer) window.colonyPlayer.placed();
+      workTime(); keep(); lost(checked); restoreKeeps(); if (window.colonyPlayer) window.colonyPlayer.placed();
       open.forEach((k) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = true; });
       shut.forEach((k) => { const d = k && box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d) d.open = false; });
-      inner.forEach(([k, top]) => { const d = box.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (d && !d.scrollTop) d.scrollTop = top; });
+      inner.forEach(([k, top]) => { const d = box.querySelector(`[data-k="${CSS.escape(k)}"]`); if (d && !d.scrollTop) d.scrollTop = top; });
       const again = mark0 && !end && box.querySelector(`[data-k="${CSS.escape(mark0[0])}"]`);
       const moved = again ? again.getBoundingClientRect().top - mark0[1] : 0;
       if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
@@ -10161,6 +10178,7 @@ CHAT = """
   new MutationObserver(busy).observe(box, {childList: true}); ta.addEventListener('input', busy); file.addEventListener('change', busy);
   const down = document.getElementById('toend');
   const where = () => { down.hidden = atEnd(); };
+""" + (Path(__file__).parent / "static" / "keep.js").read_text() + """
   window.addEventListener('scroll', where, {passive: true});
   main?.addEventListener('colony-chat-ready', () => { if (stick) toEnd(); ended(); where(); }, {once: true});
   main?.addEventListener('colony-work-bands', () => {
@@ -17212,7 +17230,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             upload = None
             # a Clear names every part it takes: a long day's line runs past what a form holds
-            most = (1 << 20) if urllib.parse.urlparse(self.path).path in ("/chat/heard", "/line/summary") else 64 * 1024
+            most = (1 << 20) if urllib.parse.urlparse(self.path).path in ("/chat/heard", "/line/summary", "/clip/keep") else 64 * 1024
             length = min(int(self.headers.get("Content-Length") or 0), most)
             body_text = self.rfile.read(length).decode("utf-8", "replace")
             values = urllib.parse.parse_qs(body_text, keep_blank_values=True)
@@ -17240,6 +17258,39 @@ class Handler(BaseHTTPRequestHandler):
                 if len(self._card_receipts) > 128:
                     self._card_receipts.pop(next(iter(self._card_receipts)))
 
+    def _keep_chat(self, reg, path, form, values):
+        from . import clipboard
+        p, roots = form.get("p", ""), projects(reg)
+        if not re.fullmatch(r"[0-9]{1,9}", p) or int(p) >= len(roots) or not roots[int(p)].is_dir():
+            return self._send(404, b"No such project.")
+        root = roots[int(p)]
+        if any(len(v) != 1 for v in values.values()):
+            return self._send(400, b"Give each field once.")
+        undo = path == "/clip/unkeep"
+        try:
+            rows = json.loads(form.get("ids" if undo else "rows", ""))
+        except (ValueError, RecursionError):
+            return self._send(400, b"Could not read those ideas.")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 40:
+            return self._send(400, b"Choose 1 to 40 ideas at a time.")
+        try:
+            if undo:
+                clipboard.unkeep(root, rows)
+                return self._send(204, b"")
+            source = form.get("from", "").strip()
+            if not source or len(source) > 120:
+                return self._send(400, b"Choose a message in Chat.")
+            ideas = []
+            for r in rows:
+                if (not isinstance(r, dict) or not isinstance(r.get("title"), str) or not isinstance(r.get("line", ""), str)
+                        or len(r.get("line", "")) > 300 or not isinstance(r.get("open", False), bool)):
+                    return self._send(400, b"Give each idea a title and up to 300 characters of detail.")
+                ideas.append(dict(title=r["title"], line=r.get("line", ""), later=not r.get("open")))
+            made = clipboard.add_many(root, ideas, by="person", source=source)
+            return self._send(200, json.dumps(dict(ids=[i["id"] for i in made], href=clip_address(root), undo=UNDO_FOR)).encode())
+        except (OSError, ValueError) as err:
+            return self._send(409, str(err).encode())
+
     def _post_form(self, path, form, values, upload):
         if 'model_pick' in form:
             value = form['model_pick']
@@ -17254,6 +17305,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_registry(reg)
             return self._send(204, b"")
         reg = registry()
+        if path in ("/clip/keep", "/clip/unkeep"):
+            return self._keep_chat(reg, path, form, values)
         if path == '/resume-restored':
             if len(values.get('key', [])) != 1 or not random_secrets.compare_digest(
                     form.get('key', ''), page_sig(home(), home() / 'restore-hold.json')):
@@ -20236,6 +20289,7 @@ body.typing .thumb, body.gctyping .thumb, html.media-open .thumb, html.answering
     max-height:calc(100dvh - var(--stko, 64px) - 120px) }
 }
 """ + (Path(__file__).parent / "static" / "workspace.css").read_text()
+CSS += (Path(__file__).parent / "static" / "keep.css").read_text()
 
 
 def _marks():
