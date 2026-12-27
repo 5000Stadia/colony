@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -367,15 +368,19 @@ Ideas: 1 (colony clip show --ideas). Library: Tools 3, Beds 2 (colony pins HEADI
             "deleted": [{"id": "C4", "title": "Old", "line": "", "comments": []}]}).replace("</", "<\\/"))
         return pin, gate
 
-    def serve(self):
+    def server(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def serve(self):
+        base = self.server()
         class Stay(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *a): return None
         def get(path):
             try:
-                with urllib.request.build_opener(Stay).open(f"http://127.0.0.1:{server.server_address[1]}{path}") as r:
+                with urllib.request.build_opener(Stay).open(base + path) as r:
                     return r.status, "", r.read().decode()
             except urllib.error.HTTPError as err:
                 return err.code, err.headers.get("Location"), ""
@@ -425,6 +430,113 @@ Ideas: 1 (colony clip show --ideas). Library: Tools 3, Beds 2 (colony pins HEADI
         self.assertFalse(drafts.named(self.root, "clip", self.root / "ROADMAP.md"))
         clipboard.off(self.root, "C1")
         self.assertFalse(drafts.named(self.root, "clip", letter))
+
+    # ------------------------------------------------ Keep in Chat
+
+    def test_keep_can_be_retried_if_its_note_could_not_be_written(self):
+        self.new()
+        with patch.object(board, "add_note", side_effect=OSError("No space")), self.assertRaises(OSError):
+            clipboard.add_many(self.root, [{"title": "Mint"}], by="person")
+        clipboard.add_many(self.root, [{"title": "Mint"}], by="person")
+        self.assertEqual([i["title"] for i in clipboard.load(self.root)["items"]], ["Mint", "Water the beds"])
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_keep_from_chat_posts_once_and_undo_takes_back_only_that_batch(self):
+        base = self.server()
+        def post(rows, path="keep", headers=None, project="0"):
+            data = urllib.parse.urlencode({"p": project, "from": "turn", "ids" if path == "unkeep" else "rows": json.dumps(rows)})
+            request = urllib.request.Request(base + "/clip/" + path, data.encode(), headers or {"Origin": base})
+            try:
+                with urllib.request.urlopen(request) as response:
+                    return response.status, json.loads(response.read() or "null")
+            except urllib.error.HTTPError as error:
+                return error.code, error.read().decode()
+
+        ideas = [{"title": "One", "line": "First.", "open": True}, {"title": "Two", "open": False}]
+        self.assertEqual(post(ideas, headers={"Origin": "https://elsewhere.invalid"})[0], 403)
+        self.assertEqual(post(ideas, headers={"X-Colony-Audit": "read-only"})[0], 403)
+        for p in ("", "-1", "1", "none"):
+            self.assertEqual(post(ideas, project=p)[0], 404)
+        for rows in ([], {}, "text", [1], ideas * 21, [{"title": 1}], [{"title": "a", "line": "x" * 301}],
+                     [{"title": "a", "open": "false"}], ideas + [{"title": ""}], [{"title": "a" * 201}]):
+            self.assertIn(post(rows)[0], (400, 409))
+        self.assertEqual(self.notes(), [])
+        status, got = post(ideas)
+        self.assertEqual((status, got), (200, {"ids": ["C1", "C2"], "href": board.clip_address(self.root), "undo": 600}))
+        self.assertEqual((self.item()["line"], self.item().get("later"), self.item("C2")["later"]), ("First.", None, True))
+        self.assertEqual(self.last()["anchor"]["chat"], "turn")
+        self.assertEqual(board.left_answers(self.root), [], "no second copy in Chat as a pending answer")
+        self.new()
+        self.assertEqual(post(["C1"], "unkeep")[0], 409)
+        self.assertEqual(post(["C3"], "unkeep")[0], 409)
+        self.assertEqual(post(got["ids"], "unkeep")[0], 204)
+        self.assertEqual([i["id"] for i in clipboard.load(self.root)["items"]], ["C3"])
+        self.assertEqual(clipboard.closed(self.root), [])
+        self.assertEqual(board.open_notes(self.root), [])
+        self.assertEqual(len(self.notes()), 1)
+        status, got = post([{"title": "Water", "line": "🌱" * 300}] * 40)
+        self.assertEqual((status, len(got["ids"])), (200, 40), "even when a form goes past 64 KiB")
+
+    def test_unkeep_spares_later_work_and_tells_the_agent_quietly_if_it_heard(self):
+        clipboard.add_many(self.root, [{"title": name} for name in ("Pots", "Beds", "Soil", "Seeds")], by="person")
+        board.delivered(self.root, self.notes())
+        clipboard.say(self.root, "C2", "Done.")
+        clipboard.change(self.root, "C3", line="Peat-free.")
+        self.ask("C4")
+        ids = ["C1", "C2", "C3", "C4"]
+        clipboard.unkeep(self.root, ids)
+        self.assertEqual(clipboard.load(self.root)["items"], [])
+        self.assertEqual({i["id"] for i in clipboard.closed(self.root)}, {"C2", "C3", "C4"})
+        self.assertEqual(clipboard.named(self.root, "C2")["comments"][0]["text"], "Done.")
+        self.assertEqual(clipboard.named(self.root, "C3")["line"], "Peat-free.")
+        self.assertFalse(board.due(board.gates(self.root)[0]))
+        clipboard.back(self.root, "C2")
+        clipboard.unkeep(self.root, ids)
+        self.assertEqual(self.item("C2")["title"], "Beds", "a second Undo leaves the restored item alone")
+        [notice] = board.open_notes(self.root)
+        self.assertTrue(notice["low"] and notice["quiet"] and not notice.get("urgent"))
+        self.assertIn("C1, C2, C3, C4", notice["text"])
+
+    def test_unkeep_expires_and_a_delivery_crossing_it_stays_quiet(self):
+        with patch.object(board, "now", return_value="2026-12-01T01:00:00Z"):
+            clipboard.add_many(self.root, [{"title": "Pots"}], by="person")
+        with patch.object(board, "now", return_value="2026-12-01T01:10:01Z"):
+            with self.assertRaises(ValueError):
+                clipboard.unkeep(self.root, ["C1"])
+        self.assertEqual(self.item()["title"], "Pots")
+        handed = self.notes()
+        with patch.object(board, "now", return_value="2026-12-01T01:09:59Z"):
+            clipboard.unkeep(self.root, ["C1"])
+        board.delivered(self.root, handed)
+        self.assertTrue(self.last()["low"])
+        self.assertIn("took back", self.last()["text"])
+
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "isolated Chrome/Playwright mounts are needed")
+    def test_keep_in_chat_on_phone_and_at_a_desk(self):
+        plants = ["Mint", "Oregano", "Thyme", "Basil", "Parsley", "Fennel", "Chives", "Sage", "Lavender", "Dill", "Sorrel", "Rosemary"]
+        ideas = "\n".join(f"{n}. **{name}** — {line}" for n, (name, line) in enumerate(zip(plants, [
+            "Give it a pot of its own.", "Train it over the edge of a sunny bed.", "Let it fill the gaps between stones.",
+            "Sow indoors in spring.", "Give it some shade.", "Leave space for the tall stems.", "Divide clumps in autumn.",
+            "Choose a dry spot.", "Line the path.", "Sow several times.", "Pick young leaves.", "Keep it near the kitchen."]), 1))
+        replies = [ideas, "Plant after the last frost. Check the forecast first.",
+                   "- **Herbs**\n  - Mint\n  - Dill\n- **Fruit** — Try raspberries.",
+                   "```python\nprint('Mint')\n```", "| Herb | Pots |\n|---|---|\n| Mint | 2 |",
+                   "**In spring** sow seeds.\n\n**In summer** pick leaves.",
+                   "\n".join(f"- Bed {n} in the garden" for n in range(21)),
+                   "A quiet spot by the gate will give all the young plants more shelter than the path. Then wait."]
+        path = Path(self.tmp.name) / "chat.jsonl"
+        events = []
+        for n, reply in enumerate(replies):
+            events.extend([dict(type="user", timestamp=f"2026-10-24T10:{n:02}:00Z",
+                                message={"role": "user", "content": "Plan a herb garden." if n == 0 else "What else could we try?"}),
+                           dict(type="assistant", timestamp=f"2026-10-24T10:{n:02}:30Z",
+                                message={"role": "assistant", "content": [{"type": "text", "text": reply}], "usage": {"input_tokens": 32000}})])
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+        atomic_json(context.file(self.root, "context-session.json"), {"provider": "claude", "id": "garden", "path": str(path)})
+        run = subprocess.run(["node", Path(__file__).with_name("keep_browser.js"), self.server(), path],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(clipboard.load(self.root)["items"], [])
 
     # ------------------------------------------------ the agent's commands
 

@@ -249,17 +249,58 @@ def add(root, title, line="", *, by, later=False, help=False, direction="", link
     return i
 
 
-def add_many(root, rows, *, by):
+def _as_kept(i):
+    """Recognise an untouched item on Undo without keeping a second copy of its words."""
+    return hashlib.sha256(json.dumps(i, sort_keys=True).encode()).hexdigest()
+
+
+def add_many(root, rows, *, by, source=""):
     """Several at once (Keep, under a reply in Chat), each {title, line, later}, with one note for all of them."""
     if not rows:
         return []
-    with _change(root) as d:
+    with _lock(root):
+        d = load(root)
         made = [_new(root, d, {k: r.get(k) or ("" if k != "later" else False) for k in ("title", "line", "later")}) for r in rows]
-        d["items"][0 if by == "person" else len(d["items"]):0] = made
-    if by == "person":
-        _tell(root, "The person kept these from Chat on the clipboard:\n"
-              + "\n".join(f"- {i['id']}{' (an idea, for later)' if i.get('later') else ''}: {i['title']}" for i in made))
+        if by != "person":
+            d["items"].extend(made)
+            _write(root, d)
+            return made
+        _write(root, dict(d, items=made + d["items"]))
+        # The note is also the receipt for Undo. If it can't be written the person can retry from the sheet.
+        try:
+            anchor = {"chat": source, "kept": {i["id"]: _as_kept(i) for i in made}}
+            board.add_note(root, anchor, "The person kept these from Chat on the clipboard:\n"
+                           + "\n".join(f"- {i['id']}{' (an idea, for later)' if i.get('later') else ''}: {i['title']}" for i in made),
+                           author="person", kind="chat-keep", low=True)
+        except OSError:
+            _write(root, d)
+            raise
     return made
+
+
+def unkeep(root, ids):
+    """Take back exactly one Keep. An item someone has worked on goes to the Archive with that work."""
+    with _lock(root):
+        notes = board.notes(root)
+        note = next((n for n in reversed(notes) if n.get("kind") == "chat-keep"
+                     and list(n["anchor"]["kept"]) == ids), None)
+        if not note or board.undo_over(note["at"]):
+            raise ValueError("That Keep can’t be undone here any more.")
+        # A second tap must leave alone even an item brought back from the Archive since the first.
+        if note.get("taken_back") or any((n["anchor"] or {}).get("unkept") == note["id"] for n in notes):
+            return
+        d = load(root)
+        before = note["anchor"]["kept"]
+        taken = [i for i in d["items"] if i["id"] in before]
+        for i in taken:
+            d["items"].remove(i)
+            if _as_kept(i) != before[i["id"]]:
+                _withdraw(root, i, "The person took back Keep in Chat.")
+                i["closed"] = {"at": board.now(), "by": "person", "why": "Undid Keep in Chat."}
+                d["closed"].append(i)
+        _write(root, d)
+        board.take_back_notes(root, [note["id"]], "The person took back what they kept from Chat on the clipboard: "
+                              + ", ".join(ids) + ".")
 
 
 # ---------------------------------------------------------------- one item changed, by either side
@@ -418,7 +459,7 @@ def marks(i):
     said = [c for c in i.get("comments") or [] if not c.get("edit")]
     return [m for m, on in (("needs the person", i.get("asked")),
                             ("they could help" + (f": {i['help']}" if isinstance(i.get("help"), str) else ""), i.get("help")),
-                            ("their comment unanswered", said and said[-1]["by"] == "person"),
+                            ("they answered" if said and said[-1].get("gate") else "their comment unanswered", said and said[-1]["by"] == "person"),
                             ("hidden from them", i.get("hidden"))) if on]
 
 

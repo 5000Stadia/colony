@@ -1,0 +1,59 @@
+
+/* Chat's bookmark and the sheet it opens in place. The bubble keeps its own height. */
+.chat .msg.you:has(.chatkeep) { position:relative }
+.chat .msg.you .chatkeep { position:absolute; right:100%; bottom:0; padding:0; color:var(--muted); background:transparent;
+  display:grid; place-items:center }
+.chat .msg.you .chatkeep svg { width:17px; height:17px }
+@media (hover:hover) {
+  .chat .msg.you:not(:hover, :focus-within) .chatkeep[aria-pressed=false] { opacity:0 }
+  .chat .msg.you .chatkeep:hover { color:var(--accent) }
+}
+.chat .turnacts { align-items:center }
+.chat .turnacts button { margin-top:0 }
+.chat .chatkeep { -webkit-tap-highlight-color:transparent }
+.chat .chatkeep:is([aria-pressed=true], :active), .chat .msg.you .chatkeep[aria-pressed=true] { color:var(--accent) }
+.chat .chatkeep[aria-pressed=true] svg { fill:currentColor }
+.chat .msg.you .chatkeep, .chat .turnacts .chatkeep { width:44px; height:44px; flex:none }
+@media (max-width:700px) {
+  .chat .turnacts { gap:0; margin-inline:-12px -8px }
+  .chat .turnacts button { width:44px; height:44px; flex:none }
+  .chat .turnacts .ctx { padding-right:0; font-size:10px; overflow:hidden; text-overflow:ellipsis }
+  .chat .turnacts .stamp { padding-right:0; font-size:10px }
+  .chat .turnacts .ctx + .stamp { margin-left:5px }
+}
+@media (max-width:389px) {
+  .chat .turnacts { display:grid; grid-template-columns:repeat(4,44px) 1fr; margin-right:0 }
+  .chat .turnacts .ctx { grid-column:1/5; grid-row:2; margin-right:auto; margin-left:8px }
+  .chat .turnacts .stamp { grid-column:5; grid-row:2; justify-self:end }
+}
+.chat .keepsheet { border:1px solid var(--line); border-radius:16px; background:var(--card); overflow:hidden; margin-top:-8px;
+  font-size:14px; line-height:1.4; min-width:0 }
+.chat .keephead, .chat .keepfoot, .chat .keptline { display:flex; align-items:center; padding:0 10px; gap:4px }
+.chat .keephead { padding-left:16px; padding-top:4px; min-height:44px }
+.chat .keephead b { flex:1; font-size:15px; font-weight:650 }
+.chat .keephint { margin:-3px 16px 12px; color:var(--muted); font-size:13px }
+.chat .keepsheet button, .chat .keptline button { background:transparent; color:var(--accent); font-size:14px; font-weight:600;
+  padding:0 8px; min-height:44px; min-width:44px; margin:0 }
+.chat .keeplist { max-height:min(40dvh,340px); overflow-y:auto; border-block:1px solid var(--line) }
+.chat .keeprow:not([hidden]) { display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:start;
+  padding:5px 9px 5px 0 }
+.chat .keeprow + .keeprow { border-top:1px solid var(--line) }
+.chat .keeprow label { display:grid; place-items:center; width:44px; height:44px; cursor:pointer; margin:0 }
+.chat .keeprow input { margin:0; width:19px; height:19px; accent-color:var(--accent) }
+.chat .keeptitle { display:block; min-width:0; width:100%; min-height:44px; padding:10px 6px; margin:0;
+  font-family:inherit; font-weight:600; font-size:16px; line-height:1.4; resize:none; field-sizing:content; border:none;
+  background:transparent; color:var(--ink); border-radius:7px; overflow-wrap:anywhere }
+.chat .keeptitle:focus { outline:2px solid var(--accent); background:var(--bg) }
+.chat .keepline { grid-column:2/-1; color:var(--muted); font-size:14px; padding:0 6px 6px; overflow-wrap:anywhere }
+.chat .keeprow:has(input:not(:checked)) :is(.keeptitle, .keepline) { color:var(--muted) }
+.chat .keeplist > button { width:100%; border-top:1px solid var(--line) }
+.chat .keeprow .keepopen { border:1px solid color-mix(in srgb,var(--muted) 45%,var(--card)); padding:0 12px; margin-left:6px;
+  border-radius:22px; color:var(--muted) }
+.chat .keeprow .keepopen[aria-pressed=true], .chat .keepfoot .keepgo { color:var(--card); background:var(--accent); border-color:var(--accent) }
+.chat .keepsheet button:disabled { opacity:.45; cursor:default }
+.chat .keepfoot { padding:9px 12px; justify-content:space-between }
+.chat .keepfoot .quiet { color:var(--muted) }
+.chat .keepfoot .keepgo { min-width:110px; padding:0 20px; border-radius:22px; font-size:15px }
+.chat .keeperror:not(:empty) { color:var(--flag); margin:8px 16px 0; overflow-wrap:anywhere }
+.chat .keptline { margin-top:-10px; gap:10px; font-size:14px; color:var(--muted); overflow-wrap:anywhere }
+.chat .keptline a { display:flex; align-items:center; min-height:44px; color:inherit; text-decoration:underline; text-underline-offset:3px }
