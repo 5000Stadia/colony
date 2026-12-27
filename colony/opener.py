@@ -350,10 +350,10 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
         about.append(e(pin["why"]))
     if entry:
         about.append(f"shown {e(board.on_day(entry['at']))}: {e(entry['title'])}")
-    cut = False
+    cut, pdf = False, viewer and how == 'raw' and path.suffix.lower() == '.pdf'
     if viewer and how == 'raw':
         raw = ref(key, rel)
-        body = media.pdf(raw, path.name) if path.suffix.lower() == '.pdf' else media.picture(raw, path.name)
+        body = media.pdf(raw, path.name) if pdf else media.picture(raw, path.name)
     elif how == "folder":
         body = folder_html(key, root, path)
     else:
@@ -390,10 +390,10 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
     exits = (f"<a class='back' href='{e(back)}'>‹ Back to {e(label)}</a>"
              f"<a class='readproject' href='{e(project)}'>Project: {e(board.name_of(root))}</a>")
     download = (f"<a class='readdownload' href='{e(ref(key, rel))}&amp;download=1' download>Download</a>"
-                if path.is_file() else "")
+                if path.is_file() and not pdf else "")       # a PDF has its own, with Print beside it
     out = (f"<div class='readtop readnav' role='navigation' aria-label='Document navigation'>{exits}{download}</div>"
            f"<p class='who readabout'>{' · '.join(about)}</p>"
-           f"{audio}<article class='reader{' plain' if how == 'text' else ''}'>{body}</article>"
+           f"{audio}<article class='reader{' plain' if how == 'text' else ' media-only' if pdf else ''}'>{body}</article>"
            + (f"<p class='sent'>Sent: it reaches {e(to)} as a message.</p>" if sent else "")
            + f"<div class='readfoot'>{comment}<div class='readnav' role='navigation' aria-label='Document navigation'>{exits}</div></div><script>{READER}</script>")
     return board.shell(reg, int(key), out)

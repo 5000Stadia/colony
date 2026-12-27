@@ -41,8 +41,10 @@ const base = process.argv[2], artifacts = process.env.COLONY_TEST_ARTIFACTS;
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways page overflow after rotation');
       if (kind === 'pdf') {
         assert.equal(await page.locator('.media-pdf-page').count(), 3);
-        await page.locator('.media-stage').evaluate(el => { el.scrollTop = el.scrollHeight; });
-        await page.waitForSelector('.media-pdf-page:last-child canvas');
+        // The viewer settles its size a moment after a rotation and restores where it was: a scroll made before then
+        // is taken back, so on a busy machine (1 run in 8 at a load of 25) a single scroll waited for a last page never in view.
+        await page.waitForFunction(() => { const el = document.querySelector('.media-stage'); el.scrollTop = el.scrollHeight;
+          return document.querySelector('.media-pdf-page:last-child canvas'); }, null, {polling: 250});
         assert(await page.locator('.media-content canvas').count() <= 3);
       }
       if (artifacts) { fs.mkdirSync(artifacts, {recursive: true}); await page.screenshot({path: `${artifacts}/${kind}-${index}-zoom3-landscape.png`}); }

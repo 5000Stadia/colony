@@ -41,7 +41,16 @@ def pdf(url, label):
     u, title = html.escape(url, quote=True), html.escape(label, quote=True)
     return (f"<span class='chatmedia' data-media='pdf' data-src='{u}' data-label='{title}'>"
             "<span class='media-pdf-preview' role='img' aria-label='PDF preview'>Loading PDF preview…</span>"
-            f"<a class='file' href='{u}' target='_blank' rel='noopener'>📄 {title}</a>" + expand('PDF') + '</span>')
+            f"<a class='file' href='{u}' target='_blank' rel='noopener'>📄 {title}</a>" + keep(url, label) + expand('PDF') + '</span>')
+
+
+def keep(url, label):
+    """Download and Print, in reach of the PDF itself. Where a phone can share a file, one button stands for both:
+    its own sheet saves and prints (media.js marks the page)."""
+    u, title = html.escape(url + '&download=1', quote=True), html.escape(label, quote=True)
+    return (f"<span class='media-keep'><a class='media-save' href='{u}' download aria-label='Download {title}'>Download</a>"
+            f"<button type='button' class='media-print' aria-label='Print {title}'>Print</button>"
+            f"<button type='button' class='media-share' aria-label='Save or print {title}'>Save or print</button></span>")
 
 
 def table(markup):

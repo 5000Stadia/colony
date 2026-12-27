@@ -10334,7 +10334,7 @@ CHAT = """
   // a part's words for the voice, code left out: a copy apart from the page has no layout, so its innerText ran each
   // paragraph into the next ("twice.A command"), and its sentences could not be told apart; each paragraph, item and
   // heading now ends with a blank line, so a clip is a sentence or two as the voice is meant to start
-  const plain = (els) => els.map((el) => { const c = el.cloneNode(true); c.querySelectorAll('pre, .media-expand, .media-pdf-preview').forEach((p) => p.remove());
+  const plain = (els) => els.map((el) => { const c = el.cloneNode(true); c.querySelectorAll('pre, .media-expand, .media-keep, .media-pdf-preview').forEach((p) => p.remove());
     c.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, blockquote, tr, br').forEach((b) => b.after('\\n\\n'));
     return c.textContent; }).join('\\n\\n').replace(/[*_`#>|]/g, '').trim();
   const KOKORO = box.dataset.voice === '1', picker = document.getElementById('kvoice');

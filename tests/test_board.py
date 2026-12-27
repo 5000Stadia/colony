@@ -22263,6 +22263,9 @@ class ChatMediaTest(BoardBase):
         attached = board.chat_attachments(0, self.root, f'Attached: {self.root}/wide.svg\nAttached: {self.root}/three-pages.pdf')
         self.assertIn("data-media='image'", attached)
         self.assertIn("data-media='pdf'", attached)
+        for said in (text, attached):                  # a PDF can be kept or printed without opening it first
+            self.assertEqual(said.count("class='media-keep'"), 1)
+            self.assertIn("&amp;download=1' download", said)
         outside = board.chat_prose('![secret](/etc/hostname)\n\n[secret](/etc/secret.pdf)\n\n[remote](https://example.com/x.pdf)', 0, self.root)
         self.assertNotIn('data-media=', outside)
         self.assertNotIn('data-src=', outside)
@@ -22309,6 +22312,13 @@ class ChatMediaTest(BoardBase):
                                 capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS phone image, chart and multipage PDF', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
+    def test_a_pdf_in_chat_saves_and_prints(self):
+        result = subprocess.run(['node', str(ROOT / 'tests/media_keep.js'), self.serve_media()], text=True,
+                                capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS a PDF in Chat saves and prints', result.stdout)
 
 
 class ReaderMediaTest(BoardBase):
@@ -22398,7 +22408,7 @@ class ReaderMediaTest(BoardBase):
             self.assertNotIn('viewer=', raw)
             response = urllib.request.urlopen(self.base + raw)
             self.assertEqual(response.headers['Content-Type'], content_type)
-            link = html.unescape(re.search(r"class='readdownload' href='([^']+)' download", page)[1])
+            link = html.unescape(re.search(r"class='(?:readdownload|media-save)' href='([^']+)' download", page)[1])
             self.assertEqual(link, raw + '&download=1')
             download = urllib.request.urlopen(self.base + link)
             self.assertTrue(download.headers['Content-Disposition'].startswith('attachment;'))

@@ -28,6 +28,53 @@ if (!window.colonyMedia) {
     return {canvas, task};
   };
 
+  // A PDF kept or printed. A phone that can share a file does both from its own sheet (an iPhone's print dialog has no
+  // other way in from here); a computer prints from a hidden frame, or in a tab of its own where the browser refuses.
+  const ready = new Map();
+  let frame = null;
+  try {
+    if (matchMedia('(pointer: coarse)').matches && navigator.canShare
+        && navigator.canShare({files: [new File(['x'], 'a.pdf', {type: 'application/pdf'})]})) document.documentElement.classList.add('media-shares');
+  } catch (error) {}
+  const said = (button, text) => { button.dataset.was ||= button.textContent; button.textContent = text || button.dataset.was; };
+  const sharePdf = async (button, source) => {
+    const url = trusted(source); let file = ready.get(url);
+    try {
+      if (!file) {
+        said(button, 'Getting it…');
+        const got = await fetch(url, {credentials: 'same-origin'}); if (!got.ok) throw Error('File unavailable');
+        file = new File([await got.blob()], new URL(url).searchParams.get('f').split('/').pop(), {type: 'application/pdf'});
+      }
+      await navigator.share({files: [file]}); ready.delete(url); said(button);
+    } catch (error) {
+      if (error.name === 'AbortError') { ready.delete(url); said(button); }
+      // A large file can outlast the tap that asked for it: it waits here, and the next tap opens the sheet at once.
+      else if (error.name === 'NotAllowedError' && file) { ready.clear(); ready.set(url, file); said(button, 'Ready: tap again'); }
+      else said(button, 'Could not get it: try again');
+    }
+  };
+  const printPdf = async (button, source) => {
+    const url = trusted(source); let held;
+    try {
+      said(button, 'Getting it…');
+      const got = await fetch(url, {credentials: 'same-origin'}); if (!got.ok) throw Error('File unavailable');
+      held = URL.createObjectURL(new Blob([await got.blob()], {type: 'application/pdf'}));
+      if (frame) { URL.revokeObjectURL(frame.src); frame.remove(); }
+      const mine = frame = document.createElement('iframe'); mine.className = 'media-printing'; mine.setAttribute('aria-hidden', 'true'); mine.tabIndex = -1;
+      // Chrome says the frame has loaded before its PDF viewer can print: asked at once, one Chrome here did nothing.
+      mine.addEventListener('load', () => window.setTimeout(() => {
+        said(button); try { mine.contentWindow.focus(); mine.contentWindow.print(); } catch (error) { window.open(url, '_blank', 'noopener'); }
+      }, 800), {once: true});
+      mine.src = held; document.body.append(mine);
+    } catch (error) { said(button, 'Could not get it: try again'); }
+  };
+  listen(document, 'click', (ev) => {
+    const button = ev.target.closest('.media-print, .media-share'); if (!button) return;
+    const media = button.closest('[data-media]'), source = media ? media.dataset.src : dialog.dataset.src; if (!source) return;
+    ev.preventDefault(); ev.stopPropagation();
+    if (button.classList.contains('media-share')) sharePdf(button, source); else printPdf(button, source);
+  }, true);
+
   // Previews are serial, with at most four retained canvases and no retained PDF documents/workers.
   let previews = Promise.resolve();
   const retained = [], observed = new Set(), previewState = new WeakMap();
@@ -65,7 +112,7 @@ if (!window.colonyMedia) {
 
   dialog = document.createElement('dialog'); dialog.className = 'media-viewer';
   dialog.setAttribute('aria-label', 'Media viewer');
-  dialog.innerHTML = `<div class="media-tools"><span class="media-title"></span><a class="media-download">Download</a><button type="button" class="media-close" aria-label="Close viewer">✕</button>
+  dialog.innerHTML = `<div class="media-tools"><span class="media-title"></span><a class="media-download">Download</a><button type="button" class="media-print">Print</button><button type="button" class="media-share">Save or print</button><button type="button" class="media-close" aria-label="Close viewer">✕</button>
     <div class="media-zooms" aria-label="Zoom">${[1, 1.5, 2, 2.5, 3].map((n) => `<button type="button" data-zoom="${n}" aria-pressed="${n === 1}">${n === 1 ? 'Fit' : n + '×'}</button>`).join('')}</div></div>
     <div class="media-stage" tabindex="0" aria-label="Media, scroll to explore"><div class="media-content"></div></div>`;
   document.body.append(dialog);
@@ -165,7 +212,8 @@ if (!window.colonyMedia) {
     zoom = 1; position = {x: .5, y: 0}; title.textContent = media.dataset.label || 'Chart';
     dialog.querySelectorAll('[data-zoom]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.zoom === 1)));
     content.style.cssText = ''; content.replaceChildren();
-    download.hidden = active === 'table';
+    download.hidden = active === 'table'; dialog.dataset.kind = active; dialog.dataset.src = media.dataset.src || '';
+    dialog.querySelectorAll('.media-share, .media-print').forEach((b) => said(b));
     if (!download.hidden) { const u = new URL(trusted(media.dataset.src)); u.searchParams.set('download', '1'); download.href = u.href; download.download = ''; }
     scroll = {x: scrollX, y: scrollY, anchor: media, top: media.getBoundingClientRect().top}; bodyStyle = {};
     for (const key of ['position', 'top', 'left', 'right', 'width', 'overflow']) bodyStyle[key] = document.body.style[key];
