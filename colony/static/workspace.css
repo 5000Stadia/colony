@@ -197,7 +197,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
 /* The Workspace (workspace_page.py): one tab, a switch between the Clipboard and the Library. In both layouts. */
 .srh { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
 .wsi { flex:none; display:block }
-.project-open { display:inline-flex; align-items:center; gap:8px; min-width:0; min-height:44px; color:inherit; text-decoration:none; border-radius:8px }
+.project-open { display:inline-flex; align-items:center; gap:4px; min-width:0; min-height:44px; margin-block:-10px; color:inherit; text-decoration:none; border-radius:8px }
 .project-open:visited { color:inherit } .project-open > svg { flex:none; color:var(--muted) }
 .project-open:hover .project-label { text-decoration:underline } .project-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 .wspace { margin-top:12px } .wslist { min-width:0; max-width:760px }
