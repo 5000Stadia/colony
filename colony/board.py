@@ -2911,7 +2911,7 @@ def _page_mark(path):
 
 def page_changed(root, gate):
     """What an open card says where the page it asks about isn't as it was when it was asked, so a yes is never given to
-    something else than what was put to them; "" while it is the same."""
+    something else than what was put to them, as HTML; "" while it is the same."""
     page = gate.get("page") or {}
     if gate["answer"] or not page.get("file"):
         return ""
@@ -2922,7 +2922,7 @@ def page_changed(root, gate):
     if mark is None:
         return "The page this asks about is gone."
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
-    return f"The page changed after this was asked: {said_at(at)}."
+    return f"The page has changed since this was asked ({said_at(at)})."
 
 
 def words_alone(root, form):
@@ -12889,7 +12889,7 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
     if bare:
         body = ""
     if changed := page_changed(root, gate):
-        body += f"<p class='due'>{e(changed)}</p>"
+        body += f"<p class='due'>{changed}</p>"
     if gate.get("by") and not gate["answer"]:
         from . import inbox
         by = epoch(gate["by"])

@@ -4038,13 +4038,13 @@ class LibraryTest(BoardBase):
         for way, g in asked.items():
             self.assertEqual(g["page"]["file"], "plan.html", way)
         self.assertEqual({said(g) for g in [*asked.values(), *apart]}, {""}, "as it was asked: nothing said")
-        self.assertNotIn("page changed", drawn())
+        self.assertNotIn("has changed since", drawn())
         (self.root / "plan.html").write_text("three rooms")
         for way, g in asked.items():
-            self.assertRegex(said(g), r"^The page changed after this was asked: .*\d:\d\d", way)
+            self.assertRegex(said(g), r"^The page has changed since this was asked \(<span class='stamp'[^<]*>\d+:\d\d [AP]M</span>\)\.$", way)
         self.assertEqual({said(g) for g in apart}, {""}, "no page of the project's, nothing to compare")
-        self.assertEqual(drawn().count("The page changed after this was asked"), len(asked))
-        self.assertIn("The page changed after this was asked", workspace_page.question(
+        self.assertEqual(drawn().count("The page has changed since this was asked (<span"), len(asked), "drawn, its time not as code")
+        self.assertIn("The page has changed since this was asked (<span", workspace_page.question(
             0, self.root, clipboard.item(self.root, item["id"]), asked["a Clipboard item"] | {"answer": None}))
         (self.root / "plan.html").write_text("two rooms")
         self.assertEqual({said(g) for g in asked.values()}, {""}, "put back as it was: the same page again")
