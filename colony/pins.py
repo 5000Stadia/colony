@@ -30,6 +30,8 @@ def _all(root):
             out.pop(e["of"], None)
         elif e["type"] == "group" and e["of"] in out:
             out[e["of"]] = dict(out[e["of"]], group=e["group"])
+        elif e["type"] == "top" and e["of"] in out:
+            out[e["of"]] = {**{k: v for k, v in out[e["of"]].items() if k != "top"}, **({"top": True} if e["on"] else {})}
         elif e["type"] == "archive" and e["of"] in out:
             out[e["of"]] = dict(out[e["of"]], archived=e)
         elif e["type"] == "restore" and e["of"] in out:
@@ -104,6 +106,20 @@ def add(root, target, title="", why="", by="person", kind=None, group="", announ
 def regroup(root, pin_id, group):
     """Under another heading (empty: none)."""
     board.append(root, FILE, {"type": "group", "of": pin_id, "group": group.strip(), "at": board.now()})
+
+
+def top(root, pin_id, on=True, by="person"):
+    """Keep it at the top of the Library, or no longer (R379)."""
+    board.append(root, FILE, {"type": "top", "of": pin_id, "on": bool(on), "at": board.now(), "by": by})
+
+
+def headings(root):
+    """The named headings in use, each with how many it holds, the fullest first."""
+    counts = {}
+    for p in pins(root):
+        if p.get("group"):
+            counts[p["group"]] = counts.get(p["group"], 0) + 1
+    return sorted(counts.items(), key=lambda x: -x[1])
 
 
 def save_upload(root, filename, data):

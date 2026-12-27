@@ -1,5 +1,5 @@
 """A draft the person changes where they read it (R378): a page of the Library names the markdown files that may be
-changed from it, and one of those, opened from that page, is read a paragraph at a time, each to tap and change or
+changed from it, or an item of the clipboard does (R379), and one of those, opened from that page, is read a paragraph at a time, each to tap and change or
 comment on. A save writes that one paragraph into the file; the agent hears of it as a note holding what stood there
 and what stands there now. Any other file reached unpinned stays read-only (opener.page)."""
 import hashlib
@@ -19,10 +19,14 @@ e = board.e
 
 
 def named(root, page, path):
-    """Whether this page, kept in the Library, names this markdown file as a draft to change from it."""
+    """Whether this page, kept in the Library, or an open item of the clipboard ("clip"), names this markdown file as a
+    draft to change from it."""
     if not page or path.suffix.lower() not in (".md", ".markdown") or not path.is_file():
         return False
     root = Path(root).resolve()
+    if page == "clip":
+        from . import clipboard
+        return bool(clipboard.draft_of(root, path.relative_to(root).as_posix()))
     rel = page.relative_to(root).as_posix()
     if not any(p["kind"] != "url" and p["target"] == rel for p in pins.pins(root)):
         return False
@@ -179,7 +183,7 @@ def body(root, key, path, page):
     made = [(n, "\n".join(lines[a:b])) for n, (a, b) in enumerate(parts(lines))]
     out = "".join(part_html(n, raw, key, root, path.parent, said.pop(mark(raw), ())) for n, raw in made)
     loose = "".join(f"<p class='dsaid'><small>{e(who)}</small>{e(text)}</p>" for rows in said.values() for who, text in rows if text)
-    about = {"p": str(key), "f": rel, "from": page.relative_to(Path(root).resolve()).as_posix()}
+    about = {"p": str(key), "f": rel, "from": page if page == "clip" else page.relative_to(Path(root).resolve()).as_posix()}
     return (f"<div class='draft' data-about='{e(json.dumps(about))}'><p class='dhint'>Tap a paragraph to change its words or comment on it.</p>"
             + (f"<div class='dloose'>{loose}</div>" if loose else "") + out + f"</div><script>{SCRIPT}</script>")
 

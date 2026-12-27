@@ -3,7 +3,7 @@
 Close each topic within your reply once the conversation moves on and you no longer need its details.
 
 First go back over it for each idea the person raised that was neither built, planned nor dropped by them. Save each
-as its own line where you both look: your shared clipboard if the project has one, else `## Later` in `ROADMAP.md`.
+on your shared Clipboard: `colony clip add "TITLE" --idea`.
 In a long brainstorm do this as each idea passes, and end the reply by naming what you saved.
 
 - `colony topic-closed --settled "what it settled"`

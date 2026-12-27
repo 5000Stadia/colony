@@ -450,8 +450,28 @@ def topic_carry(topics):
     return '\n\n'.join(parts)
 
 
-def restoration_budget(carry):
-    return max(0, min(TAIL_BUDGET, OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(carry.encode())))
+def clipboard_carry(root, limit=None):
+    """The project's Clipboard as its agent gets it back (R379), read as it is handed over: kept with the topics, it
+    would be as old as they are. Whatever is wrong with it, a restoration goes ahead."""
+    from . import clipboard
+    try:
+        return clipboard.carry(root, clipboard.CARRY if limit is None else min(limit, clipboard.CARRY))
+    except Exception:
+        return 'The Clipboard (.board/clipboard.json) could not be read: colony clip show says why.' if limit is None or limit > 100 else ''
+
+
+def restoration_budget(carry, root):
+    """What is left for the recent exchanges, beside the carry-over and the Clipboard."""
+    return max(0, min(TAIL_BUDGET, OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(carry.encode())
+                      - len(clipboard_carry(root).encode())))
+
+
+def clipboard_open(root):
+    from . import clipboard
+    try:
+        return clipboard.has(root)
+    except Exception:
+        return False
 
 
 def restoration_slot(st, session_id):
@@ -555,7 +575,7 @@ def before_compact(root, key, payload):
             if (key == 'codex' and snap.get('turn') and snap.get('current') is None
                     and not snap.get('turn_input', True)):
                 tail_snap = dict(snap, turn=None)
-            recent = tail(tail_snap, restoration_budget(job.get('carry') or ''),
+            recent = tail(tail_snap, restoration_budget(job.get('carry') or '', root),
                           skip_pending=job.get('automatic', False), source=s['path'])
         except ValueError as err:
             # Never interrupt a native emergency compaction. Keep the source recoverable.
@@ -583,17 +603,19 @@ def historical(root, job, *, omit_carry=False):
     carry = ('The native summary already retains this carry-over (in its summary, or the messages it kept word for word); '
              'its text is not repeated here.' if omit_carry else
              f"Carry-over recorded {job.get('written') or 'before this refresh'}:\n{job.get('carry') or '(none)'}")
-    text = (opening + 'Do not redo actions from these exchanges. Current user instructions take precedence. '
+    head = (opening + 'Do not redo actions from these exchanges. Current user instructions take precedence. '
             + ('' if job.get('from_provider') else
                'The carry-over may predate the native summary; use that summary for newer progress. ')
             + 'Read the current Vision, roadmap, notes and gates for durable project state. Recent sections: colony history. '
             'Search all sections: colony history --search WORDS. An item\'s dates and history: colony history --item R#.\n'
             + with_discussion(carry, job.get('discussion')) + '\n\n')
-    text += '\n\n'.join(m['text'] if m['role'] == 'trimmed' else m['role'] + ' (verbatim historical text):\n' + m['text']
+    text = '\n\n'.join(m['text'] if m['role'] == 'trimmed' else m['role'] + ' (verbatim historical text):\n' + m['text']
                         for m in job.get('tail', []))
     if job.get('tail_deferred'):
         text += '\n\nThe complete recent exchange is retained in ' + job['source'] + '; ' + job['tail_deferred']
-    return text
+    # what is open goes on from the agent's own topics; it gives way where the list grew since the exchanges were chosen
+    clip = clipboard_carry(root, OUTPUT_BUDGET - len((head + text).encode()) - 2)
+    return head + (clip + '\n\n' if clip else '') + text
 
 
 def restored(root, st, slot='job'):
@@ -694,6 +716,7 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
                                  f'The closing lines share {CLOSED_BUDGET:,} bytes.')
             topics['closed'] = base + note
         carry = topic_carry(topics)
+        has_open = bool(topics.get('open') or clipboard_open(root))      # its Clipboard says what is open (R379)
         discussion = topics.get('discussion') or history.current_span(root, s['path'], program(root))
         if discussion:
             topics['discussion'] = discussion
@@ -702,7 +725,7 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
         if ahead:
             job.update(carry=carry, written=written, discussion=discussion)
             try:                                             # a longer carry-over leaves less room for the exchanges
-                job['tail'] = tail(snap, restoration_budget(carry), skip_pending=True, source=s['path'])
+                job['tail'] = tail(snap, restoration_budget(carry, root), skip_pending=True, source=s['path'])
                 job.pop('tail_deferred', None)
             except ValueError as err:
                 job.update(tail=[], tail_deferred=str(err))
@@ -712,7 +735,7 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
             if not pending:
                 job = st['job'] = dict(id=secrets.token_hex(8), session=s['id'], closed=True, before=tokens,
                                        reason='topic closed')
-            job.update(phase='ready', carry=carry, written=written, has_open=bool(topics.get('open')), discussion=discussion)
+            job.update(phase='ready', carry=carry, written=written, has_open=has_open, discussion=discussion)
             if note is not None:
                 log(root, job, 'topic closed', 'parked' if parked else 'settled')
         atomic_json(file(root), st)
@@ -720,7 +743,7 @@ def close_topic(root, note=None, parked=False, *, open_text=None):
         return ('Open topics recorded. ' + small).rstrip()
     said = ('Closed. Your program is already compacting this conversation; the closing goes with it.' if ahead else
             f'Closed. Colony refreshes your context at your next pause ({tokens // 1000}k tokens now).')
-    if not topics.get('open'):
+    if not has_open:
         said += (' Before ending this reply, run colony topic-closed --open "where each open topic stands and its open '
                  'question", or colony topic-closed --open "nothing open".')
     return said
@@ -1336,7 +1359,7 @@ def _tick(root, check):
             return
         snap = transcript(s)
         try:
-            recent = tail(snap, min(budget, restoration_budget(job.get('carry') or '')), source=s['path'])
+            recent = tail(snap, min(budget, restoration_budget(job.get('carry') or '', root)), source=s['path'])
         except ValueError as err:
             blocked_on_turn(str(err), snap)
             job.update(phase='deferred', reason=str(err))
@@ -1613,7 +1636,7 @@ def _unasked(root, job, s, why):
             carry = unasked_carry(root, s, saved, why)
             job.update(written=board.now(), unasked=why, saved_at=saved.get('at'))
         try:
-            recent = unanswered_tail(snap, restoration_budget(carry), s['path'])
+            recent = unanswered_tail(snap, restoration_budget(carry, root), s['path'])
         except ValueError as err:
             recent, job['tail_deferred'] = [], str(err)
         job.update(carry=carry, tail=recent, source=s['path'], asked=time.time(), phase='moving')
@@ -1675,13 +1698,13 @@ def _move(root, job, s):
             opened, _, closed = carry.partition('\n' + CLOSED_HEADING + '\n')
             lines = dict.fromkeys((closed + '\n' + saved['closed']).strip().splitlines())
             carry = opened.rstrip() + '\n\n' + CLOSED_HEADING + '\n' + '\n'.join(lines)
-        cap = OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(details.encode()) - 2
+        cap = OUTPUT_BUDGET - RESTORATION_OVERHEAD - len(details.encode()) - 2 - len(clipboard_carry(root).encode())
         if len(carry.encode()) > cap:
             carry = _cut(carry, cap - 3) + '…'
         job['carry'] = carry + '\n\n' + details
         snap = transcript(s)
         _, window = occupancy(root, s, snap)
-        budget = min(restoration_budget(job['carry']), int((window or 200_000) * .08))
+        budget = min(restoration_budget(job['carry'], root), int((window or 200_000) * .08))
         try:
             job['tail'] = (unanswered_tail(snap, budget, s['path']) if job.get('unasked')
                            else tail(snap, budget, source=s['path']))

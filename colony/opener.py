@@ -224,18 +224,26 @@ def return_ref(root, view='overview', fragment='', lib=''):
 
 def from_page(root, named):
     """The project's own web page a link says it is on, or None. A page is sandboxed, so its links carry no referrer:
-    one that wants the way back to itself adds from=, its path in the project."""
+    one that wants the way back to itself adds from=, its path in the project. "clip" is the project's Clipboard, and so
+    is the page that was it before (R379)."""
+    from . import clipboard
+    if named and (named == "clip" or clipboard.moved_from(root, named)):
+        return "clip"
     path = pins.inside(Path(root).resolve(), named) if named else None
     return path if path and path.is_file() and path.suffix.lower() in (".html", ".htm") else None
 
 
-def came_from(referer, key, root, pin=None, entry=None, host='', page=None):
+def came_from(referer, key, root, pin=None, entry=None, host='', page=None, rel=''):
     """Return to this project's showing, Library or original view, using a registered-project resolver.
 
     Only a same-board referrer for this project may choose a view. Its origin and numeric index are never reused.
     Opened from a card in the Inbox, the way back is the Inbox, whatever the file is kept as; from a page of the
-    project (from_page), it is that page.
+    project (from_page), it is that page; from the Clipboard, the item this file (rel) is a draft on.
     """
+    if page == "clip":
+        from . import clipboard
+        i = clipboard.draft_of(root, rel)
+        return board.clip_address(root, i["id"] if i else ""), "Clipboard", False
     if page:
         kept = pinned(root, page.relative_to(Path(root).resolve()).as_posix())
         return html_address(root, page, ''), kept['title'] if kept else page.stem, False
@@ -341,7 +349,7 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
     rel = str(path.relative_to(base))
     entry = showcase.get(root, entry_id) if entry_id else None
     pin = pinned(root, rel, pin_id)
-    back, label, _ = came_from(referer, key, root, pin, entry, host, from_page(root, came))
+    back, label, _ = came_from(referer, key, root, pin, entry, host, from_page(root, came), rel)
     onward = f"&from={urllib.parse.quote(came, safe='/')}" if from_page(root, came) else ""   # kept by this page's own links
     how = kind(path)
     name = Path(root).name if rel == "." else rel
