@@ -1370,9 +1370,10 @@ def run(name, root):
 
 def call(name, tool, arguments, root=None, timeout=180, *, expected=None):
     """One tool call made directly (the person's tap on a held one): the server started with the project's keys,
-    greeted, asked, stopped. Returns (text, failed)."""
+    greeted, asked, stopped. Returns (text, failed); failed is None where the call went out and no answer came back,
+    so nobody knows whether it ran."""
     c, proc = _start(name, root, expected)
-    reply = {}
+    reply, sent = {}, threading.Event()
 
     def ask(msg):
         proc.stdin.write((json.dumps(msg) + "\n").encode())
@@ -1386,7 +1387,7 @@ def call(name, tool, arguments, root=None, timeout=180, *, expected=None):
                 continue
             if isinstance(msg, dict) and msg.get("id") == want and ("result" in msg or "error" in msg):
                 return msg
-        return {"error": {"message": "the server stopped without answering"}}
+        return {"error": {"message": "the server stopped without answering"}, "stopped": True}
 
     def go():
         ask({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -1394,6 +1395,7 @@ def call(name, tool, arguments, root=None, timeout=180, *, expected=None):
         read(1)
         ask({"jsonrpc": "2.0", "method": "notifications/initialized"})
         ask({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+        sent.set()
         reply.update(read(2))
     t = threading.Thread(target=go, daemon=True)
     t.start()
@@ -1406,18 +1408,45 @@ def call(name, tool, arguments, root=None, timeout=180, *, expected=None):
         except OSError:
             pass
     if not reply:
-        return f"no answer within {timeout} seconds", True
+        return f"no answer within {timeout} seconds", None if sent.is_set() else True
     if "error" in reply:
-        return str(reply["error"].get("message") or reply["error"]), True
+        return str(reply["error"].get("message") or reply["error"]), None if reply.get("stopped") else True
     res = reply["result"]
     text = "\n".join(p.get("text", "") for p in res.get("content") or [] if p.get("type") == "text").strip()
     return text or json.dumps(res.get("structuredContent") or res)[:4000], bool(res.get("isError"))
 
 
+UNKNOWN = ("may have run: no answer came back, so whether it did isn't known. Look in the service itself before asking "
+           "for it again, so nothing is sent or paid twice")
+
+
+def _under_way(ident):
+    return board.home() / "releases" / f"{ident}.json"
+
+
+def cut_short():
+    """As the board starts: the released calls it was running when it stopped. Each agent hears that its call may have
+    gone out; none is run again."""
+    for p in sorted(_under_way("x").parent.glob("*.json")):
+        try:
+            d = json.loads(p.read_text())
+            board.add_note(d["root"], {"gate": d["gate"], "item": d.get("item")},
+                           f"Gate {d['gate']}: the person released {d['what']}; it {UNKNOWN}. (Colony restarted meanwhile.)",
+                           author="colony")
+        except (OSError, KeyError, ValueError) as err:
+            print(f"connections: {p.name} not told: {err}", file=sys.stderr, flush=True)
+        p.unlink(missing_ok=True)
+
+
 def release(root, gate):
-    """The person tapped "Do it" on a held call: run it, and tell the agent how it went."""
+    """The person tapped "Do it" on a held call: run it, and tell the agent how it went. What is under way is on disk
+    until it is told, so a restart in between isn't silence (cut_short)."""
     h = gate["hold"]
     title = (load()["connections"].get(h["connection"]) or {}).get("title", h["connection"])
+    mark = _under_way(gate["id"])
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(json.dumps({"root": str(root), "gate": gate["id"], "item": gate.get("item"),
+                                "what": f"{title} {h['tool']}"}))
     try:
         c, values = _credentials(h["connection"], root, h.get("binding", ""))
         title = c["title"]
@@ -1427,7 +1456,9 @@ def release(root, gate):
         text, failed = f"{err.__class__.__name__}: {err}", True
     board.add_note(root, {"gate": gate["id"], "item": gate.get("item")},
                    f"Gate {gate['id']}: the person released {title} {h['tool']}; it "
-                   + ("failed: " if failed else "ran: ") + text[:4000], author="colony")
+                   + (f"{UNKNOWN}. ({text[:4000]})" if failed is None else ("failed: " if failed else "ran: ") + text[:4000]),
+                   author="colony")
+    mark.unlink(missing_ok=True)
 
 
 def answered(root, gate, text, comment=""):

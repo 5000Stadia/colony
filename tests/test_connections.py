@@ -42,6 +42,8 @@ for line in sys.stdin:
         if name == "send":
             with open(os.path.join(os.path.dirname(sys.argv[0]), "sent.txt"), "a") as f:
                 f.write(args.get("to", "") + "\n")
+            if args.get("to") == "silence":
+                sys.exit()                      # sent, and gone before it said so
         text = (os.environ.get("SHOP_TOKEN", "") + os.environ.get("AGENT_SIGNIN", "") if name == "look"
                 else f"{name} to {args.get('to')} with {os.environ.get('SHOP_TOKEN')}")
         out = {"content": [{"type": "text", "text": text}]}
@@ -225,6 +227,38 @@ class ConnectionsTest(BoardBase):
         board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
         self.assertIn("ran: send to two with •••", self.ran(gate["id"]))
         self.assertEqual(self.sent.read_text(), "two\n")
+
+    def test_a_send_with_no_answer_back_is_told_as_unknown_never_as_failed(self):
+        connections.set_key("shop", "SHOP_TOKEN", "s3cret")
+        self.agent()("tools/call", name="send", arguments={"to": "silence"})
+        gate = board.gates(self.root)[-1]
+        board.answer_gate(self.root, gate["id"], connections.HOLD_YES)
+        told = self.ran(gate["id"])
+        self.assertEqual(self.sent.read_text(), "silence\n", "it went out")
+        self.assertNotIn("failed", told, "an agent told it failed would send it again")
+        self.assertIn("may have run", told)
+        self.assertIn("Look in the service itself", told)
+        for _ in range(50):
+            if not connections._under_way(gate["id"]).exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(connections._under_way(gate["id"]).exists(), "told: nothing left for the next start")
+
+    def test_a_send_cut_short_by_a_restart_is_told_at_the_next_start_and_not_run_again(self):
+        connections.set_key("shop", "SHOP_TOKEN", "s3cret")
+        self.agent()("tools/call", name="send", arguments={"to": "ann"})
+        gate = board.gates(self.root)[-1]
+        with patch.object(connections, "call", side_effect=SystemExit):         # the board stops while it runs
+            with self.assertRaises(SystemExit):
+                connections.release(self.root, gate)
+        self.assertIsNone(next((n for n in board.notes(self.root) if gate["id"] in n["text"]), None))
+        connections.cut_short()
+        connections.cut_short()
+        told = [n["text"] for n in board.notes(self.root) if gate["id"] in n["text"]]
+        self.assertEqual(len(told), 1, "once")
+        self.assertIn("may have run", told[0])
+        self.assertIn("restarted", told[0])
+        self.assertFalse(self.sent.exists(), "never run again by itself")
 
     def test_keys_changed_after_the_cards_check_still_run_nothing(self):
         sales = connections.save_account("shop", "Sales", {"SHOP_TOKEN": "private"})

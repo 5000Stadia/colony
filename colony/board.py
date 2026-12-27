@@ -18584,7 +18584,8 @@ def serve(port, lan=False, watch=True):
     from . import monitor as mon, vision
     vision.install_all()
     rewire_projects()
-    from . import serving, voice
+    from . import connections, serving, voice
+    connections.cut_short()                          # calls the person released, under way when the board last stopped
     threading.Thread(target=voice.make_samples, args=(True,), daemon=True).start()   # every voice's sample, made once and kept
     threading.Thread(target=voice.ahead_keep, daemon=True).start()     # clips made ahead, where the person turned it on
     threading.Thread(target=serving.keep, args=(port,), daemon=True).start()   # https as it was, and once it can be
