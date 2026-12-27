@@ -106,7 +106,7 @@ window.colonyWorkspace = (space, url, keepCurrent) => {
     side.dispatchEvent(new Event('colony-swapped'));
   };
   const did = {hide: ['Hidden. ' + name + ' still keeps it.', 'show'], show: ['Back in your list.', 'hide'], later: ['Now among the ideas.', 'open'],
-    open: ['Open now, no longer an idea.', 'later'], archive: ['Archived.', 'back'], back: ['Back on the clipboard.', '']};
+    open: ['In progress now, no longer an idea.', 'later'], archive: ['Archived.', 'back'], back: ['Back on the clipboard.', '']};
   async function send(fields) {
     if (sending) return null;
     sending = true; space.querySelectorAll('.wslist button').forEach((b) => { b.disabled = true; });

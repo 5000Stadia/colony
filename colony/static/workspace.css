@@ -244,7 +244,7 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   border:1px solid var(--line); border-radius:9px } .clipform textarea { min-height:66px; resize:vertical }
 .cliprow, .clipacts { display:flex; flex-wrap:wrap; gap:8px } .wspace .cliprow button, .clipopts button, .clipacts button { min-height:44px }
 .clipacts { gap:2px; margin:0 -8px; padding-top:4px; border-top:1px solid var(--line) } .clipacts button { background:none; border:0; padding:8px 10px; color:var(--muted); font-size:14px }
-.clipopts { display:grid; gap:8px; margin:0 0 10px } .clipopts button { text-align:left; white-space:normal } .clipopts small { display:block; font-size:12px; opacity:.85 }
+.clipopts { display:grid; gap:8px; margin:0 0 10px }
 .clipfault { margin:8px 0 0; color:var(--flag); font-size:14px } .clipnews { color:var(--accent); font-size:14px } .clipnews:empty { display:none }
 .clipnews.top { margin:0 0 10px } .clipnews button { min-height:44px; padding:4px 10px; margin-left:2px }
 .clipadd { margin:0 0 16px; padding:12px 14px; border:1px solid var(--line); border-radius:11px; background:var(--card) }

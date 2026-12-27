@@ -28,7 +28,7 @@
     const sheet = document.createElement('div');
     sheet.className = 'keepsheet';
     sheet.innerHTML = '<div class="keephead"><b>Keep on Clipboard</b></div>' +
-      '<div class="keephint">Tap to edit. Keep for later or open now.</div><div class="keeplist"></div>' +
+      '<div class="keephint">Kept as ideas for later. Start puts one in progress now.</div><div class="keeplist"></div>' +
       '<div class="keeperror" role="alert"></div><div class="keepfoot">' +
       '<button type="button" class="quiet">Cancel</button><button type="button" class="keepgo"></button></div>';
     const list = sheet.querySelector('.keeplist'), go = sheet.querySelector('.keepgo'), error = sheet.querySelector('.keeperror');
@@ -37,11 +37,11 @@
       el.className = 'keeprow'; el.hidden = i >= 12;
       el.innerHTML = '<label><input type="checkbox" checked></label>' +
         '<textarea rows="1" class="keeptitle" maxlength="200" placeholder="Title"></textarea>' +
-        '<button type="button" class="keepopen" aria-pressed="false">Open</button>';
+        '<button type="button" class="keepopen" aria-pressed="false">Start</button>';
       const tick = el.querySelector('input'), field = el.querySelector('textarea'), open = el.querySelector('button');
       field.defaultValue = title;
       tick.setAttribute('aria-label', 'Keep idea ' + (i + 1)); field.setAttribute('aria-label', 'Title ' + (i + 1));
-      open.setAttribute('aria-label', 'Open idea ' + (i + 1) + ' now');
+      open.setAttribute('aria-label', 'Start idea ' + (i + 1) + ' now');
       open.onclick = () => { open.ariaPressed = String(open.ariaPressed !== 'true'); };
       if (line) { const detail = document.createElement('div'); detail.className = 'keepline'; detail.textContent = line; el.append(detail); }
       list.append(el);

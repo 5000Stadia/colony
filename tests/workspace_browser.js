@@ -62,7 +62,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs');
     await row.locator('.cliptitle', {hasText: 'A second meter'}).waitFor();
     // hidden, and taken back; an idea, and open again; archived, and taken back
     await row.locator('[data-act=hide]').tap(); await news(page, 'Hidden.'); await page.locator('.clipnews button').first().tap(); await news(page, 'Back in your list');
-    await row.locator('[data-act=later]').tap(); await news(page, 'among the ideas'); await page.locator('.clipnews button').first().tap(); await news(page, 'Open now');
+    await row.locator('[data-act=later]').tap(); await news(page, 'among the ideas'); await page.locator('.clipnews button').first().tap(); await news(page, 'In progress now');
     await row.locator('[data-open=archive]').tap(); await row.locator('[data-panel=archive] textarea').fill('Done'); await row.locator('[data-panel=archive] button.p').tap();
     await news(page, 'Archived.'); assert.equal(await row.count(), 0); await page.locator('.clipnews button').first().tap(); await row.waitFor();
     // an answer, with words in the box

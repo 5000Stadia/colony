@@ -83,10 +83,17 @@ class WorkspaceTest(BoardBase):
         self.assertEqual(at, sorted(at))
         self.assertIn("<small>Any from two summers ago</small>", side, "the input that would help is the row's second line")
         row = side.split(f"id='{asked['id']}'")[1].split("</details>")[0]
-        for words in ("Do both go to the school?", "They plant on the 9th", "value='One' class=p>One<small>Recommended", "Your direction", "Keep the reachable one"):
+        for words in ("Do both go to the school?", "They plant on the 9th", "value='One' class='choice rec'><span class='tag'>Recommended</span>One", "Your direction", "Keep the reachable one"):
             self.assertIn(words, row)
         self.assertNotIn("data-act='hide'", row, "what needs them can't be put out of sight")
         self.assertIn(board.e(clipboard.carry(self.root)), side, "what the agent carries, word for word")
+        # what its agent weighed is on the tap, as in the Inbox; an outside step is released from its card alone
+        gate = {"question": "Which?", "options": ["Both", "One"], "recommended": "One", "sides": {"One": {"for": "Reachable"}}, "because": "It is by the gate"}
+        said = workspace_page.question(0, self.root, asked, gate)
+        self.assertIn("<b>One</b><span class='rpro'>+ Reachable</span><span class='rwhy'>Why this one: It is by the gate</span>", said)
+        held = workspace_page.question(0, self.root, asked, dict(gate, hold={"id": "h1"}))
+        self.assertIn("Answer it in the Inbox", held)
+        self.assertNotIn("<form", held)
 
     def test_each_act_is_in_the_store_and_the_side_comes_back(self):
         self.server()

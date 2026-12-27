@@ -12724,33 +12724,41 @@ def render_item(reg, pid, iid):
     return shell(reg, pid, name_items("".join(body), root))
 
 
+def choice_words(gate, root=None):
+    """(whether its agent weighed the answers, what each answer's tap says): the words as the person reads them, and what
+    its agent said for and against each and why its own over the others, on the tap itself (R186): the look of a status
+    report's options, which the person read at a glance."""
+    names = {iid: e(title) for iid, title in item_names(root).items()} if root else {}
+    sides, why = gate.get("sides") or {}, gate.get("because") or ""
+
+    def shown(text):
+        return _item_references(e(text), names, lambda _, title: title)
+
+    def says(o):
+        if not (sides or why):
+            return shown(o)
+        side = sides.get(o) or {}
+        return (f"<b>{shown(o)}</b>" + (f"<span class='rpro'>+ {shown(side['for'])}</span>" if side.get("for") else "")
+                + (f"<span class='rcon'>− {shown(side['against'])}</span>" if side.get("against") else "")
+                + (f"<span class='rwhy'>Why this one: {shown(why)}</span>" if why and o == gate.get("recommended") else ""))
+    return bool(sides or why), says
+
+
 def gate_choices(pid, gate, back, root=None):
     """The answers a decision offers, each a tap: the agent's recommended one first and marked (or, with none
     recommended, its default), then the rest; anything else goes in the box below. Each tap displays roadmap
     titles and submits the original option."""
     if gate.get("points") or gate["answer"]:
         return ""
-    names = {iid: e(title) for iid, title in item_names(root).items()} if root else {}
-
-    def shown(text):                                 # a tap's words as the person reads them
-        return _item_references(e(text), names, lambda _, title: title)
     rec = gate.get("recommended") or gate.get("default") or ""
     opts = [rec] * bool(rec) + [o for o in gate.get("options") or [] if o != rec]
-    # what its agent said for and against each, and why its own over the others, on the tap itself (R186): the look of
-    # a status report's options, which the person read at a glance
-    sides, why = gate.get("sides") or {}, gate.get("because") or ""
-    report = bool(sides or why)
-    def weighed(o):
-        side = sides.get(o) or {}
-        return ((f"<span class='rpro'>+ {shown(side['for'])}</span>" if side.get("for") else "")
-                + (f"<span class='rcon'>− {shown(side['against'])}</span>" if side.get("against") else "")
-                + (f"<span class='rwhy'>Why this one: {shown(why)}</span>" if why and o == gate.get("recommended") else ""))
+    report, says = choice_words(gate, root)
     def one(o, label=None, attrs=""):
         return (f"<form method='post' action='/answer'><input type='hidden' name='p' value='{e(pid)}'>"
                 f"<input type='hidden' name='gate' value='{e(gate['id'])}'><input type='hidden' name='back' value='{e(back)}'>"
                 f"<input type='hidden' name='text' value='{e(o)}'><button class='choice{' rec' if o == rec else ' yours' if label else ''}'{attrs}>"
                 + ("<span class='tag'>Recommended</span>" if o == rec else "")
-                + (f"<b>{shown(o)}</b>{weighed(o)}" if report and not label else e(label) if label else shown(o))
+                + (e(label) if label else says(o))
                 + "</button></form>")
     css = "gatechoices rtaps" if report else "gatechoices"
     if gate.get("hold"):

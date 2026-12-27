@@ -189,11 +189,14 @@ def with_cancel(rows):
 def question(pid, root, x, gate):
     """What the item asks, with its answers to tap; words in the box go with whichever is tapped."""
     options = list(dict.fromkeys(o for o in [gate.get("recommended"), *(gate.get("options") or ())] if o))
-    taps = "".join(f"<button name='option' value='{e(o)}'{' class=p' if o == gate.get('recommended') else ''}>{e(o)}"
-                   + ("<small>Recommended</small>" if o == gate.get("recommended") else "") + "</button>" for o in options)
+    report, says = board.choice_words(gate, root)               # the same taps as in the Inbox, what was weighed included
+    taps = "".join(f"<button name='option' value='{e(o)}' class='choice{' rec' if o == gate.get('recommended') else ''}'>"
+                   + ("<span class='tag'>Recommended</span>" if o == gate.get("recommended") else "") + says(o) + "</button>" for o in options)
     why = gate.get("why") if gate.get("why") != x.get("line") else ""
-    return (f"<p class='clipask'>{e(gate['question'])}</p>" + (f"<p class='clipwhy'>{e(why)}</p>" if why else "")
-            + form(pid, x, "answer", (f"<div class='clipopts'>{taps}</div>" if taps else "")
+    asks = f"<p class='clipask'>{e(gate['question'])}</p>" + (f"<p class='clipwhy'>{e(why)}</p>" if why else "")
+    if gate.get("hold") or gate.get("points"):      # an outside step to release, or several parts: its card checks and shows more
+        return asks + f"<a class='clipfile' href='/inbox'>{icon('needs')}<span>Answer it in the Inbox</span>{icon('go', 16)}</a>"
+    return (asks + form(pid, x, "answer", (f"<div class='clipopts gatechoices{' rtaps' if report else ''}'>{taps}</div>" if taps else "")
                    + box("text", "Your answer, or a question back") + f"<div class='cliprow'><button{'' if taps else ' class=p'}>Send</button></div>"))
 
 
@@ -224,7 +227,7 @@ def row(pid, root, x, group, gates):
     act = lambda what, label: f"<button type='button' class='quiet' data-act='{what}'>{label}</button>"
     acts = ("<div class='clipacts'><button type='button' class='quiet' data-open='edit' aria-expanded='false'>Edit</button>"
             + ("" if gate else (act("show", "Show again") if x.get("hidden") else act("hide", "Hide"))
-               + (act("open", "Open it") if x.get("later") else act("later", "Make it an idea")))
+               + (act("open", "Start it") if x.get("later") else act("later", "Make it an idea")))
             + "<button type='button' class='quiet' data-open='archive' aria-expanded='false'>Archive</button></div>")
     edit = panel("edit", form(pid, x, "edit", f"<label>Title<input name='title' maxlength='{LIMITS['title']}' value='{e(x['title'])}' required></label>"
                               + box("line", "What it says", x.get("line") or "", LIMITS["line"], seen=True) + with_cancel(sends())))
