@@ -2867,8 +2867,62 @@ def _add_gate(root, question, item, why, *, consultation, points, when=None, def
         gate.update(consult=consultation, points=consult.gate_points(root, consultation, points, item, reframes))
     elif points is not None:
         raise ValueError("Link the consultation that supplied these points.")
+    if not hold and (page := _card_page(root, gate)) and (mark := _page_mark(page)):
+        gate["page"] = {"file": page.relative_to(Path(root).resolve()).as_posix(), "mark": mark}   # as it was asked about
     append(root, "gates.jsonl", gate)
     return gate
+
+
+def _card_page(root, gate):
+    """The project's own file a card opens, or None: an address elsewhere, or nothing to look at."""
+    from . import clipboard, pins
+    kind, x = card_link(root, gate.get("open"), gate["question"], gate.get("why"), gate.get("told"), gate.get("default"),
+                        *(gate.get("options") or ())) or ("", None)
+    if kind == "url":
+        rel = _own_file(root, x)
+    elif kind == "file":
+        rel = urllib.parse.unquote(x[0])
+    elif kind == "clip":
+        rel = (clipboard.named(root, x["id"]) or {}).get("link")
+    else:
+        rel = x.get("target") or x.get("link") if x else None    # a Library pin's, a Showcase entry's
+    if not rel or re.match(r"[a-z][a-z0-9+.-]*:", rel, re.I):
+        return None
+    path = pins.inside(root, rel.split("#")[0].split("?")[0])
+    return path if path and path.is_file() else None
+
+
+def _own_file(root, url):
+    """The file an address of this board opens in this project, or None."""
+    from . import showcase
+    u = urllib.parse.urlsplit(url)
+    try:
+        return showcase.from_board(root, u._replace(scheme="", netloc="").geturl())
+    except ValueError:                               # another project's
+        return None
+
+
+def _page_mark(path):
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def page_changed(root, gate):
+    """What an open card says where the page it asks about isn't as it was when it was asked, so a yes is never given to
+    something else than what was put to them; "" while it is the same."""
+    page = gate.get("page") or {}
+    if gate["answer"] or not page.get("file"):
+        return ""
+    path = Path(root) / page["file"]
+    mark = _page_mark(path)
+    if mark == page["mark"]:
+        return ""
+    if mark is None:
+        return "The page this asks about is gone."
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
+    return f"The page changed after this was asked: {said_at(at)}."
 
 
 def words_alone(root, form):
@@ -12834,6 +12888,8 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
         f"<b>{asked}</b>" + (f"<p class='muted'>{e(gate['why'])}</p>" if gate.get("why") else ""))
     if bare:
         body = ""
+    if changed := page_changed(root, gate):
+        body += f"<p class='due'>{e(changed)}</p>"
     if gate.get("by") and not gate["answer"]:
         from . import inbox
         by = epoch(gate["by"])

@@ -4021,6 +4021,38 @@ class LibraryTest(BoardBase):
             post(url.replace("picks.html", "LIBRARY.md"), b"x")
         self.assertEqual(no.exception.code, 403, "another file can't borrow this page's address")
 
+    def test_a_card_says_when_its_page_changed_after_it_was_asked(self):
+        from colony import clipboard, workspace_page
+        board.track(self.root)
+        (self.root / "plan.html").write_text("two rooms")
+        pin = pins.add(self.root, "plan.html", "The plan of the house")
+        name = self.root.name
+        item = clipboard.add(self.root, "The house", "Its plan.", by="agent", link="plan.html")
+        ways = {"a Library page": dict(link=f"pin:{pin['id']}"), "a place in it": dict(link=f"pin:{pin['id']}#top"),
+                "the board's address": dict(link=f"https://board.example/open?n={urllib.parse.quote(name)}&f=plan.html#top"),
+                "its words": dict(why="See [the plan](plan.html)."), "a Clipboard item": dict(link=f"clip:{item['id']}")}
+        asked = {way: board.add_gate(self.root, f"Build it ({way})?", options=["Yes", "No"], **kw) for way, kw in ways.items()}
+        apart = [board.add_gate(self.root, "Which day?"), board.add_gate(self.root, "This one?", link="https://example.com/open?n=other&f=plan.html")]
+        said = lambda g: board.page_changed(self.root, next(x for x in board.gates(self.root) if x["id"] == g["id"]))
+        drawn = lambda: "".join(board.moment_html(0, self.root, g, "/inbox") for g in board.moments(self.root))
+        for way, g in asked.items():
+            self.assertEqual(g["page"]["file"], "plan.html", way)
+        self.assertEqual({said(g) for g in [*asked.values(), *apart]}, {""}, "as it was asked: nothing said")
+        self.assertNotIn("page changed", drawn())
+        (self.root / "plan.html").write_text("three rooms")
+        for way, g in asked.items():
+            self.assertRegex(said(g), r"^The page changed after this was asked: .*\d:\d\d", way)
+        self.assertEqual({said(g) for g in apart}, {""}, "no page of the project's, nothing to compare")
+        self.assertEqual(drawn().count("The page changed after this was asked"), len(asked))
+        self.assertIn("The page changed after this was asked", workspace_page.question(
+            0, self.root, clipboard.item(self.root, item["id"]), asked["a Clipboard item"] | {"answer": None}))
+        (self.root / "plan.html").write_text("two rooms")
+        self.assertEqual({said(g) for g in asked.values()}, {""}, "put back as it was: the same page again")
+        (self.root / "plan.html").unlink()
+        self.assertIn("is gone", said(asked["a Library page"]))
+        board.answer_gate(self.root, asked["a Library page"]["id"], "Yes")
+        self.assertEqual(said(asked["a Library page"]), "", "answered: the work that follows changes it, rightly")
+
     def test_a_question_about_a_place_in_a_page_opens_there_and_can_be_answered_there(self):
         board.track(self.root)
         page = self.root / "list.html"

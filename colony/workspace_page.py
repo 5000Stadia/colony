@@ -194,6 +194,8 @@ def question(pid, root, x, gate):
                    + ("<span class='tag'>Recommended</span>" if o == gate.get("recommended") else "") + says(o) + "</button>" for o in options)
     why = gate.get("why") if gate.get("why") != x.get("line") else ""
     asks = f"<p class='clipask'>{e(gate['question'])}</p>" + (f"<p class='clipwhy'>{e(why)}</p>" if why else "")
+    if changed := board.page_changed(root, gate):
+        asks += f"<p class='due'>{e(changed)}</p>"
     if gate.get("hold") or gate.get("points"):      # an outside step to release, or several parts: its card checks and shows more
         return asks + f"<a class='clipfile' href='/inbox'>{icon('needs')}<span>Answer it in the Inbox</span>{icon('go', 16)}</a>"
     return (asks + form(pid, x, "answer", (f"<div class='clipopts gatechoices{' rtaps' if report else ''}'>{taps}</div>" if taps else "")
