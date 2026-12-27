@@ -144,8 +144,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   rather than retaining and reparsing their full output on every refresh.
 - **Pictures, PDFs and tables in Chat and document readers:** a corner button opens a fullscreen viewer that stays open through
   phone rotation. Start fitted to the width, zoom to 1.5×, 2×, 2.5× or 3×, and scroll within the viewer.
-  Pictures and PDFs have Download; closing returns to the same reading position. Files opened from Showcase
-  and Library use these controls too. Reader tables scroll within their own area, and Back and Project links
+  Pictures and PDFs have Download; closing returns to the same reading position. Files opened from the
+  Workspace use these controls too. Reader tables scroll within their own area, and Back and Project links
   keep the reader with the project it came from.
 - **Follow is a switch you set:** the mark beside the headphones (and in the bar while something is read). On,
   the page goes to what is being read, from anywhere on the board, and to each sentence within a reply. Off, the
@@ -155,7 +155,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   mode. History opens at the bottom, with the newest entries last. Typing holds
   playback while its bounded audio buffer keeps preparing, ready to resume from cached or in-flight clips.
   **Read status updates** is off by default across devices. Auto, Play all and continuous playback from a
-  queue or History row skip Roadmap, Library and Showcase notices. Tap a notice to hear it individually.
+  queue or History row skip notices of what's new in the Roadmap and Library. Tap a notice to hear it individually.
   Switching this on lets Auto read new notices and includes notices in continuous playback.
   The Auto menu has a large Pause/Resume button: new replies keep queuing during a pause, ready when you resume.
   After three hours without a touch on the board, from any device, Auto pauses by itself; one tap carries on.
@@ -288,11 +288,23 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   quiet note asking whether a different way of working would help. It wakes no one, comes at most once a week, and
   "the number is right for this work" is a full answer. `colony friction` lists each one, what the agent answered and
   the same number one and two weeks later.
-- **The Library:** what you and the agent keep referring to on purpose (a world's places and people, a policy
-  set, research you build on, a page you work on together), each with why it's kept, under headings either of you
-  sets. Tap a title to open it or the download arrow beside a file to save the original from the Library
-  or Overview. The document reader also has Download at the top. A page that uses separate assets needs those files too. The project's live addresses head it by themselves. What's done
-  folds into an archive that costs the agent nothing. A page in a project can send back what you did on it (`colony.send`) as a note to the agent.
+- **The Workspace:** one place in each project for what is in play and what is kept, with a switch between the two.
+  - **Clipboard:** what the project is holding open with you: what needs you, where you could help (each naming the input
+    that would help), what is in progress, and ideas for later. An item opens in place with its file, its comments and
+    **Your direction**, what you want from it in a line or two. The agent works from the same list. When its memory is
+    condensed it gets the open items back with your direction on each, in about 350 tokens at most, and you can read
+    exactly what it gets. Answer an item's question there or in the Inbox.
+  - **Library:** what you both keep referring to on purpose (a world's places and people, a policy set, research you
+    build on), each with why it's kept, under headings either of you sets. Search covers what is kept, shown and
+    archived. Keep the few you use most at the top. Tap a title to open it, or the download arrow to save the original
+    (a page with separate assets needs those files too). The project's live addresses are listed by themselves. A page in a
+    project can send back what you did on it (`colony.send`) as a note to the agent.
+  - **Shown**, in the Library: deliverables worth seeing, newest first: what each is and how to see or try it. Comment if
+    you like; it reaches the agent, and nothing waits on you. What you haven't opened is under **New to see** in the Inbox.
+  - **Archive:** one for both, with how each item ended and its comments, searchable, and one tap to bring it back.
+  - On a computer, a file you open stands beside the list.
+- **Keep**, the bookmark under a message in Chat: its ideas go on the Clipboard. Untick what you don't want, change a title,
+  or start one now. Undo takes them back for ten minutes.
 - **The shared vision**, above the roadmap: what the finished work is, and also why you want it, where it
   lands (who uses it, how many, how they find it, on what terms), the edge you bring, and what using it should
   feel like. It directs the work, with you as its guide, and it moves with you: when you redefine it, however far,
@@ -329,9 +341,6 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   removes the assignment. A member can lead one group and work under another lead. During an existing plan
   reading, the architect can suggest a limited change in the Inbox when two holds involving the same projects
   show a concrete cost. The suggestion changes no roles on its own.
-- **Showcase:** each project's lab-style page of deliverables worth seeing, newest first: what it is and how to
-  see or try it, with older ones kept as its history. Comment if you like; it reaches the agent, and
-  nothing waits on you. How hands-on you are is yours to set.
 - **Since you were last here:** commits, roadmap moves, gates and replies, newest first, until you Clear.
 - **Tell projects**, on the front page: write once, tick one project, several or all, and each gets it as your
   own note, the same as one written on its page.
@@ -551,7 +560,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   reaches a conversation, colony keeps the current one fresh and a compressed copy of any other.
 - **Scratch that expires:** what agents leave in temp (their own temp folders and straight in /tmp) is cleared
   after 24 hours untouched, the default in Settings. An agent keeps something longer by its own choice
-  (`colony scratch --keep PATH --for 3d`, renewable, two weeks at most a time). Whatever a Showcase entry,
+  (`colony scratch --keep PATH --for 3d`, renewable, two weeks at most a time). Whatever a showing,
   Library link or running service points to, and anything in a project's own folder, is never cleared.
 - **Usage limits:** an agent the limit stopped mid-work is woken when it lifts, from the limit's own message on
   its console, and told to carry on where it stopped.
