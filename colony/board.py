@@ -3462,7 +3462,8 @@ def items_seen(root, parts, mark):
 @contextmanager
 def board_lock(name):
     """One writer at a time to one of the board's own files: read, change and write it as one step, so two pages
-    served at once never lose each other's change."""
+    served at once never lose each other's change. Not to be taken again while held: the same name inside itself
+    waits forever."""
     import fcntl
     home().mkdir(parents=True, exist_ok=True)
     with open(home() / f"{name}.lock", "a") as fh:
