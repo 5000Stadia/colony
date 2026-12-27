@@ -11,11 +11,11 @@ from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
-from . import board, pictures, pins, showcase
+from . import board, clipboard, pictures, pins, showcase
+from .clipboard import LIMITS
 
 VIEWS = ("workspace", "library", "showcase", "archive")     # all under the one tab
 SEEN_FOR = 14 * 86400                                       # a showing older than this is no longer news in the Inbox
-LIMITS = {"title": 200, "line": 1000, "direction": 600, "comment": 8000}
 e = board.e
 
 ICONS = {
@@ -53,10 +53,9 @@ def version():
 
 def listed(root):
     """What the project has on its clipboard, or None where the file can't be read: a page still opens then."""
-    from . import clipboard
     try:
         return clipboard.load(root)
-    except (OSError, ValueError, KeyError, TypeError):
+    except ValueError:
         return None
 
 
@@ -114,7 +113,8 @@ def page(pid, root, view, *, q="", lib="", new_entries=()):
                 + board.showcase_html(pid, root, new_entries=new_entries))
         split = False
     elif view == "library":
-        body, split = library_head(pid, root) + board.library_html(pid, root, q, new_entries=new_entries, lib=lib) + foot(root), True
+        body, split = (library_head(root) + board.library_html(pid, root, q, new_entries=new_entries, lib=lib) + library_found(root)
+                       + foot(root)), True
     else:
         body, split = add_form(pid) + f"<div id='clipside'>{side_html(pid, root)}</div>", True
     pane = (f"<section class='wspane' aria-label='Open file'><p class='muted wsempty'>A file you open shows here.</p><div class='wsopen' hidden>"
@@ -149,7 +149,7 @@ def day_of(c):
 def said_html(root, x):
     """An item's comments, oldest first: whose each is, and when."""
     return "".join(f"<div class='clipsaid{' mine' if c['by'] == 'person' else ''}'><small>{'You' if c['by'] == 'person' else e(board.name_of(root))}"
-                   f"{' · ' + e(day_of(c)) if day_of(c) else ''}{' · changed the words' if c.get('edit') else ''}</small>{e(c['text'])}</div>"
+                   f"{' · ' + e(day_of(c)) if day_of(c) else ''}</small>{e(c['text'])}</div>"
                    for c in x.get("comments") or ())
 
 
@@ -239,11 +239,10 @@ def row(pid, root, x, group, gates):
 def side_html(pid, root):
     """The Clipboard: what needs the person, what they could help with, what is in progress; ideas, what they hid and
     what the agent carries, folded."""
-    from . import clipboard
-    d = listed(root)
-    if d is None:
-        return ("<div class='card'><p>The clipboard's file can't be read, so nothing on it is shown or changed.</p>"
-                "<p class='muted'>Its agent can mend it: .board/clipboard.json.</p></div>")
+    try:
+        d = clipboard.load(root)
+    except ValueError as err:                     # damaged: said in its place, and nothing written over it
+        return f"<div class='card clipbroken'><p>{e(err)}</p></div>"
     name, groups = board.name_of(root), dict(clipboard.groups(d))
     gates = {g["id"]: g for g in board.gates(root)} if groups.get("ask") else {}
     out = ["<div class='clipnews top' role='status'></div>"]
@@ -285,7 +284,6 @@ ACTS = ("comment", "direction", "edit", "hide", "show", "later", "open", "archiv
 
 def post(root, pid, f):
     """One act of the person's on the clipboard: (status, the side made again, or why not in a plain sentence)."""
-    from . import clipboard
     what, ident, now = f.get("what", ""), f.get("id", ""), f.get("now") == "1"
     text = f.get("text", "").replace("\r\n", "\n").strip()
     if what != "add" and what not in ACTS:
@@ -320,22 +318,24 @@ def words_of(*parts):
     return e(" ".join(p for p in parts if p).lower())
 
 
-def library_head(pid, root):
-    """The search, what it finds among the shown and the archived, and the newest showing."""
-    from . import opener
-    shown = showcase.versions(root)
-    out = ["<h2 class='srh'>Library</h2>" + find("Find anything kept or shown")]
-    found = lambda title, rows: f"<div class='wsfound' data-group hidden><h3>{title}</h3>{''.join(rows)}</div>" if rows else ""
-    link = lambda href, tab, title, when: (f"<a class='wshit' data-find='{words_of(title)}' href='{e(href)}'{opener.NEW_TAB if tab else ''}>"
-                                          f"<span>{e(title)}</span><small>{e(when)}</small></a>")
-    if shown:
+def library_head(root):
+    """The search, and the newest showing: the way to what was shown."""
+    out = "<h2 class='srh'>Library</h2>" + find("Find anything kept or shown")
+    if x := next(iter(showcase.entries(root)), None):
         new = board.showcase_activity(root, False)[1]
-        x = shown[0]
-        out.append(f"<a class='wsshown' href='{board.project_url(root)}&amp;view=showcase'><span class='wsthumb'>{icon('shown', 22)}</span>"
+        out += (f"<a class='wsshown' href='{board.project_url(root)}&amp;view=showcase'><span class='wsthumb'>{icon('shown', 22)}</span>"
                    f"<span class='wsshownt'><b>Shown{' <i>NEW</i>' if new else ''}</b><small>{e(x['title'])}</small></span>{icon('go', 16)}</a>")
-        out.append(found("Shown", [link(f"{board.project_url(root)}&view=showcase#s-{x['id']}", False, x["title"], board.on_day(x["at"])) for x in shown]))
-    gone = [link(f"{board.project_url(root)}&view=archive#a-{x['id']}", False, x["title"], board.on_day(x["when"])) for x in archived(root)]
-    return "".join(out) + found("Archive", gone) + NO_MATCH
+    return out
+
+
+def library_found(root):
+    """What the search finds beyond the list, under it: what was shown, and the Archive. Out of sight until it finds some."""
+    url = board.project_url(root)
+    link = lambda at, x, when: (f"<a class='wshit' data-find='{words_of(x['title'])}' href='{e(f'{url}&view={at}-' + x['id'])}'><span>{e(x['title'])}</span>"
+                                f"<small>{e(board.on_day(when))}</small></a>")
+    return "".join(f"<div class='wsfound' data-group hidden><h3>{title}</h3>{''.join(rows)}</div>" for title, rows in (
+        ("Shown", [link("showcase#s", x, x["at"]) for x in showcase.versions(root)]),
+        ("Archive", [link("archive#a", x, x["when"]) for x in archived(root)])) if rows) + NO_MATCH
 
 
 def keep_form(pid, root, x, back):

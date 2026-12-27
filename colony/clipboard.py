@@ -169,6 +169,11 @@ def draft_of(root, rel):
     return next((i for i in _peek(root)["items"] if i.get("draft") and i.get("link") == rel), None)
 
 
+def item_with(root, rel):
+    """The item this file is the file of: where the way back from it leads."""
+    return next((i for i in _peek(root)["items"] if (i.get("link") or "").partition("#")[0] == rel), None)
+
+
 # ---------------------------------------------------------------- what an item may hold
 
 def _words(kind, text, empty=False):

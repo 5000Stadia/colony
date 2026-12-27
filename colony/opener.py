@@ -242,7 +242,7 @@ def came_from(referer, key, root, pin=None, entry=None, host='', page=None, rel=
     """
     if page == "clip":
         from . import clipboard
-        i = clipboard.draft_of(root, rel)
+        i = clipboard.draft_of(root, rel) or clipboard.item_with(root, rel)
         return board.clip_address(root, i["id"] if i else ""), "Clipboard", False
     if page:
         kept = pinned(root, page.relative_to(Path(root).resolve()).as_posix())
