@@ -117,7 +117,7 @@ def page(pid, root, view, *, q="", lib="", new_entries=()):
                        + foot(root)), True
     else:
         body, split = add_form(pid) + f"<div id='clipside'>{side_html(pid, root)}</div>", True
-    pane = (f"<section class='wspane' aria-label='Open file'><p class='muted wsempty'>A file you open shows here.</p><div class='wsopen' hidden>"
+    pane = (f"<section class='wspane' aria-label='Open file'><div class='wsopen'>"
             f"<div class='wspanehead'><b></b><a class='wswhole' target='_blank' rel='noopener'>{icon('whole')}Open it whole</a>"
             f"<button type='button' class='wsshut quiet' aria-label='Close the file' title='Close'>{icon('shut')}</button></div>"
             "<iframe title='The open file'></iframe></div></section>") if split else ""

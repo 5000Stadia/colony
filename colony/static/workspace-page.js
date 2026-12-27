@@ -40,7 +40,10 @@ window.colonyWorkspace = (space, url, keepCurrent) => {
   // ---- beside the list, on a computer
   const pane = space.querySelector('.wspane'), wide = matchMedia('(min-width:1100px)');
   if (pane) {
-    const frame = pane.querySelector('iframe'), open = pane.querySelector('.wsopen'), empty = pane.querySelector('.wsempty');
+    const frame = pane.querySelector('iframe');
+    // the list gives way to the file, or takes its width back; the row tapped stays where it was
+    const beside = (on, at) => { const y = at?.getBoundingClientRect().top; space.classList.toggle('beside', on);
+      if (at) scrollBy(0, at.getBoundingClientRect().top - y); };
     const light = (a) => { list.querySelectorAll('.wsnow').forEach((x) => x.classList.remove('wsnow'));
       if (a) (a.closest('.pin') || a).classList.add('wsnow'); };
     list.addEventListener('click', (ev) => {
@@ -54,10 +57,10 @@ window.colonyWorkspace = (space, url, keepCurrent) => {
       frame.contentWindow.location.replace(u.href);              // no step of its own in the way back
       pane.querySelector('.wspanehead b').textContent = file.split('/').pop();
       pane.querySelector('.wswhole').href = a.href;
-      open.hidden = false; empty.hidden = true; light(a);
+      beside(true, a); light(a);
       a.closest('.pin')?.querySelector('.newseal')?.remove();
     });
-    pane.querySelector('.wsshut').addEventListener('click', () => { open.hidden = true; empty.hidden = false; light(); frame.contentWindow.location.replace('about:blank'); });
+    pane.querySelector('.wsshut').addEventListener('click', () => { beside(false, list.querySelector('.wsnow')); light(); frame.contentWindow.location.replace('about:blank'); });
   }
   if (!side) return reveal();
 
