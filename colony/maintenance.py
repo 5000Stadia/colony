@@ -14,9 +14,11 @@ project folders and active scratch leases.
 
 Spared however long untouched, from what the projects said they keep in temp (Nov 29): the scratch of a project's
 current conversation (one project reuses its drafts there), an entry an open item's notes name (one project's
-evidence, another's staging), and one holding a git worktree with work not committed (a project's live builds,
-colony's own helpers' worktrees in a session's scratchpad). The agent is told once of the last two, while removal is off too: what
-must last belongs in the project.
+evidence, another's staging), and one holding a git worktree with work not committed or commits on no branch (a
+project's live builds, colony's own helpers' worktrees in a session's scratchpad). One whose files were read since it
+last changed is still in use, though nothing is written there (one project's check scripts, Dec 27), and waits too.
+The agent is told once of an entry named in notes or with unsaved work, while removal is off too: what must last
+belongs in the project.
 """
 import hashlib
 import json
@@ -179,6 +181,8 @@ class _Entry:
     blocked: str = ""
     size: int = 0
     trees: list = field(default_factory=list)
+    changed: float = 0.0
+    read: float = 0.0                 # the last read of a file outside any worktree
     sessions: set = field(default_factory=set)
 
 
@@ -193,21 +197,24 @@ def _blocked(st, uid, device):
 
 
 def _inspect(path, st, cutoff, uid, device, live=(), mounts=()):
-    """Check age (including ctime), size and worktrees in one walk without following links. Stop on a fresh file."""
-    entry, stack = _Entry(), [(path, st)]
+    """Check age (including ctime), size, worktrees and reads in one walk without following links. Stop on a fresh
+    file. A worktree's own files say nothing by being read: the nightly backup and git read them all."""
+    entry, stack = _Entry(read=st.st_atime if stat.S_ISREG(st.st_mode) else 0.0), [(path, st, False)]
     try:
         while stack:
-            p, s = stack.pop()
+            p, s, tree = stack.pop()
             blocked = "mount" if p in mounts else _blocked(s, uid, device)
             if blocked:
                 return _Entry(blocked)
             if max(s.st_mtime, s.st_ctime) >= cutoff:
                 return _Entry("recent")
             entry.size += s.st_blocks * 512
+            entry.changed = max(entry.changed, s.st_mtime, s.st_ctime)
             if os.path.basename(p) in live:
                 entry.sessions.add(os.path.basename(p))
             if not stat.S_ISDIR(s.st_mode):
                 continue
+            below, read = [], 0.0
             with os.scandir(p) as children:
                 for child in children:
                     s = child.stat(follow_symlinks=False)
@@ -215,19 +222,32 @@ def _inspect(path, st, cutoff, uid, device, live=(), mounts=()):
                         return _Entry("recent")
                     if child.name == ".git" and (stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode)):
                         entry.trees.append(p)
+                        tree = True
                     if stat.S_ISDIR(s.st_mode):
-                        stack.append((child.path, s))
+                        below.append((child.path, s))
                     elif child.path in mounts:
                         return _Entry("mount")
                     elif blocked := _blocked(s, uid, device):
                         return _Entry(blocked)
                     else:
                         entry.size += s.st_blocks * 512
+                        entry.changed = max(entry.changed, s.st_mtime, s.st_ctime)
+                        if stat.S_ISREG(s.st_mode):
+                            read = max(read, s.st_atime)
                         if child.name in live:
                             entry.sessions.add(child.name)
+            stack += [(*b, tree) for b in below]
+            if not tree:
+                entry.read = max(entry.read, read)
     except OSError:
         return _Entry("unreadable")
     return entry
+
+
+def _in_use(entry, cutoff):
+    """Whether its files were read since the cutoff, well after its last change (a run reading what it just wrote is
+    no later use). Linux may note a file's reads only once a day (relatime), hence the day more."""
+    return entry.read >= cutoff - 86400 and entry.read > entry.changed + 3600
 
 
 def _folders(roots):
@@ -385,15 +405,27 @@ def _protection_notices(matches, path, notices, fallback):
 
 
 def _dirty(tree):
-    """Whether a worktree holds work not committed, untracked files too; one git can't answer for is taken as so."""
+    """What a worktree holds that would go with it, in words, or "": work not committed (untracked files too), or
+    commits no branch or tag has. One git can't answer for is taken as so."""
     import subprocess
-    try:
-        said = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", tree,
-                               "status", "--porcelain", "--untracked-files=all"],
-                              capture_output=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    return said.returncode != 0 or bool(said.stdout.strip())
+
+    def git(*args):
+        try:
+            said = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", tree, *args],
+                                  capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        return said.returncode != 0 or bool(said.stdout.strip())
+    if git("status", "--porcelain", "--untracked-files=all"):
+        return "work not committed"
+    if _repository(tree) and git("rev-list", "-n", "1", "HEAD", "--not", "--branches", "--tags", "--remotes"):
+        return "commits on no branch"
+    return ""
+
+
+def _unsaved(trees):
+    """The first of these worktrees holding something that would be lost, and what: (tree, words), or None."""
+    return next(((tree, why) for tree in trees if (why := _dirty(tree))), None)
 
 
 def _repository(tree):
@@ -595,10 +627,12 @@ def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices
             _spare(row, "cited", path, entry.size)
             for owner, iid in cited.items():
                 notices[owner].append((path, f"named in {iid}'s notes, an item still open"))
-        elif dirty := next((tree for tree in entry.trees if _dirty(tree)), None):
+        elif dirty := _unsaved(entry.trees):
             _spare(row, "dirty", path, entry.size)
             if root is not None:
-                notices[root].append((path, f"holds a git worktree with work not committed ({dirty})"))
+                notices[root].append((path, f"holds a git worktree with {dirty[1]} ({dirty[0]})"))
+        elif _in_use(entry, cutoff):
+            _spare(row, "read", path, entry.size)
         else:
             due.setdefault(root, []).append((folder, path, st, entry.size, repos))
     held_now = _held([folder]) if days and due else ()
@@ -635,7 +669,8 @@ def sweep(now=None):
         fs = folders.get(r) or []
         leased = any(board.path_within(lease["path"], f) or board.path_within(f, lease["path"])
                      for lease in [*leases, *(was.get("leases") or ())] for f in fs)
-        if last and not leased and not (last.get("due") or {}).get("count") and done == last.get("done") \
+        if last and not leased and not (last.get("due") or {}).get("count") \
+                and "read" not in (last.get("spared") or {}) and done == last.get("done") \
                 and _idle_since(r, last.get("at") or 0):
             continue                                  # private scratch waits until the project has done more work
         row, candidates = dict(_row(now), done=done), []
@@ -663,9 +698,11 @@ def sweep(now=None):
             elif iid := _cited(p, notes[r]):
                 _spare(row, "cited", p, entry.size)
                 notices[r].append((p, f"named in {iid}'s notes, an item still open"))
-            elif dirty := next((tree for tree in entry.trees if _dirty(tree)), None):
+            elif dirty := _unsaved(entry.trees):
                 _spare(row, "dirty", p, entry.size)
-                notices[r].append((p, f"holds a git worktree with work not committed ({dirty})"))
+                notices[r].append((p, f"holds a git worktree with {dirty[1]} ({dirty[0]})"))
+            elif _in_use(entry, cutoff):
+                _spare(row, "read", p, entry.size)
             else:
                 candidates.append((f, p, st, entry.size, [_repository(t) for t in entry.trees]))
         _finish(row, candidates, clear_days)

@@ -470,6 +470,24 @@ class SweepTest(Base):
         self.assertNotIn(str(self.temp / "clean"), listed, "git's list put right after")
         self.assertIn(str(self.temp / "dirty"), listed)
 
+    def test_a_worktree_whose_commits_are_on_no_branch_is_spared_until_one_has_them(self):
+        from colony import mail
+        self.spares()
+        board.set_setting("scratch_clear", "3")
+        board.set_setting("messaging", "on")
+        tree = self.temp / "clean" / "wt"
+        git = lambda *a: subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                        check=True, capture_output=True)
+        git("checkout", "-q", "--detach")
+        git("commit", "-q", "--allow-empty", "-m", "only here")
+        got = self.m.sweep(self.now)["projects"][str(self.root)]
+        self.assertIn(str(self.temp / "clean"), got["spared"]["dirty"]["paths"])
+        self.assertIn("commits on no branch", "".join(m["text"] for m in mail.inbox(self.root)))
+        git("branch", "kept")
+        with patch.object(self.m, "_idle_since", return_value=False):
+            self.m.sweep(self.now)
+        self.assertFalse((self.temp / "clean").exists())
+
     def test_the_agent_is_told_once_of_each_spared_path_while_removal_is_off_too(self):
         from colony import mail
         self.spares()
@@ -543,6 +561,33 @@ class SharedSweepTest(Base):
         self.assertFalse(old.exists() or link.is_symlink() or dangling.is_symlink())
         self.assertTrue(new.exists() and target.is_dir())
         self.assertEqual(got["temp_skipped"]["recent"], 1)
+
+    def test_what_is_still_read_waits_but_a_worktrees_reads_and_a_runs_own_do_not_count(self):
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", "-b", "side", str(self.temp / "tree")],
+                       check=True, capture_output=True)
+        (self.root / "f").write_text("x")
+        script, run = self.scratch("checks/join.py"), self.scratch("run/out")
+        beside = self.scratch("mixed/checks/join.py")
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", "-b", "mixed", str(self.temp / "mixed" / "wt")],
+                       check=True, capture_output=True)
+        written = time.time()
+        self.now = written + 3 * DAY
+
+        def read(path, at):
+            os.utime(path, (at, path.stat().st_mtime))
+        read(script, self.now - 1.5 * DAY)               # relatime: the last read may be a day later than it says
+        read(beside, self.now - 0.5 * DAY)
+        for f in (self.temp / "tree").iterdir():
+            read(f, self.now - 0.5 * DAY)                # the backup
+        read(run, written + 600)
+        board.set_setting("scratch_clear", "1")
+        got = self.m.sweep(self.now)
+        rows = [*got["shared"].values(), got["unclaimed"]]
+        self.assertEqual({p for row in rows for p in row["spared"].get("read", {}).get("paths", ())},
+                         {str(self.temp / "checks"), str(self.temp / "mixed")})
+        self.assertFalse((self.temp / "tree").exists() or (self.temp / "run").exists())
+        self.m.sweep(self.now + 2 * DAY)
+        self.assertFalse((self.temp / "checks").exists() or (self.temp / "mixed").exists(), "no longer read: goes")
 
     def test_age_uses_ctime_and_the_configured_days(self):
         old_mtime = self.scratch("old-mtime")
