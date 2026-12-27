@@ -118,16 +118,19 @@ def save(root, path, at, was, text, *, back=False, low=True):
     return old, new
 
 
-def comment(root, path, was, text, *, low=True):
-    """What the person says about one part, with the words it is on."""
+def comment(root, path, was, text, *, seen="", low=True):
+    """What the person says about one part, with the words it is on: the file's own, or, where the part has changed
+    since they opened it, the words their page showed (`seen`)."""
     full, _ = read(path)
     lines = full.split("\n")
     on = next((r for r in ("\n".join(lines[a:b]) for a, b in parts(lines)) if mark(r) == was), "")
     rel = path.relative_to(Path(root).resolve()).as_posix()
-    quote = re.sub(r"\s+", " ", words(on))
+    quote = re.sub(r"\s+", " ", words(on) if on else seen).strip()
     quote = quote if len(quote) <= 300 else quote[:300].rsplit(" ", 1)[0] + "…"
     board.add_note(root, {"file": rel, "part": was, "did": "comment", "said": text},
-                   f"On {rel}" + (f", at “{quote}”" if quote else ", at a paragraph since changed") + f":\n{text}", author="person", low=low)
+                   f"On {rel}" + (f", at “{quote}”" if quote else ", at a paragraph")
+                   + ("" if on else " (it read so when they opened it, and has changed since)" if quote else " since changed")
+                   + f":\n{text}", author="person", low=low)
 
 
 def act(root, key, path, form, text):
@@ -135,7 +138,7 @@ def act(root, key, path, form, text):
     made again from the file, and what stood there for Undo; None if a change came too late."""
     at, was, low = int(form["at"]) if form.get("at", "").isdigit() else 0, form.get("was", ""), form.get("now") != "1"
     if form.get("what") == "comment":
-        comment(root, path, was, text.strip(), low=low)
+        comment(root, path, was, text.strip(), seen=form.get("seen", ""), low=low)
         old, new = None, was
     else:
         got = save(root, path, at, was, text, back=form.get("what") == "back", low=low)
@@ -211,7 +214,7 @@ SCRIPT = r"""
       if (!text) { fault.textContent = what === 'change' ? 'It can’t be left empty. To have it taken out, say so in a comment.' : 'Write your comment first.'; return t.focus(); }
       if (what === 'change' && text === part.dataset.words.trim()) { keep(k); return shut(part); }
       b.querySelectorAll('button').forEach((x) => x.disabled = true);
-      const r = await post({at: part.dataset.n, was: part.dataset.was, what, text, now: now ? '1' : ''});
+      const r = await post({at: part.dataset.n, was: part.dataset.was, what, text, now: now ? '1' : '', ...(what === 'comment' ? {seen: part.dataset.words} : {})});
       b.querySelectorAll('button').forEach((x) => x.disabled = false);
       if (r && r.ok) { keep(k); return put(part, await r.json()); }
       fault.replaceChildren(r && r.status === 409 ? 'This paragraph was changed while you had it open, so nothing was saved. Your words are still here. ' : 'That didn’t save. Your words are still here; try again.');

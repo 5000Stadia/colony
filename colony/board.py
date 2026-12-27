@@ -19814,7 +19814,7 @@ details.fold[open] > summary { margin-bottom:8px }
 .show .showhead { display:flex; gap:8px; align-items:baseline } .show .showhead .who { margin-left:auto; white-space:nowrap }
 /* once the showcase's stars; the reading-speed controls (.voicesheet, .composerbar) are laid out with it too */
 .rate { display:flex; gap:2px; margin-top:6px }
-.show { min-width:0 } .show .showhead { flex-wrap:wrap } .show > div { overflow-wrap:anywhere }
+.show { min-width:0 } .show .showhead { flex-wrap:wrap } .show .showhead .who { white-space:normal; max-width:100% } .show > div { overflow-wrap:anywhere }
 /* a card: three lines of what it is, then More; one button saying what it opens; a picture fitted to the screen */
 .show .what.clamp { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden }
 .show button.more { padding:4px 0; border:0; background:none; color:var(--accent); font-size:13px; cursor:pointer }

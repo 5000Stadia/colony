@@ -9365,6 +9365,9 @@ class ReaderTest(BoardBase):
         self.assertEqual((letter.read_text(), len(board.notes(self.root))), (before, told))
         self.assertEqual(json.loads(self.post("/open/draft", what="comment", text="Too late.", **line)[1])["html"], None)
         self.assertIn("at a paragraph since changed:\nToo late.", board.notes(self.root)[-1]["text"])
+        self.post("/open/draft", what="comment", text="Too late.", seen="Found all the same, as they saw it.", **line)
+        self.assertEqual(board.notes(self.root)[-1]["text"], "On work/letter.md, at “Found all the same, as they saw it.” (it read so when they "
+                         "opened it, and has changed since):\nToo late.", "the words they saw go with it")
         status, got = self.post("/open/draft", what="comment", text="Warmer, please.", **self.part(self.fetch(url)[2], "one"))
         self.assertIn("Warmer, please.", json.loads(got)["html"])
         self.assertEqual(board.notes(self.root)[-1]["text"], "On work/letter.md, at “- one - two”:\nWarmer, please.")
