@@ -413,7 +413,7 @@ def marks(i):
     said = [c for c in i.get("comments") or [] if not c.get("edit")]
     return [m for m, on in (("needs the person", i.get("asked")),
                             ("they could help" + (f": {i['help']}" if isinstance(i.get("help"), str) else ""), i.get("help")),
-                            ("their comment unanswered", said and said[-1]["by"] == "person"),
+                            ("they answered" if said and said[-1].get("gate") else "their comment unanswered", said and said[-1]["by"] == "person"),
                             ("hidden from them", i.get("hidden"))) if on]
 
 
