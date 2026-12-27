@@ -2913,7 +2913,7 @@ def page_changed(root, gate):
     """What an open card says where the page it asks about isn't as it was when it was asked, so a yes is never given to
     something else than what was put to them, as HTML; "" while it is the same."""
     page = gate.get("page") or {}
-    if gate["answer"] or not page.get("file"):
+    if gate.get("answer") or not page.get("file"):
         return ""
     path = Path(root) / page["file"]
     mark = _page_mark(path)
