@@ -53,6 +53,19 @@ def _try(where, i):
         return None
 
 
+def _record(f, info):
+    f.seek(0)
+    f.truncate()
+    f.write(json.dumps(info) + "\n")
+    f.flush()
+
+
+def said(who):
+    """How a held core is named: its run's label, and that the run is still gathering cores where it is."""
+    label = who.get("label") or (f"PID {who['pid']}" if who.get("pid") else "Unknown run")
+    return label + (f" (not started: waiting until it has {who['waiting']})" if who.get("waiting") else "")
+
+
 def take(n, short=False, where=None, cores=None, label="", patience=None, say=None, before=0):
     """Hold n cores of the pool (clamped to what a run of this kind may have): the open files that hold them, once
     held, or None if patience (seconds) runs out first. say(text) hears once that the run is waiting. before: the seconds
@@ -69,6 +82,10 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
     turn = open(where / ("short.turn" if fits_reserve else "long.turn"), "a+")
     start = time.monotonic()
     held = {}
+    owner = os.environ.get("COLONY_PROJECT")
+    info = dict(pid=os.getpid(), label=label, at=time.time())
+    if owner:
+        info.update(project=os.path.realpath(owner), start=_started(os.getpid()))
     try:
         fcntl.flock(turn, fcntl.LOCK_EX)
         told = False
@@ -80,6 +97,9 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
                     f = _try(where, i)
                     if f:
                         held[i] = f
+                        # Dec 27, 2026: a core gathered by a waiting run still named the run that had ended there.
+                        if not short:
+                            _record(f, dict(info, waiting=n))
             if len(held) >= n:
                 break
             # Dec 10, 2026: a check wider than the shared cores can also wait on the reserve.
@@ -105,15 +125,8 @@ def take(n, short=False, where=None, cores=None, label="", patience=None, say=No
     finally:
         fcntl.flock(turn, fcntl.LOCK_UN)
         turn.close()
-    owner = os.environ.get("COLONY_PROJECT")
-    info = dict(pid=os.getpid(), label=label, at=time.time())
-    if owner:
-        info.update(project=os.path.realpath(owner), start=_started(os.getpid()))
     for f in held.values():
-        f.seek(0)
-        f.truncate()
-        f.write(json.dumps(info) + "\n")
-        f.flush()
+        _record(f, dict(info, at=time.time()))
     row = dict(at=round(time.time()), cpus=n, short=short, waited=round(time.monotonic() - start, 1),
                label=label, project=os.path.basename(os.environ.get("COLONY_PROJECT") or os.getcwd()))
     _log(where, dict(row, before=round(before, 1)) if before > 0 else row)
@@ -136,7 +149,7 @@ def busy(where, order, mine=()):
 
 
 def held(where=None, cores=None):
-    """[(core, {pid, label, at})] for each core a run holds now."""
+    """[(core, {pid, label, at, and waiting: the cores it needs, until it has them})] for each core a run holds now."""
     where = Path(where or folder())
     out = []
     try:
@@ -169,7 +182,7 @@ def _owners(where):
             with path.open("r") as f:
                 row = json.load(f)
                 pid, start, project = row["pid"], row["start"], row["project"]
-                if not start or not isinstance(pid, int) or pid in owners or start != _started(pid):
+                if row.get("waiting") or not start or not isinstance(pid, int) or pid in owners or start != _started(pid):
                     continue
                 try:
                     fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -323,7 +336,7 @@ def main(argv):
         got = held()
         print(f"{len(got)} of {total()} cores held" + (":" if got else "."))
         for i, who in got:
-            print(f"  core {i}: {who.get('label') or '?'} (pid {who.get('pid', '?')})")
+            print(f"  core {i}: {said(who)} (pid {who.get('pid', '?')})")
         return 0
     if not cmd:
         ap.error("give the command after --")

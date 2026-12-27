@@ -4231,7 +4231,7 @@ def test_slots_html(jump=None):
         return "<p class='muted'>Test slots are unavailable.</p>"
     runs = {}
     for _, who in held:
-        label = who.get("label") or (f"PID {who['pid']}" if who.get("pid") else "Unknown run")
+        label = cores.said(who)
         runs[label] = runs.get(label, 0) + 1
     labels = "".join(f"<span class='uk'>{e(label)} <b>{n} {'slot' if n == 1 else 'slots'}</b></span>" for label, n in runs.items())
     head = f"{len(held)} of {total} reserved"

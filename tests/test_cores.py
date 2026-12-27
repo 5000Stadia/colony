@@ -116,6 +116,22 @@ class Pool(unittest.TestCase):
         self.assertIsNone(self.take(2))
         self.assertEqual(len(cores.held(self.where, cores=6)), 3)
 
+    def test_a_core_gathered_by_a_waiting_run_names_it_and_says_it_has_not_started(self):
+        self.take(3)
+        with patch.dict(os.environ, COLONY_PROJECT=str(self.where)):
+            self.take(1)[0].close()                        # what ran there before
+            seen = []
+            with patch.object(cores.time, "sleep", side_effect=lambda s: seen.append(
+                    (dict(cores.held(self.where, cores=6))[5], cores._owners(self.where)))):
+                self.assertIsNone(self.take(2))
+        who, owners = seen[0]
+        self.assertEqual((who["label"], who["waiting"], who["pid"]), ("t2", 2, os.getpid()))
+        self.assertIn("not started", cores.said(who))
+        self.assertEqual(owners, {}, "a waiting run isn't a running one")
+        got = self.take(1)
+        self.assertNotIn("waiting", dict(cores.held(self.where, cores=6))[5])
+        got[0].close()
+
     def test_a_short_run_goes_ahead_of_long_runs_on_the_reserve(self):
         self.take(4)
         self.assertIsNone(self.take(1))
