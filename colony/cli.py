@@ -2803,10 +2803,17 @@ def cmd_nest(a):
             left = nest.leave(r)
             print(f"{r.name} left the {left} nest" if left else f"{r.name} is in no nest")
         return 0
+    if a.name and not a.projects and a.name in nest.nests():
+        # The bare form of a nest that exists is a look at it, its whole vision: it moves nobody (m0bfef4a4).
+        n, here = nest.nests()[a.name], roots[0]
+        print(f"{a.name}: {', '.join(Path(p).name for p in n.get('members', [])) or '(no projects)'}")
+        print((n.get("vision") or "").strip() or "It has no shared vision yet.")
+        if str(here.resolve()) not in n.get("members", []):
+            print(f"\n{here.name} isn't in it. To put it there: colony nest {shlex.quote(a.name)} {shlex.quote(here.name)}")
+        return 0
     if a.name:
         was = nest.nest_of(roots[0]) if not a.projects else None
-        if was and was != a.name:
-            # The bare form reads like a look at that nest; it would move this project out of its own.
+        if was:                                 # a new nest's name alone never moves this project out of its own
             print(f"{roots[0].name} is in the {was} nest. To move it to {a.name}: colony nest {a.name} {roots[0].name}")
             return 1
         for r in roots:

@@ -1,6 +1,8 @@
 """Shared vision: live text, scoped migration, and delivery without approval state."""
 import concurrent.futures
+import os
 import subprocess
+import sys
 import re
 import json
 import time
@@ -737,6 +739,13 @@ class NestTest(BoardBase):
         shared.write_text("Walk into any story and live it.")
         r = self.cli("nest", "holodeck", "--vision", "--file", str(shared), "--words", "Yes, that's it.", "--context", "Agreed.")
         self.assertEqual(r.returncode, 0, r.stderr)
+        look = self.cli("nest", "holodeck")                   # a nest's name alone is a look: its whole vision, nobody moved
+        self.assertIn("Walk into any story and live it.", look.stdout)
+        self.assertNotIn("isn't in it", look.stdout)
+        out = subprocess.run([sys.executable, "-m", "colony", "nest", "holodeck"], cwd=outside, capture_output=True, text=True,
+                             env=dict(os.environ, PYTHONPATH=str(Path(__file__).parents[1])))
+        self.assertIn("colony nest holodeck dnd", out.stdout)
+        self.assertIsNone(nest.nest_of(outside))
         for member in (self.root, photonic):                  # every member hears the change, before and after
             heard = [n["text"] for n in board.notes(member) if "shared vision" in n["text"] and "After:" in n["text"]]
             self.assertTrue(heard and "Walk into any story" in heard[-1])

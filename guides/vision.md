@@ -43,6 +43,7 @@ revision. While the horizon is unknown, say so, and let the path be findings wit
 A vision change: `colony vision --file PATH --words "their words" --context "your reading"`. Board edits reach you as
 before-and-after notes.
 
-Projects that share a purpose share a nest (`colony nest` shows them, `colony nest NAME` puts this one in one): its
-shared vision, in the person's words, is the why your own vision serves. Agreed with them: `colony nest NAME --vision
---file PATH --words "their words" --context "your reading"`.
+Projects that share a purpose share a nest (`colony nest` shows them, `colony nest NAME` one with its whole vision,
+`colony nest NAME PROJECT` puts a project in one): its shared vision, in the person's words, is the why your own
+vision serves. Agreed with them: `colony nest NAME --vision --file PATH --words "their words" --context "your
+reading"`.
