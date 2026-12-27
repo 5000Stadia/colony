@@ -5,6 +5,7 @@ waits on them for, its roadmap, and their words to one project or many at once.
                                     nothing of colony's enters its git history
     colony board [--port 8790] [--lan]  one page for all tracked projects, with each project's live console
     colony gate "QUESTION" [--item R4] [--why ...] [--default ...]   put a decision in the person's hands
+    colony clip                     what is in play here, shared with the person: show, add, ask, say, off (colony clip -h)
     colony notes [R4]               open notes from the person (the hooks deliver them by themselves)
     colony noted ID "TEXT"          mark a note as acted on, with what was done
     colony vision [--history]       read this project's vision or its dated changes
@@ -903,6 +904,8 @@ def cmd_pin(a):
     root = board.root_of()
     try:
         pin = pins.add(root, a.target, a.title or "", a.why or "", by="agent", group=a.group or "", announce=True)
+        if a.top:
+            pins.top(root, pin["id"], True, by="agent")
     except FileNotFoundError:
         print(f"no file {a.target} in this project", file=sys.stderr)
         return 2
@@ -1280,16 +1283,182 @@ def cmd_wake(a):
     return 0
 
 
+PINS_WHOLE = 12          # entries a Library may hold and still be listed whole (R379)
+
+
 def cmd_pins(a):
-    """What the Library holds, under its headings as the board shows them; those under none last."""
+    """What the Library holds, under its headings as the board shows them; those under none last. A long one gives its
+    headings first, and one heading's entries when it is named."""
     from . import board, pins
-    kept = pins.pins(board.root_of())
+    root = board.root_of()
+    for ident, on in ((a.top, True), (a.untop, False)):
+        if ident:
+            if not pins.get(root, ident):
+                print(f"no Library entry {ident}", file=sys.stderr)
+                return 2
+            pins.top(root, ident, on, by="agent")
+            print(f"{ident} is {'kept at' if on else 'no longer at'} the top")
+            return 0
+    kept = pins.pins(root)
     heads = list(dict.fromkeys(p.get("group") or "" for p in sorted(kept, key=lambda p: p["at"])))
+    if a.heading:
+        heads = [h for h in heads if h.lower() == a.heading.strip().lower()]
+        if not heads:
+            print(f"no heading \"{a.heading}\" in the Library. In use: {_headings(kept)}", file=sys.stderr)
+            return 2
+    elif len(kept) > PINS_WHOLE and any(heads) and not a.all:
+        first = [p for p in kept if p.get("top")]
+        print("".join(f"At the top: {p['id']}  {p['title']}  ({p['target']})\n" for p in first)
+              + f"{len(kept)} entries: {_headings(kept)}\nOne heading's: colony pins HEADING. Everything: colony pins --all")
+        return 0
+    kept.sort(key=lambda p: not p.get("top"))
     for g in [h for h in heads if h] + [""] * ("" in heads):
         print(f"{g or 'Under no heading'}:")
         for p in (p for p in kept if (p.get("group") or "") == g):
-            print(f"  {p['id']}  {p['kind']:6} {p['by']:6} {p['title']}  ({p['target']})")
+            print(f"  {p['id']}  {p['kind']:6} {p['by']:6} {p['title']}  ({p['target']}){'  [top]' if p.get('top') else ''}")
     return 0
+
+
+def _clip_read(i):
+    """One item whole, as the agent reads it."""
+    from . import board, clipboard
+    out = [f"{i['id']} {i['title']}", i.get("line"), i.get("direction") and f"Their direction: {i['direction']}"]
+    out.append("; ".join((["an idea"] if i.get("later") else []) + clipboard.marks(i)))
+    out.append(i.get("link") and f"file: {i['link']}" + (f" (\"{i['open']}\")" if i.get("open") else "")
+               + (", a draft they may change" if i.get("draft") else ""))
+    out.append(i.get("where") and f"where: {i['where']}")
+    out.append(i.get("asked") and f"asked: {i['asked']}")
+    if c := i.get("closed"):
+        out.append(f"in the Archive since {board.on_day(c['at'])}, by the {c['by']}" + (f": {c['why']}" if c.get("why") else ""))
+    out += [f"- {c['by']}, {c.get('day') or board.on_day(c.get('at'))}: {c['text']}" for c in i.get("comments") or []]
+    return "\n".join(x for x in out if x)
+
+
+def _clip_ask(root, a):
+    """A question on an item: `colony gate`, its card opening the item."""
+    from . import clipboard
+    i = clipboard.item(root, a.id)
+    if i and i.get("asked"):
+        raise ValueError(f"{a.id} is already asked about ({i['asked']}): colony clip unask {a.id} \"why\" first.")
+    if i and i.get("hidden"):                        # the person is about to be asked about it, so it is in their sight
+        clipboard.change(root, a.id, hidden=False)
+    given = dict.fromkeys(("item", "when", "told", "default", "because", "reframes", "consult", "points", "by", "rise",
+                           "not_before", "withdraw", "answered", "context"))
+    return cmd_gate(argparse.Namespace(**given, question=a.question, why=a.why or (i or {}).get("line", ""), option=a.option,
+                                       recommended=a.recommended, open=f"clip:{a.id}", accept=[], reject=[], weighed=[]))
+
+
+def cmd_clip(a):
+    """The project's Clipboard, from its agent's side (colony/clipboard.py). Nothing here is told back as a note."""
+    from . import board, clipboard
+    root, do = board.root_of(), a.do or "show"
+    if getattr(a, "id", None):
+        a.id = a.id.upper()
+    try:
+        if do == "show":
+            d = clipboard.load(root)
+            g = clipboard.groups(d)
+            here = [i for i in g["ask"] + g["help"] + g["open"] + g["hidden"] if i.get("asked") or not i.get("later")]
+            ideas = [i for i in d["items"] if i not in here]
+            if getattr(a, "ideas", False):
+                print("\n".join(map(clipboard.listed, ideas)) or "No ideas on it.")
+                return 0
+            for i in here:
+                print(clipboard.listed(i) + (f"\n  Their direction: {i['direction']}" if i.get("direction") else ""))
+            if not here:
+                print("Nothing open on it.")
+            if ideas:
+                print(f"Ideas: {len(ideas)} (colony clip show --ideas)")
+            if d.get("note"):
+                print(f"Your sentence at the top: {d['note']}")
+        elif do == "read":
+            i = clipboard.item(root, a.id) or next((x for x in clipboard.closed(root) if x["id"] == a.id), None)
+            if not i:
+                raise ValueError(f"{a.id} isn't on the clipboard.")
+            print(_clip_read(i))
+        elif do in ("add", "set"):
+            given = {k: v for k, v in (("title", a.title), ("line", a.line), ("direction", a.direction), ("help", a.help_wanted),
+                                       ("link", a.file), ("open", a.open), ("where", a.where)) if v is not None}
+            if a.idea or a.now:
+                given["later"] = a.idea
+            if a.draft or a.no_draft:
+                given["draft"] = a.draft
+            if a.mine:
+                given["help"] = False
+            if do == "add":
+                print(clipboard.add(root, given.pop("title"), given.pop("line", ""), by="agent", **given)["id"])
+            elif not given:
+                raise ValueError("Say what to change: colony clip set -h")
+            else:
+                print(clipboard.listed(clipboard.change(root, a.id, **given)))
+        elif do == "say":
+            clipboard.say(root, a.id, a.text)
+        elif do == "ask":
+            return _clip_ask(root, a)
+        elif do == "unask":
+            clipboard.unask(root, a.id, a.why)
+        elif do == "off":
+            clipboard.off(root, a.id, a.outcome or "")
+            print(f"{a.id} is in the Archive" + ("" if a.outcome else ", without an outcome (--outcome says what came of it)"))
+        elif do == "back":
+            print(clipboard.listed(clipboard.back(root, a.id)))
+        elif do == "note":
+            clipboard.note(root, a.text)
+        elif do == "takeover":
+            d, lost = clipboard.takeover(root, a.page)
+            print(f"The Clipboard has its {len(d['items'])} items; {d['from']} stays where it is, its pin in the archive, and its "
+                  "addresses open the Clipboard. A compaction carries the list by itself now: if your open topics hold a copy "
+                  'of it, record them again without it (colony topic-closed --open "...").')
+            if lost:
+                print("Named there and no longer in the project, so left out: " + "; ".join(lost))
+    except (ValueError, OSError) as err:
+        print(str(err), file=sys.stderr)
+        return 2
+    return 0
+
+
+def _clip_parser(sub):
+    p = sub.add_parser("clip", help="the Clipboard: what is in play here, shared with the person",
+                       description="The Clipboard is the short list of what is in play between the person and you: both see "
+                       "it, both write to it, and after a compaction you get it back. An item says what and where in a line "
+                       "or two; its outcome goes in the project's own files first, then the item comes off. --direction "
+                       "holds what the person asked for on the item, in few words.")
+    p.set_defaults(fn=cmd_clip)
+    do = p.add_subparsers(dest="do", metavar="COMMAND")
+    x = do.add_parser("show", help="what is open, what needs the person marked"); x.add_argument("--ideas", action="store_true", help="the ideas for later instead")
+    x = do.add_parser("read", help="one item whole, with its comments; one in the Archive too"); x.add_argument("id")
+    for name, said in (("add", "put something on it"), ("set", "change an item")):
+        x = do.add_parser(name, help=said)
+        if name == "add":
+            x.add_argument("title"); x.add_argument("line", nargs="?", help="one or two plain sentences")
+        else:
+            x.add_argument("id"); x.add_argument("--title"); x.add_argument("--line")
+        x.add_argument("--direction", metavar="TEXT", help="what the person asked for on it, in few words")
+        when, who, draft = (x.add_mutually_exclusive_group() for _ in range(3))
+        when.add_argument("--idea", action="store_true", help="for later: counted, not listed, after a compaction")
+        who.add_argument("--help-wanted", nargs="?", const=True, metavar="WHAT", help="the person could help, and with what")
+        x.add_argument("--file", metavar="PATH", help="a file they can open from it, from the project's folder")
+        x.add_argument("--open", metavar="WORDS", help="what the link to --file says")
+        draft.add_argument("--draft", action="store_true", help="they may change --file (markdown) where they read it")
+        x.add_argument("--where", metavar="PATH", help="where you find its facts, shown to you alone")
+        if name == "set":
+            when.add_argument("--now", action="store_true", help="in play, no longer an idea")
+            who.add_argument("--mine", action="store_true", help="no help of theirs needed")
+            draft.add_argument("--no-draft", action="store_true", help="no longer a draft they may change")
+        else:
+            x.set_defaults(now=False, mine=False, no_draft=False)
+    x = do.add_parser("say", help="answer under an item"); x.add_argument("id"); x.add_argument("text")
+    x = do.add_parser("ask", help="an item truly needs them: the question goes to their Inbox and opens it")
+    x.add_argument("id"); x.add_argument("question", help="one sentence ending in '?'")
+    x.add_argument("--why", default="", help="what brought it up and what depends on it (default: the item's line)")
+    x.add_argument("--option", action="append", default=[], help="an answer they can tap (repeat for each)")
+    x.add_argument("--recommended", help="the option you recommend")
+    x = do.add_parser("unask", help="take the question back"); x.add_argument("id"); x.add_argument("why")
+    x = do.add_parser("off", help="done with: into the Archive"); x.add_argument("id")
+    x.add_argument("--outcome", metavar="TEXT", help="what came of it, once it is in the project's files")
+    x = do.add_parser("back", help="out of the Archive again"); x.add_argument("id")
+    x = do.add_parser("note", help='one sentence of yours at the top ("" for none)'); x.add_argument("text")
+    x = do.add_parser("takeover", help="once: take over the list of an old clipboard page"); x.add_argument("page")
 
 
 def _hook_input():
@@ -3016,7 +3185,8 @@ def main(argv=None):
     p.add_argument("name"); p.add_argument("text"); p.set_defaults(fn=cmd_tell)
     p = sub.add_parser("pin", help="keep a file in the project or a URL in its Library, for the person and you")
     p.add_argument("target"); p.add_argument("--title"); p.add_argument("--why")
-    p.add_argument("--group", help="the Library heading it goes under"); p.set_defaults(fn=cmd_pin)
+    p.add_argument("--group", help="the Library heading it goes under")
+    p.add_argument("--top", action="store_true", help="keep it at the top"); p.set_defaults(fn=cmd_pin)
     p = sub.add_parser("run", help="run a test command on cores of the machine's shared pool: it waits until they are free (--cpus N, --short, --status)")
     p.set_defaults(fn=lambda a: 0)                   # answered in main before the parser (colony/cores.py)
     p = sub.add_parser("wake", help="a note to this project at a later time, to check back on something (no sleeping process, no cron)")
@@ -3056,7 +3226,12 @@ def main(argv=None):
     p.add_argument("--rename", action="store_true"); p.set_defaults(fn=cmd_regroup)
     p = sub.add_parser("unpin", help="put a Library entry in its archive: its part of the work is done")
     p.add_argument("id"); p.add_argument("--why"); p.set_defaults(fn=cmd_unpin)
-    sub.add_parser("pins", help="what is pinned for the person").set_defaults(fn=cmd_pins)
+    p = sub.add_parser("pins", help="what the Library holds: a long one's headings first, then a heading's entries")
+    p.add_argument("heading", nargs="?", help="only what is under this heading")
+    p.add_argument("--all", action="store_true", help="every entry, however many")
+    p.add_argument("--top", metavar="ID", help="keep an entry at the top"); p.add_argument("--untop", metavar="ID", help="no longer")
+    p.set_defaults(fn=cmd_pins)
+    _clip_parser(sub)
     p = sub.add_parser("show", help="put a deliverable worth seeing in the project's showcase")
     p.add_argument("title"); p.add_argument("--what", required=True, help="what it is, plainly")
     p.add_argument("--try", dest="try_", help="how to see or try it"); p.add_argument("--link", help="a URL, a file in the project, or its board address")

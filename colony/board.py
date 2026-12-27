@@ -875,6 +875,11 @@ def project_url(project):
     return "/?" + project_query(project)
 
 
+def clip_address(root, id=""):
+    """Where an item of a project's Clipboard is on the board (R379), or the Clipboard itself."""
+    return f"{project_url(root)}&view=workspace" + (f"#{id}" if id else "")
+
+
 REGISTRY_COPIES, REGISTRY_DAYS = 40, 30
 
 
@@ -12804,8 +12809,8 @@ def gate_body(root, pid, gate, back, number=None, fold=False, tail="", bare=Fals
                        for a, t in rounds[:-1])
              + f"<div class='round now'>{exchange(*rounds[-1])}</div>") if first and any(a or t for a, t in rounds) else "")
     # one asked about a place in a page: the question itself goes there too (R377, the person's design)
-    asked, place = e(gate["question"]), card_link(root, gate["open"]) if PLACE.fullmatch(gate.get("open") or "") else None
-    if place and place[0] == "pin" and place[1].get("place") and (reach := place_link(pid, root, place[1])):
+    asked, place = e(gate["question"]), card_link(root, gate["open"]) if gate.get("open") else None
+    if place and place[0] in ("pin", "clip") and place[1].get("place") and (reach := place_link(pid, root, place[1])):
         from . import opener
         asked = f"<a class='askedat' href='{e(reach[0])}'{opener.NEW_TAB if reach[1] else ''}>{asked}</a>"
     body += (f"<span class='num'>{e(number)}</span> " if number else "") + (
@@ -14317,6 +14322,10 @@ def card_link(p, given="", *words):
     if re.match(r"https?://", given):
         return "url", given
     if given:
+        from . import clipboard
+        clip = clipboard.place(p, given)            # an item of the Clipboard (R379)
+        if clip and (i := clipboard.named(p, clip)):
+            return "clip", {"id": clip, "title": i["title"], "place": clip}
         at = PLACE.fullmatch(given)
         if at:
             given = f"pin:{at[1]}"
@@ -14349,6 +14358,8 @@ def opens_line(p, given="", *words, decision=False):
     deeper = ("if what to look at is a page deeper in, give it with --open URL (or the title of the Showcase entry or "
               "Library link)")
     what = (got[1] if got[0] == "url" else got[1][0] if got[0] == "file" else f"“{got[1]['title']}” on its board") if got else None
+    if got and got[0] == "clip":
+        return f"Its card opens {got[1]['id']} on the Clipboard."
     if got and (given or "").strip():
         return f"Its card opens {what}{', at ' + got[1]['place'] if got[0] == 'pin' and got[1].get('place') else ''}."
     if got:
@@ -14365,10 +14376,16 @@ def opens_line(p, given="", *words, decision=False):
 
 def link_given(p, given):
     """A link given for a card: an address as it is, else a Showcase entry or Library link by its title or id, kept by
-    its id ("entry:ID", "pin:ID"). ValueError if it is neither."""
+    its id ("entry:ID", "pin:ID"); or an item of the Clipboard ("clip:C3", "Clipboard#C3"). ValueError if it is none."""
+    from . import clipboard
     given = (given or "").strip()
     if not given or re.match(r"https?://", given):
         return given
+    clip = re.fullmatch(r"clip(?::|board#)(C\d+)", given, re.I)
+    if clip and clipboard.item(p, clip[1].upper()):
+        return f"clip:{clip[1].upper()}"
+    if given.startswith("clip:"):
+        raise ValueError(f"{given[5:]} isn't open on the clipboard (colony clip show).")
     things = board_things(p)
     named = lambda s: next(((k, x) for title, k, x in things if s == x["id"] or s.lower() == title.lower()), None)
     hit = named(given)
@@ -14491,8 +14508,11 @@ def cards_opening(p, https):
 
 
 def place_link(pid, p, x):
-    """Where a place in a page of the Library opens (R377): the page's own link, ending in the place."""
+    """Where a place in a page of the Library opens (R377): the page's own link, ending in the place. An item of the
+    Clipboard (R379) opens there."""
     from . import opener
+    if "kind" not in x:
+        return clip_address(p, x["id"]), False
     reach = opener.pin_link(pid, p, x)
     return (f"{reach[0]}#{urllib.parse.quote(x['place'])}", reach[1]) if reach else None
 
@@ -16584,6 +16604,15 @@ class Handler(BaseHTTPRequestHandler):
                 entry_activity(root, "showcase", [showing["id"]], True)
         return self._address(root, url)
 
+    def _old_clipboard(self, root, path, download=""):
+        """The page a project's clipboard was before (R379): its addresses lead to the Clipboard, and the browser keeps
+        the item they end in."""
+        from . import clipboard
+        moved = download != "1" and clipboard.moved_from(root, path.relative_to(Path(root).resolve()).as_posix())
+        if moved:
+            self._redirect(clip_address(root))
+        return moved
+
     def _open(self, reg, plist, q):
         """The opener (opener.py): a file, a folder or an address of a project, as the board shows it. A path outside
         its folder, or one not there, is not found."""
@@ -16606,6 +16635,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._entry_address(root, showing=showing)
             return self._send(404, b"no such entry")
         path = pins.inside(root, one("f")) if root else None
+        if path and self._old_clipboard(root, path, one("download")):
+            return
         if not path or not path.exists():
             return self._send(404, b"the file is gone")
         if one('download') == '1' and path.is_file():
@@ -16854,6 +16885,8 @@ class Handler(BaseHTTPRequestHandler):
             root = plist[key]
             rel = urllib.parse.unquote(rel)
             path = pins.inside(root, rel) if rel and not rel.startswith("/") else None
+            if path and self._old_clipboard(root, path, (q.get("download") or [""])[0]):
+                return
             if not path or not path.is_file():
                 return self._send(404, b"the file is gone")
             if (q.get('download') or [''])[0] == '1':
