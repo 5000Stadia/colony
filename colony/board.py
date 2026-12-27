@@ -11811,18 +11811,6 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
     if not every and not live:
         out.append("<p class='muted'>Nothing kept yet. What you'll both come back to goes here.</p>")
     out.append(f"<datalist id='libheads-{pid}'>{known}</datalist>")
-    gone = pins.archived(root)
-
-    def reach(x):                       # an archived one opens as the others do; one whose file left, named only
-        got = opener.pin_link(pid, root, x)
-        return (f"<a class='pintitle' href='{e(got[0])}'{opener.NEW_TAB if got[1] else ''}>{e(x['title'])}</a>" if got
-                else f"<span class='pintitle gone'>{e(x['title'])}</span>")
-    if gone:                            # folded, and never read to the agent: what's done costs nothing to keep
-        out.append(f"<details class='libgroup d1 archive'><summary>Archive <span class='muted'>{len(gone)}</span></summary>" + "".join(
-            f"<div class='pin'><div class='pinline'>{reach(x)}<form method='post' action='/pin/restore'>{hidden}<input type='hidden' name='id' "
-            f"value='{e(x['id'])}'><button class='quiet'>Restore</button></form></div><div class='who'>"
-            f"archived {e(local_day(x['archived']['at']))}{' by the agent' if x['archived'].get('by') == 'agent' else ''}"
-            + (f" · {e(x['archived']['why'])}" if x["archived"].get("why") else "") + "</div></div>" for x in gone) + "</details>")
     # adding a file from the project: found by a search, never listed by itself
     q = (q or "").strip().lower()
     hits = []

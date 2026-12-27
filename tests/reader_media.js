@@ -92,7 +92,7 @@ const [base, documentId, imageId, pdfId] = process.argv.slice(2), artifacts = pr
     await page.goto(base + '/?p=0&view=showcase');
     await page.locator(`#s-${documentId} a.open`).click();
     await page.waitForSelector('.readtop .back');
-    assert((await page.locator('.readtop .back').textContent()).includes('Back to Showcase'));
+    assert((await page.locator('.readtop .back').textContent()).includes('Back to Shown'));
     await page.request.post(base + '/fixture/reorder');
     await page.evaluate(() => { colonyPlayer.busy = () => true; }); // exercise production manual navigation while Auto/player is active
     await page.locator('.readtop .back').click();

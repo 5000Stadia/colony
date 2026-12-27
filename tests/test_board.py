@@ -3932,15 +3932,17 @@ const {chromium} = require('/opt/colony-test-playwright');
 
 
 class LibraryTest(BoardBase):
-    def test_a_project_that_keeps_a_clipboard_has_it_among_its_views(self):
-        self.assertNotIn("data-view='clipboard'", board.tabs(0, "chat", self.root))
+    def test_a_page_pinned_as_the_clipboard_opens_from_the_workspace_and_has_no_tab(self):
+        tabs = lambda: re.findall(r"<span class='tablabel'>([^<]+)</span>", board.tabs(0, "chat", self.root))
+        views = ["Overview", "Chat", "Workspace", "Roadmap", "Console"]
+        self.assertEqual(tabs(), views)
+        board.track(self.root)
         (self.root / "clipboard.html").write_text("<title>Clipboard</title>")
         pinned = pins.add(self.root, "clipboard.html", "Clipboard")
-        tab = board.tabs(0, "chat", self.root).split("data-view='clipboard'", 1)[1].split("</a>", 1)[0]
-        self.assertIn("clipboard.html", tab)
-        self.assertIn("target='_blank'", tab, "a page of its own, opened as the Library opens it")
+        self.assertEqual(tabs(), views, "one tab for all of the Workspace")
+        self.assertIn("clipboard.html", board.render(board.registry(), 0, "workspace"), "kept in reach until it is taken over")
         pins.archive(self.root, pinned["id"])
-        self.assertNotIn("data-view='clipboard'", board.tabs(0, "chat", self.root), "put away, it leaves the views too")
+        self.assertNotIn("clipboard.html", board.render(board.registry(), 0, "workspace"), "put away, it leaves there too")
 
     def test_the_library_starts_empty_and_holds_what_is_kept_on_purpose_under_headings(self):
         import subprocess
@@ -3951,8 +3953,8 @@ class LibraryTest(BoardBase):
         (self.root / "main.py").write_text("print(1)\n")
         subprocess.run(["git", "-C", str(self.root), "init", "-q"]); subprocess.run(["git", "-C", str(self.root), "add", "-A"])
         page = board.render(board.registry(), 0, "library")
-        self.assertIn("data-view='library' href='/?n=plants&view=library' aria-current='page'", page)
-        self.assertIn("Empty, and ready", page, "nothing is found by itself: the shelf starts empty")
+        self.assertIn("data-view='workspace' href='/?n=plants&view=library' aria-current='page'", page)
+        self.assertIn("Nothing kept yet", page, "nothing is found by itself: the shelf starts empty")
         self.assertNotIn("The places of the valley", page)
         found = board.render(board.registry(), 0, "library", "valley")
         self.assertIn("The places of the valley", found, "a search finds a file to add")
@@ -3978,9 +3980,9 @@ class LibraryTest(BoardBase):
         pins.archive(self.root, x["id"], "the valley chapters are done", by="agent")
         page = board.render(board.registry(), 0, "library")
         self.assertNotIn("<summary>Places", page)
-        self.assertIn("<summary>Archive <span class='muted'>1</span>", page, "folded away, still there")
-        self.assertIn("archived " , page.split("class='libgroup d1 archive'")[1])
-        self.assertIn("the valley chapters are done", page)
+        self.assertIn("Archive <span class='wsn'>1</span>", page, "linked at its foot, still there")
+        self.assertNotIn("the valley chapters are done", page)
+        self.assertIn("the valley chapters are done", board.render(board.registry(), 0, "archive"))
         self.assertNotIn("Places", "".join(n["text"] for n in board.notes(self.root)), "the agent is told nothing of what it archived")
         pins.restore(self.root, x["id"])
         self.assertIn("<summary>Places", heads())
@@ -4070,7 +4072,7 @@ class LibraryTest(BoardBase):
         (self.root / "soil.md").write_text("# Soil\n")
         for lib in ("", "headings"):
             empty = board.library_html(0, self.root, lib=lib)
-            self.assertIn("Empty, and ready", empty, "an empty Library says so in either view")
+            self.assertIn("Nothing kept yet", empty, "an empty Library says so in either view")
             self.assertNotIn("libsort", empty, "nothing to order: no switch")
         stamps = iter(f"2026-12-0{d}T09:00:00Z" for d in range(1, 10))
         with patch.object(board, "now", side_effect=lambda: next(stamps)):
@@ -4078,7 +4080,7 @@ class LibraryTest(BoardBase):
             soil = pins.add(self.root, "soil.md", "Soil tests", "pH for each bed", group="Research")
             seeds = pins.add(self.root, "https://example.test/seeds", "Seed suppliers")
             people = pins.add(self.root, "https://example.test/people", "People", "who lives where", group="World")
-        rows = lambda page: re.findall(r"<div class='pin'>.*?(?=<div class='pin'>|</div></div>(?:<details|<datalist))", page)
+        rows = lambda page: re.findall(r"<div class='pin'[^>]*>.*?(?=<div class='pin'|</div></div>(?:<details|<datalist))", page)
         titles = lambda page: re.findall(r"<span class='pt'>\S+ ([^<]+)</span>", page)
         sealed = {people["id"]}
 
@@ -4103,7 +4105,7 @@ class LibraryTest(BoardBase):
         self.assertNotIn("pingroup", heads, "under its heading, a row needn't name it")
         self.assertIn("aria-current='true'>By heading</a>", heads)
         self.assertEqual(len(re.findall(r"<svg class='newseal'", heads)), 1)
-        self.assertRegex(heads, r"<summary>World .*?</summary><div class='pin'><svg class='newseal'[^>]*>.*?</svg><div class='pinline'>"
+        self.assertRegex(heads, r"<summary>World .*?</summary><div class='pin'[^>]*><svg class='newseal'[^>]*>.*?</svg><div class='pinline'>"
                                 r"<a [^>]*><span class='pt'>\S+ People</span>")
         self.assertIn("name='back' value='/?n=plants&view=library&amp;lib=headings'", heads, "a Move comes back to this view")
         self.assertIn("<input type='hidden' name='lib' value='headings'>", heads, "and so does a search for a file to add")
@@ -9016,7 +9018,7 @@ class PinTest(BoardBase):
         try:
             xs = {x["title"]: x for x in showcase.entries(self.root)}
             page = urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0&view=showcase").read().decode()
-            self.assertIn("Showcase", urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0").read().decode(), "a tab on every page")
+            self.assertIn("data-view='workspace'", urllib.request.urlopen(f"http://127.0.0.1:{port}/?p=0").read().decode(), "a tab on every page")
             self.assertIn("Older 5", page)
             self.assertIn("Earlier (3)", page, "past the newest few, the rest fold into the project's history")
             self.assertLess(page.index("Older 5"), page.index("Earlier (3)"))
@@ -9516,12 +9518,12 @@ class ReaderTest(BoardBase):
         new_show = showcase.add(self.root, "Unread showing", "The latest planting plan.")
 
         seal = r"<svg class='newseal' [^>]*role='img' aria-label='New'>.*?</svg>"
-        pin_row = r"<div class='pin'>{mark}<div class='pinline'><a [^>]*><span class='pt'>[^<]*"
+        pin_row = r"<div class='pin'[^>]*>{mark}<div class='pinline'><a [^>]*><span class='pt'>[^<]*"
         cases = (
             ("roadmap", "Roadmap", rf"<section id='ms-M12'[^>]*>{seal}", r"<section id='ms-M1'[^>]*><div "),
-            ("showcase", "Showcase", rf"<div class='card show' id='s-{new_show['id']}'>{seal}",
+            ("showcase", "Workspace", rf"<div class='card show' id='s-{new_show['id']}'>{seal}",
              rf"<div class='card show' id='s-{seen_show['id']}'><div "),
-            ("library", "Library", pin_row.format(mark=seal) + "Unread pin</span>",
+            ("library", "Workspace", pin_row.format(mark=seal) + "Unread pin</span>",
              pin_row.format(mark="") + "Seen pin</span>"),
         )
         for view, label, new_row, seen_row in cases:
@@ -9538,16 +9540,18 @@ class ReaderTest(BoardBase):
                     self.assertRegex(page, rf"<details class='mall' open><summary>Its one item</summary>.*?"
                                            rf"<summary>{seal}<i class='jd [^>]*></i> <span class='ititle'>Start the seeds")
                 self.assertIn(">NEW</text>", page)
-                self.assertNotIn(dot, page)
+                # one Workspace mark for what was shown and what is kept: it stays until both are seen
+                marked = self.assertIn if view == "showcase" else self.assertNotIn
+                marked(dot, page)
                 self.assertNotRegex(self.fetch(f"/?n=plants&view={view}")[2], seal)
-                self.assertNotIn(dot, self.fetch("/?n=plants&view=chat")[2])
+                marked(dot, self.fetch("/?n=plants&view=chat")[2])
 
     def test_each_showing_puts_one_colony_notice_in_chat_and_the_players_line(self):
         from colony import opener
         board.track(self.root)
         (self.root / "atlas.pdf").write_bytes(b"%PDF-1.4 x")
-        for title, what, kind in (("Atlas v1", "the first cut", "something new"),
-                                  ("Atlas v2", "every source in", "a new version")):
+        for title, what, kind in (("Atlas v1", "the first cut", "Something new"),
+                                  ("Atlas v2", "every source in", "A new version")):
             with self.subTest(title=title):
                 run = self.cli("show", title, "--what", what, "--link", "atlas.pdf")
                 self.assertEqual(run.returncode, 0, run.stderr)
@@ -9556,7 +9560,7 @@ class ReaderTest(BoardBase):
                 self.assertEqual(len(rows), len(showcase.entries(self.root)))
                 row = rows[-1]
                 self.assertEqual(row["author"], "colony")
-                heading = f"I put {kind} in the Showcase: "
+                heading = f"{kind} to see: "
                 href, _ = opener.entry_link(0, self.root, entry)
                 page = board.chat_feed("0", self.root)
                 self.assertEqual(page.count(f"data-k='{row['k']}'"), 1)
@@ -9611,7 +9615,7 @@ class ReaderTest(BoardBase):
         board.track(self.root)
         self.serve()
         chat_url = "/?n=plants&view=chat"
-        mark = "aria-label='New in Library'"
+        mark = "aria-label='New in Workspace'"
         audit = {"X-Colony-Audit": "read-only"}
 
         (self.root / "brief.md").write_text("# Garden brief")
@@ -9715,16 +9719,16 @@ class ReaderTest(BoardBase):
         (self.root / "library.md").write_text("# Library brief")
         (self.root / "showcase.md").write_text("# Showcase brief")
         pin = pins.add(self.root, "library.md", announce=True)
-        entry = showcase.add(self.root, "Showcase brief", "A brief", link="showcase.md")
         chat = "/?n=plants&view=chat"
-        for view, link in (("Library", opener.pin_link(0, self.root, pin)),
-                           ("Showcase", opener.entry_link(0, self.root, entry))):
-            with self.subTest(view=view):
-                href, new_tab = link
+        for view, link in (("Library", lambda: opener.pin_link(0, self.root, pin)),
+                           ("Showcase", lambda: opener.entry_link(0, self.root, showcase.add(
+                               self.root, "Showcase brief", "A brief", link="showcase.md")))):
+            with self.subTest(view=view):           # each new in turn: they share the Workspace's one mark
+                href, new_tab = link()
                 self.assertFalse(new_tab)
                 fetch = {"Sec-Fetch-Dest": "empty"}
                 navigation = dict(fetch, **{"X-Colony-Navigation": "1"})
-                mark = f"New in {view}"
+                mark = "New in Workspace"
                 self.assertEqual(self.fetch(href, **fetch)[0], 200)
                 self.assertEqual(self.fetch(href, **navigation, **{"X-Colony-Audit": "read-only"})[0], 200)
                 self.assertIn(mark, self.fetch(chat)[2])
@@ -9738,12 +9742,12 @@ class ReaderTest(BoardBase):
         pins.add(self.root, target, "Garden FTP", announce=True)
         chat = "/?n=plants&view=chat"
         page = self.fetch(chat)[2]
-        self.assertIn("New in Library", page)
+        self.assertIn("New in Workspace", page)
         href = html.unescape(re.search(r"<a href='([^']+)'[^>]*>Garden FTP</a>", page)[1])
         self.assertTrue(href.startswith("/open?"), href)
         status, headers, _ = self.fetch(href, follow=False)
         self.assertEqual((status, headers["Location"]), (303, target))
-        self.assertNotIn("New in Library", self.fetch(chat)[2])
+        self.assertNotIn("New in Workspace", self.fetch(chat)[2])
 
     def test_repinning_an_archived_or_removed_target_announces_the_new_pin(self):
         for removal in ("archive", "unpin"):
@@ -9905,7 +9909,7 @@ class ReaderTest(BoardBase):
         self.assertEqual(cli.returncode, 0, cli.stderr)
         entry = showcase.add(self.root, "Seeds", "The supplies", link="seeds.md")
         chat_url = "/?n=plants&view=chat"
-        mark = "aria-label='New in Showcase'"
+        mark = "aria-label='New in Workspace'"
         page = self.fetch(chat_url)[2]
         href = html.unescape(re.search(r"<a href='([^']+)'>Bed plan</a>", page)[1])
         self.assertEqual(self.fetch(href, **{"X-Colony-Audit": "read-only"})[0], 200)
@@ -9951,7 +9955,7 @@ class ReaderTest(BoardBase):
         self.assertIn(f"href='{html.escape(opener.return_ref(self.root, 'library'), quote=True)}'>‹ Back to Library</a>", came,
                       "back to this project's Library through its registered identity")
         _, _, cold = self.fetch(f"/open?n=plants&f=brief.md&s={b['id']}")
-        self.assertIn(f"href='{html.escape(opener.return_ref(self.root, 'showcase', 's-' + b['id']), quote=True)}'>‹ Back to Showcase</a>", cold,
+        self.assertIn(f"href='{html.escape(opener.return_ref(self.root, 'showcase', 's-' + b['id']), quote=True)}'>‹ Back to Shown</a>", cold,
                       "opened from nowhere: back to where it lives")
 
     def test_agents_see_the_headings_in_use_and_each_pins_heading(self):
@@ -16555,7 +16559,7 @@ class PhonePageTest(HoursBase):
             page = board.render(board.registry(), 0)
         self.assertLess(page.index("Waiting on you"), page.index("<h2>Library</h2>"), "what waits comes before pins")
         self.assertIn("view=library'>All 7 →</a>", page, "past the newest five, the rest are a tap away in the Library")
-        self.assertIn("data-view='showcase' href='/?n=plants&view=showcase'", page)
+        self.assertIn("data-view='workspace' href='/?n=plants&view=library'", page)
 
     def test_nothing_that_closes_a_decision_unanswered_sits_first_under_a_thumb(self):
         with self.clock(14):
@@ -22387,7 +22391,7 @@ class ReaderMediaTest(BoardBase):
         self.assertIn("<h1 id='sample-inventory'>", page)
         self.assertIn("<h2 id='finish'>", page)
         self.assertIn("action='/showcase/comment'", page)
-        self.assertIn('Back to Showcase', page)
+        self.assertIn('Back to Shown', page)
         status, _, audio = self.fetch('/open?n=plants&f=docs/inventory.md&audio=1')
         self.assertEqual(status, 200)
         self.assertIn('End of the sample document.', audio)
@@ -22427,7 +22431,7 @@ class ReaderMediaTest(BoardBase):
         _, _, returned = self.fetch(back.split('#')[0])
         self.assertIn("<body data-project='plants'>", returned)
         self.assertIn('Inventory guide', returned)
-        self.assertIn('Back to Showcase', document)
+        self.assertIn('Back to Shown', document)
         self.assertIn('Project: plants', document)
         _, _, from_foreign = self.fetch('/open?p=1&f=docs/inventory.md', Referer='https://foreign.invalid/?p=1&view=chat')
         back = html.unescape(re.search(r"class='back' href='([^']+)'", from_foreign)[1])
@@ -22439,7 +22443,7 @@ class ReaderMediaTest(BoardBase):
         back = html.unescape(re.search(r"class='back' href='([^']+)'", pinned)[1])
         _, _, returned = self.fetch(back)
         self.assertIn("<body data-project='plants'>", returned)
-        self.assertIn('<h2>Library</h2>', returned)
+        self.assertIn(">Library</h2>", returned)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST') == '1', 'isolated Chrome/Playwright mounts are needed')
     def test_phone_showcase_reader_media_and_inline_table_scroll(self):
@@ -25025,7 +25029,7 @@ const assert = require('node:assert/strict');
       await text.fill('first draft'); await text.blur();
       await page.evaluate(() => { window.firstPlayer = colonyPlayer; });
       await fits();
-      if (width<700) assert.equal((await page.locator('.ws-dock .ws-home').textContent()).trim(),'Overview');
+      if (width<700) assert.equal((await page.locator('.ws-dock .ws-workspace').textContent()).trim(),'Workspace');
       if (width<700) {                                       // the player's sheet opens over the dock, its last row in reach
         await tap('.ws-dock .ws-player');
         const last = page.locator('.cpsheet .cpheardopen');
@@ -25347,11 +25351,11 @@ const {chromium} = require('/opt/colony-test-playwright');
   try {
     const page = await context.newPage();
     await page.goto(process.argv[1] + '/?n=plants&view=chat');
-    const desktop = page.locator('.tabs [data-view=library] .tabmark');
+    const desktop = page.locator('.tabs [data-view=workspace] .tabmark');
     const more = page.locator('#thumb .thumbbtn');
     await desktop.waitFor({state: 'attached'});
     await more.tap();
-    await page.getByRole('button', {name: 'Library, New in Library', exact: true}).waitFor();
+    await page.getByRole('button', {name: 'Workspace, New in Workspace', exact: true}).waitFor();
     await more.tap();
     const [popup] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', {name: 'Planting calendar', exact: true}).tap()]);
     await popup.waitForURL('**/static/board.css', {timeout: 10000});
@@ -25359,7 +25363,7 @@ const {chromium} = require('/opt/colony-test-playwright');
     await desktop.waitFor({state: 'detached', timeout: 10000});
     await page.waitForFunction(() => !document.querySelector('#thumb .thumbbtn').classList.contains('marked'));
     await more.tap();
-    await page.getByRole('button', {name: 'Library', exact: true}).waitFor();
+    await page.getByRole('button', {name: 'Workspace', exact: true}).waitFor();
   } finally {
     await browser.close();
   }
@@ -25374,8 +25378,6 @@ const {chromium} = require('/opt/colony-test-playwright');
         showcase.add(self.root, "The planting plan", "The next planting dates.")
         pinned = self.cli("pin", "https://example.test/planting", "--title", "Planting calendar")
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
-        (self.root / "clipboard.html").write_text("<title>Clipboard</title><h1>What is open</h1>")
-        pins.add(self.root, "clipboard.html", "Clipboard")
         board.milestones_seen(self.root)
         with (self.root / "ROADMAP.md").open("a") as out:
             out.write("\n## M12 — The spring garden\n- [ ] R94 Start the seeds\n")
@@ -25412,7 +25414,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await more.focus();
   await page.keyboard.press('Enter');
   const names = await fan.getByRole('button').evaluateAll(bs => bs.map(b => b.getAttribute('aria-label') || b.textContent));
-  assert(names.join('|') === 'Overview|Roadmap, 2 ready to try, New in Roadmap|Clipboard|Library, New in Library|Showcase, New in Showcase|Chat, 3 unread replies|Console|Apps', 'the project views and marks: ' + names);
+  assert(names.join('|') === 'Overview|Chat, 3 unread replies|Workspace, New in Workspace|Roadmap, 2 ready to try, New in Roadmap|Console|Apps', 'the project views and marks: ' + names);
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Chat', 'Chat is marked as the current view');
   await page.keyboard.press('Tab');
   assert(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Overview', 'the first view follows the toggle in tab order');
@@ -25425,11 +25427,6 @@ const {chromium} = require('/opt/colony-test-playwright');
   ]));
   await page.waitForFunction(() => colonyPlayer.state().playing && !colonyPlayer.state().paused);
   const reading = await page.evaluate(() => colonyPlayer.state().reading);
-  await more.tap();
-  const opened = page.waitForEvent('popup', {timeout: 5000});
-  await fan.getByRole('button', {name: 'Clipboard'}).tap();
-  const clip = await opened; await clip.getByText('What is open').waitFor({timeout: 5000}); await clip.close();
-  assert(new URL(page.url()).searchParams.get('view') === 'chat', 'the clipboard opens beside the board');
   await more.tap();
   const road = fan.getByRole('button', {name: /^Roadmap, 2 ready to try/});
   assert(await road.locator('.badge').isVisible() && await road.locator('.badge').innerText() === '2', 'the view keeps its visible count');
@@ -25453,10 +25450,10 @@ const {chromium} = require('/opt/colony-test-playwright');
   await more.tap();
   assert(await fan.locator('button[aria-current=page] .tablabel').innerText() === 'Roadmap', 'the new view is marked');
   assert(await road.locator('.tabmark').count() === 0, 'opening the Roadmap clears its new mark');
-  await fan.getByRole('button', {name: 'Library, New in Library'}).tap();
-  await page.locator('nav .proj.home .pagehere', {hasText: 'Library'}).waitFor({timeout: 5000});
+  await fan.getByRole('button', {name: 'Workspace, New in Workspace'}).tap();
+  await page.locator('nav .proj.home .pagehere', {hasText: 'Workspace'}).waitFor({timeout: 5000});
   await more.tap();
-  assert(await fan.getByRole('button', {name: 'Library', exact: true}).locator('.tabmark').count() === 0,
+  assert(await fan.getByRole('button', {name: 'Workspace', exact: true}).locator('.tabmark').count() === 0,
     'opening the Library clears its new mark');
   await more.tap();
   for (const [path, name] of [['/', 'Overview'], ['/inbox', 'Inbox']]) {
@@ -25528,7 +25525,7 @@ const {chromium} = require('/opt/colony-test-playwright');
   await thumb.tap();
   const go = page.locator('#thumb .thumbgo');
   assert(await go.count() === 7 && await go.nth(0).isVisible(), 'it fans out');
-  assert((await go.allTextContents()).join('|') === 'Overview|Roadmap|Library|Chat|Console|Point at a thing|Apps', 'labelled: ' + (await go.allTextContents()));
+  assert((await go.allTextContents()).join('|') === 'Overview|Chat|Workspace|Roadmap|Console|Point at a thing|Apps', 'labelled: ' + (await go.allTextContents()));
   await page.screenshot({path: shots + '/fan.png'});
   await go.filter({hasText: 'Apps'}).tap();
   const sheet = page.locator('.thumbsheet');
