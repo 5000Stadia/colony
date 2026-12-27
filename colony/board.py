@@ -10231,6 +10231,8 @@ CHAT = """
   const onKeys = () => { if (!vv || !document.body.classList.contains('typing')) return;
     document.documentElement.style.setProperty('--kbtop', (vv.offsetTop + vv.height) + 'px');
     document.documentElement.style.setProperty('--boxh', form.offsetHeight + 'px'); };
+  // Its height is kept when nobody types too: the way down to the latest stands clear of it, a long draft included.
+  new ResizeObserver(() => { if (form.isConnected) document.documentElement.style.setProperty('--boxh', form.offsetHeight + 'px'); }).observe(form);
   // The keyboard slides up, and the phone reports its size only now and then: while typing, the box is placed again on
   // every frame, so it rides the keyboard up and lands on it.
   let follow = 0;

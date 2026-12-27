@@ -18994,6 +18994,23 @@ const {chromium} = require('/opt/colony-test-playwright');
   if (shots) await page.screenshot({path: shots + '/seat-up.png'});
   await down.tap();
   await page.waitForFunction(() => document.getElementById('toend').hidden, null, {timeout: 5000});
+  // the Workspace layout, on the chat's own box: ↓ sat on its Send (Dec 26), and a long draft makes that box taller
+  const own = await (await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})).newPage();
+  await own.addInitScript(() => localStorage.setItem('layout', 'workspace'));
+  await own.goto(base + '/?p=' + k.Plants + '&view=chat');
+  await own.locator('.ws-dock').waitFor();
+  await own.locator('#composer').waitFor();
+  await own.evaluate(() => { document.getElementById('chat').style.minHeight = '3000px'; scrollTo(0, document.documentElement.scrollHeight); });
+  await own.waitForTimeout(300);
+  await own.evaluate(() => scrollBy(0, -900));
+  await own.locator('#toend').waitFor({state: 'visible', timeout: 3000});
+  for (const draft of ['', 'One line.\n'.repeat(6)]) {
+    await own.evaluate(d => { const t = document.querySelector('#composer textarea'); t.value = d; t.dispatchEvent(new Event('input', {bubbles: true})); }, draft);
+    await own.waitForTimeout(200);
+    const form = await own.locator('#composer').boundingBox(), at = await own.locator('#toend').boundingBox();
+    assert(at.y + at.height <= form.y && at.y + at.height >= form.y - 40, '↓ just above the message box: ' + JSON.stringify([at, form]));
+  }
+  if (shots) await own.screenshot({path: shots + '/workspace-up.png'});
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });
 """
