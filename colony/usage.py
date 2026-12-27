@@ -76,9 +76,11 @@ def record_claude(payload, *, observed_at=None):
                     return
                 previous = kept.get("windows") or {}
                 # Dec 22: a prompt reaching a console idle since before the person's reset made its old 98 look newer
-                # than the 0 just read. A leap up in the same window counts only from an answer given since.
+                # than the 0 just read. Dec 26: two idle consoles' files, touched with no new answer, put 10 and 22
+                # between readings of 25, and every lead was told five times in four hours that the week was short,
+                # then not. A leap up or any fall in the same window counts only from an answer given since.
                 if observed_at is None and any(
-                        n in previous and w["used"] - previous[n]["used"] >= pool.RESET_DROP
+                        n in previous and not 0 <= w["used"] - previous[n]["used"] < pool.RESET_DROP
                         and abs((w.get("resets_at") or 0) - (previous[n].get("resets_at") or 0)) <= 3600
                         for n, w in windows.items()):
                     answered = _answered(payload.get("transcript_path"))

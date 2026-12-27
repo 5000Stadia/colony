@@ -11253,6 +11253,15 @@ class UsageTest(BoardBase):
             self.assertEqual(report(old, idle), 0, "its last answer is from before the reset")
         says(idle, now)
         self.assertEqual(report(40, idle), 40, "an answer given since counts, however high")
+        # Dec 26: a file touched with no new answer put an idle console's 10 between two readings of 25
+        says(busy, now + 1); os.utime(busy, (now + 1,) * 2)
+        with patch.object(usage.time, "time", return_value=now + 60):
+            self.assertEqual(report(45, busy), 45)
+            os.utime(idle, (now + 30,) * 2)
+            for old in (10, 42):
+                self.assertEqual(report(old, idle), 45, "its last answer is from before the reading kept")
+            says(idle, now + 40); os.utime(idle, (now + 40,) * 2)
+            self.assertEqual(report(12, idle), 12, "a week really cut back still shows, from an answer given since")
 
     def test_pause_keeps_both_blocking_windows_until_each_clears(self):
         from colony import usage
