@@ -358,7 +358,7 @@ def _protections(roots, services, leases):
         for path in projects[root]:
             protected.add(path, "project", root)
         for path, kind in scratch.links(root):
-            label = "the Showcase" if kind == "showcase" else "the Library"
+            label = "what was shown" if kind == "showcase" else "the Library"
             protected.add(path, kind, root, f"linked from {label}. Keep the linked files in the project folder")
     for unit, paths in (services or {}).items():
         owners = {root for root, fs in projects.items()

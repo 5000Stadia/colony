@@ -129,9 +129,8 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     background:color-mix(in srgb,var(--accent) 14%,var(--card)); color:var(--accent) }
   .workspace .ws-dock .tabmark { position:absolute; top:4px; right:15% }
   .workspace .ws-dock .ws-roadmap > svg { transform:rotate(90deg) }
-  .workspace .ws-unheard:not(:empty), .workspace body:has(.thumbbtn.marked) .ws-more::after {
+  .workspace .ws-unheard:not(:empty) {
     position:absolute; top:2px; right:10%; border-radius:12px; font-size:11px; color:var(--card); padding:2px 4px; background:var(--accent) }
-  .workspace body:has(.thumbbtn.marked) .ws-more::after { content:''; padding:4px; background:var(--flag) }
   .workspace #thumb:not(.open), .workspace .thumbchat, .workspace body:has(.ws-dock) .cppill:not(.held) { display:none }
 
   .workspace #thumb.open .thumbbtn { display:none }
@@ -182,11 +181,8 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
   .workspace .thumbfan .thumbgo { flex-direction:column; align-items:center; gap:7px; padding:13px 3px 10px; justify-content:flex-start;
     --tone:var(--board-accent); background:var(--bg); border:1px solid var(--line); border-radius:16px; min-height:100px }
   .workspace .thumbfan .thumbgo[aria-current] { background:color-mix(in srgb,var(--tone) 10%,var(--card)); border-color:var(--tone) }
-  .workspace .thumbgo[data-view=roadmap] { --tone:#4275bc }
-  .workspace .thumbgo[data-view=clipboard] { --tone:#7a7432 }
-  .workspace .thumbgo[data-view=library] { --tone:#ac6040 }
-  .workspace .thumbgo[data-view=showcase] { --tone:#b34f80 }
-  .workspace .thumbgo[data-view=chat] { --tone:#238269 }
+  /* what the bar below has a seat for is not offered twice */
+  .workspace .thumbgo:is([data-view=workspace],[data-view=chat],[data-view=roadmap]) { display:none }
   .workspace .thumbgo[data-view=console] { --tone:#536180 }
   .workspace .thumbgo[data-go=apps] { --tone:#775abe }
   .workspace .thumbgo[data-go=settings] { --tone:#477e96 }
@@ -197,3 +193,105 @@ html:not(.workspace) :is(.ws-heading,.ws-search,.ws-extra,.ws-usage,.ws-view,.ws
     text-align:center; white-space:normal; max-width:100%; justify-content:center; gap:3px; line-height:1.24; font-weight:650; flex-wrap:wrap }
   .workspace .thumbfan .thumbgo:active { background:var(--sunk) }
 }
+
+/* The Workspace (workspace_page.py): one tab, a switch between the Clipboard and the Library. In both layouts. */
+.srh { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.wsi { flex:none; display:block }
+.project-open { display:inline-flex; align-items:center; gap:8px; min-width:0; min-height:44px; color:inherit; text-decoration:none; border-radius:8px }
+.project-open:visited { color:inherit } .project-open > svg { flex:none; color:var(--muted) }
+.project-open:hover .project-label { text-decoration:underline } .project-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.wspace { margin-top:12px } .wslist { min-width:0; max-width:760px }
+.wspace button:not(.p,.quiet,.clipdir,.wsadd,.more) { background:var(--card); color:var(--ink); border:1px solid var(--line) }
+.wsbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 14px }
+.wsswitch { display:flex; border-radius:11px; border:1px solid var(--line); background:var(--card); overflow:hidden }
+.wsswitch a { display:flex; align-items:center; gap:7px; min-height:44px; padding:6px 16px; color:var(--muted); text-decoration:none; font-weight:600 }
+.wsswitch a[aria-current] { background:var(--accent); color:var(--card) }
+.wsswitch a:focus-visible { outline:2px solid var(--accent); outline-offset:-3px } .wsswitch a[aria-current]:focus-visible { outline-color:var(--card) }
+.wsadd { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:6px 8px; border:0; background:none; color:var(--accent); font:inherit; font-weight:650; text-decoration:none; cursor:pointer }
+.wsn { flex:none; min-width:24px; padding:1px 8px; border-radius:12px; background:var(--sunk); color:var(--muted); font-size:13px; font-weight:650; text-align:center }
+.wsfoot { margin:16px 0 0 } .wsfoot a { display:inline-flex; align-items:center; gap:8px; min-height:44px; color:var(--muted); text-decoration:none; font-size:14px }
+.wspace h2.wshead { margin:4px 0 12px; font-size:20px; color:var(--ink); text-transform:none; letter-spacing:-.2px }
+.wsback { margin:0 } .wsback a { display:inline-flex; align-items:center; gap:4px; min-height:44px; text-decoration:none; font-weight:600 }
+/* the Clipboard */
+.wspace .clipgroup { display:block; margin:18px 2px 8px; font-size:14px; font-weight:650; color:var(--ink); text-transform:none; letter-spacing:0 }
+.wspace .clipgroup.needs { color:var(--needs) } #clipside > .clipnews.top:first-child + .clipgroup { margin-top:0 }
+.clipbox { border:1px solid var(--line); border-radius:11px; background:var(--card); overflow:clip }
+.clip + .clip { border-top:1px solid var(--line) } .clip { scroll-margin-top:calc(var(--navh, 0px) + 8px) }
+.clip > summary, .clipfold > summary { display:flex; align-items:center; gap:10px; list-style:none; cursor:pointer; min-height:50px; padding:8px 12px }
+:is(.clip, .clipfold) > summary::-webkit-details-marker { display:none }
+.clip > summary:focus-visible, .clipfold > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:10px }
+.clip[open] { box-shadow:inset 3px 0 var(--accent) } .clip[open] > summary { color:var(--accent) }
+@media (hover:hover) { .clip > summary:hover { background:color-mix(in srgb,var(--accent) 5%,var(--card)) } }
+.cliptitle { flex:1; min-width:0; font-weight:600; line-height:1.35; overflow-wrap:anywhere }
+.cliptitle small { display:block; margin-top:2px; font-size:14px; font-weight:400; color:var(--muted) }
+.clip[open] > summary .cliptitle small { display:none }
+.clipm { display:flex; align-items:center; gap:3px; flex:none; font-size:13px; font-weight:550; color:var(--muted) }
+.clipm.needs { color:var(--needs) } .clipm.waits { color:var(--accent); font-weight:700 } .clipm.waits svg { fill:color-mix(in srgb,var(--accent) 30%,transparent) }
+.cliptwist { flex:none; color:var(--muted) } details[open] > summary > .cliptwist { transform:rotate(90deg) }
+.clipin { padding:0 14px 12px; display:flex; flex-direction:column; gap:10px } .clipin > * { margin:0 }
+.clipline { white-space:pre-wrap; overflow-wrap:anywhere }
+.clipdir { display:block; width:100%; min-height:44px; padding:8px 12px; border:0; border-radius:9px; background:color-mix(in srgb,var(--accent) 9%,var(--card)); color:var(--ink);
+  font:inherit; text-align:left; cursor:pointer; white-space:normal }
+.clipdir small { display:flex; align-items:center; gap:5px; color:var(--accent); font-size:13px; font-weight:650 } .clipdir > span { display:block; white-space:pre-wrap; overflow-wrap:anywhere }
+.clipdir.none { display:flex; align-items:center; gap:8px; background:none; border:1px dashed var(--line); color:var(--muted) }
+.clipfile { display:flex; align-items:center; gap:9px; min-height:44px; padding:6px 12px; border:1px solid var(--line); border-radius:9px; font-weight:600; text-decoration:none }
+.clipfile > span { flex:1; min-width:0; overflow-wrap:anywhere }
+.clipsaid { padding:1px 0 1px 10px; border-left:2px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere } .clipsaid small { display:block; color:var(--muted); font-size:13px }
+.clipsaid.mine { border-left-color:var(--accent) } .clipwaits { color:var(--muted); font-size:13px }
+.clipask { font-weight:650; color:var(--needs); overflow-wrap:anywhere } .clipwhy { color:var(--muted); font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+.clipform label { display:block; font-size:14px; color:var(--muted) }
+.clipform :is(textarea, input:not([type=checkbox])) { display:block; width:100%; margin:3px 0 8px; padding:9px 10px; font:inherit; font-size:16px; line-height:1.45; color:var(--ink); background:var(--bg);
+  border:1px solid var(--line); border-radius:9px } .clipform textarea { min-height:66px; resize:vertical }
+.cliprow, .clipacts { display:flex; flex-wrap:wrap; gap:8px } .wspace .cliprow button, .clipopts button, .clipacts button { min-height:44px }
+.clipacts { gap:2px; margin:0 -8px; padding-top:4px; border-top:1px solid var(--line) } .clipacts button { background:none; border:0; padding:8px 10px; color:var(--muted); font-size:14px }
+.clipopts { display:grid; gap:8px; margin:0 0 10px } .clipopts button { text-align:left; white-space:normal } .clipopts small { display:block; font-size:12px; opacity:.85 }
+.clipfault { margin:8px 0 0; color:var(--flag); font-size:14px } .clipnews { color:var(--accent); font-size:14px } .clipnews:empty { display:none }
+.clipnews.top { margin:0 0 10px } .clipnews button { min-height:44px; padding:4px 10px; margin-left:2px }
+.clipadd { margin:0 0 16px; padding:12px 14px; border:1px solid var(--line); border-radius:11px; background:var(--card) }
+.clipadd .cliptick { display:flex; align-items:center; gap:9px; min-height:44px; color:var(--ink); font-size:15px } .cliptick input { width:20px; height:20px; margin:0; accent-color:var(--accent) }
+.clipnote { margin:0 0 12px; color:var(--muted) } .clipnone { padding:20px 0 6px } .clipnone p { margin:0 0 10px }
+.clipfold { margin-top:12px; border-top:1px solid var(--line) } .clipfold + .clipfold { margin-top:4px } .clipfold > summary { padding:8px 4px; font-weight:600 } .clipfold > summary > .wsi { color:var(--muted) }
+.clipfold > summary > .cliptwist { margin-left:auto } .clipfold pre { margin:0 0 8px; padding:12px; border-radius:9px; background:var(--sunk); font:13px/1.5 ui-monospace,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere }
+.clipcarry { margin:0 4px 8px; font-size:14px }
+/* the Library */
+.wsfind { display:block; width:100%; min-height:46px; margin:0 0 12px; padding:8px 14px; font:inherit; font-size:16px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:11px }
+.wsmiss, .finding :is(.wsshown, .libsort, .wsfoot, .libadd) { display:none !important }
+.wsshown { display:flex; align-items:center; gap:12px; margin:0 0 14px; padding:9px 12px; border:1px solid var(--line); border-radius:11px; background:var(--card); color:var(--ink); text-decoration:none } .wsshown:visited { color:var(--ink) }
+.wsthumb { display:grid; place-items:center; width:42px; height:42px; border-radius:8px; background:var(--sunk); color:var(--accent); flex:none } .wsshown > .wsi { color:var(--muted) }
+.wsshownt { flex:1; min-width:0 } .wsshownt small { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; color:var(--muted); font-size:14px; line-height:1.35 }
+.wsshownt i { margin-left:4px; font-style:normal; font-size:12px; font-weight:750; letter-spacing:.04em; color:var(--ready) }
+.libtop h3, .wsfound h3 { display:flex; align-items:center; gap:6px; margin:0 0 4px; font-size:14px; color:var(--muted) }
+.libtop { margin:0 0 16px; padding:10px 12px 2px; border:1px solid var(--line); border-radius:11px; background:var(--card) } .libtop .pin:first-of-type { border-top:0 }
+.wsfound { margin:14px 0 } .wshit { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid var(--line); text-decoration:none }
+.wshit span { min-width:0; overflow-wrap:anywhere; font-weight:600 } .wshit small { flex:none; color:var(--muted); font-size:13px }
+.inuse { display:inline-flex; align-items:center; gap:6px; min-height:36px; max-width:100%; font-size:14px; font-weight:600; text-decoration:none } .inuse span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@media (pointer:coarse) { .inuse { min-height:44px } }
+.wslist .libsort { border-radius:10px } .wspace .pinmenu button { width:auto } .wspace .pingroup { font-size:12px }
+.wskeep { margin:8px 0 0 } .wskeep button, .wskept { display:inline-flex; align-items:center; gap:7px; min-height:44px; margin:4px 0 0; font-size:14px }
+/* the Archive */
+.wsa { padding:10px 0; border-top:1px solid var(--line); scroll-margin-top:calc(var(--navh, 0px) + 8px) } .wsa > p { margin:2px 0; font-size:14px; overflow-wrap:anywhere }
+.wsatop { display:flex; align-items:center; justify-content:space-between; gap:12px } .wsatop b { min-width:0; overflow-wrap:anywhere } .wsatop form { flex:none; margin:0 } .wsatop button { min-height:44px }
+.wsa summary { cursor:pointer; color:var(--muted); font-size:14px } .wsa .clipsaid { margin:6px 0 } .wsafile { display:inline-flex; align-items:center; gap:7px; min-height:44px; font-size:14px; font-weight:600; text-decoration:none }
+/* a file beside the list, on a computer; its own page, framed */
+.wspane { display:none }
+@media (min-width:1100px) {
+  .wspace.split { display:grid; grid-template-columns:minmax(320px, 400px) minmax(0, 1fr); gap:24px; align-items:start }
+  .wspace.split .wspane { display:block; position:sticky; top:12px; height:calc(100vh - 24px - var(--room, 0px)); min-height:360px }
+  .wsempty { display:grid; place-items:center; height:100%; margin:0; border:1px dashed var(--line); border-radius:12px }
+  .wsopen { display:flex; flex-direction:column; height:100%; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--card) }
+  .wspanehead { display:flex; align-items:center; gap:10px; min-height:46px; padding:0 6px 0 14px; border-bottom:1px solid var(--line) }
+  .wspanehead b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .wswhole { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:600; text-decoration:none }
+  .wsshut { padding:8px; line-height:0 } .wsopen iframe { flex:1; width:100%; border:0; background:var(--bg) }
+  .wsnow:not(.pin) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 9%,var(--card)) } .pin.wsnow { box-shadow:-3px 0 var(--accent); background:color-mix(in srgb,var(--accent) 9%,transparent) } .pin.wsnow > * { margin-left:6px }
+}
+body.beside { display:block } body.beside main { max-width:760px; margin:0 auto; padding:6px 24px 40px } body.beside :is(.readtop, .readabout, .reader, .readfoot, .readaudio, .sent) { max-width:none }
+body.beside :is(.readtop .back, .readproject, .readfoot > .readnav, .readplay) { display:none }
+/* New to see, in the Inbox */
+.newsee { margin:26px 0 0 } .seehead { display:flex; align-items:center; justify-content:space-between; gap:12px } .seehead h2 { margin:0; font-size:16px; color:var(--ink); text-transform:none; letter-spacing:0 }
+.seehead form { margin:0 } .seehead button { min-height:44px; background:none; border:0; color:var(--muted); font-size:14px }
+.seerow { display:flex; align-items:center; gap:10px; border-top:1px solid var(--line) } .seenew { display:flex; align-items:center; gap:11px; flex:1; min-width:0; min-height:58px; padding:8px 0; color:var(--ink); text-decoration:none } .seenew:visited { color:var(--ink) }
+.seenew span { min-width:0 } .seenew small { display:block; color:var(--muted); font-size:13px } .seenew b { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.35; font-weight:600; overflow-wrap:anywhere }
+.seemore { display:flex; align-items:center; min-height:44px; flex:none; font-size:14px; text-decoration:none }
+@media (max-width:700px) { .wspace :is(button, .pinmenu input, a.open, .clipnone button), .libadd input { min-height:44px } .wspace :is(.card.show, .wsa) summary, .libadd > summary { min-height:44px; padding-top:11px; padding-bottom:11px }
+  .wspace .pinmore > summary { display:grid; place-items:center; min-width:44px; min-height:44px; padding:0 } .project-title .project-open { max-width:calc(100% - 36px) } }
+@media (max-width:370px) { .wsswitch a { padding-inline:11px } .wsbar { gap:4px } }

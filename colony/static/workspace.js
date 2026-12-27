@@ -3,10 +3,10 @@ window.boardWorkspace = (() => {
   const enabled = () => document.documentElement.classList.contains('workspace');
   const get = key => { try { return localStorage.getItem(key); } catch { return null; } };
   const drafts = new Map(), positions = new Map();
-  const views = {overview:'Overview', roadmap:'Roadmap', library:'Library', showcase:'Showcase',
-    console:'Console', chat:'Chat', connections:'Connections'};
+  const views = {overview:'Overview', roadmap:'Roadmap', workspace:'Workspace', library:'Workspace', showcase:'Workspace',
+    archive:'Workspace', console:'Console', chat:'Chat', connections:'Connections'};
   const icons = {
-    home:'M3 3h18v18H3z M3 10h18 M10 10v11',
+    workspace:'M7 5h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M9 3h6v4H9z M9 12h6m-6 4h4',
     inbox:'M3 14l3-10h12l3 10v6H3z M3 14h5l2 3h4l2-3h5',
     apps:'M4 4h2v2H4z M11 4h2v2h-2z M18 4h2v2h-2z M4 11h2v2H4z M11 11h2v2h-2z M18 11h2v2h-2z M4 18h2v2H4z M11 18h2v2h-2z M18 18h2v2h-2z',
     grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -269,18 +269,20 @@ window.boardWorkspace = (() => {
         return link;
       }
       if (tabs) {
-        for (const [name,key] of [['home','overview'],['chat','chat'],['roadmap','roadmap']]) {
+        for (const [name,key] of [['workspace','workspace'],['chat','chat'],['roadmap','roadmap']]) {
           const link = tabs.querySelector('[data-view=' + key + ']');
           if (!link) continue;
           const button = item(name, views[key], link.href, link.matches('.on'));
           const marks = () => {
             button.querySelector('.tabmark')?.remove();
-            const mark = link.querySelector('.tabmark');
+            // More opens only what has no seat here, so Chat's own mark, whatever its shape, shows on its seat
+            const mark = link.querySelector('.tabmark') || (link.matches('.new, [data-marked]') || [...link.children].some(
+              (x) => !x.hidden && !x.classList.contains('tablabel'))) && Object.assign(document.createElement('span'), {className:'tabmark'});
             if (mark) button.append(mark.cloneNode(true));
           };
           marks(); tabs.addEventListener('colony-view-marks', marks);
         }
-        item('more','More', () => document.querySelector('.thumbbtn').click(), !['overview','chat','roadmap'].includes(tabs.dataset.view));
+        item('more','More', () => document.querySelector('.thumbbtn').click(), !['Workspace','Chat','Roadmap'].includes(views[tabs.dataset.view]));
       } else {
         item('grid','Overview','/', location.pathname === '/');
         item('inbox','Inbox','/inbox', location.pathname === '/inbox');
@@ -304,7 +306,7 @@ window.boardWorkspace = (() => {
       // Use the same in-place navigation as playback, including its cleanup, history and version check.
       document.addEventListener('click', ev => {
         if (!enabled() || ev.defaultPrevented || ev.button || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
-        const a = ev.target.closest('nav a, .bandpop a, .ws-dock a, .tabs a');
+        const a = ev.target.closest('nav a, .bandpop a, .ws-dock a, .tabs a, .project-open, .wsswitch a');
         if (!a || a.target || a.origin !== location.origin) return;
         ev.preventDefault();
         const dest = new URL(a.href), name = dest.searchParams.get('n');

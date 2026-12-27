@@ -3623,6 +3623,17 @@ def project_label(root):
     return f"<span class='project-label' data-project-path='{e(str(root))}'>{e(name_of(root))}</span>"
 
 
+def named_title(root, view=""):
+    """A page's title: the project's picture and name, which open its Overview from every other view (R379), the phone's
+    bar having no seat for it."""
+    name = pictures.mark(root) + project_label(root)
+    if view == "overview":
+        return name
+    return (f"<a class='project-open' href='{project_url(root)}&amp;view=overview' title='Open its Overview'>{name}"
+            "<span class='srh'>, open its Overview</span><svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='currentColor' "
+            "stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='m6 9 6 6 6-6'/></svg></a>")
+
+
 def rename_pencil(root):
     # A list row is itself a link. Stop its navigation for both a tap and a keyboard activation.
     return (f"<span class='rename-project' role='button' tabindex='0' data-project-path='{e(str(root))}' "
@@ -4898,6 +4909,25 @@ def board_head(title="Colony"):
             f"if ((l || '{DEFAULT_LAYOUT}') === 'workspace') document.documentElement.classList.add('workspace'); }}</script>")
 
 
+def beside(reg, pid, body):
+    """An opened file as it stands beside a list on a computer (R379): its own page without the board around it, which is
+    already there, player included. A file it links to opens in the same place; anything else takes the whole window."""
+    from . import media
+    return (board_head() + f"<link rel='stylesheet' href='/static/media.css?v={media.version()}'><script type='module' src='/static/media.js?v={media.version()}'></script>"
+            f"<style>{own_colour(reg, pid)}</style></head><body class='beside'{proj_attr(reg, pid)}><main>{body}</main><script>{BESIDE}</script></body></html>")
+
+
+BESIDE = """
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest && ev.target.closest('a[href]'); if (!a || a.target || a.hasAttribute('download')) return;
+  const u = new URL(a.href, location.href);
+  if (u.pathname === location.pathname && u.search === location.search && u.hash) return;
+  if (u.origin === location.origin && u.pathname === '/open') { u.searchParams.set('side', '1'); a.href = u.href; }
+  else a.target = '_top';
+}, true);
+"""
+
+
 def shell(reg, pid, body, wide=False, *, chat=False):
     from . import media
     return (board_head()
@@ -4963,9 +4993,7 @@ THUMB = """
   const paths = {
     overview: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
     roadmap: '<path d="M5 4v16m4-16h10M9 12h7m-7 8h10"/>',
-    clipboard: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 3h6v4H9zM9 12h6m-6 4h4"/>',
-    library: '<path d="M4 4v16m5 0V4m5 16V4m2 1 5 14"/>',
-    showcase: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
+    workspace: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 3h6v4H9zM9 12h6m-6 4h4"/>',
     chat: '<path d="M4 4h16v12H9l-5 4z"/>',
     console: '<path d="m4 6 6 6-6 6m9 0h7"/>',
   };
@@ -4996,7 +5024,7 @@ THUMB = """
       const label = b.querySelector('.thumbsay');
       const current = link.matches('.on');
       if (current) b.setAttribute('aria-current', 'page');
-      const go = () => { fanned(false); if (link.target) link.click(); else colonyNav.go(link.href); };   // the clipboard, a page of its own
+      const go = () => { fanned(false); colonyNav.go(link.href); };
       b.addEventListener('click', go);
       let chat;
       if (link.dataset.view === 'chat' && !current) {
@@ -6381,7 +6409,7 @@ PLAYER = """
     + "<label class='cpsw'><span class='cptxt'><b>Auto</b><span class='cpautofrom'>Reads oldest first, from every project</span></span>"
     + "<input type='checkbox' class='cpauto' role='switch'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<button type='button' class='cpautohold' aria-label='Pause Auto' hidden></button>"
-    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Show and read Roadmap, Library and Showcase notices in the player</span></span>"
+    + "<label class='cpsw'><span class='cptxt'><b>Read status updates</b><span>Show and read what’s new in Roadmap, Library and Shown in the player</span></span>"
     + "<input type='checkbox' class='cpstatus' role='switch' aria-label='Automatically read status updates'><span class='cptoggle' aria-hidden='true'></span></label>"
     + "<span class='cpstatuserror' role='alert' hidden>Couldn’t save. Try again.</span>"
     + "<label class='cpsw'><span class='cptxt'><b>Read working notes</b><span>Also read the note Chat leaves open when a turn stops before its reply</span></span>"
@@ -8036,36 +8064,31 @@ const x_still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 
 def tabs(pid, view, root=None):
-    """A project's tabs. Showcase only once the project has shown something (or when it is the page open): an empty
-    tab is one more place to look that says nothing."""
-    def tab(v, label, href, mark=""):
-        current = " aria-current='page'" if view == v else ""
-        # the mark beside the label, not in it: the phone's ⋯ fan (R259) carries a tab's marks as its siblings
-        return (f"<a class='{'on' if view == v else ''}' data-view='{v}' href='{href}'{current}>"
-                f"<span class='tablabel'>{label}</span>{mark}</a>")
+    """A project's tabs. The Workspace (R379) is one of them for all it holds: the Clipboard, the Library, what was shown
+    and the Archive; it lands on the Clipboard where that holds anything, else on the Library."""
+    from . import workspace_page
+    now = "workspace" if view in workspace_page.VIEWS else view
 
-    always_show = root is None or view == "showcase"
-    root = root if root is not None else projects()[pid]
-    shown, new = showcase_activity(root, view == "showcase")
+    def tab(v, label, href, mark=""):
+        current = " aria-current='page'" if now == v else ""
+        # the mark beside the label, not in it: the phone's ⋯ fan (R259) carries a tab's marks as its siblings
+        return (f"<a class='{'on' if now == v else ''}' data-view='{v}' href='{href}'{current}>"
+                f"<span class='tablabel'>{label}</span>{mark}</a>")
 
     def mark(label, unread):
         return f"<span class='tabmark' role='img' aria-label='New in {label}'></span>" if unread else ""
 
+    root = root if root is not None else projects()[pid]
     road_root, milestones = milestones_seen(root)
     road = entry_activity(road_root, "roadmap", milestones, view == "roadmap")
-    library = entry_activity(root, "library", pins.announced(root), view == "library")
-    # (R375) a project that keeps a clipboard has it among its views: in the Library alone, the person had no way to it
-    # at hand. It is a page of the project's own, so it opens as the Library opens it.
-    from . import opener
-    clip = next((x for x in pins.pins(root) if x["kind"] == "file" and Path(x["target"]).name == "clipboard.html"), None)
-    clip = clip and opener.pin_link(pid, root, clip)
-    clipboard = (f"<a data-view='clipboard' href='{e(clip[0])}'{opener.NEW_TAB if clip[1] else ''}><span class='tablabel'>"
-                 "Clipboard</span></a>") if clip else ""
+    if view == "library":                        # each view's own news is seen by looking at it
+        entry_activity(root, "library", pins.announced(root), True)
+    elif view == "showcase":
+        showcase_activity(root, True)
     return (f"<div class='tabs' data-view='{view}' data-key='{e(root.name)}'>" + tab("overview", "Overview", f"{project_url(root)}&view=overview")
-            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap", mark("Roadmap", road)) + clipboard
-            + tab("library", "Library", f"{project_url(root)}&view=library", mark("Library", library))
-            + (tab("showcase", "Showcase", f"{project_url(root)}&view=showcase", mark("Showcase", new)) if shown or always_show else "")
             + tab("chat", "Chat", f"{project_url(root)}&view=chat")
+            + tab("workspace", "Workspace", f"{project_url(root)}&view={workspace_page.home(root)}", mark("Workspace", workspace_page.unread(root)))
+            + tab("roadmap", "Roadmap", f"{project_url(root)}&view=roadmap", mark("Roadmap", road))
             + tab("console", "Console", f"{project_url(root)}&view=console") + "</div>")
 
 
@@ -8560,9 +8583,9 @@ def activity_notice(root, view, entry, heading):
 
 
 def showcase_notice(root, entry, version=False):
-    kind = "a new version" if version else "something new"     # the project speaking, as in its Chat and read aloud
+    kind = "A new version" if version else "Something new"     # as in its Chat and read aloud
     notice = {field: entry[field] for field in ("id", "title", "link", "fragment") if field in entry}
-    activity_notice(root, "showcase", dict(notice, what=short(entry["what"], 140)), f"I put {kind} in the Showcase: ")
+    activity_notice(root, "showcase", dict(notice, what=short(entry["what"], 140)), f"{kind} to see: ")
 
 
 def library_notice(root, pin):
@@ -11056,14 +11079,15 @@ def view_new_entries(root, view):
 
 def render(reg, pid, view="overview", show_all="", lib="", *,
            settings_open=False, turbo_result="", turbo_program="", throttle_result=""):
-    """A project's page: its Overview, Today, Roadmap, Showcase or Console. show_all names a record on the Roadmap tab
+    """A project's page: its Overview, Chat, Workspace (Clipboard, Library, Shown, Archive), Roadmap or Console. show_all names a record on the Roadmap tab
     (history, messages, mail) to show in full; lib, the Library's view (headings, or its newest first)."""
     plist = projects(reg)
     out = []
     if not plist:
         return shell(reg, pid, "")
     console.prime_page_screens(plist)
-    view = view if view in ("roadmap", "library", "showcase", "console", "chat", "connections") else "overview"  # Today is Overview now
+    from . import workspace_page
+    view = view if view in ("roadmap", *workspace_page.VIEWS, "console", "chat", "connections") else "overview"  # Today is Overview now
     root = plist[pid]
     from . import notices
     at, settings_values = time.time(), reg["settings"]
@@ -11072,18 +11096,18 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
               else notices.throttle_feedback(root, settings_values, at, throttle_result) if throttle_result else "")
     bands = f"<div class='work-notices'><div id='work-bands'>{pace['work_bands']}</div>{result}</div>"
     if view == "connections":                # reached from its Settings: no tab of its own
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{named_title(root)}{rename_pencil(root)} · Connections</h1>{bands}{tabs(pid, view, root)}</header>"
                      + project_connections(pid, root))
     if view == "chat":
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{named_title(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + chat_page(str(pid), root, throttle_card=pace["chat_throttle"]), chat=True)
     if view == "console":
         message = message_form(pid, plist, "msgbox")
         if not providers.installed(providers.of(root)) and not console.live(root):
-            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
+            return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{named_title(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}</header>{vision_box(root, pid)}"
                          f"<div class='card'><p>{e(providers.missing(providers.of(root)))}, so its console can't start.</p>"
                          f"<p class='muted'>Install it, or choose another provider in this project's Settings.</p></div>")
-        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
+        return shell(reg, pid, f"<header class='slim'><h1 class='project-title'>{named_title(root)}{rename_pencil(root)}</h1>{bands}{tabs(pid, view, root)}{message}{switch_line(root)}{pause_line(root, pid)}{asleep_line(root)}</header>"
                      + vision_box(root, pid)
                      + console.PAGE.format(label=e(providers.of(root).label), path=e(workdir(root)), name=e(console.session_name(root)), pid=pid, back=project_url(root) + "&view=console", token=console.token(), focus='true', scrolled=e(providers.of(root).scrolled_marker)),
                      wide=True)
@@ -11114,15 +11138,13 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
                                versions=progress_panel(root, pid), throttle_turn=pace["throttle_turn"],
                                throttle_lift_at=pace["throttle_lift_at"]) if front else "")
     new_entries = view_new_entries(root, view)
-    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{pictures.mark(root)}{project_label(root)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
+    out.append(f"<header class='project'><div class='titlerow'><h1 class='project-title'>{named_title(root, view)}{rename_pencil(root)}{also_called(root)}</h1>{pin}{message}{settings}</div>{bands}{tabs(pid, view, root)}"
                + beside_line(root) + switch_line(root) + pause_line(root, pid) + lead_status
                + (f"<div class='vision-measures'>{vision_box(root, pid)}{measures_html(root)}</div>"
                   f"{rules_box(root, pid)}{wakes_box(root, pid)}<p class='muted'>Roadmap: {done}/{total}{active}</p>"
                   + project_usage(root) if front else "") + "</header>")
-    if view == "showcase":
-        out.append(showcase_html(pid, root, new_entries=new_entries))
-    elif view == "library":                 # what the project knows and has made, found where it is
-        out.append(library_html(pid, root, show_all, new_entries=new_entries, lib=lib))
+    if view in workspace_page.VIEWS:        # what is in play, and what is kept (R379)
+        out.append(workspace_page.page(pid, root, view, q=show_all, lib=lib, new_entries=new_entries))
     elif view == "roadmap":                 # the plan and its record: the roadmap, notes, history, mail
         road = plain_copy(road)
         gs, all_notes = gates(root), _notes_view(root)
@@ -11724,14 +11746,16 @@ def queue_html(pid, root):
 
 
 def library_html(pid, root, q="", *, new_entries=(), lib=""):
-    """The Library tab: what the person and the agent keep to refer to, each opening through the opener (a document
+    """The Library's list (workspace_page.py puts its search and what was shown above it): what the person and the agent keep to refer to, each opening through the opener (a document
     to read, with Edit at its foot; a page to run). It opens on one list, newest first, each naming its heading, so
     what just came (sealed NEW) is where the eye lands; under their headings is a tap away (lib=headings) once there
     are two (R272). It starts empty. Finding a file in the project is only a way to add one: a search, its results
     each with Add. A heading has no Rename of its own: in 11 projects none was ever renamed or moved, and
     `colony regroup --rename` still renames one."""
-    from . import library, opener
-    kept = sorted(pins.pins(root), key=lambda x: x["at"])
+    from . import library, opener, workspace_page
+    every = sorted(pins.pins(root), key=lambda x: x["at"])
+    top, kept = [x for x in every if x.get("top")], [x for x in every if not x.get("top")]
+    used = workspace_page.in_use(root)
     groups = {}
     for x in kept:
         groups.setdefault(x.get("group") or "", []).append(x)
@@ -11740,10 +11764,27 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
     back = f"{here}{'&amp;lib=headings' if by_heading else ''}"
     hidden = f"<input type='hidden' name='p' value='{pid}'><input type='hidden' name='back' value='{back}'>"
     heads = [g for g in groups if g] + [""] * ("" in groups)
-    known = "".join(f"<option value='{e(g)}'>" for g in heads if g)
-    out = [f"<div class='pinhead'><h2>Library</h2><a href='/pins/add?{project_query(root)}'>+ Add</a></div>"
-           "<p class='muted viewabout'>What you and the agent keep coming back to. Work shown for your reaction is in the "
-           "Showcase.</p>"]
+    known = "".join(f"<option value='{e(g)}'>" for g in dict.fromkeys(x.get("group") for x in every) if g)
+
+    def row(x, heading=not by_heading):
+        keeps = (f"<form method='post' action='/pin/top'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
+                 f"<input type='hidden' name='on' value='{0 if x.get('top') else 1}'><button class='quiet'>"
+                 f"{'Let it go from the top' if x.get('top') else 'Keep at the top'}</button></form>")
+        move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
+                f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
+                f"<button class='quiet'>Move</button></form>")
+        about = used.get(x["target"]) if x["kind"] != "url" else None
+        inuse = (f"<a class='inuse' href='{e(clip_address(root, about['id']))}'>{workspace_page.icon('link', 16)}<span>In use: "
+                 f"{e(about['title'])}</span></a>" if about else "")
+        made = pin_row(pid, root, x, is_new=x["id"] in new_entries, heading=heading, back=back)
+        return (made.replace("<div class='pinmenu'>", "<div class='pinmenu'>" + keeps + move, 1)
+                .replace("<div class='pin'>", f"<div class='pin' data-find='{workspace_page.words_of(x['title'], x.get('why'), x.get('group'))}'>", 1)
+                .removesuffix("</div>") + inuse + "</div>")
+
+    out = []
+    if top:
+        out.append(f"<div class='libtop' data-group><h3>{workspace_page.icon('pin', 16)}Kept at the top</h3>"
+                   f"{''.join(row(x, True) for x in reversed(top))}</div>")
     if len(groups) > 1:
         current = " aria-current='true'"
         out.append("<div class='bandsort libsort' role='group' aria-label='Order the Library'>" + "".join(
@@ -11752,26 +11793,18 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
     from . import serving
     live = serving.served(root)
     if live:                            # the link board (R170): its live addresses, kept by colony, none to keep by hand
-        out.append(f"<details class='libgroup d1' open><summary>Live <span class='muted'>{len(live)}</span></summary>" + "".join(
-            f"<div class='pin'><div class='pinline'><a class='pintitle' href='{e(opener.address(pid, url))}'{opener.NEW_TAB}>"
+        out.append(f"<details class='libgroup d1' data-group open><summary>Live <span class='muted'>{len(live)}</span></summary>" + "".join(
+            f"<div class='pin' data-find='{e(url.lower())}'><div class='pinline'><a class='pintitle' href='{e(opener.address(pid, url))}'{opener.NEW_TAB}>"
             f"{e(re.sub(r'^https://', '', url).rstrip('/'))}</a></div><div class='who'>what this project serves, kept by colony"
             "; started when tapped if it isn't answering</div></div>" for url, _ in live) + "</details>")
-    def row(x):
-        move = (f"<form class='add regroup' method='post' action='/pin/group'>{hidden}<input type='hidden' name='id' value='{e(x['id'])}'>"
-                f"<input name='group' list='libheads-{pid}' value='{e(x.get('group') or '')}' placeholder='Heading'>"
-                f"<button class='quiet'>Move</button></form>")
-        return pin_row(pid, root, x, is_new=x["id"] in new_entries, heading=not by_heading, back=back).replace(
-            "<div class='pinmenu'>", "<div class='pinmenu'>" + move, 1)
     if by_heading:
         for g in heads:
-            out.append(f"<details class='libgroup d1' open><summary>{e(g or 'Not under a heading')} <span class='muted'>{len(groups[g])}</span>"
+            out.append(f"<details class='libgroup d1' data-group open><summary>{e(g or 'Not under a heading')} <span class='muted'>{len(groups[g])}</span>"
                        f"</summary>{''.join(row(x) for x in reversed(groups[g]))}</details>")
     elif kept:
-        out.append(f"<div class='libgroup libnewest'>{''.join(row(x) for x in reversed(kept))}</div>")
-    if not groups and not live:
-        out.append("<div class='card muted'>Empty, and ready for what you'll both keep returning to: a world's places and people, "
-                   "a set of policies, research you build on, a page you work on together. Add one, or the agent will when "
-                   "something earns a place. Only what keeps its value stays: unpin what no longer does.</div>")
+        out.append(f"<div class='libgroup libnewest' data-group>{''.join(row(x) for x in reversed(kept))}</div>")
+    if not every and not live:
+        out.append("<p class='muted'>Nothing kept yet. What you'll both come back to goes here.</p>")
     out.append(f"<datalist id='libheads-{pid}'>{known}</datalist>")
     gone = pins.archived(root)
 
@@ -11800,7 +11833,7 @@ def library_html(pid, root, q="", *, new_entries=(), lib=""):
                             f"placeholder='Heading (optional)'><button class='quiet'>Add to the Library</button></form></div>")
                 if len(hits) >= 40:
                     break
-    out.append(f"<details class='libgroup d1'{' open' if q else ''}><summary>Add a file from the project</summary>"
+    out.append(f"<details class='libgroup d1 libadd'{' open' if q else ''}><summary>Add a file from the project</summary>"
                f"<form class='libsearch' method='get' action='/'><input type='hidden' name='p' value='{pid}'>"
                f"<input type='hidden' name='view' value='library'>"
                + ("<input type='hidden' name='lib' value='headings'>" if by_heading else "")
@@ -13602,16 +13635,16 @@ def try_paths(text, path):
 
 
 def showcase_html(pid, root, *, new_entries=()):
-    """What the project made that's worth seeing, newest first: what it is (three lines, the rest a tap away), how to see
+    """Shown (what was the Showcase, R379): what the project made that's worth seeing, newest first: what it is (three
+    lines, the rest a tap away), how to see
     or try it (its paths and addresses links), one button saying what it opens, and the person's comments, none
     required. A deliverable shown again is one card, its earlier showings folded under it with their dates, stories
     and comments (P4). Past the newest few, the rest fold into Earlier, the project's history of what it showed. All
     of it opens through the opener, each carrying its entry, so a comment where it opens is on that showing."""
-    from . import opener
+    from . import opener, workspace_page
     rows = showcase.versions(root)
     if not rows:
-        return ("<h2>Showcase</h2><p class='muted'>Nothing shown yet. When a deliverable reaches a stage where it should be "
-                "good, the agent puts it here: what it is and how to see it. Comment if you like; nothing waits on you.</p>")
+        return "<h2 class='wshead'>Shown</h2><p class='muted'>Nothing shown yet.</p>"
     back = f"{project_url(root)}&view=showcase"
 
     def opens(x, button=True):
@@ -13651,7 +13684,7 @@ def showcase_html(pid, root, *, new_entries=()):
                 + story(x) + opens(x) + said(x)
                 + f"<details><summary class='muted'>Comment</summary><form class='add' method='post' action='/showcase/comment'>"
                 f"{hidden}<textarea name='text' placeholder='What you think of it: it reaches the agent'></textarea>"
-                f"<button>Send</button></form></details>"
+                f"<button>Send</button></form></details>" + workspace_page.keep_form(pid, root, x, back)
                 + (f"<details class='showings'><summary class='muted'>Shown before · {len(x['earlier'])}</summary>{before}</details>"
                    if x["earlier"] else "") + "</div>")
     fresh, earlier = rows[:showcase.FRESH], rows[showcase.FRESH:]
@@ -13660,7 +13693,7 @@ def showcase_html(pid, root, *, new_entries=()):
     more = ("<script>(() => { const measure = () => document.querySelectorAll('.show .what.clamp').forEach((w) => {"
             " const m = w.nextElementSibling; if (m && m.classList.contains('more')) m.hidden = w.scrollHeight <= w.clientHeight + 2; });"
             " measure(); document.addEventListener('toggle', measure, true); })();</script>")
-    return ("<h2>Showcase</h2><p class='muted viewabout'>Work shown for your reaction, newest first. What you'll keep coming back to is kept in the Library.</p>"      # the two told apart (Dec 10)
+    return ("<h2 class='wshead'>Shown</h2>"
             + "".join(card(x) for x in fresh)
             + (f"<details class='card'><summary><h3>Earlier ({len(earlier)})</h3></summary>"
                + "".join(card(x) for x in earlier) + "</details>" if earlier else "") + more)
@@ -14664,6 +14697,7 @@ function keepCurrent(el, url, after, select, held = () => false) {
   }, {once: true});
   const busy = () => { touched = Date.now(); };
   ['scroll', 'touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach((t) => el.addEventListener(t, busy, {capture: true, passive: true}));
+  el.addEventListener('colony-swapped', () => { last = null; });      // put back by the page itself: read again before comparing
   const refresh = async () => {
     if (document.hidden || reading || left || held() || !el.isConnected || el.contains(document.activeElement) || Date.now() - touched < 5000) return;
     reading = true; controller = new AbortController();
@@ -16524,7 +16558,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _entry_visit(self):
         dest = self.headers.get("Sec-Fetch-Dest")
-        return PERSONS_LOOK.get() and (dest in (None, "document")
+        return PERSONS_LOOK.get() and (dest in (None, "document") or (dest == "iframe" and "&side=1" in self.path)   # beside a list
                                        or (dest == "empty" and self.headers.get("X-Colony-Navigation") == "1"))
 
     def _reading_file(self, root, path, showing=""):
@@ -16595,10 +16629,10 @@ class Handler(BaseHTTPRequestHandler):
         if opener.kind(path) == "raw":
             if one('viewer') == '1' and path.suffix.lower() in (*IMAGES, '.pdf'):
                 return self._send(200, opener.page(reg, key, root, path, pin_id=one('pin'), entry_id=one('s'), viewer=True,
-                                                   referer=self.headers.get('Referer', ''), sent=bool(one('sent')), host=self.headers.get('Host', ''), came=one('from')).encode())
+                                                   referer=self.headers.get('Referer', ''), sent=bool(one('sent')), host=self.headers.get('Host', ''), came=one('from'), side=one('side') == '1').encode())
             return self._file(key, root, path)
         return self._send(200, opener.page(reg, key, root, path, pin_id=one("pin"), entry_id=one("s"), whole=bool(one("whole")),
-                                           referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', ''), came=one("from")).encode())
+                                           referer=self.headers.get("Referer", ""), sent=bool(one("sent")), host=self.headers.get('Host', ''), came=one("from"), side=one("side") == "1").encode())
 
     def do_GET(self):
         token, reads = PERSONS_LOOK.set(self.headers.get("X-Colony-Audit") != "read-only"), PAGE_READS.set({})
@@ -16704,7 +16738,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             pid = 0
         project_pages = {"/", "/item", "/open", "/pin/open", "/pin/edit", "/pins/add", "/showcase/open", "/progress/artifact",
-                         "/read-aloud.js", "/point", "/roadmap/milestone", "/project/settings"}
+                         "/read-aloud.js", "/point", "/roadmap/milestone", "/project/settings", "/clip"}
         if url.path in project_pages and "n" in q:
             named = q["n"][0]
             pid = next((i for i, r in enumerate(plist) if r.name == named), next(
@@ -16872,6 +16906,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
+        if url.path == "/clip" and plist:             # the Clipboard side by itself, as its page keeps it current
+            from . import workspace_page
+            return self._send(200, workspace_page.side_html(pid, plist[pid]).encode())
         if url.path == "/showcase/open":              # a showing opened by its ID, including links off the board
             from . import opener
             x = showcase.get(plist[pid], (q.get("id") or [""])[0]) if plist else None
@@ -17111,10 +17148,10 @@ class Handler(BaseHTTPRequestHandler):
             if root is not None:
                 data = json.loads(body)
                 road_root, milestones = milestones_seen(root, mark=False)
+                from . import workspace_page
                 data["view_marks"] = {
                     "roadmap": entry_activity(road_root, "roadmap", milestones),
-                    "library": entry_activity(root, "library", pins.announced(root)),
-                    "showcase": showcase_activity(root, False)[1],
+                    "workspace": workspace_page.unread(root),
                 }
                 if view := (q.get("notice_view") or [""])[0]:
                     from . import notices
@@ -17658,6 +17695,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if path == "/inbox/seen":                       # New to see, under the Inbox's questions: all of it (R379)
+            from . import workspace_page
+            workspace_page.mark_seen(reg)
+            return self._redirect(local_path(form.get("back", ""), "/inbox"))
         from . import connections
         if path == "/clone":
             chosen = {k: form.get(k, "") for k in PROJECT_KEYS if form.get(k)}
@@ -18241,6 +18282,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        elif path == "/clip":                         # one act on the clipboard: its side made again, or why not
+            from . import workspace_page
+            status, said = workspace_page.post(root, pid, form)
+            if status != 200 or not form.get("back"):
+                return self._send(status, said.encode())
+        elif path == "/pin/top" and form.get("id"):
+            pin, on = pins.get(root, form["id"]), form.get("on") == "1"
+            if pin and bool(pin.get("top")) != on:
+                pins.top(root, pin["id"], on, "person")
+                add_note(root, {"pin": pin["id"]}, f"The person {'keeps' if on else 'no longer keeps'} {pins.describe(pin)} at the top of "
+                         "the Library.", author='colony', quiet=True)
         elif path == "/pin/group" and form.get("id"):
             pin = pins.get(root, form["id"])
             if pin and (pin.get("group") or "") != form.get("group", "").strip():

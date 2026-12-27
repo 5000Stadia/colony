@@ -351,7 +351,7 @@ def project_post(reg, form):
     if view == "inbox":
         return "/inbox?tab=colony"
     anchor = "notice-result" if result else f"notice-{kind}"
-    if view in ("chat", "console", "connections", "library", "roadmap", "showcase"):
+    if view in ("chat", "console", "connections", "library", "roadmap", "showcase", "workspace", "archive"):
         result["view"] = view
     params = "&" + urllib.parse.urlencode(result) if result else ""
     return f"{board.project_url(root)}{params}#{anchor}"

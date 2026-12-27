@@ -62,7 +62,7 @@ def ref(key, rel, pin="", entry="", whole=False, viewer=False):
 def html_address(root, path, request):
     """Give the browser the document's folder so relative pictures, scripts, styles and links resolve naturally."""
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(request).query, keep_blank_values=True)
-    extra = urllib.parse.urlencode([(k, v) for k, v in query if k not in ('n', 'p', 'f', 'pin', 's', 'viewer', 'whole', 'download')])
+    extra = urllib.parse.urlencode([(k, v) for k, v in query if k not in ('n', 'p', 'f', 'pin', 's', 'viewer', 'whole', 'download', 'side')])
     rel = path.relative_to(Path(root).resolve()).as_posix()
     return f"/open/{board.ident(root)}/{urllib.parse.quote(rel)}" + (f"?{extra}" if extra else "")
 
@@ -210,8 +210,8 @@ def doc_html(text, key, root, here):
 
 # ---------------------------------------------------------------- the reading page
 
-AWAY = {"overview": "Overview", "roadmap": "Roadmap", "library": "Library", "showcase": "Showcase", "chat": "Chat",
-        "console": "Console"}
+AWAY = {"overview": "Overview", "roadmap": "Roadmap", "library": "Library", "showcase": "Shown", "chat": "Chat",
+        "console": "Console", "workspace": "Clipboard", "archive": "Archive"}
 
 
 def return_ref(root, view='overview', fragment='', lib=''):
@@ -246,7 +246,7 @@ def came_from(referer, key, root, pin=None, entry=None, host='', page=None):
     except ValueError:
         pass
     if entry:
-        return return_ref(root, 'showcase', 's-' + entry['id']), "Showcase", False
+        return return_ref(root, 'showcase', 's-' + entry['id']), "Shown", False
     if pin:
         try:
             lib = 'headings' if urllib.parse.parse_qs(urllib.parse.urlsplit(referer or '').query).get('lib') == ['headings'] else ''
@@ -333,7 +333,7 @@ def folder_html(key, root, path):
 
 
 def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="", sent=False, viewer=False, host='',
-         came=''):
+         came='', side=False):
     """A document, text file, folder or explicit media viewer: a way back to where the person
     was, what it is, the thing itself (a long file's first part, with the rest a tap away), Play and Edit at the top,
     and Comment at its foot. Edit is for pinned text files; a cut-off preview is never editable."""
@@ -396,7 +396,7 @@ def page(reg, key, root, path, *, pin_id="", entry_id="", whole=False, referer="
            f"{audio}<article class='reader{' plain' if how == 'text' else ' media-only' if pdf else ''}'>{body}</article>"
            + (f"<p class='sent'>Sent: it reaches {e(to)} as a message.</p>" if sent else "")
            + f"<div class='readfoot'>{comment}<div class='readnav' role='navigation' aria-label='Document navigation'>{exits}</div></div><script>{READER}</script>")
-    return board.shell(reg, int(key), out)
+    return board.beside(reg, int(key), out) if side else board.shell(reg, int(key), out)
 
 
 # ---------------------------------------------------------------- the person's sweep
@@ -405,7 +405,7 @@ def sweep(reg):
     """Every Library item and Showcase entry across the projects, each a tap through the opener as the board opens it:
     the person's own iPhone check of R126 (their accepted point 1: "no source text, no blank page and no dead link"),
     quick to work through. A link turns grey once it has been opened."""
-    out = ["<h1>Every pin and entry</h1><p class='muted'>Each opens as the Library or the Showcase opens it. Tap each: "
+    out = ["<h1>Every pin and entry</h1><p class='muted'>Each opens as the Library or Shown opens it. Tap each: "
            "it should never show source text, a blank page or a dead link. One you have opened turns grey; Back brings "
            "you here.</p>"]
     count = 0

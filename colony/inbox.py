@@ -639,6 +639,10 @@ def html(reg, at=1, part="needs", only=""):
         out.append(f"<p class='muted'>{'No project needs you.' if own else 'Nothing needs you.'}"
                    + (f" <a href='{where(1, 'try')}'>{len(tries)} ready to try →</a>" if tries else "")
                    + (f" <a href='{where(1, 'colony')}'>{own} from colony →</a>" if own else "") + "</p>")
+    see = ""
+    if part == "needs" and not only:
+        from . import workspace_page
+        see = workspace_page.new_to_see(reg, base)
     if aside:
         rows = "".join(
             f"<div class='inaside'><span>{e(board.name_of(p))} {e(board.short(what, 120))} "
@@ -648,7 +652,7 @@ def html(reg, at=1, part="needs", only=""):
                "<button class='quiet'>Bring back</button></form>" if key else "") + "</div>"
             for pid, p, what, at, key in aside)
         out.append(f"<details class='more' data-k='inaside'><summary>{len(aside)} set aside until later</summary>{rows}</details>")
-    return "".join(out)
+    return "".join(out) + see
 
 
 # ▷ on the card: a tap reads it; on the one being read, ❚❚ holds it and ▷ goes on from where it stopped (as under a
