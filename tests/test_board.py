@@ -2050,9 +2050,9 @@ class ChatTest(BoardBase):
         self.assertEqual(board.dot({"state": "needs you"}), "needs-you")
         self.assertEqual(board.dot({"state": "off", "shown": "asleep"}), "off asleep")
         # the marks as the person picked them (R251): a shape for each state, colour only where it is a status
-        for rule in (".sdot.working { --mk:var(--accent); --ic:var(--m-cog) }", ".sdot.working.behind { --ic:var(--m-clock) }",
+        for rule in (".sdot.working { --mk:var(--who,var(--accent)); --ic:var(--m-cog) }", ".sdot.working.behind { --ic:var(--m-clock) }",
                      ".sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }", ".sdot.off { --mk:var(--off); --ic:var(--m-power) }",
-                     ".sdot.asleep { --mk:var(--accent); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
+                     ".sdot.asleep { --mk:var(--who,var(--accent)); --ic:var(--m-moon)", ".sdot.needs-you { --mk:var(--needs); --ic:var(--m-needs)",
                      ".hd.stepup::after { --ic:var(--m-magnifier) }", ".hd.routine::after { --ic:var(--m-hammer) }",
                      ".hd.chores::after { --ic:var(--m-pencil) }", ".hd.rote::after { --ic:var(--m-box) }", ".hd.quiet::after { --ic:var(--m-hourglass); background:var(--flag)"):
             self.assertIn(rule, board.CSS)
@@ -2070,6 +2070,17 @@ class ChatTest(BoardBase):
         # ready glows in the project's own colour where its box or row carries one (the person's ask, Dec 12); the
         # board's green where it chose none
         self.assertIn(".proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:", board.CSS)
+        # working, ready and asleep wear the colour of the program the main agent runs on, first of all (R381)
+        self.assertEqual(board.CSS.count("--lit:var(--who,"), 5, "wherever ready is lit")
+        from colony import providers
+        self.assertEqual(board.mark_colour(None), "", "a card drawn for no project")
+        for key in ("claude", "codex"):
+            board.project_settings(kiln, {"provider": key})
+            worn = f"style='--who:{providers.get(key).accent}'"
+            self.assertIn(worn, board.project_row(plist.index(kiln), kiln))
+            self.assertIn(worn, board.status_card(0, {"state": "idle"}, mark=board.mark_colour(kiln)))
+        board.project_settings(kiln, {"provider": None})
+        self.assertIn("d.style.setProperty('--who', s.who)", board.POLL, "a move to another program shows without a reload")
         board.project_settings(kiln, {"color": "plum"})
         light, dark = board.PALETTE["plum"]
         self.assertIn(f"<a class='prow' href='{board.project_url(kiln)}' style='--pc:{light};--pcd:{dark}'>",

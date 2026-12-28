@@ -3751,7 +3751,7 @@ def project_row(i, p, sub="", *, marks=""):
     tint = PALETTE.get(colour(p)) if p.exists() else None        # its colour, for its ready light
     tint = f" style='--pc:{tint[0]};--pcd:{tint[1]}'" if tint else ""
     return (f"<a class='prow' href='{project_url(p)}'{tint}><span class='prowline'>"
-            f"{pictures.mark(p)}<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'>"
+            f"{pictures.mark(p)}<span class='sdot msdot {dot(snap)}' data-p='{i}' title='{e(st)}'{mark_colour(p)}>"
             f"<span class='pace-marks' data-p='{i}'>{marks}</span></span>"
             f"<b class='project-label' data-project-path='{e(str(p))}'>{e(name_of(p))}</b>{rename_pencil(p)}"
             f"<span class='pwork' data-p='{i}'>{e(at_work(p, titles=True) if p.exists() else '')}</span>"
@@ -4660,7 +4660,7 @@ def sidebar(reg, pid):
             marks = f"<span class='pace-marks' data-p='{i}'>{pace_marks(notices.pace_labels(p, state, settings, at, holds.get(p)))}</span>"
             chips.append(f"<a class='proj{' on' if i == pid else ''}'{tint} href='{project_url(p)}' data-p='{i}' "
                          f"data-stirred='{e(activity.get(str(p.resolve()), ''))}' data-address='{e(addresses[p])}'><span class='pname'>"
-                         f"{pictures.mark(p)}<span class='sdot {dot(snap)}' id='dot-{i}'>{marks}</span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
+                         f"{pictures.mark(p)}<span class='sdot {dot(snap)}' id='dot-{i}'{mark_colour(p)}>{marks}</span>{project_label(p)}{rename_pencil(p)}{badge}</span>"
                          # its helpers' dots on a line of their own under its name (the person: "Cool to have subagent
                          # status dots right under the text newline in a box")
                          f"{helper_html(i, helper_dots(p, snap) if p.exists() else [])}"
@@ -4753,7 +4753,7 @@ def band_list(plist, pid, listed):
         here = homes.get(str(p.resolve()), "") if p.exists() else ""
         rows.append(f"<a class='prow bandrow{' on' if i == pid else ''}' href='{project_url(p)}' data-i='{i}' "
                     f"data-name='{e(name_of(p).casefold())}' data-nest='{e(here)}'{tint}><span class='prowline'>"
-                    f"{pictures.mark(p)}<span class='sdot msdot {st}' data-p='{i}'>{marks}</span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
+                    f"{pictures.mark(p)}<span class='sdot msdot {st}' data-p='{i}'{mark_colour(p)}>{marks}</span><b>{e(name_of(p))}</b>{helper_html(i, [])}"
                     f"<span class='pwork' data-p='{i}'>{e(work)}</span>"
                     f"<span class='badge gate pbadge' data-p='{i}'{'' if waiting else ' hidden'}>{waiting}</span></span>"
                     + (f"<span class='psub'>{e(here)}</span>" if here else "") + "</a>")
@@ -8072,6 +8072,7 @@ async function poll() {
         if (status && !s.pictureUnavailable) status.textContent = 'Picture updated.';
       });
       const dot = document.getElementById('dot-' + i), line = document.getElementById('sline-' + i);
+      if (s.who !== undefined) document.querySelectorAll(`#dot-${i}, .msdot[data-p="${i}"], #status-${i} .sdot`).forEach((d) => d.style.setProperty('--who', s.who));
       const dc = s.state.replace(' ', '-') + (s.behind ? ' behind' : '') + (s.shown === 'asleep' ? ' asleep' : '');  // mid-turn, or only background work
       const hk = JSON.stringify(s.helpers || []);
       document.querySelectorAll(`.hdots[data-p="${i}"]`).forEach((box) => { if (box.dataset.k === hk) return; box.dataset.k = hk;
@@ -9712,10 +9713,10 @@ def chat_feed(key, root, shown=SHOWN, to="", *, throttle_card=""):
         if behind:
             more.append(f"<span class='behind'>{e(behind)}</span>")
         second = " · ".join(more)
-        line = (f"<span class='sdot working'></span><span class='act'><span>{e(head)}</span>"
+        line = (f"<span class='sdot working'{mark_colour(root)}></span><span class='act'><span>{e(head)}</span>"
                 f"<span class='more'>{second}</span></span>")
     elif behind:
-        line = f"<span class='sdot working'></span>{e(behind)}"
+        line = f"<span class='sdot working'{mark_colour(root)}></span>{e(behind)}"
     busy = " busy" if snap["state"] == "working" else ""
     # what the agent needs of the person, at the end of the conversation: folded to a line, each one opening to its
     # own answer, so none is missed and however many there are take no room until opened
@@ -11230,7 +11231,7 @@ def render(reg, pid, view="overview", show_all="", lib="", *,
     # the project is at, from its roadmap, and whether anything waits on the person.
     waiting = card_counts(root)[0] if view == "overview" else 0
     front = view == "overview"
-    lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting,
+    lead_status = (status_card(pid, seen(console.snapshot(root), root), at_work(root, titles=True), waiting, mark=mark_colour(root),
                                versions=progress_panel(root, pid), throttle_turn=pace["throttle_turn"],
                                throttle_lift_at=pace["throttle_lift_at"]) if front else "")
     new_entries = view_new_entries(root, view)
@@ -12612,7 +12613,7 @@ def _mcard(m, big, times, inside, live, pid, root, summaries, is_new=False, new_
     named = m["id"] if m["title"] and not m["id"].startswith(m["title"][:12]) else ""
     eyebrow = ("Next delivery" + (f" · {named}" if named else "")) if big else (
         named + (f" · {KIND_MARK[kind]}" if kind in KIND_MARK else "") if named or kind in KIND_MARK else "Later" if later else "")
-    agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'></span>"
+    agent = (f"<span class='sdot msdot {live}' data-p='{pid}' title='In progress; its agent is {e(live.replace('-', ' '))}'{mark_colour(root)}></span>"
              if doing else "")
     bar = ("<div class='mbar' aria-hidden='true'>" + "".join(
         f"<i class='{k}{' progress-ripple' if k == 'done' and d < n else ''}' style='flex:{count}'></i>"
@@ -13595,6 +13596,12 @@ def helper_dots(root, snap):
     return out
 
 
+def mark_colour(root):
+    """The colour of the program a project's main agent runs on, for its mark to wear (R381); "" where it has none."""
+    accent = providers.of(root).accent if root and Path(root).exists() else ""
+    return f" style='--who:{e(accent)}'" if accent else ""
+
+
 def helper_html(i, dots):
     """A project's helper dots, where the poll keeps them current."""
     shown = "".join(f"<i class='hd {d['tier']}{' quiet' if d['quiet'] else ''}{' by' if d.get('by') else ''}'"
@@ -13618,7 +13625,8 @@ def helper_legend():
     from . import providers as pv
     by = " ".join(f"<i class='hd only by' style='--by:{e(p.accent)}'></i> {e(p.label)}"
                   for p in pv.PROVIDERS.values() if p.accent and pv.usable(p))
-    return HELPER_LEGEND + (f". Its colour is its program: {by}" if by else "") + "</p>"
+    return HELPER_LEGEND + (f". Its colour is its program: {by}. The marks for working, ready and asleep wear "
+                             "their main agent's." if by else "") + "</p>"
 
 
 def dot(snap):
@@ -13642,7 +13650,7 @@ ASLEEP_SAYS = ("Asleep after a day with nothing to do. Its next message wakes it
                "sleeps, the Claude and ChatGPT apps can't reach it.")
 
 
-def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn="", throttle_lift_at=None):
+def status_card(pid, snap, work="", waiting=None, *, mark="", versions="", throttle_turn="", throttle_lift_at=None):
     """The project's status: working / needs you / idle / off, as its console shows it; what it is at, from its
     roadmap (never its console's spinner words); its background agents; and, given the count, when nothing waits on
     the person, that it doesn't (what does is listed just below)."""
@@ -13651,7 +13659,7 @@ def status_card(pid, snap, work="", waiting=None, *, versions="", throttle_turn=
     agents = "".join(f"<div class='agent{' current' if a['current'] else ''}'><span>{'●' if a['current'] else '○'} {e(a['name'])}</span>"
                      f"<span class='muted'>{e(a['detail'])}</span></div>" for a in act.get("agents", []))
     return (f"<div class='status' id='status-{pid}'><a class='status-console' href='{project_url(pid)}&view=console'><div class='statusline'>"
-            f"<span class='sdot {dot(snap)}'></span><b>{e(snap.get('shown') or snap.get('behind') or snap['state'])}</b>"
+            f"<span class='sdot {dot(snap)}'{mark}></span><b>{e(snap.get('shown') or snap.get('behind') or snap['state'])}</b>"
             f"<span class='muted'>{(' · ' + e(work)) if work else ''}</span></div>"
             f"<div class='status-throttle muted'{' hidden' if not throttle_turn else ''}>"
             f"Throttle: {countdown(throttle_lift_at, throttle_turn)}</div>"
@@ -16222,7 +16230,7 @@ def status_payload(reg, plist):
                 waiting, tries = _card_counts(current)
                 name, picture = name_of(p), pictures.read(p)
                 rows.append(dict(seen(snap, p), helpers=helper_dots(p, snap), name=name, project=str(p), waiting=waiting,
-                                 to_try=tries, work=at_work(p, titles=True), picture=pictures.url(p, picture),
+                                 who=providers.of(p).accent or "", to_try=tries, work=at_work(p, titles=True), picture=pictures.url(p, picture),
                                  initials=pictures.initials(name), pictureUnavailable=bool(picture.get("unavailable"))))
                 for group in current:
                     gate = group[0].get("gate")
@@ -18729,7 +18737,7 @@ details.item { border-top:1px solid var(--line); padding:6px 0 } details.item su
 /* The leading status sits on the picture's corner when one is present. */
 nav .pname .project-picture:not(:empty) + .sdot {
   width:11px; height:11px; margin-left:-12px; top:-6px; background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
-nav .pname .project-picture:not(:empty) + .sdot:is(.working,.asleep) { --mk:var(--accent) }
+nav .pname .project-picture:not(:empty) + .sdot:is(.working,.asleep) { --mk:var(--who,var(--accent)) }
 .prowline .project-picture + .sdot {
   margin-left:-15px; align-self:center; top:9px; box-shadow:0 0 0 2px var(--card); background:var(--card) }
 .prowline b.project-label, .bandrow .prowline b { flex:0 1 auto; min-width:0 }
@@ -19881,32 +19889,34 @@ textarea.direction { width:100%; min-height:60vh; font:inherit; font-size:14px; 
 /* in the bar, a project's mark is in its own colour, whichever project's page is open */
 nav .proj[style] .sdot { --accent:var(--pc) } @media (prefers-color-scheme: dark) { nav .proj[style] .sdot { --accent:var(--pcd) } }
 /* the marks, as the person picked them meaning by meaning (R251): each state its own shape, and colour only where it is
-   a status (red off, purple needs you; ready green, or lit in the project's own colour where it chose one, R276); the
-   rest in the project's own colour. MARKS draws each shape. */
+   a status (red off, purple needs you); the rest in the colour of the program its main agent runs on, --who (R381, the
+   person's ask, Dec 27), and in the project's own where that program names none. MARKS draws each shape. */
 .sdot.working, .sdot.idle, .sdot.off, .sdot.needs-you, .sdot.asleep { width:12px; height:12px; border:0; border-radius:50%;
   position:relative; display:inline-block; vertical-align:middle; background:none }
 .sdot.working::before, .sdot.idle::before, .sdot.off::before, .sdot.needs-you::before, .sdot.asleep::before { content:'';
   position:absolute; inset:0; background:var(--mk); -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat }
-.sdot.working { --mk:var(--accent); --ic:var(--m-cog) } .sdot.working::before { animation:spin 2.4s linear infinite }
+.sdot.working { --mk:var(--who,var(--accent)); --ic:var(--m-cog) } .sdot.working::before { animation:spin 2.4s linear infinite }
 .sdot.working.behind { --ic:var(--m-clock) } .sdot.working.behind::before { animation:none }
 .sdot.working.behind::after { content:''; position:absolute; left:43.75%; top:18%; width:12.5%; height:32%;
   border-radius:1px; background:var(--mk); transform-origin:50% 100%; animation:tick 12s steps(12) infinite }
 .sdot.idle { --mk:var(--ready); --ic:var(--m-disc) }
 /* ready glows (the person's picture, Dec 10: a neon disc): a bright rim, a lit centre and a soft halo, a pixel smaller
    inside its box so the halo has room */
-.sdot.idle { --lit:color-mix(in srgb, var(--ready) 82%, #6dffa8) }     /* a gentler glow, nearer the board's greens (Dec 10) */
+.sdot.idle { --lit:var(--who,color-mix(in srgb, var(--ready) 82%, #6dffa8)) }     /* a gentler glow, nearer the board's greens (Dec 10) */
 .sdot.idle::before { -webkit-mask:none; mask:none; inset:1px; border-radius:50%;
   background:radial-gradient(circle closest-side, color-mix(in srgb, var(--lit) 75%, #fff) 0%, var(--lit) 70%,
     color-mix(in srgb, var(--lit) 55%, #fff) 92%, var(--lit) 100%);
   box-shadow:0 0 2px .5px color-mix(in srgb, var(--lit) 40%, transparent), 0 0 6px 1.5px color-mix(in srgb, var(--lit) 30%, transparent) }
 /* in the project's own colour where its box or row carries one (R276, the person's ask, Dec 12): a light tone of it,
    lit the same way; the board's green where it chose none; on its own box, filled with that colour, one that stands out */
-.proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 50%, var(--pc)) }
-@media (prefers-color-scheme: dark) { .proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:var(--pcd) } }
-nav .proj[style].on .sdot.idle { --lit:color-mix(in srgb, var(--pcd) 45%, #fff) }
-@media (prefers-color-scheme: dark) { nav .proj[style].on .sdot.idle { --lit:var(--pc) } }
+.proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:var(--who,color-mix(in srgb, var(--pcd) 50%, var(--pc))) }
+@media (prefers-color-scheme: dark) { .proj[style] .sdot.idle, .prow[style] .sdot.idle { --lit:var(--who,var(--pcd)) } }
+nav .proj[style].on .sdot.idle { --lit:var(--who,color-mix(in srgb, var(--pcd) 45%, #fff)) }
+@media (prefers-color-scheme: dark) { nav .proj[style].on .sdot.idle { --lit:var(--who,var(--pc)) } }
 .sdot.off { --mk:var(--off); --ic:var(--m-power) }
-.sdot.asleep { --mk:var(--accent); --ic:var(--m-moon); opacity:.75 }
+.sdot.asleep { --mk:var(--who,var(--accent)); --ic:var(--m-moon); opacity:.75 }
+/* on its own box, filled with the project's colour, every mark stands on a light disc: no program's colour blends in */
+nav .proj.on .sdot:is(.working, .idle, .asleep, .off, .needs-you) { background:var(--card); box-shadow:0 0 0 1.5px var(--card); opacity:1 }
 @keyframes tick { to { transform:rotate(360deg) } }
 @media (prefers-reduced-motion: reduce) { .sdot::before, .sdot::after { animation:none !important } }
 /* helpers: a figure each, the mark over it its kind (no colour: purple and blue are the board's for the person), and
@@ -20193,9 +20203,8 @@ ol.steps { margin:6px 0 10px; padding-left:20px } ol.steps li { margin:3px 0 }
     box-shadow:0 2px 8px rgba(0,0,0,.18); font-size:15px; padding:0; cursor:pointer }
   nav .proj { flex:none; flex-direction:row; align-items:center; margin:0; padding:0 13px; min-height:42px; border:0;
     border-radius:0; background:var(--card) }
-  nav .proj.on { background:var(--accent); color:var(--card) } nav .proj.on .sdot.working, nav .proj.on .sdot.asleep { --mk:var(--card) }
+  nav .proj.on { background:var(--accent); color:var(--card) }
   nav .proj.on .pace-mark.turbo { color:var(--card) } nav .proj.on .pace-mark.turbo.rest { color:color-mix(in srgb,var(--card) 55%,transparent) }
-  nav .proj.on .sdot.off:not(.asleep), nav .proj.on .sdot.needs-you { background:var(--card); box-shadow:0 0 0 1.5px var(--card) }
   nav .sline, nav .badge.new { display:none }
   /* the front page's link is no project: a slim bar of its own across the top, the board's links at its right */
   nav .proj.home { display:flex; gap:10px; margin:0; padding:6px 14px; min-height:38px; border:0; border-radius:0;
