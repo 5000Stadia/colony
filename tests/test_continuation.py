@@ -1555,8 +1555,23 @@ class RestartTest(unittest.TestCase):
             self.assertIn(('enable', autostart.unit_name()), calls)
             self.assertNotEqual(autostart.unit_name(), 'colony.service', "a test's board never touches the person's")
             self.assertTrue(autostart.on())
+            # Dec 27, 2026: a stray kill ended the board while its service read as active; a look each minute starts it
+            self.assertTrue(autostart.keeping())
+            look = (autostart.path().parent / autostart.keeper('service')).read_text()
+            self.assertIn('systemctl --user restart ' + autostart.unit_name(), look)
+            self.assertIn(('enable', '--now', autostart.keeper('timer')), calls)
+            line = look.split('ExecStart=/bin/sh -c "')[1].rstrip().removesuffix('"').replace('sleep 20', 'true')
+            line = line.replace('systemctl --user restart', 'echo starts')
+            starts = lambda up: 'starts' in subprocess.run(['sh', '-c', f'tmux() {{ {up}; }}; ' + line],
+                                                           capture_output=True, text=True).stdout
+            self.assertFalse(starts('true'), 'the board is up')
+            self.assertTrue(starts('false'), 'gone unasked')
+            board.stopped_path().write_text('now')
+            self.assertFalse(starts('false'), 'colony stop ended it')
+            board.stopped_path().unlink()
             self.assertEqual(autostart.turn(False), 'colony no longer starts with the machine')
             self.assertFalse(autostart.path().exists())
+            self.assertFalse(autostart.keeping())
             self.assertIn(('disable', autostart.unit_name()), calls)
         with patch.object(autostart, 'available', return_value=False):
             with self.assertRaises(ValueError):

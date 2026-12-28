@@ -24480,6 +24480,23 @@ class HibernateColdStartTest(HibernateBase):
         self.assertTrue(console.running(self.name))
         self.assert_cold_asleep(self.old, "conv-2")
 
+    def test_one_at_work_when_colony_ended_unasked_is_told_and_after_colony_stop_is_not(self):
+        # Dec 27, 2026: a stray kill took every console, and what ran outside them ran on
+        for asked in (False, True):
+            now = time.time()
+            self.recovery._looked.clear()
+            self.ran_before(now - 120)
+            board.save_json(board.home() / "working.json", {"at": now - 130, "roots": [str(self.root.resolve())]})
+            if asked:
+                board.stopped_path().write_text("now")
+            console.stop(self.root)
+            with ExitStack() as stack:
+                self.start(now, "b1", {self.root: now - 3600, self.old: now - 3600}, stack)
+            tell = json.loads((board.home() / "boot.json").read_text())["tell"]
+            self.assertEqual(list(tell), [] if asked else [str(self.root)])
+            self.assertFalse(board.stopped_path().exists(), "read once")
+        self.assertNotIn(str(self.old), tell, "one at rest is told nothing")
+
     def test_the_first_word_to_a_cold_asleep_project_wakes_it_into_its_own_conversation(self):
         now = time.time()
         self.ran_before(now - 600)

@@ -175,7 +175,7 @@ def _units():
     from . import autostart
     folder = autostart.path().parent
     return [f for f in sorted([*folder.glob("*.service"), *folder.glob("*.timer")])
-            if f.name != autostart.unit_name()] if folder.is_dir() else []
+            if f.name not in (autostart.unit_name(), autostart.keeper("service"), autostart.keeper("timer"))] if folder.is_dir() else []
 
 
 def _recorded(roots):

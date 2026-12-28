@@ -451,6 +451,7 @@ def cmd_stop(a):
         return [server()] + [console.session_name(p) for p in board.projects()]
 
     def sessions():
+        board.stopped_path().write_text(board.now())        # said before it ends, so nothing starts it again
         names = named()
         ended = [n for n in names if subprocess.run(["tmux", "kill-session", "-t", n], capture_output=True).returncode == 0]
         print(f"stopped {len(ended)} session(s): {', '.join(ended) or 'none were running'}")
@@ -486,6 +487,9 @@ def cmd_restart(a):
         time.sleep(0.25)
     if not _launch(args):
         return 1
+    from . import autostart
+    if autostart.on() and not autostart.keeping():          # turned on before the look each minute was built
+        autostart.turn(True)
     print("the board restarted; consoles were not touched")
     return 0
 

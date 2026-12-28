@@ -356,6 +356,11 @@ def restore_held():
     return (home() / "restore-hold.json").exists()
 
 
+def stopped_path():
+    """There from `colony stop` until colony starts again: a board gone without it ended unasked (autostart.keep_units)."""
+    return home() / "stopped"
+
+
 def scoped(base):
     """A tmux session name for this board: plain for the person's own board, suffixed for any other home,
     so a second board (a test, a demo) never touches the first one's sessions."""

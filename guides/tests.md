@@ -8,6 +8,8 @@ Keep a handle to each server or worker you start and stop that child in cleanup.
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
 is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can
 stop other projects' live processes.
+A model under test, or a program a model wrote, runs where it can't see other processes: with `bwrap`, add
+`--unshare-pid --die-with-parent`. A sandbox that hides only files lets one kill by name inside it end every project's work.
 
 Run tests in one command that ends when they do (or in the background, where your program itself wakes you at its
 end: a colony wake is five minutes away at the soonest), their whole output in a file and a summary printed: pass or

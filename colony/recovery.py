@@ -277,6 +277,15 @@ def _from_cold(back, on, ran, now):
     return keep, slept
 
 
+def _at_work(rec):
+    """The projects mid-work as colony last ran, by the watcher's own record of them."""
+    try:
+        w = json.loads((board.home() / "working.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    return set(w.get("roots") or []) if rec.get("at", 0) - w.get("at", 0) < 300 else set()
+
+
 def rebooted(now=None):
     """Keep the record of what runs, and after a restart bring it back: what was done this pass, or None."""
     if board.restore_held():
@@ -296,21 +305,27 @@ def rebooted(now=None):
     home = str(board.home())
     first = home not in _looked
     _looked.add(home)
+    asked = first and board.stopped_path().exists()       # `colony stop` ended it: whoever stopped it knows
+    if asked:
+        board.stopped_path().unlink(missing_ok=True)
     if first and rec.get("boot") == boot and rec.get("running") \
             and not any(console.running(console.session_name(on[r])) for r in rec["running"] if r in on):
         # colony started again after it was stopped, the machine still up: every console it had ended with it (a warm
-        # `colony restart` keeps them, so one at least still runs). From cold as after a restart, told nothing.
+        # `colony restart` keeps them, so one at least still runs). From cold as after a restart. One that was at
+        # work is told, unless `colony stop` did it: on Dec 27 all ended at once unasked, and what ran outside the
+        # consoles ran on, so an agent told nothing could start it a second time.
+        at_work = set() if asked else _at_work(rec)
         back = [r for r in rec["running"] if r in on]
+        text = (f"[colony] Colony and every console ended unasked at about {time.strftime('%H:%M', time.localtime(ran or now))}, "
+                "and colony started yours again in this conversation. The machine stayed up, so some of your helpers, "
+                "commands and servers may still be running and others ended: look at which before you start any again, "
+                "then carry on where you were.")
         rec = {"boot": boot, "running": back, "back": back, "back_at": 0, "since": now, "tell": {}}
         back, slept = _from_cold(back, on, ran, now)
-        rec.update(running=back, back=back)
+        rec.update(running=back, back=back, tell={r: text for r in back if str(Path(r).resolve()) in at_work})
         did = f"started again: {len(back)} to bring back, {slept} asleep"
     if rec.get("boot") and rec["boot"] != boot:
-        try:
-            w = json.loads((board.home() / "working.json").read_text())
-        except (OSError, ValueError):
-            w = {}
-        at_work = set(w.get("roots") or []) if rec.get("at", 0) - w.get("at", 0) < 300 else set()
+        at_work = _at_work(rec)
         back = [r for r in rec.get("running", []) if r in on]
         text = (f"[colony] This machine restarted ({_booted_at()}), and colony started your console again in this "
                 "conversation. Everything that was running then stopped with it: commands, helpers, servers. Check what "

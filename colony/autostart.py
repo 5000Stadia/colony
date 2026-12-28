@@ -5,6 +5,7 @@ system is restarted, I want colony to automatically load." Linux with systemd; e
 """
 import getpass
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,11 @@ def unit_name():
     other's, as their tmux sessions don't (board.scoped)."""
     from . import board
     return board.scoped("colony") + ".service"
+
+
+def keeper(kind):
+    """The timer, and the check it runs, that bring the board back when it ends unasked (keep_units)."""
+    return unit_name().removesuffix(".service") + "-keep." + kind
 
 
 def path():
@@ -60,6 +66,27 @@ def unit():
             "WantedBy=default.target\n")
 
 
+def keep_units():
+    """{file name: text}: once a minute, a board that is gone is started again, unless `colony stop` ended it. Dec 27,
+    2026: a stray kill took the board, tmux and every console, and colony.service, whose work is done once the board
+    is up, still read as active, so nothing brought them back for ten minutes until the person did. The check is run
+    by systemd and is gone between looks, so what takes the board can't take it too. A second look 20 seconds on
+    leaves a `colony restart` alone."""
+    from . import board
+    gone = f"! tmux has-session -t ={board.scoped('board-server')} 2>/dev/null && [ ! -e {shlex.quote(str(board.stopped_path()))} ]"
+    return {keeper("service"): "[Unit]\nDescription=colony: the board started again if it ended unasked\n\n[Service]\n"
+                               f"Type=oneshot\nLogLevelMax=notice\nEnvironment=\"PATH={search_path()}\"\n"
+                               f"ExecStart=/bin/sh -c \"if {gone}; then sleep 20; if {gone}; then "
+                               f"systemctl --user restart {unit_name()}; fi; fi\"\n",
+            keeper("timer"): "[Unit]\nDescription=colony: a look each minute that the board is up\n\n[Timer]\n"
+                             "OnActiveSec=60\nOnUnitInactiveSec=60\nAccuracySec=10\n\n[Install]\nWantedBy=timers.target\n"}
+
+
+def keeping():
+    """Whether that look is set up as this colony writes it (one turned on before it was built has none)."""
+    return all((path().parent / name).exists() for name in keep_units())
+
+
 def _systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
 
@@ -85,14 +112,20 @@ def turn(want):
         p.parent.mkdir(parents=True, exist_ok=True)
         if not p.exists() or p.read_text() != unit():
             p.write_text(unit())
+        for name, text in keep_units().items():
+            (p.parent / name).write_text(text)
         _systemctl("daemon-reload")
         r = _systemctl("enable", unit_name())
         if r.returncode:
             raise RuntimeError(f"systemctl --user enable {unit_name()}: {r.stderr.strip()}")
+        _systemctl("enable", "--now", keeper("timer"))
         return "colony starts with the machine" + ("" if lingers() else
                                                    " once you log in (loginctl enable-linger starts it at boot)")
     if p.exists():
         _systemctl("disable", unit_name())
+        _systemctl("disable", "--now", keeper("timer"))
         p.unlink()
+        for name in keep_units():
+            (p.parent / name).unlink(missing_ok=True)
         _systemctl("daemon-reload")
     return "colony no longer starts with the machine"
