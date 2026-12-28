@@ -720,6 +720,10 @@ class Provider:
         """Record any account limits reported in new lines of a handed helper's output."""
         pass
 
+    def look(self, run=None):
+        """Ask for the account's limits now and record them, for a program that reports them only with an answer."""
+        pass
+
     def hand_env(self):
         """What a handed helper's run needs in its environment beyond the runner's own (its sign-in): {name: value}."""
         return {}
@@ -1404,6 +1408,17 @@ class ClaudeCode(Provider):
                     limits[name] = dict(used_percentage=round(100 * used, 6), resets_at=reset)
             if limits:
                 usage.record_claude({"rate_limits": limits}, observed_at=at)
+
+    def look(self, run=None):
+        """PROVIDER: one word asked of the smallest model, with no tools, settings or memory ($0.0001, measured Dec 27).
+        At the limit it is refused, at no cost, and the refusal carries the week's use all the same."""
+        def read(r, here):
+            self.hand_usage(r.stdout or "")
+            return True, ""
+        env = dict(os.environ, **({self.TOKEN_ENV: self.token()} if self.token() else {}))
+        self._probe(lambda here: [self.program, "-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
+                                  "--tools", "", "--system-prompt", "Answer in one word.", "--no-session-persistence",
+                                  "--output-format", "stream-json", "--verbose"], run, PROBE_WAIT, env, read)
 
     def hand_report(self, log, out):
         """PROVIDER: its final message is the last result event's result; one marked is_error is no report."""

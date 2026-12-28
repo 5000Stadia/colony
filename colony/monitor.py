@@ -555,6 +555,7 @@ class Watcher:
         except Exception:
             turbo.stand_down("the safe pause can't read usage", stale=True)    # turbo never runs past it
             raise
+        usage.look_again()                          # a week at its limit made larger since shows within the half hour
         usage.cut_off()                             # and those the limit itself stopped mid-turn, woken as it lifts
         try:
             jobs.keep_use_soon()                     # keep what finished items used, in the background

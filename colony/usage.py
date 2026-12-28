@@ -9,6 +9,7 @@ line (colony statusline) and in the event stream of helpers running without a co
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -511,6 +512,35 @@ def week_lifted(prov, week, held, latest):
                 + (f", above the {used:g}% used" if used is not None else ""))
     return (f"{prov.label}'s week reads {used:g}% used now, below this project's {week:g}% limit" if used is not None
             else f"{prov.label}'s week no longer reads past this project's {week:g}% limit")
+
+
+LOOK_EVERY = 1800           # seconds between looks at a week that stands at its limit
+_looks = {}                 # when each program was last asked
+
+
+def _apart(look):
+    threading.Thread(target=look, daemon=True).start()
+
+
+def look_again(now=None, start=None):
+    """Ask a program whose week stands at its limit, its last word half an hour old, where the week is now. Claude Code
+    says so only with an answer, and with everything on it paused none comes: a week made larger (a bigger plan, a
+    reset) would go unseen until the week's own end, the person's messages held with it. The programs asked."""
+    from . import providers
+    now = time.time() if now is None else now
+    asked = []
+    for key, prov in providers.PROVIDERS.items():
+        if not providers.supplies(prov, "look"):
+            continue
+        report = reading(key) or {}
+        week = report.get("windows", {}).get("weekly") or {}
+        if ((week.get("used") or 0) < min(CREDIT_STOP, threshold() or 100) or (week.get("resets_at") or 0) <= now
+                or now - max(report.get("at") or 0, _looks.get(key, 0)) < LOOK_EVERY):
+            continue
+        _looks[key] = now
+        (start or _apart)(prov.look)
+        asked.append(key)
+    return asked
 
 
 def check():

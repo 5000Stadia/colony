@@ -10636,6 +10636,36 @@ class UsageTest(BoardBase):
         self.assertEqual(usage.read("claude")["weekly"]["used"], 22)
         self.assertEqual(usage.read("claude")["5-hour"]["used"], 5)
 
+    def test_a_week_at_its_limit_is_asked_again_so_a_bigger_plan_is_seen(self):
+        # Dec 27: with everything on Claude paused at 100%, no answer came to say the week had room again
+        from datetime import datetime, timezone
+        from colony import usage
+        now = time.time()
+        week = lambda used, age: board.save_json(usage.folder() / "claude.json", {"at": now-age, "seen": now-age, "windows": {
+            "weekly": {"used": used, "resets_at": now+86400}}})
+        def answer(cmd, **kwargs):
+            asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, json.dumps(dict(
+                type="rate_limit_event", written_at=datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
+                rate_limit_info=dict(unifiedWindows={"seven_day": {"utilization": says, "resetsAt": now+86400}}))), "")
+        asked, says = [], 1
+        with patch.dict(usage._looks, clear=True):
+            go = lambda look: look(run=answer)
+            week(60, 7200)
+            self.assertEqual(usage.look_again(now, go), [], "only at the limit")
+            week(100, 60)
+            self.assertEqual(usage.look_again(now, go), [], "it said so a minute ago")
+            week(100, 7200)
+            self.assertEqual(usage.look_again(now, go), ["claude"])
+            self.assertEqual(usage.read("claude")["weekly"]["used"], 100, "still at its limit")
+            self.assertTrue(usage.turn_hold(self.root, key="claude", person=True))
+            self.assertEqual(usage.look_again(now+60, go), [], "at most twice an hour")
+            says = .5
+            self.assertEqual(usage.look_again(now+3600, go), ["claude"])
+            self.assertEqual(usage.read("claude")["weekly"]["used"], 50)
+            self.assertFalse(usage.turn_hold(self.root, key="claude", person=True), "the person's messages go in again")
+        self.assertEqual(len(asked), 2)
+
     def test_a_models_own_limit_moves_its_projects_to_the_best_model_still_open_until_it_lifts(self):
         # Nov 16: Fable's own week ran out while Claude's was at 60%, and every project on Fable stopped
         from colony import console, selection, usage

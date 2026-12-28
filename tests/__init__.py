@@ -29,6 +29,10 @@ _maintenance.TEMP = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-
 _maintenance.WORK = None                                     # in the folder above, not the person's ~/.colony (R380)
 _atexit.register(_shutil.rmtree, _maintenance.TEMP.parent, True)
 
+# Nor the real Claude, asked where its week is once a test's stands at its limit.
+from colony import usage as _usage
+_usage._apart = lambda look: None
+
 # Nor a take of a test's project (R300): a hook a test runs starts none, so no background copy outlives its folder.
 os.environ["COLONY_MOMENTS"] = "off"
 
