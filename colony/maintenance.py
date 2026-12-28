@@ -19,6 +19,10 @@ project's live builds, colony's own helpers' worktrees in a session's scratchpad
 last changed is still in use, though nothing is written there (one project's check scripts, Dec 27), and waits too.
 The agent is told once of an entry named in notes or with unsaved work, while removal is off too: what must last
 belongs in the project.
+
+A project's work copies (linked git worktrees) with unsaved changes, untouched for a week, are put to it in one quiet
+mail a week (R380): delete, or keep with a lease. One it hasn't answered for in two weeks has its changes kept in the
+project's repository under refs/colony/kept/, whole, and then the copy goes. One that can't be kept so stays.
 """
 import hashlib
 import json
@@ -43,6 +47,11 @@ TEMP = Path("/tmp") / f"colony-{os.getuid()}"   # /tmp itself, not $TMPDIR, whic
 WORK = Path.home() / ".colony"
 TEMP_RESERVED = re.compile(r"^(?:\.|systemd-private-|snap-private-tmp(?:$|-)|"
                            r"(?:tmux|ssh|codex-bwrap|pulse|dbus|runtime)(?:$|[-.]))")
+OLD = 7 * 86400          # a work copy with unsaved changes is put to its project once untouched this long,
+ASK_EVERY = 7 * 86400    # in one mail this often at most,
+ASK_MOST = 40            # naming this many at most, the largest first
+ANSWER = 14 * 86400      # and unanswered this long, its changes are kept in the project and the copy goes
+KEEP_MOST = 50_000_000   # changed files past this many bytes are no thing to put in a repository: the copy stays
 _running = threading.Event()
 
 
@@ -441,6 +450,55 @@ def _unsaved(trees):
     return next(((tree, why) for tree in trees if (why := _dirty(tree))), None)
 
 
+def _old_copy(entry, now):
+    """A work copy its project is asked about: untouched for a while, every worktree in it linked to a repository."""
+    return now - entry.changed >= OLD and bool(entry.trees) and all(_repository(t) for t in entry.trees)
+
+
+def _keep_changes(tree, name, now):
+    """What a worktree holds that its repository doesn't, kept there: a commit on its HEAD with every changed and new
+    file (what was staged apart, as a second parent), under refs/colony/kept/. The ref, "" where nothing is unsaved, or
+    None where it can't be kept whole. The worktree is only read."""
+    import subprocess
+    import tempfile
+    if not _dirty(tree):
+        return ""
+    with tempfile.TemporaryDirectory() as aside:
+        index = os.path.join(aside, "index")
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_INDEX_FILE": index,
+               **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER")
+                  for what, v in (("NAME", "Colony"), ("EMAIL", "colony@localhost"))}}
+
+        def git(*args, own=False):
+            got = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                                  "-C", tree, *args], capture_output=True, timeout=120, check=True,
+                                 env={k: v for k, v in env.items() if k != "GIT_INDEX_FILE"} if own else env)
+            return os.fsdecode(got.stdout)
+        try:
+            head = git("rev-parse", "--verify", "HEAD^{commit}", own=True).strip()
+            shutil.copyfile(os.path.join(tree, git("rev-parse", "--git-path", "index", own=True).strip()), index)
+            changed = {*git("diff", "--name-only", "-z", "HEAD").split("\0"),
+                       *git("ls-files", "--others", "--exclude-standard", "-z").split("\0")} - {""}
+            if sum(os.lstat(p).st_size for c in changed if os.path.lexists(p := os.path.join(tree, c))) > KEEP_MOST:
+                return None
+            parents, staged = ["-p", head], git("write-tree").strip()
+            git("add", "-A")
+            whole = git("write-tree").strip()
+            if git("diff-files", "--name-only") or git("ls-files", "--others", "--exclude-standard"):
+                return None                                   # something in it did not go in
+            say = f"Unsaved work in {tree}, kept by Colony before the copy was cleared"
+            if staged not in (whole, git("rev-parse", "HEAD^{tree}").strip()):
+                parents += ["-p", git("commit-tree", staged, "-p", head, "-m", f"{say}: what was staged").strip()]
+            commit = head if whole == git("rev-parse", "HEAD^{tree}").strip() and len(parents) == 2 else \
+                git("commit-tree", whole, *parents, "-m", say).strip()
+            ref = f"refs/colony/kept/{time.strftime('%Y-%m-%d', time.localtime(now))}/" + \
+                re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")
+            git("update-ref", ref, commit, "")                # never over one already there
+            return ref
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
 def _repository(tree):
     """The git folder of the repository a worktree belongs to, from the gitdir its .git file names."""
     try:
@@ -524,6 +582,29 @@ def _mounts():
         return set()
 
 
+def _ask(root, copies, was, now):
+    """The week's one mail to a project about its old work copies with unsaved changes: copies {path: (size, last
+    change, what is unsaved)}, was: the record of the last. The new record: when it was last asked, and since when about each path."""
+    from . import mail
+    since = {p: t for p, t in (was.get("since") or {}).items() if p in copies}
+    fresh = sorted((p for p in copies if p not in since), key=lambda p: -copies[p][0])[:max(0, ASK_MOST - len(since))]
+    out = dict(at=was.get("at") or 0, since=since)
+    if not fresh or now - out["at"] < ASK_EVERY - 3600:
+        return out
+    day = lambda t: time.strftime("%b %d", time.localtime(t)).replace(" 0", " ")
+    lines = "\n".join(f"- {p} ({copies[p][0] / 1e6:.0f} MB, last changed {day(copies[p][1])}: {copies[p][2]})" for p in fresh)
+    text = (f"These old work copies of yours hold work that is saved nowhere else. Which can go? You know best.\n{lines}\n"
+            "Delete those you don't need: colony scratch --clear PATH PATH …  Keep one you do: colony scratch --keep PATH "
+            f"--for 14d --why \"…\"  Any still here on {day(now + ANSWER)} has its changes kept in your repository under "
+            "refs/colony/kept/, and then the copy goes. Make new copies in $TMPDIR, your own folder, not straight in /tmp. "
+            "No reply needed.")
+    try:
+        mail.send(mail.address(root), text, quiet=True, by="colony")
+    except Exception:
+        return out
+    return dict(at=now, since={**since, **dict.fromkeys(fresh, now)})
+
+
 def _row(now):
     return dict(at=now, due=dict(count=0, bytes=0), freed=dict(count=0, bytes=0), spared={})
 
@@ -536,10 +617,23 @@ def _spare(row, kind, path, size):
 
 def _finish(row, candidates, days, held=()):
     pruned = []
-    for folder, path, st, size, repos in candidates:
+    for folder, path, st, size, repos, *unsaved in candidates:
         if path in held:
             _spare(row, "held", path, size)
             continue
+        refs = []
+        for tree in unsaved[0] if unsaved and days else ():
+            ref = _keep_changes(tree, os.path.relpath(tree, folder), row["at"])
+            if ref is None:
+                break
+            refs += [ref] * bool(ref)
+        else:
+            tree = None
+        if tree is not None:
+            _spare(row, "dirty", path, size)
+            continue
+        if refs:
+            row.setdefault("kept", []).append(dict(path=path, refs=refs, repo=repos[0]))
         kind = _clear(folder, path, days, st, row["at"]) if days else "due"
         if kind == "lease":
             _spare(row, kind, path, size)
@@ -592,7 +686,7 @@ def shared_entries(roots, folders, mounts, skipped):
     return folder, dict(_temp_entries(folder, managed, mounts, skipped))
 
 
-def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices, protected):
+def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices, protected, late=(), old=None):
     """Sweep direct temp entries, attributing only those with an identifiable project."""
     skipped = {}
     folder, entries = shared_entries(notes, folders, mounts, skipped)
@@ -641,8 +735,14 @@ def _shared_sweep(now, days, cutoff, folders, notes, live, held, mounts, notices
             for owner, iid in cited.items():
                 notices[owner].append((path, f"named in {iid}'s notes, an item still open"))
         elif dirty := _unsaved(entry.trees):
+            if copy := bool(days) and root is not None and _old_copy(entry, now):
+                if old is not None:
+                    old[root][path] = (entry.size, entry.changed, dirty[1])
+                if path in late:
+                    due.setdefault(root, []).append((folder, path, st, entry.size, repos, entry.trees))
+                    continue
             _spare(row, "dirty", path, entry.size)
-            if root is not None:
+            if root is not None and not copy:
                 notices[root].append((path, f"holds a git worktree with {dirty[1]} ({dirty[0]})"))
         elif _in_use(entry, cutoff):
             _spare(row, "read", path, entry.size)
@@ -672,6 +772,9 @@ def sweep(now=None):
     notes = {r: _notes(r) for r in roots}
     live = {r: _live(r) for r in roots}
     notices = {r: [] for r in roots}
+    asked = dict(was.get("asked") or {})              # {root: {at, since: {path: when it was asked about}}}
+    late = {p for a in asked.values() for p, t in (a.get("since") or {}).items() if now - t >= ANSWER - 3600}
+    old = {r: {} for r in roots}                      # each project's old work copies with unsaved changes tonight
     mounts = _mounts()
     services, leases = scratch.user_services(), scratch.leases(now)
     archived = [Path(p) for p in board.archived_off(roots) if Path(p).is_dir()]
@@ -683,7 +786,7 @@ def sweep(now=None):
         leased = any(board.path_within(lease["path"], f) or board.path_within(f, lease["path"])
                      for lease in [*leases, *(was.get("leases") or ())] for f in fs)
         if last and not leased and not (last.get("due") or {}).get("count") \
-                and "read" not in (last.get("spared") or {}) and done == last.get("done") \
+                and not {"read", "dirty"} & set(last.get("spared") or {}) and done == last.get("done") \
                 and _idle_since(r, last.get("at") or 0):
             continue                                  # private scratch waits until the project has done more work
         row, candidates = dict(_row(now), done=done), []
@@ -712,8 +815,14 @@ def sweep(now=None):
                 _spare(row, "cited", p, entry.size)
                 notices[r].append((p, f"named in {iid}'s notes, an item still open"))
             elif dirty := _unsaved(entry.trees):
+                if copy := bool(days) and _old_copy(entry, now):
+                    old[r][p] = (entry.size, entry.changed, dirty[1])
+                    if p in late:
+                        candidates.append((f, p, st, entry.size, [_repository(t) for t in entry.trees], entry.trees))
+                        continue
                 _spare(row, "dirty", p, entry.size)
-                notices[r].append((p, f"holds a git worktree with {dirty[1]} ({dirty[0]})"))
+                if not copy:
+                    notices[r].append((p, f"holds a git worktree with {dirty[1]} ({dirty[0]})"))
             elif _in_use(entry, cutoff):
                 _spare(row, "read", p, entry.size)
             else:
@@ -721,7 +830,7 @@ def sweep(now=None):
         _finish(row, candidates, clear_days)
         kept[str(r)] = row
     shared, unclaimed, skipped = _shared_sweep(now, clear_days, cutoff, folders, notes, live, held, mounts, notices,
-                                              protected)
+                                              protected, late, old)
     kept = {str(r): kept[str(r)] for r in roots if str(r) in kept}
     next_told = {}
     for r in roots:
@@ -733,11 +842,14 @@ def sweep(now=None):
         said.update(_tell(r, [(p, ". ".join(dict.fromkeys(why))) for p, why in fresh.items()], days or DAYS))
         if said:
             next_told[str(r)] = sorted(said)
+    if days:                                          # with removal off nothing goes, so there is nothing to ask
+        asked = {str(r): a for r in roots if (a := _ask(r, {p: v for p, v in old[r].items() if os.path.lexists(p)},
+                                                        asked.get(str(r)) or {}, now)) and a["at"]}
     total = lambda what, rows: {u: sum((row.get(what) or {}).get(u, 0) for row in rows) for u in ("bytes", "count")}
     # what is due is each project's as of its last sweep; what was freed, tonight's alone
     rows = [*kept.values(), *shared.values(), unclaimed]
     out = dict(at=now, removal=days, projects=kept, shared=shared, unclaimed=unclaimed, temp_skipped=skipped,
-               leases=scratch.leases(now), services_checked=services is not None, told=next_told, due=total("due", rows),
+               leases=scratch.leases(now), services_checked=services is not None, told=next_told, asked=asked, due=total("due", rows),
                freed=total("freed", [v for v in rows if v.get("at") == now]))
     _keep(out)
     return out

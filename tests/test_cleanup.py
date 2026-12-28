@@ -698,6 +698,87 @@ class SharedSweepTest(Base):
         listed = subprocess.check_output(["git", "-C", str(self.root), "worktree", "list"], text=True)
         self.assertNotIn(str(self.temp / "clean"), listed)
 
+    def test_an_old_copy_with_unsaved_changes_is_asked_about_weekly_then_kept_in_the_project_and_cleared(self):
+        from colony import mail
+        git = lambda *a, at=self.root: subprocess.run(["git", "-C", str(at), *a], check=True, capture_output=True, text=True).stdout
+        (self.root / "told.txt").write_text("before")
+        (self.root / ".gitignore").write_text("ignored\n")
+        git("add", "told.txt", ".gitignore"); git("commit", "-qm", "base")
+        wt = self.temp / "copy" / "wt"
+        git("worktree", "add", "-qb", "copy", str(wt))
+        (wt / "told.txt").write_text("staged"); git("add", "told.txt", at=wt)
+        (wt / "told.txt").write_text("changed")
+        (wt / "new").mkdir(); (wt / "new" / "file").write_bytes(b"\0whole\n"); (wt / "new" / "run").write_text("#!/bin/sh")
+        (wt / "new" / "run").chmod(0o755)
+        (wt / "ignored").write_text("x")
+        big = self.temp / "big" / "wt"
+        git("worktree", "add", "-qb", "big", str(big))
+        (big / "data").write_bytes(b"x" * 5000)
+        board.set_setting("scratch_clear", "1")
+        sent = []
+        with patch.object(mail, "send", side_effect=lambda to, text, **kw: sent.append((text, kw))), \
+                patch.object(self.m, "KEEP_MOST", 4000):
+            t = time.time()
+            self.m.sweep(t + 2 * DAY)
+            self.assertFalse(any("colony scratch --clear" in s for s, _ in sent), "not old yet")
+            sent.clear()
+            self.m.sweep(t + 8 * DAY)
+            self.assertEqual(len(sent), 1, sent)
+            self.assertTrue(str(self.temp / "copy") in sent[0][0] and str(self.temp / "big") in sent[0][0])
+            self.assertTrue(sent[0][1]["quiet"], "it wakes no one")
+            for d in (9, 15, 21):
+                self.m.sweep(t + d * DAY)
+            self.assertEqual(len(sent), 1, "each is asked about once")
+            self.assertTrue(wt.exists())
+            got = self.m.sweep(t + 22 * DAY + 60)
+        self.assertFalse((self.temp / "copy").exists())
+        kept, = got["shared"][str(self.root)]["kept"]
+        ref, = kept["refs"]
+        self.assertTrue(ref.startswith("refs/colony/kept/") and ref.endswith("/copy-wt"))
+        back = self.base / "back"
+        git("worktree", "add", "-q", "--detach", str(back), ref)
+        self.assertEqual((back / "told.txt").read_text(), "changed")
+        self.assertEqual((back / "new" / "file").read_bytes(), b"\0whole\n")
+        self.assertTrue(os.access(back / "new" / "run", os.X_OK))
+        self.assertFalse((back / "ignored").exists())
+        self.assertEqual(git("show", f"{ref}^2:told.txt"), "staged", "what was staged apart is kept too")
+        self.assertEqual(git("rev-parse", f"{ref}^1"), git("rev-parse", "copy"))
+        self.assertTrue(big.exists(), "too much for a repository: it stays")
+        self.assertIn(str(self.temp / "big"), got["shared"][str(self.root)]["spared"]["dirty"]["paths"])
+
+    def test_a_kept_copy_is_neither_asked_about_nor_cleared_and_clear_deletes_only_the_projects_own(self):
+        from colony import mail
+        for name in ("mine", "leased"):
+            subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-qb", name, str(self.temp / name)],
+                           check=True, capture_output=True)
+            (self.temp / name / "new").write_text("x")
+        board.set_setting("scratch_clear", "1")
+        t = time.time()
+        self.s.keep(self.temp / "leased", self.root, "14d", "still comparing", now=t)
+        with patch.object(mail, "send") as send:
+            self.m.sweep(t + 8 * DAY)
+        self.assertIn(str(self.temp / "mine"), send.call_args[0][1])
+        self.assertNotIn(str(self.temp / "leased"), send.call_args[0][1])
+        with self.assertRaisesRegex(ValueError, "lease"):
+            self.s.clear(self.temp / "leased", self.root)
+        with self.assertRaisesRegex(ValueError, "not in a scratch folder"):
+            self.s.clear(self.root, self.root)
+        other = self.base / "other"
+        other.mkdir()
+        board.track(other)
+        with self.assertRaisesRegex(ValueError, "work copy of"):
+            self.s.clear(self.temp / "mine", other)
+        with self.assertRaisesRegex(ValueError, "another project's"):
+            self.s.clear(self.m.temp_dir(self.root, make=True), other)
+        busy = subprocess.Popen(["sleep", "60"], cwd=self.temp / "mine")
+        with self.assertRaisesRegex(ValueError, "working in"):
+            self.s.clear(self.temp / "mine", self.root)
+        busy.kill(); busy.wait()
+        self.s.clear(self.temp / "mine", self.root)
+        self.assertFalse((self.temp / "mine").exists())
+        listed = subprocess.check_output(["git", "-C", str(self.root), "worktree", "list"], text=True)
+        self.assertNotIn(str(self.temp / "mine"), listed)
+
     def test_current_conversation_scratch_inside_a_shared_entry_is_spared(self):
         scratch = self.scratch("conversation/session-1/scratchpad/data")
         (board.home() / "conversations.json").write_text(json.dumps({str(self.root): {

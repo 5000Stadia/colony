@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -53,6 +54,44 @@ def keep(path, root, duration, why, now=None):
                    or str(root), why=why, until=now + seconds)
         _save([old for old in leases(now) if (old["path"], old["project"]) != (path, str(root))] + [row])
     return row
+
+
+def clear(path, root):
+    """Delete one piece of this project's scratch the project says can go, its git worktrees taken off their
+    repository's list. Refused: what a program works in, another keeps or shows, or another project's work copy."""
+    import shutil
+    from . import maintenance
+    root, path = Path(root).resolve(), _lease_path(path)
+    shared = os.path.realpath(maintenance.TEMP.parent)
+    folders = [shared, *maintenance._folders([root]).get(root, ())]
+    if not any(path != f and board.path_within(path, f) for f in folders):
+        raise ValueError(f"{path} is not in a scratch folder.")
+    st = os.lstat(path)
+    if st.st_uid != os.getuid():
+        raise ValueError(f"{path} is another user's.")
+    roots = [r for r in board.projects(adopt=False) if r.exists()]
+    whose = maintenance._folders(roots)
+    if any(r.resolve() != root and (path == f or board.path_within(path, f) or board.path_within(f, path))
+           for r, fs in whose.items() for f in fs):
+        raise ValueError(f"{path} is another project's.")
+    if path in maintenance._held([shared, *folders]):
+        raise ValueError(f"A program is working in {path}.")
+    entry = maintenance._inspect(path, st, float("inf"), os.getuid(), st.st_dev, mounts=maintenance._mounts())
+    if entry.blocked:
+        raise ValueError(f"{path} can't be cleared here ({entry.blocked}).")
+    repos = {repo for tree in entry.trees if (repo := maintenance._repository(tree))}
+    others = {os.path.realpath(board.workdir(r) / ".git"): r for r in roots if r.resolve() != root}
+    if theirs := next((others[repo] for repo in repos if repo in others), None):
+        raise ValueError(f"{path} is a work copy of {theirs.name}.")
+    with board.board_lock(LEASES):
+        if any(board.path_within(row["path"], path) or board.path_within(path, row["path"]) for row in leases()):
+            raise ValueError(f"{path} is kept with a lease (colony scratch --list); release it first.")
+        if stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    maintenance._prune(repos)
+    return path
 
 
 def release(path, root):

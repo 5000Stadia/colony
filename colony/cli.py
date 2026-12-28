@@ -2200,6 +2200,15 @@ def cmd_scratch(a):
         if a.keep is not None:
             lease = scratch.keep(a.keep, root, a.duration, a.why)
             print(f"Keeping {lease['path']} until {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(lease['until']))}")
+        elif a.clear:
+            left = 0
+            for path in a.clear:
+                try:
+                    print(f"Cleared {scratch.clear(path, root)}")
+                except (OSError, ValueError) as err:
+                    left += 1
+                    print(f"Left: {err}")
+            return 1 if left else 0
         else:
             path = scratch.release(a.release, root)
             print(f"Released the lease on {path}")
@@ -3327,6 +3336,7 @@ def main(argv=None):
     lease.add_argument("--keep", metavar="PATH", help="start or renew this project's lease")
     lease.add_argument("--list", action="store_true", help="show active scratch leases")
     lease.add_argument("--release", metavar="PATH", help="end this project's lease")
+    lease.add_argument("--clear", metavar="PATH", nargs="+", help="delete scratch of this project's that it no longer needs")
     p.add_argument("--for", dest="duration", help="lease duration, up to 14 days (for example 3d)")
     p.add_argument("--why", help="what the project needs to keep the scratch for")
     p.set_defaults(fn=cmd_scratch)
