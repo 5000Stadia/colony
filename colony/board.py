@@ -408,7 +408,7 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": False, "l
                     "notice_silences": {}, "notice_answers": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
                     "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "voice_ahead": False, "dev_bar": True,
-                    "credits": "stop", "hairline": True, "scratch_clear": 0, "architect": False,
+                    "credits": "stop", "hairline": True, "scratch_clear": 0, "restart_weekly": False, "architect": False,
                     "conversation_model": "marked"}
 # PROVIDER: the keys are the person's provider-neutral choices; the values are Claude Code's permission modes.
 # Another provider maps the same keys to its own approval flags in its command(); move this map into
@@ -449,6 +449,7 @@ SETTING_HELP = {
     "safe_pause": "safe pause: at this % of a program's 5-hour or weekly limit, its projects land what's in flight, save their work and tell you where things stand, before the limit cuts them off mid-task; colony wakes them at the reset (off: never)",
     "consultants": "each family's consultant, as claude=MODEL:EFFORT,codex=MODEL:EFFORT (blank: from the benchmark cards)",
     "scratch_clear": "how long scratch in /tmp and project temp folders must sit untouched before the daily check clears it. The default age is 24 hours. Off counts eligible scratch without clearing it. Active use and leases protect scratch.",
+    "restart_weekly": "restart the computer once a week, early on Monday or the first morning after it with a gap: every project parks its work first, and a run that would have to start over is never cut off (off: only when you start one)",
     "backup": "the folder colony keeps a nightly copy of itself in: every project, its own records and the agents' conversations, the newest four kept (blank or off: no copy is kept); another drive, ideally",
 }
 
@@ -483,7 +484,7 @@ def set_setting(key, value):
         if reg["new_root"] not in reg["roots"]:
             reg["roots"].append(reg["new_root"])
     elif key in ("remote", "lan", "messaging", "trust", "consult", "architect", "auto_update", "dev_mode", "read_aloud", "dev_bar",
-                 "hairline", "voice_ahead", "throttle_enabled"):
+                 "hairline", "voice_ahead", "throttle_enabled", "restart_weekly"):
         was = reg["settings"].get(key)
         reg["settings"][key] = str(value).lower() in ("on", "true", "yes", "1")
         if key == "lan" and reg["settings"][key] != was:
@@ -4059,7 +4060,14 @@ def machine_card():
             "restarts or shuts down as soon as all projects are ready.</p>"
             "<p><strong>Colony waits up to one hour.</strong> Any work still running then will be interrupted.</p>"
             "<button name='do' value='restart'>Restart computer</button> "
-            "<button name='do' value='off' class='quiet'>Shut down computer</button></form>"
+            "<button name='do' value='off' class='quiet'>Shut down computer</button>"
+            + ("<p><strong>Weekly restart is on.</strong> " if registry()["settings"].get("restart_weekly") else
+               "<p><strong>Weekly restart is off.</strong> ")
+            + "Early on Monday, or the first morning after it with a gap. It never cuts off a run that would have to start "
+            "over.</p>"
+            + ("<button name='do' value='weekly-off' class='quiet'>Turn off weekly restart</button>"
+               if registry()["settings"].get("restart_weekly") else
+               "<button name='do' value='weekly-on' class='quiet'>Turn on weekly restart</button>") + "</form>"
             + ("" if autostart.on() or not autostart.available() else
                "<p class='muted'>To start Colony automatically, open <a href='#set-board'>This board</a> "
                "and turn on <b>Start with the machine</b>.</p>"))
@@ -18164,6 +18172,8 @@ class Handler(BaseHTTPRequestHandler):
                 machine.cancel()
             elif do in ("restart", "off"):
                 machine.start(off=do == "off")
+            elif do in ("weekly-on", "weekly-off"):
+                set_setting("restart_weekly", do == "weekly-on")
             self.send_response(303)
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")

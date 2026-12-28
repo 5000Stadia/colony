@@ -1515,6 +1515,57 @@ class RestartTest(unittest.TestCase):
             machine.tick(t + machine.WITHIN)
             self.assertEqual(powered, ['restart'])
 
+    def test_the_weekly_restart_waits_for_a_morning_with_a_gap_and_cuts_nothing_off(self):
+        from colony import chat, cores, lingering, machine
+        busy, quiet, _ = self.roots
+        self.running, states, powered = {busy, quiet}, {busy: 'working', quiet: 'idle'}, []
+        monday = time.mktime((2027, 1, 4, 6, 0, 0, 0, 0, -1))
+        day, held, boot = 86400, [], [monday - 40 * 86400]
+        with patch.object(console, 'snapshot', side_effect=lambda root, lines=6, name=None: dict(state=states[root], lines=[])), \
+                patch.object(board, 'at_rest', return_value=True), patch.object(chat, 'helpers', return_value=[]), \
+                patch.object(lingering, 'commands', return_value=[]), patch.object(cores, 'held', side_effect=lambda: held), \
+                patch.object(machine, '_booted', side_effect=lambda: boot[0]), \
+                patch.object(machine, '_power', side_effect=lambda mode: powered.append(mode)):
+            self.assertIsNone(machine.tick(monday), 'off unless the person turns it on')
+            board.set_setting('restart_weekly', 'on')
+            boot[0] = monday - day
+            self.assertIsNone(machine.tick(monday), 'restarted the day before: this week needs none')
+            boot[0] = monday - 40 * day
+            self.assertIsNone(machine.tick(monday - 3600), 'too early')
+            self.assertIsNone(machine.tick(monday + 6 * 3600), 'not in the day')
+            held[:] = [(1, dict(pid=1, label='full run', at=monday - 7200))]
+            self.assertIsNone(machine.tick(monday))
+            self.assertEqual(self.typed, [], 'a long run is waited out with no one asked')
+            held[:] = [(1, dict(pid=1, label='short', at=monday - 60))]
+            self.assertEqual(machine.tick(monday), "the week's restart began")
+            machine.tick(monday + 1)
+            nid = machine.state()['asked'][str(busy)]
+            self.assertIn('cuts nothing off', self.typed[-1][1])
+            self.assertTrue(board._MACHINE_PARK.match(self.typed[-1][1]), 'shown in Chat as a restart, not as the person')
+            board.append(busy, 'notes.jsonl', {'type': 'addressed', 'of': nid, 'at': board.now(), 'text': 'wait: full run, until noon'})
+            self.assertEqual(machine.tick(monday + 60), 'called off')
+            self.assertIn('another morning', board.notes(busy)[-1]['text'])
+            self.assertFalse(board.notes(busy)[-1].get('quiet'), 'one that parked is woken to carry on')
+            self.assertIsNone(machine.tick(monday + 120), 'once a morning')
+            # Tuesday: never at the hour regardless, as the person's own is
+            held.clear()
+            self.assertEqual(machine.tick(monday + day), "the week's restart began")
+            machine.tick(monday + day + 1)
+            self.assertEqual(machine.tick(monday + day + machine.WITHIN), 'called off')
+            self.assertEqual(powered, [])
+            # Wednesday: all clear
+            states[busy] = 'idle'
+            machine.tick(monday + 2 * day)
+            machine.tick(monday + 2 * day + 1)
+            self.assertEqual(powered, ['restart'])
+            boot[0] = monday + 2 * day + 60
+            self.assertIsNone(machine.tick(monday + 3 * day), 'done for the week')
+            # a week with no gap is said once, at its end
+            boot[0] = monday - 40 * day
+            sunday = monday + 6 * day + 3 * 3600
+            machine.tick(sunday); machine.tick(sunday + 60)
+            self.assertEqual(sum('found no morning' in n['text'] for n in board.notices()), 1)
+
     def test_a_restart_cancelled_lets_those_asked_carry_on_and_one_that_cant_go_tells_the_person(self):
         from colony import chat, lingering, machine
         busy = self.roots[0]
