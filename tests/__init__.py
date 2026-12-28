@@ -26,6 +26,7 @@ _atexit.register(_shutil.rmtree, _board.PACKAGE_PROJECTS, True)
 # test process's, never the person's projects' scratch.
 from colony import maintenance as _maintenance
 _maintenance.TEMP = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-test-temp-")) / _maintenance.TEMP.name
+_maintenance.WORK = None                                     # in the folder above, not the person's ~/.colony (R380)
 _atexit.register(_shutil.rmtree, _maintenance.TEMP.parent, True)
 
 # Nor a take of a test's project (R300): a hook a test runs starts none, so no background copy outlives its folder.

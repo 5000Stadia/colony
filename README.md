@@ -558,7 +558,8 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   opens and searches this ledger with `colony history`; `colony history --item R2` gives an item's dates, the sections
   from its time and its commits. Colony names it after each compaction. Before Claude Code's 30-day cleanup
   reaches a conversation, colony keeps the current one fresh and a compressed copy of any other.
-- **Scratch that expires:** what agents leave in temp (their own temp folders and straight in /tmp) is cleared
+- **Scratch that expires:** what agents leave in temp (each project's own folder in `~/.colony`, which a restart of the
+  computer doesn't empty, and straight in /tmp) is cleared
   after 24 hours untouched, the default in Settings. An agent keeps something longer by its own choice
   (`colony scratch --keep PATH --for 3d`, renewable, two weeks at most a time). Whatever a showing,
   Library link or running service points to, and anything in a project's own folder, is never cleared.

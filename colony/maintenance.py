@@ -37,20 +37,23 @@ DAYS = 1                 # an entry untouched this long is due, unless the perso
 HOUR = (4, 0)            # the night's check is due from this time, on this machine's clock (after the backup's 3:30)
 LOOK = 600               # how often the watcher asks whether the night's check is due
 TEMP = Path("/tmp") / f"colony-{os.getuid()}"   # /tmp itself, not $TMPDIR, which is a console's own inside one
+# Where each project's temp folder is made since R380: colony's own space, which no restart and no system rule empties.
+# Short on purpose: a socket's whole path has a limit of 108 characters, and browsers make theirs in here. None: TEMP,
+# where the folders were before; those are still swept until nothing is left in them.
+WORK = Path.home() / ".colony"
 TEMP_RESERVED = re.compile(r"^(?:\.|systemd-private-|snap-private-tmp(?:$|-)|"
                            r"(?:tmux|ssh|codex-bwrap|pulse|dbus|runtime)(?:$|[-.]))")
 _running = threading.Event()
 
 
 def temp_dir(root, make=False):
-    """A project's own temp folder: stable, one per project (its folder's name, short, and a hash of its path), on
-    /tmp's filesystem. make: created first, this user's alone (0700); None where it can't be had safely (a folder of
-    that name that is a link, or another user's)."""
-    root = Path(root)
-    path = TEMP / f"{root.name[:24]}-{hashlib.sha1(str(root.resolve()).encode()).hexdigest()[:8]}"
+    """A project's own temp folder: stable, one per project (its folder's name, short, and a hash of its path). make:
+    created first, this user's alone (0700); None where it can't be had safely (a folder of that name that is a link,
+    or another user's)."""
+    path = _named(WORK or TEMP, root)
     if not make:
         return path
-    for d in (TEMP, path):
+    for d in (path.parent, path):
         try:
             d.mkdir(mode=0o700, exist_ok=True)
             st = os.lstat(d)
@@ -61,6 +64,17 @@ def temp_dir(root, make=False):
         except OSError:
             return None
     return path
+
+
+def _named(where, root):
+    root = Path(root)
+    return where / f"{root.name[:24]}-{hashlib.sha1(str(root.resolve()).encode()).hexdigest()[:8]}"
+
+
+def temp_dirs(root):
+    """Its temp folder, and the one it had inside /tmp before R380 while anything is left there: each only where it is
+    a real folder of this user's, in one that is."""
+    return [d for d in dict.fromkeys((temp_dir(root), _named(TEMP, root))) if _ours(d.parent) and _ours(d)]
 
 
 def _ours(d):
@@ -253,8 +267,7 @@ def _in_use(entry, cutoff):
 def _folders(roots):
     """{root: [folders whose entries the sweep looks at]}: its temp folder, then what each program keeps for it."""
     from . import providers
-    own = _ours(TEMP)
-    out = {r: [temp_dir(r)] if own and _ours(temp_dir(r)) else [] for r in roots}
+    out = {r: temp_dirs(r) for r in roots}
     for prov in providers.PROVIDERS.values():
         try:
             for r, fs in prov.scratch(roots).items():
@@ -674,7 +687,7 @@ def sweep(now=None):
                 and _idle_since(r, last.get("at") or 0):
             continue                                  # private scratch waits until the project has done more work
         row, candidates = dict(_row(now), done=done), []
-        own = os.path.realpath(temp_dir(r))
+        own = {os.path.realpath(d) for d in temp_dirs(r)}
         devices = {}
         for f, p in _entries(fs):
             matches = protected.matches(p)
@@ -693,7 +706,7 @@ def sweep(now=None):
             if kind:
                 _spare(row, kind, p, entry.size)
                 _protection_notices(matches, p, notices, r)
-            elif os.path.basename(p) in live[r] and f != own:
+            elif os.path.basename(p) in live[r] and f not in own:
                 _spare(row, "live", p, entry.size)
             elif iid := _cited(p, notes[r]):
                 _spare(row, "cited", p, entry.size)

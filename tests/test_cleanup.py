@@ -2,6 +2,7 @@
 until compaction, the payback arithmetic and its bar, and the check at finished items: once, at the seam, recorded."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -411,6 +412,29 @@ class SweepTest(Base):
         self.assertTrue(self.session.exists())
         self.assertEqual(json.loads((board.home() / "maintenance.json").read_text())["due"], got["due"])
         self.assertFalse(self.m.due(self.now + 60), "run tonight: not again until the next night")
+
+    def test_a_project_folder_outside_tmp_is_made_and_swept_and_the_one_it_had_in_tmp_drains(self):
+        was = self.temp
+        with patch.object(self.m, "WORK", self.base / "home" / ".colony"):
+            self.assertEqual(self.m.temp_dirs(self.root), [was], "none made yet")
+            now = self.m.temp_dir(self.root, make=True)
+            self.assertEqual((now.parent, now.name), (self.base / "home" / ".colony", was.name))
+            self.assertEqual([os.stat(d).st_mode & 0o777 for d in (now.parent, now)], [0o700, 0o700])
+            self.assertEqual(self.m.temp_dirs(self.root), [now, was])
+            (now / "stale").write_bytes(b"x" * 9000)
+            from colony.migrate import claude_key
+            ran = now / f"claude-{os.getuid()}" / claude_key(self.root) / "s9"
+            ran.mkdir(parents=True)
+            (ran / "out").write_text("x")
+            board.set_setting("scratch_clear", "3")
+            self.m.sweep(self.now)
+            self.assertFalse((now / "stale").exists() or ran.exists() or (was / "old").exists())
+            self.assertTrue((was / "busy").exists() and (was / "new").exists(), "what is in use there stays")
+            shutil.rmtree(was)
+            self.assertEqual(self.m.temp_dirs(self.root), [now])
+            shutil.rmtree(now.parent)
+            now.parent.symlink_to(self.base / "home")
+            self.assertIsNone(self.m.temp_dir(self.root, make=True), "never through a link")
 
     def test_with_removal_on_only_the_due_entries_go(self):
         board.set_setting("scratch_clear", "3")

@@ -1061,12 +1061,12 @@ class ClaudeCode(Provider):
             r = next((r for k, r in keys if d.name == k or d.name.startswith(k + '-')), None)
             if r is not None and maintenance._ours(d):
                 out.setdefault(r, []).append(d)
-        for r in roots if maintenance._ours(maintenance.TEMP) else ():
-            project = maintenance.temp_dir(r)
-            own = project / mine
-            for d in (own.iterdir() if maintenance._ours(project) and maintenance._ours(own) else ()):
-                if d.name.startswith('-') and maintenance._ours(d):
-                    out.setdefault(r, []).append(d)
+        for r in roots:
+            for project in maintenance.temp_dirs(r):
+                own = project / mine
+                for d in (own.iterdir() if maintenance._ours(own) else ()):
+                    if d.name.startswith('-') and maintenance._ours(d):
+                        out.setdefault(r, []).append(d)
         return out
 
     def scratch_container(self):
