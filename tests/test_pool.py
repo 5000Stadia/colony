@@ -1498,6 +1498,39 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(done["state"], "done")
         return job, [n["text"] for n in board.notes(self.root) if "changed no file" in n["text"]]
 
+    def test_a_program_that_never_begins_is_ended_and_said_so(self):
+        # Dec 27, 2026: Codex hung at every start for three hours, and its helpers were said to be carrying on
+        for says, state in (("Warning: a flag is deprecated.\n", "stopped"), ("session id: 01a20a68-bfa3-7491-aa05-2c117cd0d906\n", "done")):
+            choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+            job, waits = hand.start(self.root, "routine", choice, {"prompt": "Build it.", "description": "Build"},
+                                    str(self.root), popen=MagicMock()), []
+
+            class Run:
+                def __init__(self, cmd, stdin, stdout, stderr, text, cwd, env):
+                    self.pid, self.stdin, self.returncode = 4242, self, None
+                    self.out = Path(cmd[cmd.index("-o") + 1])
+                    stdout.write(says)
+                    stdout.flush()
+
+                write = lambda self, text: None
+                close = lambda self: None
+
+                def wait(self, timeout=None):
+                    waits.append(1)
+                    if len(waits) < 25:
+                        __import__("time").sleep(0.01)
+                        raise __import__("subprocess").TimeoutExpired("codex", timeout)
+                    self.out.write_text("Built it.")
+                    self.returncode = 0
+                    return 0
+
+            with patch.object(board, "project_settings", lambda root: ({"permissions": "all"}, {})), \
+                    patch.object(hand, "BEGINS", 0.1), patch.object(hand, "end", lambda proc: 1), \
+                    patch.object(hand, "commands", lambda pid: []):
+                done = hand.run(self.root, job["id"], popen=Run)
+            self.assertEqual(done["state"], state)
+            self.assertEqual("never began" in board.notes(self.root)[-1]["text"], state == "stopped")
+
     def test_a_run_that_changes_nothing_for_a_while_is_checked_in_on_once(self):
         # the person, Dec 9: 20 to 30 minutes of touching nothing is long enough to look
         job, told = self._quiet_run()

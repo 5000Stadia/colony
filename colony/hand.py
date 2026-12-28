@@ -31,6 +31,9 @@ CHECK_IN = 4 * 3600
 # to 30 minutes, and left out a count of repeated commands (much work reruns the same ones). A step-up writes nothing
 # until its report, so it isn't watched; a review or research run may be told falsely, which costs its agent one look.
 QUIET = 25 * 60
+# A program names its conversation within seconds of starting. Dec 27, 2026: Codex waited on the desktop's crashed
+# password store at every start, and three told helpers sat for three hours, said to be carrying on.
+BEGINS = 10 * 60
 QUIET_LOOK = 15                     # how often a run's log and processes are looked at for it
 SHELLS = {"bash", "sh", "dash", "zsh", "fish"}
 WRAP = 15 * 60                      # how long a run stopped at LONGEST has to give it, before it is ended
@@ -747,6 +750,7 @@ def run(root, ident, popen=None, resume=False):
     hold_word = pause_path(root, ident)
     report_at = start_at = progress.stat().st_size if progress.exists() else 0
     tell_since = None
+    launched, launched_at = None, start_at      # launched: when the program was last started, until it is seen to begin
     usage_at = start_at if providers.supplies(p, "hand_usage") else None
 
     def read_usage():
@@ -771,7 +775,7 @@ def run(root, ident, popen=None, resume=False):
         return session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer, perms, session)
 
     def launch(cmd, brief):
-        nonlocal report_at, tell_since
+        nonlocal report_at, tell_since, launched, launched_at
         if job.get("blind") and (why := _blind_folder(job["cwd"])):
             raise OSError(why)
         current = json.loads(path.read_text())
@@ -782,6 +786,7 @@ def run(root, ident, popen=None, resume=False):
             answer.unlink(missing_ok=True)
             report_at = progress.stat().st_size if progress.exists() else 0
         cmd = connections.for_helper(cmd, job["program"], root)      # what the project has off, its helper has off
+        launched, launched_at = time.monotonic(), progress.stat().st_size if progress.exists() else 0
         with open(progress, "a") as said:
             proc = (popen or subprocess.Popen)(cmd, stdin=subprocess.PIPE, stdout=said, stderr=said, text=True,
                                                cwd=job["cwd"], env=dict(os.environ, **p.hand_env(), COLONY_HAND=ident))
@@ -850,6 +855,9 @@ def run(root, ident, popen=None, resume=False):
                 at = time.monotonic()
                 current = json.loads(path.read_text())
                 pending = any("sent" not in entry for entry in current.get("tells", []))
+                if launched is not None and (not providers.supplies(p, "hand_session")
+                                             or p.hand_session(_since(progress, launched_at))):
+                    launched = None
                 scan = (not late or pending) and (at - scanned >= QUIET_LOOK or (pending and tell_since is None))
                 running = watched(running, proc.pid, scan) if not late or pending else []
                 scanned = at if scan else scanned
@@ -861,6 +869,10 @@ def run(root, ident, popen=None, resume=False):
                     paused = hold_word.read_text().strip() or "its program reached its usage limit"
                     settle(proc)
                     break
+                elif launched is not None and at - launched > BEGINS:
+                    stopped = (f"{p.label} never began: it said nothing in the {round(BEGINS / 60)} minutes after "
+                               + ("colony resumed its conversation" if job.get("session") or launched_at > start_at else
+                                  "it was started") + ", so the fault is in starting it, not in the brief")
                 elif at - began > limit:
                     # past its time, a run is paused in its own conversation and asked for its report, as at a usage
                     # limit: a project's run stopped here (Nov 24) had spent half of it waiting for a test slot, its
