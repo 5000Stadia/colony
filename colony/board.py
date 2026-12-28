@@ -5393,6 +5393,7 @@ PLAYER = """
     document.title = doc.title;
     const st = document.head.querySelector('style'), nst = doc.head.querySelector('style');
     if (st && nst) st.textContent = nst.textContent;
+    root.style.removeProperty('--accent');             // a colour tapped on the page left behind (COLOUR_NOW): this one has its own
     const css = document.head.querySelector('link[rel=stylesheet]'), ncss = doc.head.querySelector('link[rel=stylesheet]');
     if (css && ncss && css.getAttribute('href') !== ncss.getAttribute('href')) css.setAttribute('href', ncss.getAttribute('href'));
     // The player and the message box stay in the page as it changes around them, and so do the marks they keep on it:

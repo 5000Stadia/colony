@@ -25319,6 +25319,37 @@ const assert = require('node:assert/strict');
                                     capture_output=True, text=True, timeout=65)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.environ.get("COLONY_BROWSER_TEST") == "1", "requires isolated Chrome/Playwright")
+    def test_a_colour_just_chosen_stays_with_its_project_when_the_page_moves_on(self):
+        # Dec 27: every project opened after one was given a new colour wore that colour, until a reload
+        self.ferns()
+        script = r"""
+const {chromium} = require('/opt/colony-test-playwright');
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({executablePath:'/opt/colony-test-chrome/chrome', args:['--no-sandbox']});
+  const [base, sky, plum] = process.argv.slice(1);
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:844}, colorScheme:'light'});
+    page.setDefaultTimeout(5000);
+    const worn = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    await page.addInitScript(() => localStorage.setItem('layout', 'workspace'));     // where pages change in place
+    await page.goto(base+'/?n=plants&view=overview&settings=project');
+    await Promise.all([page.waitForResponse(r => r.url().endsWith('/project/color')), page.evaluate(() => {
+      const r = document.querySelector('.swatches input[value=sky]'); r.checked = true; r.dispatchEvent(new Event('change')); })]);
+    assert.equal(await worn(), sky, 'its own page takes it at once');
+    await page.evaluate(() => colonyNav.go('/?n=ferns&view=overview'));
+    assert.equal(await worn(), plum, 'the next project keeps its own');
+    await page.evaluate(() => colonyNav.go('/?n=plants&view=overview'));
+    assert.equal(await worn(), sky, 'and the first still has what was chosen');
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        with self.served(None):
+            result = subprocess.run(["node", "-e", script, f"http://127.0.0.1:{self.server()}", board.PALETTE["sky"][0],
+                                     board.PALETTE["plum"][0]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_the_apps_sheet_lists_every_served_address_of_every_project_through_the_opener_and_nothing_else(self):
         from colony import serving
         self.ferns()
