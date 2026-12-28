@@ -74,14 +74,16 @@ BLIND_PREAMBLE = ("Review independently. Use only the brief and the material it 
 
 
 def _blind_folder(cwd):
-    """A fresh session still loads instructions from parent directories, even with an empty conversation."""
+    """A fresh session still loads instructions from parent directories, even with an empty conversation. A program's
+    own folder in the home folder (~/.claude) isn't one of them: it is read wherever a session starts."""
     here = Path(cwd).resolve()
     names = {".board"}
     for provider in providers.PROVIDERS.values():
         if provider.instructions:
             names.add(provider.instructions)
         names.update(provider.other_instruction_paths)
-    if any((base / name).exists() for base in (here, *here.parents) for name in names):
+    if any((base / name).exists() for base in (here, *here.parents) for name in names
+           if base != Path.home() or "/" not in name):
         return "Run --blind from an empty scratch folder outside projects and their startup instructions."
 
 

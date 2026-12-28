@@ -1464,6 +1464,18 @@ class RestartTest(unittest.TestCase):
         self.assertEqual(len(self.typed), 1, 'once')
         self.assertEqual(len(self.started), 2)
 
+    def test_one_that_marked_its_own_work_as_waiting_is_still_told_and_one_the_person_paused_is_not(self):
+        own, theirs, _ = self.roots
+        self.running, t = {own, theirs}, time.time()
+        board.working_now([own, theirs])
+        recovery.rebooted(t)
+        self.running, self.boot = set(), 'b2'
+        holds = {own: {'paused': True, 'paused_by': {'by': 'own', 'why': 'the restart'}}, theirs: {'paused': True}}
+        with patch.object(recovery.lead, 'info', side_effect=lambda r: holds.get(Path(r), {})):
+            for k in range(4):
+                recovery.rebooted(t + 600 + 70 * k)
+        self.assertEqual([r for r, _ in self.typed], [own])
+
     def test_one_still_working_is_told_once_it_is_back_at_its_prompt_and_not_hours_later(self):
         busy = self.roots[0]
         self.running, t = {busy}, time.time()

@@ -44,7 +44,8 @@ TEMP = Path("/tmp") / f"colony-{os.getuid()}"   # /tmp itself, not $TMPDIR, whic
 # Where each project's temp folder is made since R380: colony's own space, which no restart and no system rule empties.
 # Short on purpose: a socket's whole path has a limit of 108 characters, and browsers make theirs in here. None: TEMP,
 # where the folders were before; those are still swept until nothing is left in them.
-WORK = Path.home() / ".colony"
+SAFE = Path.home() / ".colony"
+WORK = SAFE
 TEMP_RESERVED = re.compile(r"^(?:\.|systemd-private-|snap-private-tmp(?:$|-)|"
                            r"(?:tmux|ssh|codex-bwrap|pulse|dbus|runtime)(?:$|[-.]))")
 OLD = 7 * 86400          # a work copy with unsaved changes is put to its project once untouched this long,

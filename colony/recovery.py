@@ -36,6 +36,13 @@ RESTARTS = 3             # restarts of a frozen console a day; past them, the pe
 _scans, _probes, _timers = {}, {}, {}
 
 
+def _stopped(g):
+    """The person paused the version under way. An agent's own mark that its work waits on something (a run, a restart)
+    isn't that, and holds back no word that what it had running stopped: on Dec 27 each project that parked for a
+    restart had marked it so, and sat 50 minutes untold."""
+    return g.get("paused") and not g.get("paused_by")
+
+
 def records():
     try:
         return json.loads((board.home() / "recovery.json").read_text())
@@ -105,7 +112,7 @@ def tick(root):
     if found["key"] in done or now - found["at"] < GRACE:
         return None
     g = lead.info(root)
-    if (work.held(root) or g.get("paused") or g.get("handoff") or context.refreshing(root)
+    if (work.held(root) or _stopped(g) or g.get("handoff") or context.refreshing(root)
             or board.asks(root)):
         return None
     name = console.session_name(root)
@@ -165,7 +172,7 @@ def frozen(root, now=None):
         rows = {}
     mine = rows.get(key, {"restarts": []})
     g = lead.info(root)
-    if (work.held(root) or g.get("paused") or g.get("handoff") or context.refreshing(root)
+    if (work.held(root) or _stopped(g) or g.get("handoff") or context.refreshing(root)
             or board.asks(root)):
         _timers.pop(key, None)
         return None
@@ -350,7 +357,7 @@ def rebooted(now=None):
     for r, text in list(tell.items()):
         root, name = on[r], console.session_name(on[r])
         g = lead.info(root)
-        if r in back or not console.running(name) or work.held(root) or g.get("paused") or g.get("handoff") \
+        if r in back or not console.running(name) or work.held(root) or _stopped(g) or g.get("handoff") \
                 or context.refreshing(root) or board.asks(root):
             continue
         if console.age(name) > 20 and console.snapshot(root, lines=1)["state"] == "idle" and not console.drafting(name) \

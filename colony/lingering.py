@@ -221,6 +221,7 @@ def _scopes():
 
 def _browser_profile(pid, *, child=False):
     """A Chromium executable and its temporary test profile, as identified from /proc."""
+    from . import maintenance
     proc = PROC / str(pid)
     try:
         exe = (proc / "exe").readlink()
@@ -236,7 +237,7 @@ def _browser_profile(pid, *, child=False):
         profile = next((Path(a.removeprefix("--user-data-dir=")) for a in args if a.startswith("--user-data-dir=")), None)
         if profile is not None and profile.is_absolute():
             profile = profile.resolve()
-            if any(base in profile.parents for base in (Path("/tmp"), Path("/var/tmp"))):
+            if any(base in profile.parents for base in (Path("/tmp"), Path("/var/tmp"), maintenance.SAFE)):
                 return exe, profile
     except (OSError, ValueError, RuntimeError):
         pass
