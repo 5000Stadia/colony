@@ -13,9 +13,10 @@ its items should complete it, and its close checks that it did: a count alone ne
 
 It closes when that showing has run on the whole and its result is written under the milestone, shortfalls
 included. A fresh agent judges it, never its builder: a helper that uses the version as the person would (what
-they'd open, at their screen size, by the try's steps) and reads it against the bar and what must stay true, with
-`roadmap/vision-notes.md` where there is one. One revision pass, then the person's try, with the question whether the
-vision still holds.
+they'd open, at their screen size, by the try's steps), times the action people there use most, and reads it against
+the bar and what must stay true, with `roadmap/vision-notes.md` where there is one. That action gets a target in
+seconds only if it is slow, and is then worked on until it meets it. One revision pass, then the person's try, with
+the question whether the vision still holds.
 
 Choose the next milestone from that written result, not from memory: say what it serves, how the direction turns and
 what it leaves out, holding the bar and the foundations as well as new ground. Choose the next step within the
@@ -62,8 +63,10 @@ report.
 
 Keep one final `## Later` after the planned milestones. Reuse an existing numbered Later section. When the person
 defers an idea or agrees to set it aside, keep a plain bullet with the intended outcome, why it waits, and any
-condition for revisiting it. Keep private details and original words in the project's private record. A suggestion
-to defer still awaits their answer. Keep agreed future work in its milestone.
+condition for revisiting it. Work set aside because no model here could do it ends its line with
+`(retry: stronger model)`: colony reminds you of it when a new model joins. Keep private details and original words
+in the project's private record. A suggestion to defer still awaits their answer. Keep agreed future work in its
+milestone.
 
 When a subject returns, match by intended outcome even when the words change. Check what already shipped and
 what an existing item covers. If the person brings the idea forward, carry the remaining scope and its context
@@ -115,6 +118,12 @@ quality. Before another planning or review pass, consider what it could change a
 Where the item adds a part to a product people use, look first for what is already there that answers the same question
 or keeps the same fact, and write it in the item's details: `Already answers this: ` and what it is, or `nothing`. Then
 plan the two to agree: one source for both, or each put right when the other changes.
+
+Ordinary care always holds: sign-ins and permissions checked, others' records and money kept right, keys out of the
+code. Beyond it, build protection only against a danger the person named or approved, or one you have seen a real sign
+of: tell them that sign once, before building for it. Anything else isn't treated as a danger. Where a project holds
+money, other people's records or sign-ins, keep the list in `roadmap/dangers.md`, a few lines: what matters, and what
+is accepted. You draft it, they approve it, and builders and reviewers are given it.
 
 As you mark the item in progress, put a `## Summary` near the top of its details file. In one or two sentences,
 say what the whole item delivers and why it matters. This paragraph shows on the project's Roadmap, under

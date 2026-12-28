@@ -157,12 +157,13 @@ def raised(balance):
     return max(0, position(balance) - RAISE)
 
 
-def note(label, resets_at, deeper=False, research="", stretch=False, early=False, home="", waiting=""):
+def note(label, resets_at, deeper=False, research="", stretch=False, early=False, home="", waiting="", upkeep=False):
     """What a turned-up project is told: spare capacity until the reset, and how to spend it, alongside its work. In a
     week's last stretch, also: start the next approved items now, where the project's rules allow. A week the person
     resets as soon as it is used up (early) has its room until then. A project whose agent runs on another program
     (home) is told its builds go there. What waits on the person meanwhile (waiting: carryon.waits_line) is said, so
-    nothing is built on top of it."""
+    nothing is built on top of it. One project a week (upkeep) is also offered a small job where its approved work can't
+    use the room."""
     until = ("until the person resets it, as soon as it is used up: use what your work needs, nothing held back"
              if early else f"until it resets {usage.when(resets_at)}")
     parts = [f"{label} has spare capacity this week, {until}."
@@ -178,6 +179,10 @@ def note(label, resets_at, deeper=False, research="", stretch=False, early=False
                      "approved items now rather than after the reset, side by side, each in its own worktree, where "
                      "this project's rules allow (a project kept to one item at a time stays so). What you start "
                      "carries on as ordinary work after the reset.")
+        if upkeep:
+            parts.append("If none of them can start now, do one small upkeep job instead, from faults already written "
+                         "in your plan or test records: the cause of a test that fails at random, code nothing uses, "
+                         "a page known to be slow. One job this week, with a clear end; don't go looking for more.")
     if research:
         from .supports import NOTICE
         parts.append(f"Research the person asked for here: {research}. Give it to a read-only helper (it searches and "
@@ -770,10 +775,12 @@ def visit(state, rec, root, key, now, paused, cross=False):
                 seen = {w["gate"]["id"] for w in waits if w["kind"] == "gate"}
                 waits += [{"kind": "gate", "gate": g} for g in checkpoint_gates(group, progress.current(root))
                           if g["id"] not in seen]
+            spare = bool(rec.get("stretch") and not rec.get("early") and want.get("deeper"))
+            upkeep = spare and rec.setdefault("upkeep", str(root)) == str(root)     # one project a week, C37
             n = board.add_note(root, None, note(providers.get(key).label, rec["resets_at"], want.get("deeper"),
                                                 want.get("research", ""), rec.get("stretch"), rec.get("early"),
                                                 providers.of(root).label if cross else "",
-                                                carryon.waits_line(waits)),
+                                                carryon.waits_line(waits), upkeep),
                                author="colony", quiet=True, kind="turbo")
             mine.update(noted=now, note=n["id"])
             done.append((root, "noted"))

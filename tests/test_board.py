@@ -6335,6 +6335,21 @@ const {chromium} = require('/opt/colony-test-playwright');
             self.assertEqual(refresh.called, fetched, f"{since} days after the last fetch")
             self.assertIn("New to the lineup: New 7 (waiting for a comparable score and task cost", notice.call_args[0][0])
 
+    def test_a_new_model_brings_back_work_set_aside_for_a_stronger_one(self):
+        from colony import monitor, bench
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        (other / "ROADMAP.md").write_text("# Roadmap\n\n## Later\n\n- Draw the map by itself\n")
+        (self.root / "ROADMAP.md").write_text("# Roadmap\n\n## Later\n\n- Read handwriting (retry: stronger model)\n- Dark mode\n")
+        with patch.object(board, "projects", return_value=[self.root, other]), patch.object(bench, "name", return_value="New 7"):
+            monitor.Watcher().models_retry(["m-new"])
+        [note] = board.open_notes(self.root)
+        self.assertIn("New 7", note["text"])
+        self.assertIn("Read handwriting", note["text"])
+        self.assertNotIn("Dark mode", note["text"])
+        self.assertTrue(note.get("low"), "it waits for the project's next turn")
+        self.assertEqual(board.open_notes(other), [], "a plan without the mark hears nothing")
+
     def test_peek_reads_back_past_the_screen(self):
         board.track(self.root)
         console.COMMAND = "sh -c 'for i in $(seq 1 120); do echo row $i; done; sleep 30'"

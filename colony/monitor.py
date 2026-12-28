@@ -27,6 +27,9 @@ RENUDGE = 600                   # seconds before a safe pause's end, still not h
 
 
 
+RETRY = "(retry: stronger model)"      # what a plan writes on work no model here could do (guides/roadmap.md)
+
+
 class Watcher:
     """Colony's own work, every few seconds and with no tokens: reads every project's screen, delivers mail and
     notes, keeps the safe and week pauses, wakes at resets, recovers, refreshes context, and keeps the board's order."""
@@ -516,6 +519,23 @@ class Watcher:
         hosted_directory.start()
         self.models_refresh(versions, full=True)
 
+    def models_retry(self, joined):
+        """Work a project set aside because no model could do it (its plan's own mark), said back on its next turn when a
+        new model joins. No model reads anything, and a project without the mark hears nothing (C39, Dec 28, 2026)."""
+        from . import bench, lead
+        seen = set()
+        for root in board.projects(adopt=False):
+            path = lead.plan_path(root)
+            if path in seen:
+                continue
+            seen.add(path)
+            held = [" ".join(line.split()).lstrip("-* ") for line in board._plan_text(path).splitlines() if RETRY in line]
+            if held:
+                board.add_note(root, None, f"New to the lineup: {', '.join(map(bench.name, joined))}. Your plan set this aside "
+                               f"until a stronger model came: {'; '.join(board.short(h, 160) for h in held[:5])}. If the new "
+                               "one scores above what you tried, give one of them a single try; else leave the mark.",
+                               author="colony", low=True)
+
     def models_refresh(self, versions, full=False):
         from . import bench
         changed = providers.discover(calls=False, versions=versions, changed_only=True)
@@ -536,6 +556,8 @@ class Watcher:
             board.add_note(own, None, f"New to the lineup: {', '.join(map(bench.name, joined))}. Check the list of what only one "
                            "program can do (`can` in colony/providers.py) against it, live: does it add an entry, or end one? "
                            "Correct the list and its dates.", author="colony", quiet=True)
+        if joined:
+            self.models_retry(joined)
         if full or changed or refresh or joined:
             from . import selection
             selection.reconcile()

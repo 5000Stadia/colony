@@ -149,6 +149,8 @@ class PaceTest(unittest.TestCase):
         for words in ("last stretch", "start your next approved items now", "each in its own worktree",
                       "a project kept to one item at a time stays so", "carries on as ordinary work after the reset"):
             self.assertIn(words, text)
+        self.assertNotIn("upkeep", text, "one project a week is offered the small job, not each")
+        self.assertIn("one small upkeep job instead", turbo.note("Claude Code", resets, deeper=True, stretch=True, upkeep=True))
         self.assertNotIn("last stretch", turbo.note("Claude Code", resets, deeper=False, research="x", stretch=True),
                          "a project that ticked only research starts no items")
 
@@ -412,6 +414,8 @@ class TurboTest(TurboBase):
         self.assertEqual(turbo.tick(self.now)[0], ("claude", "on"))
         [n] = self.turbo_notes()
         self.assertIn("start your next approved items now", n["text"])
+        self.assertIn("one small upkeep job instead", n["text"])
+        self.assertEqual(turbo.load()["claude"]["upkeep"], str(self.root), "the one project offered it this week")
         board.delivered(self.root, [n])
         self.read_at(self.now + HOUR, used=92)
         turbo.tick(self.now + HOUR)
