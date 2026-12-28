@@ -328,6 +328,11 @@ def cmd_voice(a):
     return 0
 
 
+def cmd_cloud(a):
+    from . import cloud
+    return cloud.main(a)
+
+
 def cmd_backup(a):
     """The nightly copy of colony (colony/backup.py): where it stands, or --now, one made. The folder is the `backup`
     setting (colony settings backup DIR, or Settings → Backup)."""
@@ -3260,6 +3265,26 @@ def main(argv=None):
     p = sub.add_parser("backup", help="the nightly copy of colony: where it stands (the folder: colony settings backup DIR)")
     p.add_argument("--now", action="store_true", help="make a copy now")
     p.set_defaults(fn=cmd_backup)
+    p = sub.add_parser("cloud", help="run a long list of test pieces on Claude's cloud computers, and bring the results back")
+    what = p.add_subparsers(dest="what", required=True)
+    g = what.add_parser("run", help="send one clean copy of a commit, run every piece, end when all results are here (0: all "
+                        "passed, 1: some failed, 2: stopped, 3: results missing)")
+    g.add_argument("--tree", required=True, help="the repository to test; only what is committed goes")
+    g.add_argument("--commit", help="the commit to test (default: the tree's own)")
+    g.add_argument("--setup", required=True, metavar="FILE", help="a bash script run once in the tree on each computer, as an "
+                   "ordinary user")
+    g.add_argument("--pieces", required=True, metavar="FILE", help="one piece a line: NAME, expected seconds (or nothing), "
+                   "shell command, with tabs between; it passes on exit 0; $TMPDIR is its own")
+    g.add_argument("--machines", type=int, default=4, help="how many cloud computers (default 4; each has 4 cores, 16 GB)")
+    g.add_argument("--at-once", type=int, default=4, help="pieces at once on each (default 4)")
+    g.add_argument("--limit", type=float, default=5400, metavar="SECONDS", help="the longest a piece may take (default 5400)")
+    g.add_argument("--leave", nargs="+", action="extend", default=[], metavar="PATH", help="what stays here: a file or folder in the tree")
+    g.add_argument("--allow", nargs="+", action="extend", default=[], metavar="FILE", help="a file whose keys are made up")
+    g.add_argument("--out", required=True, metavar="DIR", help="a new folder for the results")
+    g.add_argument("--label", default="", help="what the run is")
+    g = what.add_parser("read", help="go on reading a run that was interrupted here")
+    g.add_argument("out", metavar="DIR")
+    p.set_defaults(fn=cmd_cloud)
     p = sub.add_parser("migrate", help="carry colony to a fresh install: what it takes, packed in one archive, and back "
                        "in place there as if it had just restarted")
     g = p.add_mutually_exclusive_group(required=True)
