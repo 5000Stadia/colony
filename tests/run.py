@@ -127,13 +127,14 @@ def browser_places():
 
 
 def in_browser_mounts(places, cmd):
-    """The command with Playwright and Chrome where the tests look for them, and everything else read-only but /tmp."""
+    """The command with Playwright and Chrome where the tests look for them, and everything else read-only but /tmp and the
+    temporary folder in use (a console's own is outside /tmp)."""
     playwright, chrome = places
     CACHE.mkdir(parents=True, exist_ok=True)
     kept = os.environ.get("COLONY_TEST_ARTIFACTS") or tempfile.mkdtemp(prefix="colony-browser-tests-")
     xterm = os.environ.get("COLONY_TEST_XTERM") or _browser_told().get("xterm")
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp",
-            "--bind", kept, kept, "--bind", str(CACHE), str(CACHE), "--tmpfs", "/opt",
+            "--bind", tempfile.gettempdir(), tempfile.gettempdir(), "--bind", kept, kept, "--bind", str(CACHE), str(CACHE), "--tmpfs", "/opt",
             "--ro-bind", str(playwright.parent), "/opt/node_modules",          # with the packages it needs beside it
             "--symlink", f"/opt/node_modules/{playwright.name}", "/opt/colony-test-playwright",
             "--ro-bind", str(chrome), "/opt/colony-test-chrome",
