@@ -11,7 +11,9 @@ project's first cloud run with the same commit's run here before a release rests
 What differed in the first comparison: files outside the tree or left out, old commits (`--history REV …` sends them, with
 their authors' names and addresses), a path written in full, fonts (page heights, print, text read from a PDF), a newer Chrome, packages
 expected in an offline cache. A failure there is worth reading even when it passes here: another computer's timing
-can show real races. Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
+can show real races. Most differences go when `--setup` puts this computer's own versions there first: the same Chrome, the
+fonts the pages use, any missing program (flowSmith's: from 19 failing groups of 99 to one). Compare by test id, not
+only by count: a missing browser can skip a whole class in silence. Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
 
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
