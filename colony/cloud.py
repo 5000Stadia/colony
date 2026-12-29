@@ -6,6 +6,7 @@ through a terminal of our own (tmux). The reading back is `claude --teleport`: i
 machine's records without a model turn, and the results are taken from there. An agent on any program can call this."""
 import base64
 import binascii
+import getpass
 import io
 import json
 import os
@@ -31,7 +32,8 @@ KEEP_ON = (f"Then run this exact foreground command with timeout 600000 ms, and 
            f"finished: {WAIT}   (say nothing between repeats; never end your turn while its last line begins with waiting, "
            f"because the machine pauses when you go quiet; the long @@ lines are packed results for another program, not "
            f"for you.) When it says finished, answer with one word: done.")
-README = ("A prepared test run, sent by `colony cloud`. tree.tar.gz is the tested tree, job.json the list of test commands, "
+README = ("A prepared test run, sent by `colony cloud`. tree.tar.gz or tree.pack holds the tested tree. "
+          "job.json lists the test commands. "
           "there.py runs them and packs the results for the computer that sent this.\n")
 
 
@@ -85,42 +87,94 @@ def split(pieces, machines):
     return [s[1] for s in shares]
 
 
-def git(tree, *args):
-    p = subprocess.run(["git", "-C", str(tree), *args], capture_output=True)
+def git(tree, *args, data=None):
+    p = subprocess.run(["git", "--no-replace-objects", "-C", str(tree), *args], input=data, capture_output=True)
     if p.returncode:
         raise Stop(f"git {args[0]} failed in {tree}: {p.stderr.decode().strip()[:300]}")
     return p.stdout
 
 
+def history(a, revisions, found):
+    """Collect exactly these commits, trees and blobs. Check every path and read each distinct blob once."""
+    objects, names, blobs = set(), set(), {}
+    for rev in revisions:
+        if why := suspicious("", git(a.tree, "cat-file", "commit", rev)):
+            found.append((f"commit {rev}", why))
+        objects.add(rev.encode())
+        objects.add(git(a.tree, "rev-parse", rev + "^{tree}").strip())
+        for entry in git(a.tree, "ls-tree", "-rtz", "--full-tree", rev).split(b"\0")[:-1]:
+            meta, path = entry.split(b"\t", 1)
+            _, kind, oid = meta.split()
+            if kind == b"commit":                    # a submodule belongs to another repository
+                continue
+            objects.add(oid)
+            name = os.fsdecode(path)
+            if kind == b"blob" and name not in a.allow:
+                if name not in names and (why := suspicious(name, b"")):
+                    found.append((name, why))
+                names.add(name)
+                blobs.setdefault(oid, name)
+    ids = list(blobs)
+    for i in range(0, len(ids), 64):
+        batch = ids[i:i + 64]
+        data = io.BytesIO(git(a.tree, "cat-file", "--batch", data=b"\n".join(batch) + b"\n"))
+        for oid in batch:
+            actual, kind, size = data.readline().split()
+            if actual != oid or kind != b"blob":
+                raise Stop(f"Couldn't check {blobs[oid]}. Nothing was sent.")
+            if why := suspicious("", data.read(int(size))):
+                found.append((blobs[oid], why))
+            data.read(1)                             # newline after the blob
+    return objects
+
+
 def prepare(a, out):
     """OUT/sent: a new repository of one commit, holding the tree as an archive, the pieces and the runner."""
-    rev = git(a.tree, "rev-parse", "--verify", f"{a.commit or 'HEAD'}^{{commit}}").decode().strip()
-    for path in a.leave:
-        git(a.tree, "cat-file", "-e", f"{rev}:{path.rstrip('/')}")
-    data = git(a.tree, "archive", "--format=tar", rev, "--", ".", *[f":(exclude){p}" for p in a.leave])
+    user = a.user or getpass.getuser()
+    if user == "root" and not a.user:
+        user = "tester"
+    if user == "root" or user.isdigit() or user.startswith("-"):
+        raise Stop("Choose an ordinary user name with --user. Nothing was sent.")
+    if a.history and a.leave:
+        raise Stop("--history needs whole trees to preserve commit hashes, so it cannot be combined with --leave.")
+    revisions = list(dict.fromkeys(git(a.tree, "rev-parse", "--verify", "--end-of-options", f"{r}^{{commit}}").decode().strip()
+                                   for r in [a.commit or "HEAD", *a.history]))
+    rev = revisions[0]
     pieces, setup = read_pieces(a.pieces), Path(a.setup).read_text()
     found = [(n, w) for n, text in ((a.setup, setup), (a.pieces, Path(a.pieces).read_text()))
              if (w := suspicious("", text.encode()))]
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        for m in tar:
-            why = m.name not in a.allow and suspicious(m.name, tar.extractfile(m).read() if m.isreg() else b"")
-            if why:
-                found.append((m.name, why))
+    if a.history:
+        objects = history(a, revisions, found)
+    else:
+        for path in a.leave:
+            git(a.tree, "cat-file", "-e", f"{rev}:{path.rstrip('/')}")
+        data = git(a.tree, "archive", "--format=tar", rev, "--", ".", *[f":(exclude){p}" for p in a.leave])
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for m in tar:
+                why = m.name not in a.allow and suspicious(m.name, tar.extractfile(m).read() if m.isreg() else b"")
+                if why:
+                    found.append((m.name, why))
     if found:
-        raise Stop("Nothing was sent. " + "; ".join(f"{n}: {w}" for n, w in found[:20])
-                   + ". Leave a file out with --leave, or name a made-up key's file with --allow.")
-    sent = out / "sent"
-    sent.mkdir(parents=True)
-    packed = subprocess.run(["gzip", "-6"], input=data, capture_output=True, check=True).stdout
+        problems = list(dict.fromkeys(found))
+        raise Stop("Nothing was sent. " + "; ".join(f"{n}: {w}" for n, w in problems[:20])
+                   + ". Omit the affected files or commits, or name a made-up key's file with --allow.")
+    if a.history:
+        packed = git(a.tree, "pack-objects", "--stdout", "--threads=1", data=b"\n".join(sorted(objects)) + b"\n")
+    else:
+        packed = subprocess.run(["gzip", "-6"], input=data, capture_output=True, check=True).stdout
     if len(packed) > MOST:
         raise Stop(f"Nothing was sent: packed, the tree is {len(packed) >> 20} MB, over the 100 MB that can go up. "
-                   "Leave out what the tests don't need with --leave.")
-    (sent / "tree.tar.gz").write_bytes(packed)
+                   "Send fewer commits or leave out files the tests don't need.")
+    sent = out / "sent"
+    sent.mkdir(parents=True)
+    if a.history:
+        (sent / "shallow").write_text("\n".join(revisions) + "\n")
+    (sent / ("tree.pack" if a.history else "tree.tar.gz")).write_bytes(packed)
     (sent / "README.md").write_text(README)
     shutil.copy(a.setup, sent / "setup.sh")
     shutil.copy(Path(__file__).with_name("cloud_there.py"), sent / "there.py")
     shares = split(pieces, a.machines)
-    (sent / "job.json").write_text(json.dumps({"machines": shares, "at_once": a.at_once, "limit": a.limit, "user": a.user}))
+    (sent / "job.json").write_text(json.dumps({"machines": shares, "at_once": a.at_once, "limit": a.limit, "user": user}))
     git(sent, "init", "-q", "-b", "main")
     git(sent, "add", "-A", "-f")
     git(sent, "-c", "user.name=colony cloud", "-c", "user.email=colony@users.noreply.github.com", "-c",

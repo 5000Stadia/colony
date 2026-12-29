@@ -103,8 +103,9 @@ class CloudRun(unittest.TestCase):
         return code, said.getvalue()
 
     def run_it(self, *more):
+        leave = [] if "--history" in more else ["--leave", "plans"]
         return self.colony("run", "--tree", self.tree, "--setup", self.where / "setup.sh", "--pieces", self.where / "pieces",
-                           "--machines", 1, "--leave", "plans", "--out", self.out, *more)
+                           "--machines", 1, *leave, "--out", self.out, *more)
 
     def test_a_run_brings_every_result_back_and_sends_no_history_and_nothing_left_out(self):
         code, said = self.run_it()
@@ -138,6 +139,53 @@ class CloudRun(unittest.TestCase):
         self.assertIn("conf.py", said)
         self.assertFalse((self.out / "sent").exists())
         self.assertEqual(self.run_it("--allow", "conf.py")[0], 1)
+
+    def test_history_keeps_the_named_commits_and_trees_without_their_parents(self):
+        def head():
+            return cloud.git(self.tree, "rev-parse", "HEAD").decode().strip()
+
+        parent = head()
+        (self.tree / "old").write_text("then")
+        self.commit()
+        old = head()
+        (self.tree / "old").unlink()
+        (self.tree / "code.py").write_text("x = 2")
+        self.commit()
+        command = (f'test "$(git rev-parse HEAD)" = {head()} && test ! -f old && '
+                   f'test "$(git show {old}:old)" = then && git archive {old} | tar -xO old && '
+                   f'test "$(git rev-list --count HEAD)" = 1 && ! git cat-file -e {parent} && '
+                   f'git clone -q --shared . "$TMPDIR/copy" && git -C "$TMPDIR/copy" checkout -q {old}')
+        (self.where / "pieces").write_text(f"history\t1\t{command}\n")
+        code, said = self.run_it("--history", old[:9], old)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(json.loads((self.out / "results.json").read_text())["pieces"]["history"]["last"], "then")
+
+    def test_history_checks_old_blobs_and_each_name_even_if_the_data_is_also_in_head(self):
+        (self.tree / "fixture").write_text("KEY = 'sk_live_" + "a1B2" * 6 + "'\n")
+        (self.tree / ".env").write_text("x = 1\n")
+        (self.tree / ".gitattributes").write_text("fixture export-ignore\n")
+        self.commit()
+        for name in ("fixture", ".env"):
+            (self.tree / name).unlink()
+        self.commit()
+        code, said = self.run_it("--history", "HEAD~")
+        self.assertEqual(code, 2, said)
+        self.assertIn("fixture", said)
+        self.assertIn(".env", said)
+        self.assertFalse((self.out / "sent").exists())
+        self.assertEqual(self.run_it("--history", "HEAD~", "--allow", "fixture", ".env")[0], 1)
+
+    def test_the_cloud_user_defaults_to_the_local_name(self):
+        (self.where / "pieces").write_text('who\t1\ttest "$USER" = runner && test "$LOGNAME" = runner\n')
+        with patch("getpass.getuser", return_value="runner"):
+            code, said = self.run_it()
+        self.assertEqual(code, 0, said)
+
+    def test_root_and_partial_history_are_refused_before_upload(self):
+        for args in (("--user", "root"), ("--history", "HEAD", "--leave", "plans")):
+            code, said = self.run_it(*args)
+            self.assertEqual(code, 2, said)
+            self.assertFalse((self.out / "sent").exists())
 
     def test_a_program_that_will_not_start_is_said_and_leaves_nothing_running(self):
         (self.fake / "signed-out").touch()

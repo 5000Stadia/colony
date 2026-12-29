@@ -142,18 +142,33 @@ def share():
 def work():
     job, pieces = share()
     root = os.geteuid() == 0
-    home = Path(pwd.getpwnam(USER).pw_dir) if root else OUT / "home"
+    if root:
+        account = pwd.getpwnam(USER)
+        if account.pw_uid < 1000 or account.pw_dir in ("/", "/root"):
+            sys.exit("The tests need an ordinary user.")
+        home = Path(account.pw_dir)
+    else:
+        home = OUT / "home"
     tree = home / "tree"
     env = {"HOME": home, "USER": USER, "LOGNAME": USER}
     if not (OUT / "ready").exists():
         shutil.rmtree(tree, ignore_errors=True)
         tree.mkdir(parents=True)
-        subprocess.run(["tar", "-xzf", str(HERE / "tree.tar.gz"), "-C", str(tree)], check=True)
+        if (HERE / "shallow").exists():
+            shutil.copy(HERE / "tree.pack", home)
+            shutil.copy(HERE / "shallow", home)
+            # A clone of a shallow repository drops unreferenced commits, even with --shared.
+            checkout = ("git index-pack --stdin < ../tree.pack && cp ../shallow .git/shallow && "
+                        "sed '1d;s|.*|create refs/tags/cloud-& &|' .git/shallow | git update-ref --stdin && "
+                        "git reset --hard -q $(head -1 .git/shallow)")
+        else:
+            subprocess.run(["tar", "-xzf", str(HERE / "tree.tar.gz"), "-C", str(tree)], check=True)
+            checkout = ("git add -A -f && git -c user.name=tests -c user.email=tests@users.noreply.github.com "
+                        "commit -q -m tree")
         shutil.copy(HERE / "setup.sh", home / "setup.sh")
         if root:
             subprocess.run(["chown", "-R", f"{USER}:", str(home)], check=True)
-        git = "git -c user.name=tests -c user.email=tests@users.noreply.github.com"
-        code, seconds = shell(f"git init -q -b main && git add -A -f && {git} commit -q -m tree && bash ../setup.sh",
+        code, seconds = shell(f"git init -q -b main && {checkout} && bash ../setup.sh",
                               tree, env, job["limit"], OUT / "setup.log")
         mem = re.search(r"MemTotal:\s+(\d+)", Path("/proc/meminfo").read_text())
         keep({**record("", code, seconds, OUT / "setup.log"), "cores": os.cpu_count(),
