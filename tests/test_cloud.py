@@ -268,6 +268,28 @@ class Parts(unittest.TestCase):
         self.assertRegex(self.stalled(""), r"computer 1.*slow.*silent")
         self.assertRegex(self.stalled(None), r"computer 1.*slow.*no connection")
 
+    def test_one_silent_machine_doesnt_end_the_reading_of_the_others(self):
+        block = cloud_there.packed([{"name": "late", "exit": 0, "seconds": 1, "last": ""}])
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cloud_there.say(1, block)
+        machines = [{"id": i, "blocks": {}, "seen": 0, "changed": 0, "nudged": 0, "pieces": [p]} for i, p in (("a", "gone"), ("b", "late"))]
+        state = {"commit": "c", "label": "", "began": 0, "machines": machines}
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()), patch.object(cloud, "time") as clock, \
+                patch.object(cloud, "conversation") as read, patch.object(cloud, "nudge"):
+            clock.time.return_value = 0
+            clock.sleep.side_effect = lambda s: setattr(clock.time, "return_value", clock.time.return_value + s)
+
+            def screen(_, session):
+                now = clock.time()
+                over = said.getvalue() + "finished blocks=1\n" if now > 2 * 3600 else ""
+                return ("" if session == "a" else "waiting: 0 of 1 pieces\n" * int(now // 540) + over), ""
+
+            read.side_effect = screen
+            result = cloud.follow(Path(out), state)
+        self.assertEqual(result["missing"], ["gone"])
+        self.assertEqual(result["pieces"]["late"]["exit"], 0)
+
     def test_as_root_there_the_commands_run_as_the_ordinary_user(self):
         with patch.object(cloud_there.os, "geteuid", return_value=0):
             line = cloud_there.as_user("id -u", "/t", {"HOME": "/h"})

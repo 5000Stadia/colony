@@ -363,11 +363,12 @@ def save(out, state):
 
 
 def follow(out, state):
-    """Read every machine until each has said it all, or stays silent when spoken to."""
+    """Read every machine until each has said it all or been given up: silent, or damaged, however often it is asked."""
+    given_up = []
     rest = EVERY / 5                              # the first readings come sooner: a small run is over by then
     while True:
         for n, m in enumerate(state["machines"], 1):
-            if m.get("done") or not m.get("id"):
+            if m.get("done") or m in given_up or not m.get("id"):
                 continue
             text, why = conversation(out, m["id"])
             now, finished = time.time(), "total" in m
@@ -383,12 +384,11 @@ def follow(out, state):
                 if lost := unread(m):
                     why = "block " + ", ".join(lost) + " still unread after retries"
                 print(f"cloud computer {n} is missing {missing}: {why or 'it went silent'}.", flush=True)
-                state["ended"] = now
-                return save(out, state)
-            if word:
+                given_up.append(m)                         # the others still have results to bring
+            elif word:
                 nudge(out, m, word)
             save(out, state)
-        if all(m.get("done") or not m.get("id") for m in state["machines"]):
+        if all(m.get("done") or m in given_up or not m.get("id") for m in state["machines"]):
             state["ended"] = time.time()
             return save(out, state)
         time.sleep(rest)

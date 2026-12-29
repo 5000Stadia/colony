@@ -4,6 +4,15 @@ Run independent checks together where faster. Use separate fixtures and ports. F
 runner's worker count and request that many cores with `colony run --cpus N -- CMD`. The pool reserves capacity.
 The runner starts the workers. Respect project limits and leave timing-sensitive checks enough room.
 
+A run of about ten core-minutes or more goes to the cloud computers, private code included (rule u944f9b98), from either
+program: `colony cloud run --tree PATH --setup FILE --pieces FILE --out DIR` in the background; it ends when every result
+is in DIR. Quick tests, timing checks and what needs this computer's own programs, sign-ins or data stay here. Compare a
+project's first cloud run with the same commit's run here before a release rests on one, and explain each difference.
+What differed in the first comparison: files outside the tree or left out, old commits (`--history REV …` sends them, with
+their authors' names and addresses), a path written in full, fonts (page heights, print, text read from a PDF), a newer Chrome, packages
+expected in an offline cache. A failure there is worth reading even when it passes here: another computer's timing
+can show real races. Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
+
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
 is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can
