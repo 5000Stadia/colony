@@ -5350,12 +5350,21 @@ PLAYER = """
   const refused = (f, why) => { if (!f) return; const n = f.nextElementSibling;
     const p = n && n.matches('p.notsent') ? n : document.createElement('p');
     p.className = 'muted notsent'; p.textContent = why || 'Not sent: try again.'; if (!p.isConnected) f.after(p); };
-  const go = async (url, how = {}) => {
+  // A second tap on Follow joins the page already on its way: each tap began the load again, so on a slow board a row
+  // of taps never arrived. Twenty seconds on, a load that never answered is begun afresh.
+  let under = null;
+  const go = (url, how = {}) => {
+    if (how.automatic && under && under.url === url && under.mine === going && Date.now() - under.at < 20000 && (under.asked || !how.asked)) return under.done;
+    const done = travel(url, how), mine = under = {url, mine: going, at: Date.now(), asked: !!how.asked, done};
+    const over = () => { if (under === mine) under = null; };
+    done.then(over, over); return done; };
+  const travel = async (url, how) => {
     // A move the reading began waits for the person writing: begun before they tapped a box, a fetch the slow board took
     // 8 to 20 seconds over landed under their typing, and the page put in its place took the box's focus, dropping the
     // keyboard (the person, Dec 10: tapped again, sometimes twice). Follow takes it up at the next part read.
     const blocked = () => document.documentElement.classList.contains('media-open')
-      || (how.automatic && !(window.colonyPlayer && window.colonyPlayer.following() && !window.colonyPlayer.writing()));
+      || (how.automatic && !(window.colonyPlayer && window.colonyPlayer.following()
+        && !(how.asked ? window.colonyPlayer.typing() : window.colonyPlayer.writing())));    // asked: their own tap, so only a box begun since holds it
     if (blocked()) return;
     const whole = (u) => { if (!how.automatic) handLoad(); location.href = u; };
     const mine = ++going, method = (how.method || 'GET').toUpperCase(), root = document.documentElement;
@@ -6040,6 +6049,12 @@ PLAYER = """
     const text = now.parts[now.at];
     return text && !text.startsWith(NAME) ? sentences(text)[sent] || '' : '';
   };
+  // Where a held reading will go on from, on a page opened since it was held: nothing has sounded here yet.
+  const heldSentence = (p, k) => {
+    if (!N || N.document || now || (playing && !paused) || String(N.p) !== String(p) || (N.blocks[N.j] || {}).k !== k) return '';
+    const text = piecesOf(N, N.j).filter((x) => x.trim()).slice(N.piece || 0).find((x) => !x.startsWith(NAME));
+    return text ? sentences(text)[0] || '' : '';
+  };
   const heedTime = () => {
     if (!N || !playing || paused || !now || N.silent || !N.kokoro) return;
     const p = now.parts[now.at]; if (!p || p.startsWith(NAME)) return;
@@ -6406,15 +6421,17 @@ PLAYER = """
     ['stop', () => hold(true, 'lock screen')], ['previoustrack', () => previous()]].forEach(([a, h]) => { try { ms.setActionHandler(a, () => { touchedHere(); h(); }); } catch (e) {} }); }
   // With follow on, the page shows what is being read: in its own chat, that part in view; from anywhere else, that
   // chat opened. Words typed on this page and not sent keep it here: they would go with the page.
+  // A list or a switch of the player's own stays on the page as it changes, and an iPhone leaves the focus on it after
+  // the choice: only one of the page's own holds it here.
+  const typedHere = () => [...document.querySelectorAll('main textarea, main input[type=text], main input:not([type])')].some((x) => x.value.trim() && x.value !== x.defaultValue);
   const unsent = () => { const at = document.activeElement;
-    return document.body.classList.contains('typing') || !!(at && at.matches && at.matches('input, textarea, select'))
-      || [...document.querySelectorAll('main textarea, main input[type=text], main input:not([type])')].some((x) => x.value.trim() && x.value !== x.defaultValue); };
-  function showHere() {
+    return document.body.classList.contains('typing') || isBox(at) || !!(at && at.matches && at.matches('main input, main select')) || typedHere(); };
+  function showHere(asked) {
     if (!N || N.document || !following()) return null;
     const s = N.blocks[N.j]; if (!s) return null;
     if (view && String(view.key) === String(N.p)) { view.focus(s.k, true); return null; }
-    if (!N.href || unsent()) return null;
-    return Promise.resolve(colonyNav.go(N.href, {automatic: true}));
+    if (!N.href || (!asked && unsent())) return null;
+    return Promise.resolve(colonyNav.go(N.href, {automatic: true, asked: !!asked}));
   }
   // The switch. Turned on, the page goes to what is being read at once. It turns itself off when the person changes
   // the page by hand to anywhere but the chat being read, whether a reply is playing, held, or none is: they have gone
@@ -6423,10 +6440,26 @@ PLAYER = """
   // their own tap loaded it whole (tapped, kept across the load); a phone reopening the page lets nothing go.
   let byHand = true, resuming = false;             // how the page on screen was reached; a reading about to go on after a load
   let tapped = (() => { try { const at = +sessionStorage.getItem('colony-hand') || 0; sessionStorage.removeItem('colony-hand'); return Math.abs(Date.now() - at) < 10e3; } catch (e) { return false; } })();
-  function setFollow(yes, why) {
+  function setFollow(yes, why, asked) {
     if (yes && mode() === 'audio') try { localStorage.setItem('automode', 'both'); } catch (e) {}
     put('follow', !!yes); log('follow', yes ? 'on' : 'off: ' + (why || 'tapped'));
-    changed(); if (yes) showHere();
+    changed(); if (yes) showHere(asked);
+  }
+  // The person's tap on Follow goes there whatever still holds the page for the reading's own moves (a list left in
+  // focus, a scroll just ended, the seconds after a send). Unsent words on a page it would leave are said first, and a
+  // second tap goes: a tap never does nothing.
+  let warned = 0;
+  function tapFollow() {
+    const at = document.activeElement; if (at && at.matches && at.matches('input, textarea, select')) at.blur();
+    const here = view && N && String(view.key) === String(N.p), tell = gc.hidden ? document.getElementById('chatheld') : gsaid;
+    if (N && !N.document && !here && typedHere() && tell && Date.now() - warned > 8000) {
+      const words = 'This page has words you haven’t sent. Tap again to leave it.';
+      warned = Date.now(); tell.hidden = false; tell.textContent = words; placed();
+      after(() => { if (tell.textContent === words) { tell.textContent = ''; if (tell !== gsaid) tell.hidden = true; placed(); } }, 8000);
+      return; }
+    warned = 0;
+    if (view && view.asked) view.asked();
+    setFollow(true, '', true);
   }
   const live = () => !!N && !N.document && ((playing && !paused) || resuming);
   const arrived = (key) => { if (byHand && following() && (tapped || live()) && !(N && !N.document && String(key) === String(N.p)))
@@ -6748,7 +6781,7 @@ PLAYER = """
   on(document, 'keydown', (ev) => { if (ev.key === 'Escape' && !sheet.hidden) shutSheet(); });
   on($('.cphold'), 'click', () => (!playing || paused) && missed() ? openGap() : hold(playing ? !paused : false));
   on($('.cpnext'), 'click', skip); on($('.cpbefore'), 'click', previous);
-  bar.querySelectorAll('.cpfollow').forEach((b) => on(b, 'click', () => setFollow(true)));
+  bar.querySelectorAll('.cpfollow').forEach((b) => on(b, 'click', tapFollow));
   on($('.cpdocrows'), 'click', (ev) => { const b = ev.target.closest('button[data-start]'); if (b) documentSection(+b.dataset.start); });
   on($('.cpdocstop'), 'click', () => { if (N && N.document) replyDone(); });
   on($('.cpchips'), 'click', (ev) => { const b = ev.target.closest('button'); if (!b) return;
@@ -7385,10 +7418,11 @@ PLAYER = """
     const current = N && N.document ? back && back.N : N; put('linenow', current ? {N: current, S: S && {direct: S.direct, want: [...S.want], play: [...S.play], auto: [...S.auto], begun: [...S.begun]}, rerun,
     interrupted: why === 'phone', sounding: N && N.document ? !!(back && back.sounding) : playing && !paused, saved: Date.now()} : null); };
   const P = window.colonyPlayer = {
-    document: readDocument, documentSection, setFollow, sentence: currentSentence, autoPaused, setAutoPaused,
+    document: readDocument, documentSection, setFollow, sentence: (p, k) => currentSentence(p, k) || heldSentence(p, k), autoPaused, setAutoPaused,
     busy: () => !!N || resting > 0, placed, placeSoon: soon, rate, following, mode, auto: aloud, unlock: prime, poke, hold, skip, preview, recipientPicker,
     queued, queueReply,
     writing: () => writing() || unsent(),
+    typing: () => boxed() || composing.size > 0,
     writtenFor: () => aloud() ? 'auto' : writingSince ? Date.now() - writingSince : 0,   // Auto on: a send leaves every reply to be read
     setRate(r) { try { localStorage.setItem('pace', r); } catch (e) {} anew(false);
       fetch('/chat/pace', {method: 'POST', body: new URLSearchParams({r})}).catch(() => {}); },
@@ -7398,8 +7432,8 @@ PLAYER = """
       if (back && belongs(back.N)) back.N.kvoice = v;
       if (N && belongs(N) && N.kvoice !== v) { N.kvoice = v; save(); anew(true); } },
     attach(v) { view = v; arrived(v.key); changed();    // another project's chat, reached by hand: follow lets go
-      const s = N && N.blocks[N.j];                     // arrived at the chat being read: there, at once
-      if (s && playing && following() && !N.document && String(N.p) === String(v.key)) showHere(); },
+      const s = N && N.blocks[N.j];                     // arrived at the chat being read: there, at once (held, where Follow brought it)
+      if (s && (playing || !byHand) && following() && !N.document && String(N.p) === String(v.key)) showHere(); },
     setMode(m) { try { localStorage.setItem('automode', m); } catch (e) {} draw(); if (view) view.mark(); heed(); humSync('a mode chosen'); },
     leave() { follow(null); view = null; },
     // Chat's ↩ while the player's box stands in for the page's: taken here (true), or left to the page's own box
@@ -10461,7 +10495,8 @@ CHAT = """
   const KOKORO = box.dataset.voice === '1', picker = document.getElementById('kvoice');
   let kvoice = picker ? picker.dataset.voice : 'am_echo';         // what it reads in: its own, or the colony's
   const view = {name: box.dataset.name, key, href: location.pathname + location.search, kokoro: KOKORO, get kvoice() { return kvoice; },
-    mark: () => mark(), focus: (k, go) => focus(k, go), follow: (k, said, back) => trace(k, said, back), followed: () => followed};
+    mark: () => mark(), focus: (k, go) => focus(k, go), follow: (k, said, back) => trace(k, said, back), followed: () => followed,
+    asked: () => { handScroll = false; clearTimeout(awayTimer); }};                       // a scroll before the tap is over
   // a section: one part of a reply as it was written, with its time
   const sec = (x) => ({t: x.dataset.t, k: x.dataset.k, at: x.dataset.at || '', text: plain([x])});
   // ▷ reads the reply it is under, and only that one: read back to the person's last message, the newest reply came
@@ -10499,15 +10534,20 @@ CHAT = """
     if (r && P.following()) { followed = {k, said}; shine(r); }
     const target = r || el;
     const nav = document.querySelector('nav'), under = nav && getComputedStyle(nav).position === 'sticky' ? nav.getBoundingClientRect().bottom : 0;
-    scrollReading(() => window.scrollBy({top: target.getBoundingClientRect().top - under - 12, behavior: 'smooth'})); };
+    // far off, at once: a long glide is cut short by any touch or redraw, and stops partway
+    const by = target.getBoundingClientRect().top - under - 12;
+    scrollReading(() => window.scrollBy({top: by, behavior: Math.abs(by) > innerHeight * 3 ? 'instant' : 'smooth'}));
+    // pictures above it may still be loading and push it off: looked at once more
+    clearTimeout(landed); landed = setTimeout(() => { if (P.following() && !handScroll && followed && followed.k === k && r) turnTo(k, followed.said, true); }, 1200); };
   // A part being read from further back than the turns shown (the person, Dec 9: a tap to go to the words being read
   // went nowhere): the chat is fetched back to its turn, kept so as it updates, and the page goes to it once it is there
-  const reach = (k) => { if (to === k) return;
-    to = k; tag = ''; moving = 0;
+  let reaching = '', landed = 0;
+  const reach = (k) => { if (reaching === k) return;
+    reaching = to = k; tag = ''; moving = 0;
     let tries = 0;
-    const look = () => { if (to !== k || !box.isConnected) return;
-      if (box.querySelector(`.say[data-k="${CSS.escape(k)}"]`)) return focus(k, true);
-      if (++tries <= 6) refresh().then(() => setTimeout(look, 400)); };       // a fetch already under way: once more
+    const look = () => { if (reaching !== k || !box.isConnected) return;
+      if (box.querySelector(`.say[data-k="${CSS.escape(k)}"]`)) { reaching = ''; return focus(k, true); }
+      if (++tries <= 6) refresh().then(() => setTimeout(look, 400)); else reaching = ''; };   // a fetch already under way: once more; not found, the next tap looks again
     look(); };
   // The sentence about to be heard, in Audio + text (the person, 2026-10-28: "if the sentence that is about to be read,
   // continues off the visible page then the page should adjust such that the first visible sentence in the viewer window
