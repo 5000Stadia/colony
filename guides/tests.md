@@ -16,6 +16,10 @@ fonts the pages use, any missing program (flowSmith's: from 19 failing groups of
 only by count: a missing browser can skip a whole class in silence (`DIR/passed` keeps the last 1,000 characters of each
 passing piece: end it with its summary and, where the runner doesn't name its tests, a digest of their list). Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
 
+Before trusting a new check, give it a case you know is good and one you know is bad, wrong in each direction that
+matters. A check that can't fail looks like coverage: one speed check ran on sample books that held no orders, and one
+data check refused readings that were too high and passed those 15 degrees too low. Comparing two files directly needs none.
+
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
 is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can
