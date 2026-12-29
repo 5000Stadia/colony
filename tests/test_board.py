@@ -23668,6 +23668,21 @@ class ReadingFollowTest(BoardBase):
         self.assertIn('PASS the sentence being read: no clock; scrolled away, it lets go; one tap goes back', result.stdout)
 
     @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
+    def test_phone_a_tap_on_follow_always_goes_to_the_sentence_being_read(self):
+        # the person, Dec 28: a row of taps that went nowhere. A list left in focus, unsent words, a reading held on a
+        # page opened since, taps that began the load again, and a scroll just before the tap each stopped it, unsaid
+        paragraphs = ''.join(
+            f'<p>Paragraph {i} opens with a quiet walk beside the river and a patient look at the hills. '
+            f'Current sentence number {i} follows the winding trail toward the distant lighthouse and its sheltered garden.</p>'
+            for i in range(1, 25))
+        base = self.serve_reading("<div class='msg'><section class='say' data-k='long' data-t='A'>"
+                                  + paragraphs + "</section></div><div style='height:1200px'></div>")
+        result = subprocess.run(['node', str(ROOT / 'tests/follow_tap_browser.js'), base], text=True,
+                                capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS a tap on Follow always goes to the sentence being read', result.stdout)
+
+    @unittest.skipUnless(os.environ.get('COLONY_BROWSER_TEST'), 'requires isolated Chrome/Playwright')
     def test_phone_the_sentence_glows_and_turns_up_before_it_reaches_the_thumb_button_or_the_player(self):
         # the person, Nov 19: the last line before a turn sat behind the player; and a soft glow, not a block
         self.check_phone_glow()
