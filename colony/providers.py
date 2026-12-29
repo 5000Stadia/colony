@@ -793,6 +793,10 @@ class Provider:
         """A finished pass, from its events and its out folder: {"text", "usage", "error"}."""
         raise NotImplementedError
 
+    def room_spent(self, events):
+        """What a pass that never finished had spent, from its events: a usage like room_result's, or None."""
+        return None
+
 
 REQUIRED = ("program", "site", "label", "instructions", "models", "efforts", "command", "wire", "wired", "classify")
 
@@ -1738,10 +1742,21 @@ class ClaudeCode(Provider):
     def room_result(self, events, out):
         last = next((e for e in reversed(events) if e.get("type") == "result"), None)
         if last is None:
-            return {"text": "", "usage": None, "error": "no result"}
+            return {"text": "", "usage": self.room_spent(events), "error": "no result"}
         if last.get("is_error"):
             return {"text": "", "usage": last.get("usage"), "error": str(last.get("result") or last.get("subtype") or "error")[:300]}
         return {"text": last.get("result") or "", "usage": last.get("usage"), "error": None}
+
+    def room_spent(self, events):
+        """PROVIDER: only the result event carries a run's whole usage, and a killed run never sends it. Each reply's
+        own usage comes on every part of it: counted once by message id, the latest standing."""
+        by_id = {}
+        for e in events:
+            m = e.get("message") or {}
+            if e.get("type") == "assistant" and m.get("usage") and m.get("id"):
+                by_id[m["id"]] = m["usage"]
+        keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+        return {k: sum(u.get(k) or 0 for u in by_id.values()) for k in keys} if by_id else None
 
     def conversation(self, payload):
         """Which conversation a hook ran in, and where it is kept: for a console that must be restarted."""

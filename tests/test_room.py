@@ -31,7 +31,10 @@ if prompt.startswith(%(screen)r):
 elif mode == "sleep":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     open(os.environ["FAKE_CALLS"] + ".child", "w").write(str(child.pid))
-    say(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="WebFetch", input=dict(url="https://slow.example/"))])))
+    say(dict(type="assistant", message=dict(id="r1", usage=dict(input_tokens=2, cache_read_input_tokens=100, output_tokens=1))))
+    say(dict(type="assistant", message=dict(id="r1", usage=dict(input_tokens=2, cache_read_input_tokens=100, output_tokens=9))))
+    say(dict(type="assistant", message=dict(id="r2", usage=dict(input_tokens=3, cache_creation_input_tokens=50, output_tokens=4),
+        content=[dict(type="tool_use", name="WebFetch", input=dict(url="https://slow.example/"))])))
     time.sleep(120)
 elif mode == "codex":
     say(dict(type="thread.started", thread_id="t"))
@@ -191,6 +194,9 @@ class Room(unittest.TestCase):
         self.assertEqual((out["status"], out["text"]), ("hung", ""))
         self.assertIn("no answer in 2s", out["error"])
         self.assertIn("WebFetch", out["error"], "what the log shows: its last tool call")
+        self.assertEqual(json.loads((Path(out["run_dir"]) / "result.json").read_text())["usage"],
+                         dict(input_tokens=5, cache_read_input_tokens=100, cache_creation_input_tokens=50, output_tokens=13),
+                         "what it had spent, each reply once at its latest count")
         child = int(Path(os.environ["FAKE_CALLS"] + ".child").read_text())
         for _ in range(50):
             try:

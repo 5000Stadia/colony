@@ -230,7 +230,7 @@ def _pass(p, prompt, model, effort, here, timeout, tools=True, spawn=None):
         last = found["tools"][-1] if found["tools"] else None
         why = (f"no answer in {timeout:g}s; {len(found['tools'])} tool calls logged"
                + (f", the last {last['tool']} {json.dumps(last.get('input'))[:200]}" if last else ""))
-        r = dict(text="", usage=None, error=why)
+        r = dict(text="", usage=p.room_spent(found["events"]), error=why)
     else:
         r = p.room_result(found["events"], here)
         if not r.get("error") and not r["text"].strip():
