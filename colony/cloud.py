@@ -348,12 +348,13 @@ def save(out, state):
         machines.append({"session": m.get("id"), "link": m.get("link"), "done": m.get("done", False), "turns": m.get("turns", 0),
                          "setup_exit": setup.get("exit"), "setup_seconds": setup.get("seconds"), "cores": setup.get("cores"),
                          "memory_gb": setup.get("memory_gb"), "pieces": len(m["pieces"]), "piece_seconds": round(sum(spent))})
-        if setup.get("exit"):
+        if setup.get("tail"):
             (out / f"setup-{len(machines)}.log").write_text(setup["tail"])
-    (out / "logs").mkdir(exist_ok=True)
     for r in have.values():
-        if r["exit"]:
-            (out / "logs" / (re.sub(r"[^\w.-]", "_", r["name"]) + ".log")).write_text(r["tail"])
+        if r.get("tail"):
+            where = out / ("logs" if r["exit"] else "passed")
+            where.mkdir(exist_ok=True)
+            (where / (re.sub(r"[^\w.-]", "_", r["name"]) + ".log")).write_text(r["tail"])
     complete = not missing and all(m["done"] for m in machines)
     result = {"complete": complete, "commit": state["commit"], "label": state["label"], "missing": missing,
               "minutes": round((state.get("ended", time.time()) - state["began"]) / 60, 1), "machines": machines,
@@ -409,7 +410,7 @@ def report(out, r):
         print(f"and {len(bad) - 12} more failed pieces")
     if r["missing"]:
         print("NOT COMPLETE, no result for: " + ", ".join(r["missing"][:12]) + (" …" if len(r["missing"]) > 12 else ""))
-    print(f"Everything: {out}/results.json, failed pieces' logs in {out}/logs. The sessions stay on claude.ai until deleted there.")
+    print(f"Everything: {out}/results.json, failed pieces' logs in {out}/logs, the end of each passing one's in {out}/passed. The sessions stay on claude.ai until deleted there.")
     return 3 if not r["complete"] else 1 if bad else 0
 
 

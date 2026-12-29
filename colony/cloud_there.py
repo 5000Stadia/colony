@@ -27,6 +27,7 @@ USER = json.loads(JOB.read_text())["user"] if JOB.exists() else "tester"
 WAIT = 540
 BLOCK = 22000                          # a tool's output is cut there at about 30,000 characters
 TAIL = 3500
+PASS_TAIL = 1000                       # enough for a summary to compare by, or a digest of the tests run
 
 
 def packed(records):
@@ -116,9 +117,10 @@ def record(name, code, seconds, log):
     text = Path(log).read_text(errors="replace")
     lines = [x.strip() for x in text.splitlines() if x.strip()]
     result = [x for x in lines if re.search(r"\d+ (passed|failed|error)", x)]
-    r = {"name": name, "exit": code, "seconds": seconds, "last": (result or lines or [""])[-1].strip("= ")[:300]}
+    r = {"name": name, "exit": code, "seconds": seconds, "last": (result or lines or [""])[-1].strip("= ")[:300],
+         "tail": text[-TAIL if code else -PASS_TAIL:]}
     if code:
-        r["failed"], r["tail"] = failed_tests(text), text[-TAIL:]
+        r["failed"] = failed_tests(text)
     return r
 
 

@@ -115,6 +115,7 @@ class CloudRun(unittest.TestCase):
         self.assertEqual({n: p["exit"] for n, p in got["pieces"].items()}, {"good": 0, "bad": 1})
         self.assertEqual(got["pieces"]["bad"]["failed"], ["tests/t.py::test_a[1 2]"])
         self.assertIn("1 failed in 2s", (self.out / "logs/bad.log").read_text())
+        self.assertEqual((self.out / "passed/good.log").read_text(), "x = 1\n")
         log = subprocess.run(["git", "-C", str(self.out / "sent"), "log", "--all", "--format=%ae %s"], capture_output=True, text=True)
         self.assertEqual(log.stdout.split("\n")[0], "colony@users.noreply.github.com A prepared test run")
         self.assertEqual(log.stdout.count("\n"), 1)

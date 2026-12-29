@@ -13,7 +13,8 @@ their authors' names and addresses), a path written in full, fonts (page heights
 expected in an offline cache. A failure there is worth reading even when it passes here: another computer's timing
 can show real races. Most differences go when `--setup` puts this computer's own versions there first: the same Chrome, the
 fonts the pages use, any missing program (flowSmith's: from 19 failing groups of 99 to one). Compare by test id, not
-only by count: a missing browser can skip a whole class in silence. Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
+only by count: a missing browser can skip a whole class in silence (`DIR/passed` keeps the last 1,000 characters of each
+passing piece: end it with its summary and, where the runner doesn't name its tests, a digest of their list). Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
 
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
