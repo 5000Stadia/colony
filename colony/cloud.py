@@ -25,7 +25,7 @@ MOST = 100 << 20                       # what Claude Code sends without a git ho
 EVERY = 300                            # seconds between two readings
 QUIET = 14 * 60                        # a wait there prints within ten minutes: longer without a word is a machine gone quiet
 BLINK = 1                              # seconds between two looks at a screen
-NUDGES = 4                             # in a row, without a word in between
+NUDGES = 3                             # in a row, without a word in between
 WAIT = "python3 there.py wait"
 KEEP_ON = (f"Then run this exact foreground command with timeout 600000 ms, and repeat it until its last line begins with "
            f"finished: {WAIT}   (say nothing between repeats; never end your turn while its last line begins with waiting, "
@@ -120,7 +120,7 @@ def prepare(a, out):
     shutil.copy(a.setup, sent / "setup.sh")
     shutil.copy(Path(__file__).with_name("cloud_there.py"), sent / "there.py")
     shares = split(pieces, a.machines)
-    (sent / "job.json").write_text(json.dumps({"machines": shares, "at_once": a.at_once, "limit": a.limit}))
+    (sent / "job.json").write_text(json.dumps({"machines": shares, "at_once": a.at_once, "limit": a.limit, "user": a.user}))
     git(sent, "init", "-q", "-b", "main")
     git(sent, "add", "-A", "-f")
     git(sent, "-c", "user.name=colony cloud", "-c", "user.email=colony@users.noreply.github.com", "-c",
@@ -138,11 +138,12 @@ def clean_env():
 class Screen:
     """One run of the interactive program, on a tmux server of its own that goes when this ends."""
     def __init__(self, cwd, *args):
+        # The program scrolls a long conversation inside its own window, so the window is as tall as a whole run's.
         self.home = tempfile.mkdtemp(prefix="colony-cloud-", dir="/tmp")     # short: a socket's path has a limit
         line = "exec " + shlex.join(["claude", *args])
         subprocess.run(["tmux", "-S", f"{self.home}/s", "-f", "/dev/null", "start-server", ";", "set-option", "-g",
                         "history-limit", "200000", ";", "set-option", "-g", "remain-on-exit", "on", ";", "new-session", "-d",
-                        "-x", "400", "-y", "50", "-c", str(cwd), line], env=clean_env(), check=True, capture_output=True)
+                        "-x", "400", "-y", "2000", "-c", str(cwd), line], env=clean_env(), check=True, capture_output=True)
 
     def tmux(self, *args):
         return subprocess.run(["tmux", "-S", f"{self.home}/s", *args], capture_output=True, text=True, env=clean_env()).stdout
@@ -213,8 +214,8 @@ def conversation(out, session):
         s.key("C-o")
         if "Showing detailed transcript" not in s.until("Showing detailed transcript", seconds=30):
             return None, last_words(s.text())               # folded, it would hide what the commands printed
-        before = None
-        while (text := s.text(True)) != before:
+        before, end = None, time.time() + 30
+        while (text := s.text(True)) != before and time.time() < end:
             before = text
             time.sleep(BLINK)
         return text, ""
@@ -224,10 +225,10 @@ def blocks(text):
     """{number: records} of the result blocks a screen shows whole, their wrapped lines joined again."""
     found, lines = {}, text.splitlines()
     for i, line in enumerate(lines):
-        m = re.search(r"@@ (\d+) (\d+) (\d+) (\S+)\s*$", line)
+        m = re.search(r"@@ (\d+) (\d+) (\d+)(?: +(\S+))?\s*$", line)       # the screen may put all of the data on the next lines
         if not m:
             continue
-        k, crc, size, data = int(m[1]), int(m[2]), int(m[3]), m[4]
+        k, crc, size, data = int(m[1]), int(m[2]), int(m[3]), m[4] or ""
         for more in lines[i + 1:]:
             if len(data) >= size or not re.fullmatch(r"\s*[\w+/=]+\s*", more, re.A):
                 break
@@ -240,22 +241,28 @@ def blocks(text):
     return found
 
 
+def unread(m):
+    return [str(k) for k in range(1, m.get("total", 0) + 1) if str(k) not in m["blocks"]]
+
+
 def take(m, text, now):
-    """What one reading adds to a machine's record; returns what to tell a machine that has gone quiet, or None."""
+    """Count the runner's waits until it finishes. Reprinting a block never buys another wait."""
     m["blocks"].update({str(k): v for k, v in blocks(text).items()})
-    said = len(re.findall(r"@@ \d+ \d+ \d+ |waiting: \d+ of \d+ pieces|finished blocks=\d+", text))
-    if said != m["seen"]:
-        m.update(seen=said, changed=now, nudged=0)
     m["turns"] = max(m.get("turns", 0), len(re.findall(r"^\s*● ", text, re.M)))
-    over = re.findall(r"finished blocks=(\d+)", text)
-    lost = [k for k in range(1, int(over[-1]) + 1) if str(k) not in m["blocks"]] if over else []
-    m["done"] = bool(over) and not lost
-    if m["done"] or now - m["changed"] < (EVERY - 5 if over else QUIET):
+    if "total" not in m:
+        waits = len(re.findall(r"waiting: \d+ of \d+ pieces", text))
+        if over := re.findall(r"finished blocks=(\d+)", text):
+            m.update(total=int(over[-1]), changed=now, nudged=0)
+        elif waits > m["seen"]:
+            m.update(seen=waits, changed=now, nudged=0)
+    lost = unread(m)
+    m["done"] = "total" in m and not lost
+    delay = EVERY - 5 if lost else QUIET
+    if m["done"] or now - m["changed"] < delay + m["nudged"] * EVERY:
         return None
-    m["changed"] = now
     m["nudged"] += 1
     if lost:
-        return f"Run this and answer with one word, done: python3 there.py again {' '.join(map(str, lost))}"
+        return f"Run this and answer with one word, done: python3 there.py again {' '.join(lost)}"
     return f"The test run isn't finished. {KEEP_ON}"
 
 
@@ -293,7 +300,8 @@ def save(out, state):
     for r in have.values():
         if r["exit"]:
             (out / "logs" / (re.sub(r"[^\w.-]", "_", r["name"]) + ".log")).write_text(r["tail"])
-    result = {"complete": not missing, "commit": state["commit"], "label": state["label"], "missing": missing,
+    complete = not missing and all(m["done"] for m in machines)
+    result = {"complete": complete, "commit": state["commit"], "label": state["label"], "missing": missing,
               "minutes": round((state.get("ended", time.time()) - state["began"]) / 60, 1), "machines": machines,
               "pieces": {p: {k: v for k, v in have[p].items() if k not in ("name", "tail")} for p in wanted if p in have}}
     put("results.json", result)
@@ -302,23 +310,31 @@ def save(out, state):
 
 def follow(out, state):
     """Read every machine until each has said it all, or stays silent when spoken to."""
-    unread, rest = 0, EVERY / 5                       # the first readings come sooner: a small run is over by then
+    rest = EVERY / 5                              # the first readings come sooner: a small run is over by then
     while True:
-        for m in state["machines"]:
-            if m.get("done") or not m.get("id") or m["nudged"] > NUDGES:
+        for n, m in enumerate(state["machines"], 1):
+            if m.get("done") or not m.get("id"):
                 continue
             text, why = conversation(out, m["id"])
-            if text is None:
-                unread += 1
-                if unread > 5:
-                    raise Stop(f"Claude Code can't read the cloud computers back. Its screen says: {why}")
-                continue
-            unread = 0
-            word = take(m, text, time.time())
-            if word and m["nudged"] <= NUDGES:
+            now, finished = time.time(), "total" in m
+            word = take(m, text, now) if text is not None else None
+            if not finished and "total" in m:
+                print(f"cloud computer {n} finished, {len(m['blocks'])} of {m['total']} blocks read.", flush=True)
+            if not m.get("done") and (m["nudged"] > NUDGES or now - m["changed"] >= 30 * 60):
+                have = {r["name"] for block in m["blocks"].values() for r in block}
+                left = [p for p in m["pieces"] if p not in have]
+                missing = ", ".join(left[:5]) or "the final report"
+                if len(left) > 5:
+                    missing += f" and {len(left) - 5} more pieces"
+                if lost := unread(m):
+                    why = "block " + ", ".join(lost) + " still unread after retries"
+                print(f"cloud computer {n} is missing {missing}: {why or 'it went silent'}.", flush=True)
+                state["ended"] = now
+                return save(out, state)
+            if word:
                 nudge(out, m, word)
             save(out, state)
-        if all(m.get("done") or not m.get("id") or m["nudged"] > NUDGES for m in state["machines"]):
+        if all(m.get("done") or not m.get("id") for m in state["machines"]):
             state["ended"] = time.time()
             return save(out, state)
         time.sleep(rest)
@@ -340,7 +356,7 @@ def report(out, r):
     if r["missing"]:
         print("NOT COMPLETE, no result for: " + ", ".join(r["missing"][:12]) + (" …" if len(r["missing"]) > 12 else ""))
     print(f"Everything: {out}/results.json, failed pieces' logs in {out}/logs. The sessions stay on claude.ai until deleted there.")
-    return 3 if r["missing"] else 1 if bad else 0
+    return 3 if not r["complete"] else 1 if bad else 0
 
 
 def main(a):
@@ -368,7 +384,7 @@ def main(a):
             state = json.loads((out / "run.json").read_text())
             for m in state["machines"]:
                 if m.get("id") and not m.get("done"):
-                    m.update(nudged=0, changed=time.time())
+                    m.update(nudged=0, changed=time.time(), seen=0)
         return report(out, follow(out, state))
     except (Stop, OSError, subprocess.SubprocessError) as e:
         print(e)

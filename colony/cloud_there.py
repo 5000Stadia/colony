@@ -22,7 +22,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = Path(os.environ.get("CLOUD_OUT", "/var/tmp/colony-cloud"))
-USER = "tester"
+JOB = HERE / "job.json"
+USER = json.loads(JOB.read_text())["user"] if JOB.exists() else "tester"
 WAIT = 540
 BLOCK = 22000                          # a tool's output is cut there at about 30,000 characters
 TAIL = 3500
@@ -134,7 +135,7 @@ def kept():
 
 
 def share():
-    job = json.loads((HERE / "job.json").read_text())
+    job = json.loads(JOB.read_text())
     return job, job["machines"][int((OUT / "machine").read_text()) - 1]
 
 

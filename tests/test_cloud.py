@@ -162,9 +162,10 @@ class Parts(unittest.TestCase):
             cloud_there.say(1, block)
         whole = said.getvalue().strip()
         m = {"blocks": {}, "seen": 0, "changed": 0, "nudged": 0, "pieces": ["a"]}
-        cut = whole[:-3] + "\nfinished blocks=1\n"
-        self.assertIsNone(cloud.take(m, cut, 1000))
-        self.assertIn("again 1", cloud.take(m, cut, 1000 + cloud.EVERY))
+        cut = whole[:-3] + "\n"
+        end = "finished blocks=1\n"
+        self.assertIsNone(cloud.take(m, cut + end, 1000))
+        self.assertIn("again 1", cloud.take(m, cut + end, 1000 + cloud.EVERY))
         self.assertFalse(m["done"])
         with tempfile.TemporaryDirectory() as out:
             got = cloud.save(Path(out), {"commit": "c", "label": "", "began": 0, "machines": [m]})
@@ -172,8 +173,52 @@ class Parts(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cloud.report(Path(out), got), 3)
         wrapped = "\n".join(textwrap.wrap("  ⎿  " + whole, 60, subsequent_indent="     ", drop_whitespace=False))
+        for n in range(2, 9):                          # the same cut line printed again is no news: the asking comes to an end
+            cloud.take(m, cut * n + end, 1000 + n * cloud.QUIET)
+        self.assertGreater(m["nudged"], cloud.NUDGES)
         cloud.take(m, wrapped + "\n     finished blocks=1\n", 2000)
         self.assertTrue(m["done"])
+
+    def test_a_header_alone_on_its_line_keeps_the_whole_block(self):
+        rows = [{"name": "a", "exit": 1, "tail": os.urandom(3300).hex()}]
+        block = cloud_there.packed(rows)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cloud_there.say(8, block)
+        header = said.getvalue().split(block)[0].rstrip()
+        data = "\n".join("     " + row for row in textwrap.wrap(block, 390))
+        for spaces in ("", " " * 40):
+            self.assertEqual(cloud.blocks("  ⎿  " + header + spaces + "\n" + data), {8: rows})
+
+    def stalled(self, text):
+        machine = {"id": "s", "blocks": {}, "seen": 0, "changed": 0, "nudged": 0, "pieces": ["slow"]}
+        state = {"commit": "c", "label": "", "began": 0, "machines": [machine]}
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(said), patch.object(cloud, "time") as clock, \
+                patch.object(cloud, "conversation") as read, patch.object(cloud, "nudge") as ask:
+            clock.time.return_value = 0
+
+            def tick(seconds):
+                clock.time.return_value += seconds
+                self.assertLessEqual(clock.time(), 34 * 60)
+
+            clock.sleep.side_effect = tick
+            read.side_effect = lambda *_: (None, "no connection") if text is None else (text * (ask.call_count + 1), "")
+            result = cloud.follow(Path(out), state)
+            self.assertEqual(cloud.report(Path(out), result), 3)
+            self.assertLessEqual(ask.call_count, cloud.NUDGES)
+            if text is not None:
+                self.assertTrue(ask.called)
+        return said.getvalue()
+
+    def test_a_block_damaged_every_time_stops_even_if_the_machine_repeats_it(self):
+        said = self.stalled("@@ 1 123 8 abc\nfinished blocks=1\n")
+        self.assertEqual(said.count("computer 1 finished"), 1)
+        self.assertRegex(said, r"computer 1.*block 1.*unread")
+
+    def test_a_machine_gone_silent_stops_with_its_missing_piece(self):
+        self.assertRegex(self.stalled(""), r"computer 1.*slow.*silent")
+        self.assertRegex(self.stalled(None), r"computer 1.*slow.*no connection")
 
     def test_as_root_there_the_commands_run_as_the_ordinary_user(self):
         with patch.object(cloud_there.os, "geteuid", return_value=0):
