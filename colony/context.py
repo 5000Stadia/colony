@@ -1436,10 +1436,11 @@ def _tick(root, check):
             defer(root, job, str(err), unknown=dispatched)
 
 
-def move(root, to, *, automatic=None, automatic_kind='pace', requested=None):
+def move(root, to, *, automatic=None, automatic_kind='pace', requested=None, person=True):
     """Move the project's own agent to another program at a break (R189): its agent writes a
     carry-over; then its console stops, the project's program becomes `to`, and that program starts a
-    fresh conversation that takes the carry-over and recent exchanges at its first prompt."""
+    fresh conversation that takes the carry-over and recent exchanges at its first prompt. person: they asked for it,
+    as every move from the board is, so a lower score doesn't hold it."""
     from . import pool, usage
     to = providers.key(providers.get(to, strict=True))
     s = session(root)
@@ -1449,7 +1450,7 @@ def move(root, to, *, automatic=None, automatic_kind='pace', requested=None):
     if why:
         raise ValueError(f'{providers.get(to).label} has no room for it: {why}')
     if not automatic:
-        target, why = usage.lead_match(root, to, requested=requested)
+        target, why = usage.lead_match(root, to, requested=requested, person=person)
         if not target:
             raise ValueError(why)
     with locked(root):
@@ -1465,8 +1466,10 @@ def move(root, to, *, automatic=None, automatic_kind='pace', requested=None):
             st['job']['automatic_kind'] = automatic_kind
             if due_refresh:
                 st['job']['refresh_due'] = True
-        elif requested is not None:
-            st['job']['requested_pick'] = requested
+        else:
+            st['job']['person'] = person
+            if requested is not None:
+                st['job']['requested_pick'] = requested
         st.pop('retry_after', None)
         atomic_json(file(root), st)
     return st['job']
@@ -1671,7 +1674,7 @@ def _move(root, job, s):
         if target != to:
             return defer(root, job, f'Automatic move deferred: {why}')
     else:
-        target, why = usage.lead_match(root, to, requested=job.get('requested_pick'))
+        target, why = usage.lead_match(root, to, requested=job.get('requested_pick'), person=job.get('person', False))
         if target != to:
             return defer(root, job, f'Move deferred: {why}')
     changes = {'provider': to}

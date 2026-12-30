@@ -17373,6 +17373,8 @@ class UsagePageTest(BoardBase):
         self.assertEqual(pacing.throttle_line(s, now, {}), ("Idle. No projects are waiting between turns.", False))
         self.assertEqual(pacing.throttle_line(dict(s, throttle_enabled=False), now, holds),
                          ("Off. Automatic turns start as soon as they can.", False))
+        self.assertEqual(pacing.throttle_line(dict(s, throttle_by={"codex": False}), now, {}),
+                         ("Idle. No projects are waiting between turns. Only Claude Code's week is kept on pace.", False))
         self.assertEqual(pacing.turbo_line("codex", s, now, self.turbo_state),
                          ("Active now because the week is behind pace.", True))
         self.assertEqual(pacing.turbo_line("codex", s, now, {"codex": dict(at=now, on=False, why="on pace")}),
@@ -17500,6 +17502,13 @@ class UsagePageTest(BoardBase):
             self.assertEqual(pool.reset_plan("claude")["remaining"], 1)
         pool.mark_early("claude", False)
         self.assertFalse(pool.early("claude"))
+
+    def test_settings_keep_each_programs_throttle_and_an_older_page_leaves_them(self):
+        from colony import pacing
+        pacing.save_options({"throttle_enabled": "on", "throttle_programs": "on", "throttle_claude": "on"})
+        self.assertEqual(board.registry()["settings"]["throttle_by"], {"claude": True, "codex": False})
+        pacing.save_options({"throttle_enabled": "on"})
+        self.assertEqual(board.registry()["settings"]["throttle_by"], {"claude": True, "codex": False})
 
     def test_usage_forms_save_through_options_without_changing_other_settings(self):
         from colony import pool

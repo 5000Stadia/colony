@@ -725,11 +725,30 @@ class ContextTest(unittest.TestCase):
         with patch.object(pool, 'agent_room', return_value=None):
             for pick in ({'model': 'destination', 'effort': 'low'}, {'model': 'missing', 'effort': 'high'}):
                 with self.assertRaisesRegex(ValueError, 'comparable|unavailable'):
-                    context.move(self.root, 'claude', requested=pick)
+                    context.move(self.root, 'claude', requested=pick, person=False)
             rows[1]['version'] = '4'
             with self.assertRaisesRegex(ValueError, 'comparable'):
-                context.move(self.root, 'claude')
+                context.move(self.root, 'claude', person=False)
             self.assertNotIn('job', context.read(context.file(self.root)))
+
+    def test_a_move_the_person_asked_for_goes_through_whatever_the_scores_say(self):
+        from colony import pool
+        rows = self.lead_market()
+        rows[1]['value'] = 40
+        with patch.object(pool, 'agent_room', return_value='its week is used up'), \
+                self.assertRaisesRegex(ValueError, 'used up'):
+            context.move(self.root, 'claude')
+        with patch.object(pool, 'agent_room', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'unavailable'):
+                context.move(self.root, 'claude', requested={'model': 'missing', 'effort': 'high'})
+            job = context.move(self.root, 'claude')
+            job.update(phase='moving', carry='Continue the invoice.')
+            atomic_json(context.file(self.root), {'job': job})
+            rows[1]['value'] = None      # no score at all by the time the carry is written
+            with patch.object(console, 'forget_conversation'), patch.object(console, 'reload'), \
+                    patch.object(board, 'deploy'), patch.object(context, 'first_word'):
+                context._move(self.root, job, self.s)
+        self.assertEqual(board.project_settings(self.root)[0]['provider'], 'claude')
 
     def test_a_move_rechecks_the_actual_scores_after_the_carry_before_changing_anything(self):
         from colony import lead_moves, pool, usage
@@ -751,7 +770,7 @@ class ContextTest(unittest.TestCase):
                         provider='codex', window='weekly', moving='claude', resets_at=time.time() + 86400)
                 rows[1]['value'] = 58
                 job = context.move(self.root, 'claude', automatic=None if kind == 'hand' else 'room',
-                                   automatic_kind=kind)
+                                   automatic_kind=kind, person=False)
                 job.update(phase='moving', carry='Continue the invoice.')
                 atomic_json(context.file(self.root), {'job': job})
                 rows[1]['value'] = value
@@ -808,9 +827,9 @@ class ContextTest(unittest.TestCase):
         board.project_settings(self.root, {'model': 'source', 'effort': 'high'})
         requested = {'model': 'destination', 'effort': 'high'}
         with self.assertRaisesRegex(ValueError, '58, below 61'):
-            context.move(self.root, 'claude', requested=requested)
+            context.move(self.root, 'claude', requested=requested, person=False)
         rows[1]['value'] = 61
-        job = context.move(self.root, 'claude', requested=requested)
+        job = context.move(self.root, 'claude', requested=requested, person=False)
         self.assertEqual(board.project_settings(self.root)[1]['model'], 'source')
         job.update(phase='moving', carry='Continue the invoice.')
         atomic_json(context.file(self.root), {'job': job})

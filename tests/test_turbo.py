@@ -1527,6 +1527,29 @@ class ThrottleTest(TurboBase):
             self.assertEqual(pool.week_position("claude", self.now)["position"], 0)
             self.assertGreater(pool.week_position("claude", self.now + 1)["position"], 40)
 
+    def test_a_program_turned_off_is_spent_as_it_comes_and_the_other_still_keeps_pace(self):
+        other = self.project("other", "codex")
+        self.finish(other, self.now, 4 * HOUR)
+        alone = {"claude": {str(self.root): 1.0}, "codex": {str(other): 1.0}}
+        self.patch(tokens, "project_dollars", lambda roots, since, now: {
+            root: {key: cost} for key, spent in alone.items() for root, cost in spent.items()})
+        throttle.tick(self.now)
+        self.assertEqual(set(throttle.load()["projects"]), {str(self.root), str(other)})
+        board.set_setting("throttle_by", "codex=off")
+        throttle.tick(self.now)
+        self.assertEqual(set(throttle.load()["projects"]), {str(self.root)})
+        self.assertEqual(set(self.status()["weeks"]), {"claude"})
+        # The other's spare or spent week no longer moves the line this one is held to.
+        self.readings["codex"] = reading(1, 4.1, self.now)
+        throttle.tick(self.now)
+        self.assertTrue(self.status())
+        board.set_setting("throttle_by", "claude=off,codex=off")
+        throttle.tick(self.now)
+        self.assertFalse(throttle.load()["projects"])
+        with self.assertRaises(KeyError):
+            board.set_setting("throttle_by", "gemini=off")
+        self.assertRegex(self.cli("settings").stdout, r"throttle_by +claude=off,codex=off")
+
     def test_last_day_gasses_out_on_schedule_and_counts_only_an_early_overrun(self):
         self.resets = self.now + 12 * HOUR
         self.read_at(self.now, used=96)

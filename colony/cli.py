@@ -2265,7 +2265,7 @@ def cmd_settings(a):
         shown = (("on" if v else "off") if isinstance(v, bool) else ", ".join(v or providers.PROVIDERS) if k == "providers"
                  else ", ".join(f"{f}={c['model']}:{c['effort']}" for f, c in v.items()) or "(from the benchmark cards)"
                  if k == "consultants" else ",".join(f"{f}={'on' if v.get(f, True) else 'off'}" for f in providers.PROVIDERS)
-                 if k == "turbo_by" else board._week_text(v) or "(none)" if k == "week_pause"
+                 if k in ("turbo_by", "throttle_by") else board._week_text(v) or "(none)" if k == "week_pause"
                  else "24 hours" if k == "scratch_clear" and v == 1 else f"{v} days" if k == "scratch_clear" and v
                  else "off" if k == "scratch_clear" else v or "(colony Auto)")
         print(f"{k:14} {str(shown):28} {board.setting_help(k)}")
@@ -2879,9 +2879,10 @@ def cmd_program(a):
     if a.program not in providers.PROVIDERS:
         raise SystemExit(f"colony program: one of {', '.join(providers.PROVIDERS)}")
     try:
-        context.move(root, a.program)
+        context.move(root, a.program, person=bool(a.words.strip()))
     except ValueError as err:
-        raise SystemExit(f"colony program: {err}")
+        raise SystemExit(f"colony program: {err}" + ("" if a.words.strip() else
+                         '\nIf the person asked for this move, their word settles the score: add --words "what they said"'))
     print(f"{root.name} moves to {providers.get(a.program).label} at its next break: its agent writes a carry-over, "
           "then its console starts there and takes up the conversation")
     return 0
@@ -3442,6 +3443,7 @@ def main(argv=None):
 
     p = sub.add_parser("program", help="move a project's own agent to another program at its next break (R189)")
     p.add_argument("name"); p.add_argument("program")
+    p.add_argument("--words", default="", help="the person asked for this move: what they said (a lower-scoring main model is then no bar)")
     p.set_defaults(fn=cmd_program)
     p = sub.add_parser("turbo", help="each program's pace this week, and what turbo is doing about it")
     p.add_argument("--reminder-trial", metavar="PROGRAM",

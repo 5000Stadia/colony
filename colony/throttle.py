@@ -44,6 +44,11 @@ def enabled(settings, now):
     return settings.get("throttle_enabled", True) and not off_until(settings, now)
 
 
+def keeps_pace(key, settings):
+    """Whether Throttle keeps this program's week on pace. One turned off is spent as it comes."""
+    return settings.get("throttle_by", {}).get(key, True)
+
+
 def project_enabled(root):
     return board.project_settings(root)[0]["throttle_enabled"]
 
@@ -223,6 +228,8 @@ def tick(now=None):
     if enabled(reg["settings"], now):
         state = turbo.load()
         for key, provider in providers.PROVIDERS.items():
+            if not keeps_pace(key, reg["settings"]):
+                continue
             if not providers.usable(provider) or not (week := pool.week_position(key, now)) or not week["capacity"]:
                 continue
             if week["phase"] == "pool" and turbo.pushing(key, state, reg["settings"], now) and week["position"] >= 0:

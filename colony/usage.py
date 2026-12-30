@@ -1128,9 +1128,10 @@ def lead_scores(source, mine, other, theirs):
             scores.get((other, theirs["model"], theirs.get("effort"))))
 
 
-def lead_match(root, other, *, automatic=False, requested=None, level=False):
+def lead_match(root, other, *, automatic=False, requested=None, level=False, person=False):
     """Check the main pick the destination will actually launch, including a Settings choice of Auto. level: it must
-    score at least as high as this lead, with no allowance."""
+    score at least as high as this lead, with no allowance. person: they asked for this move, so its score is theirs
+    to weigh and only a pick that can't launch turns it down."""
     from . import pool, providers, selection
     source = providers.key(providers.of(root))
     destination = providers.get(other).label
@@ -1142,8 +1143,10 @@ def lead_match(root, other, *, automatic=False, requested=None, level=False):
     if not pin.get("model"):
         pin = selection.pin_of(None, "main", other)
     try:
-        mine = selection.main(root)
         theirs = selection.resolve(other, "main", pin, root)
+        if person:
+            return other, "the person asked for this move"
+        mine = selection.main(root)
         home, score = lead_scores(source, mine, other, theirs)
     except selection.Unavailable as err:
         return None, str(err)

@@ -24,6 +24,9 @@ def save_options(form, *, partial=False):
         if by_program:
             current = {k: "on" if v else "off" for k, v in board.registry()["settings"]["turbo_by"].items()}
             changes["turbo_by"] = ",".join(f"{k}={v}" for k, v in (current | by_program).items())
+        if "throttle_programs" in form:
+            changes["throttle_by"] = ",".join(f"{k}={form.get(f'throttle_{k}', 'off')}"
+                                              for k, p in providers.PROVIDERS.items() if providers.usable(p))
         for key, value in changes.items():
             try:
                 board.set_setting(key, value)
@@ -50,8 +53,12 @@ def throttle_line(settings, now, holds):
         return "Off. Automatic turns start as soon as they can.", False
     if until := throttle.off_until(settings, now):
         return f"Off until {usage.when(until)}.", False
+    paced = [p.label for k, p in providers.PROVIDERS.items() if providers.usable(p) and throttle.keeps_pace(k, settings)]
+    if not paced:
+        return "Off for every program. Automatic turns start as soon as they can.", False
     if not holds:
-        return "Idle. No projects are waiting between turns.", False
+        only = f" Only {paced[0]}'s week is kept on pace." if len(paced) == 1 else ""
+        return "Idle. No projects are waiting between turns." + only, False
     count = len(holds)
     line = f"Holding {count} project{'s' if count != 1 else ''} between turns"
     weeks = max(holds.values(), key=lambda h: h["at"])["weeks"]

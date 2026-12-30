@@ -404,7 +404,7 @@ DEFAULT_SETTINGS = {"providers": None, "provider": "claude", "remote": False, "l
                     "permissions": "all", "consult": True, "consultants": {},
                     "safe_pause": 98, "auto_update": True, "model_adoption": "automatic",
                     "helper_models": {}, "auto_balance": 3, "remote_by": {}, "safe_pause_session": 99, "turbo_by": {},
-                    "turbo_until": {}, "throttle_enabled": True, "throttle_until": 0,
+                    "turbo_until": {}, "throttle_enabled": True, "throttle_until": 0, "throttle_by": {},
                     "notice_silences": {}, "notice_answers": {},
                     "tailscale": "", "tailscale_lan_before": None, "repair_provider": "",
                     "dev_mode": True, "backup": "", "week_pause": {}, "read_aloud": True, "voice_ahead": False, "dev_bar": True,
@@ -426,6 +426,7 @@ SETTING_HELP = {
     "repair_provider": "one optional native repair connection for this Colony installation, independent of project cards (codex, or off)",
     "safe_pause_session": "% of a 5-hour session window at which projects wind down until it resets; never later than safe_pause (off: as safe_pause)",
     "turbo_by": "turbo for each program, as claude=on,codex=on (on unless turned off): when its weekly use runs behind pace, or its last day would leave room at the reset, its projects with queued work are turned up as each one ticks",
+    "throttle_by": "the programs whose week Throttle keeps on pace, as claude=on,codex=off (on unless turned off): one turned off is spent as it comes, and never makes a project wait",
     "throttle_enabled": "pace automatic turns when weekly usage runs ahead, including helper usage (on by default)",
     "lan": "the board answers every device on your home network, not only this machine (off: your phone reaches it through Tailscale or the Claude app)",
     "messaging": "project agents can message each other (colony send, colony reply)",
@@ -562,9 +563,9 @@ def set_setting(key, value):
         reg['settings'][key] = value
         for field in ('model', 'effort'):
             reg['settings'][field] = (saved.get(value) or {}).get(field) or ''
-    elif key in ("remote_by", "turbo_by"):
-        # Each program's own: its default for new projects' remote reach (one not named follows `remote`), or
-        # whether turbo turns its projects up (one not named does).
+    elif key in ("remote_by", "turbo_by", "throttle_by"):
+        # Each program's own: its default for new projects' remote reach (one not named follows `remote`),
+        # whether turbo turns its projects up, or whether Throttle paces its week (one not named: yes).
         from .providers import PROVIDERS
         chosen = {}
         for pair in (x.strip() for x in str(value).split(",") if x.strip()):
@@ -16027,7 +16028,10 @@ def settings_page(reg):
                               f"<button class='quiet' name='program' value='{k}'>Resume automatic Turbo for {e(p.label)}</button></form>")
     throttle_fields = own(
         f"<label id='throttle'><input type='checkbox' name='throttle_enabled' value='on'{check('throttle_enabled')}> "
-        "Throttle for all projects<input type='hidden' name='throttle_enabled' value='off'></label>") + save
+        "Throttle for all projects<input type='hidden' name='throttle_enabled' value='off'></label>"
+        "<input type='hidden' name='throttle_programs' value='on'>" + "".join(
+            f"<label><input type='checkbox' name='throttle_{k}' value='on'{' checked' if s['throttle_by'].get(k, True) else ''}> "
+            f"Keep {e(p.label)}'s week on pace</label>" for k, p in pv.PROVIDERS.items() if pv.usable(p))) + save
     if until := throttle.off_until(s, at):
         throttle_fields += ("<form class='turbo-resume' method='post' action='/throttle/resume'>"
                             f"<span>Throttle is off until {e(usage.when(until))}.</span>"

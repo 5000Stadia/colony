@@ -217,7 +217,7 @@ And [GUIDE.md](GUIDE.md): what measured tests showed about running long projects
   they expire. At each weekly reset a message says so, and whether that week looks like one to use a reset. Main agents
   stay where they are, and one moved because a week ran short comes back once that week resets.
   The pacing controls show when Throttle or Turbo is active, what each setting does
-  and how to change it. Throttle checks weekly pace after the first hour. When usage runs ahead, it spaces
+  and how to change it. Throttle checks weekly pace after the first hour, for the programs you choose in Settings. When usage runs ahead, it spaces
   automatic turns using the work of the main agent and its helpers. Current work continues and your messages
   go through immediately. Colony recalculates about once a minute. After a full usage scan, gaps between
   replies within a turn count toward the wait, allowing a minute for each new burst. Task reports during
