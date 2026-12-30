@@ -10,11 +10,17 @@ is in DIR. Quick tests, timing checks and what needs this computer's own program
 project's first cloud run with the same commit's run here before a release rests on one, and explain each difference.
 What differed in the first comparison: files outside the tree or left out, old commits (`--history REV …` sends them, with
 their authors' names and addresses), a path written in full, fonts (page heights, print, text read from a PDF), a newer Chrome, packages
-expected in an offline cache. A failure there is worth reading even when it passes here: another computer's timing
-can show real races. Most differences go when `--setup` puts this computer's own versions there first: the same Chrome, the
-fonts the pages use, any missing program (flowSmith's: from 19 failing groups of 99 to one). Compare by test id, not
+expected in an offline cache. For a run a release rests on, `--setup` puts this computer's own versions there first: the
+same Chrome, the fonts the pages use, any missing program (flowSmith's: from 19 failing groups of 99 to one). Compare by test id, not
 only by count: a missing browser can skip a whole class in silence (`DIR/passed` keeps the last 1,000 characters of each
 passing piece: end it with its summary and, where the runner doesn't name its tests, a digest of their list). Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
+
+It's worth giving every project one whole run on a cloud computer left as it comes, installing only what the project's own
+instructions name, and another before a release that changed pages, print or installing (those tests alone will do). A second
+computer shows what leans on this one, and matching its fonts and versions hides that. Read each failure there as a
+possible fault in the product before calling it the setup's: in one project, tests that passed here
+and failed there led to printed totals running together, a phone page cut off and a record saved by the wrong button. It is Linux and Chrome as well, so
+it says nothing about an iPhone or Windows.
 
 Before trusting a new check, give it a case you know is good and one you know is bad, wrong in each direction that
 matters. A check that can't fail looks like coverage: one speed check ran on sample books that held no orders, and one
