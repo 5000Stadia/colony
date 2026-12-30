@@ -4,8 +4,9 @@ Brief a helper with what it owns and where it ends; it reports as it goes rather
 file build side by side (none of 41 such pairs conflicted); items that share one wait their turn. There is no set
 number: start each ready item you are confident won't cause trouble (a shared file, a result it needs first, more
 reports than you can review well). The week is colony's to guard: it places each helper by what is left of each
-program's week and holds new automatic turns when every week a project can use would run out early. Run test suites
-through `colony run --cpus N -- CMD` so the machine's cores are shared among every project's runs. Review each result
+program's week and holds new automatic turns when every week a project can use would run out early. Run test suites,
+and other computing that keeps cores busy for minutes (a simulation, an analysis), through `colony run --cpus N -- CMD`
+so the machine's cores are shared among every project's runs. Review each result
 before it lands, have each commit only its own paths, and when one lands, tell the helpers still running what changed.
 Return review fixes to the builder where possible. Resume a native helper or tell a running handed helper with
 `colony hand --tell JOB "line"`. A completed hand cannot resume. Continue from its report and branch yourself for

@@ -26,6 +26,10 @@ Before trusting a new check, give it a case you know is good and one you know is
 matters. A check that can't fail looks like coverage: one speed check ran on sample books that held no orders, and one
 data check refused readings that were too high and passed those 15 degrees too low. Comparing two files directly needs none.
 
+When a touch test fails now and then, don't settle it by repeating it: record the time each event was made beside the
+time the page handled it, and check what was saved. In one project that showed a swipe quietly moving a visit by 75
+minutes, after twenty swipes that passed; in another, that only the test was at fault.
+
 Keep a handle to each server or worker you start and stop that child in cleanup. If you must use a saved PID,
 verify its start time and run directory against what you recorded at launch before signalling it. If ownership
 is uncertain, leave it running and report it. Matching a name or command line with `pkill` or `killall` can
