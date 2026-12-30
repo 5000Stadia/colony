@@ -52,7 +52,8 @@ roadmap are, any list of known faults, and the brief below as it stands. Don't s
 > the user does, expects and gets, in plain words; the files and lines it rests on; the quickest way to confirm it; how
 > soon an ordinary user meets it (first day, first month, rarely); the roadmap item it came in with, if the history
 > shows it; how sure you are and what you haven't seen. Leave out what is on the roadmap or the known list, style,
-> speed, and faults inside a single piece. You run nothing and change nothing.
+> speed, and faults inside a single piece. If you are sure of others of this kind, list them after the five, a line each. You run
+> nothing and change nothing.
 
 Confirm each one the quick way before fixing anything. What stops someone or harms their records is fixed in this
 version; the rest goes in the next. Under `## Product reading` in the details of the item that called for it, keep a row
