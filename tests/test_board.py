@@ -9084,7 +9084,7 @@ class PinTest(BoardBase):
             self.assertIn("<b>Try:</b> drag the hour slider", page)
             shot = urllib.request.urlopen(f"http://127.0.0.1:{port}/showcase/open?n=plants&id={xs['The London street at night']['id']}")
             self.assertEqual(shot.headers["Content-Type"], "image/png")
-            self.assertEqual(shot.headers["Content-Security-Policy"], "sandbox allow-scripts",
+            self.assertEqual(shot.headers["Content-Security-Policy"], board.SANDBOX,
                              "a project's file runs as no origin: what it posts back is refused")
             forged = urllib.request.Request(f"http://127.0.0.1:{port}/showcase/comment", headers={"Origin": "null"},
                                             data=urllib.parse.urlencode(dict(p=0, id="x", text="forged")).encode())
@@ -9200,7 +9200,7 @@ class ReaderTest(BoardBase):
         _, headers, _ = self.fetch(links[0] + "&option=two", follow=False)
         self.assertEqual(headers["Location"], location + "?option=two")
         status, headers, page = self.fetch(location + "?option=two")
-        self.assertEqual((status, headers["Content-Security-Policy"]), (200, "sandbox allow-scripts"))
+        self.assertEqual((status, headers["Content-Security-Policy"]), (200, board.SANDBOX))
         self.assertIn("window.colony={send:", page)
         row = board.pin_row(0, project, pin)
         self.assertIn("aria-label='Download May review'", row)
@@ -9270,7 +9270,11 @@ class ReaderTest(BoardBase):
         self.assertEqual((status, headers["Content-Type"], headers["Content-Security-Policy"]), (200, "application/pdf", None),
                          "a PDF to the browser's own viewer, unsandboxed: a phone's viewer is a plugin a sandbox refuses")
         _, headers, page = self.fetch("/open?n=plants&f=page.html")
-        self.assertEqual(headers["Content-Security-Policy"], "sandbox allow-scripts", "a page runs as no origin")
+        self.assertEqual(headers["Content-Security-Policy"], board.SANDBOX, "a page runs as no origin")
+        words = board.SANDBOX.split()
+        self.assertNotIn("allow-same-origin", words, "never as the board itself")
+        for word in ("allow-downloads", "allow-popups", "allow-popups-to-escape-sandbox"):
+            self.assertIn(word, words, "a link that saves a file or opens a new tab works when tapped")
         self.assertIn("window.colony={send:", page, "with colony.send, as Chat gives it")
         _, _, folder = self.fetch("/open?n=plants&f=docs")
         self.assertIn("<a class='frow' href='/open?n=plants&amp;f=docs/shots'>📁 shots/</a>", folder, "a folder lists what is in it")

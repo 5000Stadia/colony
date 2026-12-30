@@ -16228,7 +16228,8 @@ def settings_page(reg):
 
 # A project's own file opened from the board (a pin, a showcase entry) runs in a sandbox of its own: its scripts may run,
 # so an interactive page works, but as no origin at all, so anything it posts back to the board is refused (Origin: null).
-SANDBOX = "sandbox allow-scripts"
+# A link on it may save a file or open a new tab, unboxed there: without these words such a tap did nothing (m199b16f5).
+SANDBOX = "sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"
 
 
 def inline(name):
