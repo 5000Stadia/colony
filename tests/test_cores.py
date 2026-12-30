@@ -305,14 +305,14 @@ class Command(unittest.TestCase):
         self.assertEqual(cores.held(self.tmp.name), [])
 
     def test_the_cores_come_back_when_the_command_is_killed(self):
-        p = subprocess.Popen([sys.executable, "-m", "colony", "run", "--cpus", "3", "--", "sleep", "30"],
+        p = subprocess.Popen([sys.executable, "-m", "colony", "run", "--cpus", "2", "--", "sleep", "30"],
                              env=self.env, cwd=self.tmp.name)
         self.addCleanup(p.kill)
         for _ in range(100):
-            if len(cores.held(self.tmp.name)) == 3:
+            if len(cores.held(self.tmp.name)) == 2:
                 break
             time.sleep(0.1)
-        self.assertEqual(len(cores.held(self.tmp.name)), 3)
+        self.assertEqual(len(cores.held(self.tmp.name)), 2)      # what a long run gets on four cores
         self.assertEqual(cores.held(self.tmp.name)[0][1]["pid"], p.pid)   # the command itself holds them
         p.kill(); p.wait()
         self.assert_cores_are_released()

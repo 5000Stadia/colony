@@ -28,6 +28,9 @@ from colony import maintenance as _maintenance
 _maintenance.TEMP = __import__("pathlib").Path(_tempfile.mkdtemp(prefix="colony-test-temp-")) / _maintenance.TEMP.name
 _maintenance.WORK = None                                     # in the folder above, not the person's ~/.colony (R380)
 _atexit.register(_shutil.rmtree, _maintenance.TEMP.parent, True)
+# A test's watcher starts none of it either: the check's thread outlived its test and wrote in the next ones' homes (seen
+# Dec 29 on a computer fast enough to meet it). Its own tests call its parts themselves.
+_maintenance.daily = lambda: None
 
 # Nor the real Claude, asked where its week is once a test's stands at its limit.
 from colony import usage as _usage
