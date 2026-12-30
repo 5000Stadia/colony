@@ -9,3 +9,7 @@ have its own account there), never wired into the project with its keys in a fil
 own code may fetch. One the work needs and you lack, or one another project uses that you can't switch on: ask colony
 (`colony send colony --ask "the service, and what the work needs from it"`). Colony sets it up and the person approves
 it; they enter its keys on the board, never in a chat.
+
+A password or key the person typed into Chat anyway: never tell them it wasn't saved. Your program's own record of the
+conversation keeps it, and so may colony's backup; `.board/said.jsonl` and `messages.jsonl` leave out only a known kind of
+key, or a password right beside its login. Say so, and suggest changing it once the work is done.

@@ -24619,6 +24619,22 @@ class KeysMaskedTest(unittest.TestCase):
             board.said(d, "x" * 960 + " " + fake)     # cut at 1,000 characters, part of the key left
             self.assertNotIn("a1B2", (Path(d) / ".board" / "said.jsonl").read_text())
 
+    def test_a_password_beside_its_login_is_not_kept(self):
+        """Brainstorming's report, Dec 30: a login typed into Chat stayed whole in two of the board's logs."""
+        for text, kept in (
+                ("sign in with login ann@example.org password hunterdog and look",
+                 "sign in with login ann@example.org password …(password masked) and look"),
+                ("ann@example.org, password: hunterdog", "ann@example.org, password: …(password masked)"),
+                ("the password is hunter22", "the password is …(password masked)"),
+                ("pw: hunter22", "pw: …(password masked)")):
+            with tempfile.TemporaryDirectory() as d:
+                for name in ("said.jsonl", "messages.jsonl"):
+                    board.append(d, name, {"at": board.now(), "text": text})
+                    self.assertEqual(json.loads((Path(d) / ".board" / name).read_text())["text"], kept)
+        for text in ("the password is wrong", "reset ann@example.org's password today", "the password store is locked",
+                     "write to ann@example.org about the password page", "a password reset for ann@example.org"):
+            self.assertEqual(board.keys_masked(text), text)
+
     def test_ordinary_words_stay_as_they_are(self):
         for text in ("the task-based sk-learn pipeline-of-many-long-words", "sk_test_ keys go in Connections",
                      "commit 5fa0c1c0e3d9b7a6f4e2d1c0b9a8f7e6d5c4b3a2", "github_pat_ is a prefix"):

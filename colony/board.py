@@ -1310,10 +1310,18 @@ _KEYS = re.compile(r"\b((?:sk|rk)_(?:test|live)_|whsec_|sk-ant-|sk-proj-|sk-(?=[
                    r"|xox[abeprs]-|AKIA|AIza)[A-Za-z0-9_-]{16,}")
 
 
+# a password has no form of its own: one is known by standing right after its login ("ann@x.org password …"), or after
+# "password:", "password is" where it holds a digit, so "the password is wrong" stays as written
+_PASS = r"(?:password|passcode|passphrase|pwd|pw)"
+_PASSWORDS = re.compile(rf"([\w.+-]+@[\w-]+\.[\w.-]*\w[\s,;/]*(?:and\s+)?(?:the\s+|my\s+)?{_PASS}\b(?:\s+is\b)?[\s:=]*)\S+"
+                        rf"|(\b{_PASS}(?:\s*[:=]\s*|\s+is\s+))(?=\S*\d)\S{{6,}}", re.I)
+
+
 def keys_masked(text):
-    """The text with any service key in it cut to its first letters. A key pasted into Chat reaches the agent as typed;
-    a record of what was said needs only that there was one, and a project's .board may be in its git."""
-    return _KEYS.sub(r"\1…(key masked)", text)
+    """The text with any service key in it cut to its first letters, and a password typed beside its login left out. A
+    key pasted into Chat reaches the agent as typed; a record of what was said needs only that there was one, and a
+    project's .board may be in its git. A password in any other form stays: guides/connections.md says so."""
+    return _PASSWORDS.sub(lambda m: (m[1] or m[2]) + "…(password masked)", _KEYS.sub(r"\1…(key masked)", text))
 
 
 def append(root, name, record):
