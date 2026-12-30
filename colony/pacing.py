@@ -119,7 +119,8 @@ def week_limit_line(settings, now, programs, pauses):
         shares = board.week_shares(settings["week_pause"])
     except ValueError:
         shares = {}
-    limits = {key: pct for key in programs if (pct := shares.get(key, shares.get("*")))}
+    limits = {key: pct for key in programs if (pct := shares.get(key, shares.get("*")))
+              and not (pct >= 100 and usage.uses_credits(key))}
     past = usage.weeks_past(limits, now)
     if past:
         names = ", ".join(providers.get(v["program"]).label for v in past.values())

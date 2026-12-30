@@ -355,7 +355,8 @@ def _routing_path():
 
 def _at_limit(key, used, now):
     from . import usage
-    return used is not None and (used >= 100 or (used >= CEILING and usage.stops_short(key, now)))
+    return (used is not None and not usage.uses_credits(key)
+            and (used >= 100 or (used >= CEILING and usage.stops_short(key, now))))
 
 
 def set_lean(key, now=None):
@@ -813,7 +814,7 @@ def agent_room(key, root=None):
     used, _ = week(key)
     if used is None:
         return "no reading of its week"
-    if used >= 100:
+    if used >= 100 and not usage.uses_credits(key):
         return "its week is used up"
     if usage.on_credits(key) and usage.credits_setting() == "stop":
         if used >= CEILING:
@@ -835,6 +836,8 @@ def kept(key, now=None):
     used, resets = week(key)
     if used is None:
         return "no reading of its week"
+    if usage.uses_credits(key):
+        return None                  # nothing to keep back: past the week it runs on credits they chose to use
     if used >= 100:
         return "its week is used up"
     if used >= CEILING and usage.stops_short(key, now):

@@ -16,6 +16,9 @@ def pick(model, effort, score, cost, target=None):
     return {"model": model, "effort": effort, "target": target, "evidence": {"score": score, "cost": cost}}
 
 
+WEEK_LIMITS = usage.week_limits             # the real one: every test here starts with no limits
+
+
 class PoolTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -394,6 +397,30 @@ class PoolTest(unittest.TestCase):
             self.assertIsNone(pool.lean(self.now))
         with self.assertRaises(ValueError):
             pool.set_lean("codex", self.now + turbo.STALE + 1)
+
+    def test_a_spent_week_goes_on_on_credits_the_person_chose_to_use(self):
+        reset = self.weeks["codex"][1]
+        pool.set_lean("codex", self.now)
+        self.weeks["codex"] = (100, reset)
+        board.set_setting("week_pause", "claude=100,codex=100")
+        board.set_setting("credits", "use")
+        plain = usage.reading
+        with patch.object(usage, "reading", side_effect=lambda key: dict(plain(key), credits=key == "codex")), \
+                patch.object(usage, "week_limits", WEEK_LIMITS):
+            self.assertEqual(pool.choose(self.root, "routine", self.now)["program"], "codex")
+            self.assertIsNone(pool.agent_room("codex", self.root))
+            self.assertEqual(usage.week_limits(self.root), {"claude": 100}, "100% is no end to work on credits")
+            self.weeks["claude"] = (100, reset)
+            self.assertEqual(pool.agent_room("claude", self.root), "its week is used up", "no credits there")
+            board.set_setting("week_pause", "codex=80")
+            self.assertIn("limit", pool.agent_room("codex", self.root), "a lower limit of theirs still holds")
+            board.set_setting("week_pause", "")
+            board.set_setting("credits", "stop")
+            self.assertEqual(pool.agent_room("codex", self.root), "its week is used up")
+            board.set_setting("credits", "use")
+        with patch.object(usage, "on_credits", return_value=False):       # the credits have run out
+            self.assertEqual(pool.kept("codex", self.now), "its week is used up")
+            self.assertIsNone(pool.worker_priority(self.root, self.now))
 
     def test_lean_and_notice_wait_for_a_confirmed_refill_with_the_same_renewal_date(self):
         key, reset = "claude", self.weeks["claude"][1]

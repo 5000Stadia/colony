@@ -214,6 +214,12 @@ def credits_setting():
     return "use" if board.registry()["settings"].get("credits") == "use" else "stop"
 
 
+def uses_credits(key):
+    """Whether this program carries on past its limit on credits the person chose to use: 100% of a week is then no
+    end to its work. A limit of theirs below 100 still holds."""
+    return credits_setting() == "use" and on_credits(key)
+
+
 def stops_short(key, now=None):
     """Whether colony stops a program's work short of its limit: past it, the program would run on the person's
     credits, they have set colony not to spend them, and no --full mark says they reset it right there."""
@@ -407,7 +413,7 @@ def week_limits(root):
     for k, x in providers.PROVIDERS.items():
         n = own.get(k, own.get("*"))
         n = everyone.get(k, everyone.get("*")) if n is None else n
-        if n and providers.usable(x):
+        if n and providers.usable(x) and not (n >= 100 and uses_credits(k)):
             out[k] = n
     return out
 
@@ -564,7 +570,7 @@ def check():
                 if previous and previous['provider'] == key else {})
         raw = read(key, raw=True)
         spends = stops_short(key, clock)                   # past its limit it would draw the person's credits
-        uses = on_credits(key) and not spends and credits_setting() == "use"
+        uses = not spends and uses_credits(key)
 
         def lim(window):
             x = limit(window, t)

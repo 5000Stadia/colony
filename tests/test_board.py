@@ -11449,6 +11449,12 @@ class UsageTest(BoardBase):
             self.assertEqual(board.registry()["settings"]["credits"], "stop", "credits stay unspent unless they say")
             board.set_setting("credits", "use")
             self.assertEqual(usage.check(), [], "their setting: past the limit it carries on, on their credits")
+            board.set_setting("week_pause", "claude=100,codex=100")
+            week["used"] = 100.0
+            self.assertEqual(usage.check(), [], "a week limit of 100% is no other word")
+            self.assertEqual(usage.turn_hold(self.root), "")
+            week["used"] = 99.0
+            board.set_setting("week_pause", "")
             self.assertFalse(hand.pause_path(self.root, "h1").exists())
             board.set_setting("credits", "stop")
             self.assertEqual([s for _, s in usage.check()], ["paused"])
