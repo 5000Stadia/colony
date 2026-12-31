@@ -454,8 +454,8 @@ from 28 to 40 over its last three, with no more faults getting through. Told bes
 
 - [x] R371 Room on the computer for the tests: the person chose Dec 25 to leave it as it is, with no new hardware; the way on is tests that take less (R373), and since Dec 28 heavy runs in the cloud (R383) (related: R239, gate ge76b6f0f)
 - [~] R383 Heavy test runs go to the provider's cloud computers, by one command any project can use; short ones stay here. Proven first on the busiest project's whole run, beside the same run here (decided gcf6577b1, rule u944f9b98). On hold: the command is live since Dec 28; the comparison is finished on the project's newer commit, in the cloud and here side by side, from Dec 29 (related: R371, R372)
-- [ ] R372 The next full run read once: what two more test places and longer limits for the slowest tests saved, against what they cost the other projects; then kept or dropped. On hold: that run, which follows the busiest project's design pass (related: R371, R239)
-- [ ] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold. On hold: the after figure comes from the same full run as R372 (related: R365, R372)
+- [x] R372 The next full run read once: two more test places and longer limits for the slowest tests stay. It took 12 h 50 min against 25 h 3 min, no test was stopped by its limit, and the other project's runs hardly waited (related: R371, R239)
+- [ ] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold. The after figure is in (Dec 31, R372); its plan is written next (related: R365, R372)
 
 ## M6 — Later
 
