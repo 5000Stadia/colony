@@ -1550,6 +1550,18 @@ class ThrottleTest(TurboBase):
             board.set_setting("throttle_by", "gemini=off")
         self.assertRegex(self.cli("settings").stdout, r"throttle_by +claude=off,codex=off")
 
+    def test_what_colony_starts_itself_waits_on_a_slowed_week_unless_the_project_or_program_is_let_run(self):
+        self.assertTrue(throttle.slows("claude", self.root, self.now))
+        board.set_setting("throttle_by", "claude=off,codex=on")
+        self.assertFalse(throttle.slows("claude", self.root, self.now), "a program spent as it comes")
+        self.assertTrue(throttle.slows("codex", self.root, self.now))
+        board.set_setting("throttle_by", "claude=on,codex=on")
+        board.save_json(throttle.path(), {"run_until": {str(self.root): self.now + 1}})
+        self.assertFalse(throttle.slows("claude", self.root, self.now), "the person let this project run")
+        self.assertTrue(throttle.slows("claude", self.root, self.now + 1))
+        board.set_setting("throttle_enabled", "off")
+        self.assertFalse(throttle.slows("claude", self.root, self.now + 1))
+
     def test_last_day_gasses_out_on_schedule_and_counts_only_an_early_overrun(self):
         self.resets = self.now + 12 * HOUR
         self.read_at(self.now, used=96)

@@ -29,7 +29,8 @@ look, then the plan:
 - trouble, one diagnosis of one item, once an item for each cause: back from finished RETURNS or more times (each later
   return, one more: board.moved counts them); its helper jobs said corrected or redone CORRECTED or more times
   (jobs.outcomes); in progress and its helper use so far past COSTLY times the median finished item (looked at at most
-  hourly while items are in progress: reading the transcripts takes seconds). It leaves the plan's bookkeeping (what
+  hourly while items are in progress: reading the transcripts takes seconds). An item diagnosed rests SPACED before
+  the next, whatever its cause (Dec 30: one the person was refining had five in five hours). It leaves the plan's bookkeeping (what
   is seen, what is counted) as it was: it read one item, not the plan.
 
 One brake, on plan readings only: none while the lead has not answered the last one's note (`colony noted`). What the
@@ -43,7 +44,7 @@ allow (R294). Turbo weeks come first, then weeks within tolerance of the furthes
 the lowest pace-weighted share of a week wins, falling back to the cheapest per task if a share is unknown. A pick more than
 two points ahead takes the seat outright. The visit waits if the selected model is spent or a spent model scores
 more than two points above it. It also waits where the selected program's builds pause, so a reading never draws
-the person's credits. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
+the person's credits, and while Throttle is slowing that program's week. RETRY after a failed one of any kind, one at a time across the colony, none for a paused
 project, off unless the person turns the `architect` setting on. A roadmap shared by several projects is read once,
 its state kept beside the plan and its note sent to the declared lead (lead.py).
 
@@ -245,6 +246,15 @@ def stopped(program, now):
         return None
 
 
+def slowed(program, root, now):
+    """Whether Throttle is slowing this program's week: a reading nobody asked for waits, and is due again after."""
+    from . import throttle
+    try:
+        return throttle.slows(program, root, now)
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- what is at stake
 
 def _vision(road):
@@ -435,6 +445,10 @@ def _costly(root, ids, st, now, wakes):
 
 
 def _trouble(root, ids, st, now, wakes, open_ids):
+    # an item just diagnosed rests, whatever the next cause: a person refining one item brings it back many times
+    rests = {i: at + SPACED for i, at in (st.get("trouble_at") or {}).items() if now < at + SPACED}
+    wakes.extend(rests[i["id"]] for i in ids if i["state"] in OPEN and i["id"] in rests)
+    ids = [i for i in ids if i["id"] not in rests]
     stuck = _failing(root, ids, st)
     if stuck:
         return {"kind": "failure", "items": [stuck[0]], "open": open_ids, "returns": stuck[1]}
@@ -537,6 +551,8 @@ def _decide(root, road, ids, st, now):
         lifts = waits(s["program"], s["model"], now) if s else None
         if not s or lifts or stopped(s["program"], now):
             return None, lifts or now + RETRY
+        if slowed(s["program"], root, now):
+            return None, now + HOURLY
     return what, min(wakes) if wakes else None
 
 
@@ -1019,6 +1035,7 @@ def visit(root, what=None, now=None):
         iid = what["items"][0] if what["items"] else None
         if said and what["kind"] in TROUBLE:
             # one item read, not the plan: what is seen and counted stand as they were
+            st.setdefault("trouble_at", {})[iid] = end
             if what["kind"] == "failure":
                 st["diagnosed"][iid] = what.get("returns") or returns(root, iid)[0]
             else:

@@ -1610,13 +1610,32 @@ class ArchitectTest(unittest.TestCase):
         self.assertEqual(st["diagnosed"], {"R7": 2})
         self.assertIsNone(self.a.due(self.root, self.t0 + 180), "read at that count")
         self.come_back("R7")
-        what = self.a.due(self.root, self.t0 + 240)
+        self.said("j1", "R7", "corrected")
+        self.said("j2", "R7", "redone")
+        self.assertIsNone(self.a.due(self.root, self.t0 + 240), "just diagnosed: it rests, whatever the next cause")
+        self.assertLessEqual(self.a.state(self.root)["wake"], self.t0 + 121 + self.a.SPACED, "looked at again then")
+        (self.root / ".board" / "job-outcomes.jsonl").unlink()
+        later = self.t0 + 121 + self.a.SPACED
+        what = self.a.due(self.root, later)
         self.assertEqual((what["kind"], what["returns"]), ("failure", 3))
-        rec, _ = self.visit(self.t0 + 240, {"text": "", "cost": None, "error": "Timeout"})
-        self.assertIsNone(self.a.due(self.root, self.t0 + 241 + self.a.RETRY - 60), "a failed attempt: RETRY holds it")
-        self.assertEqual(self.a.due(self.root, self.t0 + 241 + self.a.RETRY)["kind"], "failure")
-        self.visit(self.t0 + 241 + self.a.RETRY)
+        rec, _ = self.visit(later, {"text": "", "cost": None, "error": "Timeout"})
+        self.assertIsNone(self.a.due(self.root, later + 1 + self.a.RETRY - 60), "a failed attempt: RETRY holds it")
+        self.assertEqual(self.a.due(self.root, later + 1 + self.a.RETRY)["kind"], "failure")
+        self.visit(later + 1 + self.a.RETRY)
         self.assertEqual(self.a.state(self.root)["diagnosed"], {"R7": 3})
+
+    def test_a_reading_waits_while_throttle_slows_its_programs_week_and_is_due_again_after(self):
+        self.plan(self.items(1, 9))
+        self.seen_all()
+        self.mark("R7", "~")
+        board.item_times(self.root)
+        self.come_back("R7")
+        self.come_back("R7")
+        with patch("colony.throttle.slows", return_value=True) as slows:
+            self.assertIsNone(self.a.due(self.root, self.t0 + 120))
+        self.assertEqual(slows.call_args[0], ("claude", self.root, self.t0 + 120))
+        self.assertEqual(self.a.state(self.root)["wake"], self.t0 + 120 + self.a.HOURLY)
+        self.assertEqual(self.a.due(self.root, self.t0 + 120 + self.a.HOURLY)["items"], ["R7"], "kept, not dropped")
 
     def test_two_corrected_jobs_on_one_item_give_one_diagnosis(self):
         self.plan(self.items(1, 6))

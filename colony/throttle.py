@@ -218,21 +218,17 @@ def record_turn(root, started, ended):
         _log_change(root, old, projects.get(scope), ended)
 
 
-def tick(now=None):
-    """Refresh the shared pace once, then reprice any remaining waits against it."""
-    now = time.time() if now is None else now
-    reg = board.registry()
-    roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
-    weeks, pressures, paces, replies = {}, {}, {}, {}
-    scanned = 0
-    if enabled(reg["settings"], now):
+def _weeks(settings, now):
+    """The weeks Throttle keeps on pace, and the pressure on those it is slowing now."""
+    weeks, pressures = {}, {}
+    if enabled(settings, now):
         state = turbo.load()
         for key, provider in providers.PROVIDERS.items():
-            if not keeps_pace(key, reg["settings"]):
+            if not keeps_pace(key, settings):
                 continue
             if not providers.usable(provider) or not (week := pool.week_position(key, now)) or not week["capacity"]:
                 continue
-            if week["phase"] == "pool" and turbo.pushing(key, state, reg["settings"], now) and week["position"] >= 0:
+            if week["phase"] == "pool" and turbo.pushing(key, state, settings, now) and week["position"] >= 0:
                 week.update(position=0, ahead_hours=0, pressure=1)
             weeks[key] = week
     blend, tolerance, hours = pool.blend(weeks.values())
@@ -242,6 +238,25 @@ def tick(now=None):
                          and week["pressure"] is not None and week["pressure"] > 1)
         if week["early_hours"] is not None or pool_pressure:
             pressures[key] = week["pressure"]
+    return weeks, pressures, blend, tolerance, hours
+
+
+def slows(key, root, now):
+    """Whether what Colony itself starts for this project on this program waits: Throttle is slowing its week. Such
+    a run is no turn of the project's agent, so record_turn never sees it (Dec 30: an architect's readings, about a
+    third of a point each, were most of a throttled week's use that afternoon)."""
+    if not project_enabled(root) or load().get("run_until", {}).get(str(root), 0) > now:
+        return False
+    return key in _weeks(board.registry()["settings"], now)[1]
+
+
+def tick(now=None):
+    """Refresh the shared pace once, then reprice any remaining waits against it."""
+    now = time.time() if now is None else now
+    reg = board.registry()
+    roots = [root for root in board.projects(reg, adopt=False) if root.is_dir()]
+    paces, replies, scanned = {}, {}, 0
+    weeks, pressures, blend, tolerance, hours = _weeks(reg["settings"], now)
     if pressures:
         limited = usage.paused()
         # Read the watermark first so a concurrent scan can't vouch for an older set of replies.
