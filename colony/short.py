@@ -52,13 +52,16 @@ def running(key, now, was=None):
     from . import turbo
     used, resets = pool.week(key)
     p = pool.pressure(key, now)
-    if p is None or not resets or resets <= now or used is None or used >= 100:
+    if p is None or not resets or resets <= now or used is None:
         return False
+    same = bool(was) and was.get("resets_at") == resets
+    if used >= 100:
+        # Jan 1, 2027: the stretch ended as Claude's week read 100%, and leads were told it had room again.
+        return same
     if now - pool.began(key, now, resets=resets)[0] < turbo.DAY:
         return False
     if turbo.pushing(key, turbo.load(), board.registry()["settings"], now):
         return False
-    same = bool(was) and was.get("resets_at") == resets
     if same and resets - now <= turbo.STRETCH:
         # Dec 11, 2026: last-day pressure follows the last three hours, which the leads' handing out lowers.
         # The stretch ended at 84% and restarted, giving leads four notes in 19 hours, so it now holds.
@@ -114,7 +117,7 @@ def tick(now=None):
             done.append((key, "short"))
         used, rec["resets_at"] = pool.week(key)
         for root in roots:
-            if str(root) in rec["projects"]:
+            if used >= 100 or str(root) in rec["projects"]:
                 continue
             other = elsewhere(root, key, now)
             if not other or not spending(root):

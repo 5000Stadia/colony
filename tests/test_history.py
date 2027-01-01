@@ -163,7 +163,8 @@ class HistoryTest(unittest.TestCase):
                         "at": time.mktime((2026, 11, 2, 9, 0, 0, 0, 0, -1)), "worked": day}}
         with patch.object(board, "item_times", lambda root: times):
             out = history.item(self.root, "R1")
-        self.assertIn("Created Oct 30 · started Nov 1 · finished Nov 2", out)
+        year = "" if time.localtime().tm_year == 2026 else ", 2026"          # a past year's days name it
+        self.assertIn(f"Created Oct 30{year} · started Nov 1{year} · finished Nov 2{year}", out)
         self.assertIn("0f1e2d3c.0", out)
         with self.assertRaises(KeyError):
             history.item(self.root, "R9")

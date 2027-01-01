@@ -2285,6 +2285,29 @@ class ShortTest(TurboBase):
         self.weight["claude"] = 0.7
         self.assertEqual(self.short.tick(self.now + 12 * HOUR), [("claude", "over")], "before its last day, room ends it")
 
+    def test_a_week_used_up_stays_short_to_its_reset_and_tells_no_one_new(self):
+        # Jan 1, 2027: at 100% the leads were told the week had room again
+        self.week["claude"] = (100, self.now + 3 * HOUR)
+        self.assertEqual(self.short.tick(self.now), [], "used up already: nothing to warn of")
+        self.week["claude"] = (96, self.now + 3 * HOUR)
+        self.short.tick(self.now)
+        [n] = self.told()
+        board.delivered(self.root, [n])
+        self.week["claude"] = (100, self.now + 3 * HOUR)
+        self.assertEqual(self.short.tick(self.now + 60), [])
+        self.assertEqual([x for x in board.notes(self.root) if x.get("kind") == "short-end"], [])
+        self.week["claude"] = (0, self.now + 7 * DAY)
+        self.assertEqual(self.short.tick(self.now + 3 * HOUR), [("claude", "over")])
+        [end] = [x for x in board.notes(self.root) if x.get("kind") == "short-end"]
+        self.assertIn("has turned over", end["text"])
+
+        self.week["claude"] = (96, self.now + 3 * DAY)
+        self.state = {"state": "off", "lines": []}
+        self.short.tick(self.now)
+        self.week["claude"] = (100, self.now + 3 * DAY)
+        self.state = {"state": "working", "lines": []}
+        self.assertEqual(self.short.tick(self.now + 60), [], "on course to run out is no longer true")
+
     def test_a_week_turned_over_starts_afresh_however_close(self):
         self.short.tick(self.now)
         self.week["claude"] = (40, self.now + 5 * DAY)
