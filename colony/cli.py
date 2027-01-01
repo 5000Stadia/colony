@@ -3282,7 +3282,7 @@ def main(argv=None):
     g.add_argument("--leave", nargs="+", action="extend", default=[], metavar="PATH", help="what stays here: a file or folder in the tree")
     g.add_argument("--allow", nargs="+", action="extend", default=[], metavar="FILE", help="a file whose keys are made up")
     g.add_argument("--history", nargs="+", action="extend", default=[], metavar="REV",
-                   help="send these commits and the tested commit with whole trees, names, emails and messages, without parents")
+                   help="send these commits and the tested commit with whole trees, names, emails and messages, without parents or tags")
     g.add_argument("--user", metavar="NAME", help="the ordinary user there (default: your user name here)")
     g.add_argument("--out", required=True, metavar="DIR", help="a new folder for the results")
     g.add_argument("--label", default="", help="what the run is")

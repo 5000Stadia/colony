@@ -455,7 +455,7 @@ from 28 to 40 over its last three, with no more faults getting through. Told bes
 - [x] R371 Room on the computer for the tests: the person chose Dec 25 to leave it as it is, with no new hardware; the way on is tests that take less (R373), and since Dec 28 heavy runs in the cloud (R383) (related: R239, gate ge76b6f0f)
 - [~] R383 Heavy test runs go to the provider's cloud computers, by one command any project can use; short ones stay here. Proven first on the busiest project's whole run, beside the same run here (decided gcf6577b1, rule u944f9b98). On hold: live since Dec 28; the whole run matched in both places Dec 31, and since Jan 1 a release may rest on a cloud run with the tests that need this computer run here (g76eb049e); what it saved is read Jan 11 (related: R371, R372)
 - [x] R372 The next full run read once: two more test places and longer limits for the slowest tests stay. It took 12 h 50 min against 25 h 3 min, no test was stopped by its limit, and the other project's runs hardly waited (related: R371, R239)
-- [~] R373 What made two projects' tests quicker, put in the tests guide once their before and after figures hold. The after figure is in (R372) and the plan is written; the two runs are being compared test by test (related: R365, R372)
+- [x] R373 What made two projects' tests quicker, in the tests guide: copy a ready-made database instead of replaying every upgrade (Bookflow 18.9 h to 5.5 h on the tests it touched, flowSmith 207 s to 34 s on 27 tests), and what differs on a cloud computer, tried by a fresh reader; it found the phone console losing its keyboard in Chrome, mended (related: R365, R372)
 
 ## M6 — Later
 

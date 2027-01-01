@@ -1406,10 +1406,12 @@ const fs = require('node:fs');
 const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
 
 (async () => {
-  const browser = fs.existsSync(webkit.executablePath()) ? await webkit.launch() :
-    await chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox']});
+  // Chrome presses the mouse after a tap, Safari doesn't: each has to keep the keyboard.
+  const chrome = () => chromium.launch({executablePath: '/opt/colony-test-chrome/chrome', args: ['--no-sandbox']});
+  for (const [start, phone] of [[chrome, 'Pixel 7'], ...(fs.existsSync(webkit.executablePath()) ? [[() => webkit.launch(), 'iPhone 13']] : [])]) {
+  const browser = await start();
   try {
-    const page = await browser.newPage(devices['iPhone 13']);
+    const page = await browser.newPage(devices[phone]);
     await page.addInitScript(() => localStorage.setItem('layout', 'workspace'));
     const assets = process.env.COLONY_TEST_XTERM;
     if (assets) {
@@ -1463,6 +1465,7 @@ const {chromium, devices, webkit} = require('/opt/colony-test-playwright');
     await waitForOutput('hello from the phone');
   } finally {
     await browser.close();
+  }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """

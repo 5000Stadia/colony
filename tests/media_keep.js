@@ -13,6 +13,10 @@ const base = process.argv[2], artifacts = process.env.COLONY_TEST_ARTIFACTS;
   };
   try {
     const desk = await open({viewport: {width: 1280, height: 900}, acceptDownloads: true}, () => {
+      // Without a window, Chrome 156 and later crash any page that prints a PDF: the call is counted here, not made.
+      const frame = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get; window.calls = 0;
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {get() {
+        return this.className === 'media-printing' ? {focus() {}, print() { window.calls++; }} : frame.call(this); }});
       window.printed = []; window.open = () => null;
       const append = Element.prototype.append;
       Element.prototype.append = function (...nodes) { append.apply(this, nodes);
@@ -26,11 +30,13 @@ const base = process.argv[2], artifacts = process.env.COLONY_TEST_ARTIFACTS;
     const [paper] = await desk.evaluate(() => window.printed);
     assert.equal(paper.type, 'application/pdf'); assert(paper.size > 500, 'the file itself is printed');
     await desk.waitForFunction(() => document.querySelector('.media-keep .media-print').textContent === 'Print');
+    await desk.waitForFunction(() => window.calls === 1);
     await shot(desk, 'keep-1280');
     await desk.locator('[data-media=pdf] .media-expand').click();
     assert(await desk.locator('.media-tools .media-print').isVisible()); await desk.locator('.media-tools .media-print').click();
     await desk.waitForFunction(() => window.printed.length === 2);
     assert.equal(await desk.evaluate(() => document.querySelectorAll('.media-printing').length), 1, 'one frame at a time');
+    await desk.waitForFunction(() => window.calls === 2);
     await desk.locator('.media-close').click();
     await desk.locator('[data-media=image] .media-expand').click();
     assert.equal(await desk.locator('.media-tools .media-print').isVisible(), false, 'a picture is as it was');

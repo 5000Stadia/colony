@@ -1781,6 +1781,7 @@ const release = (ev) => {{
 }};
 pad.addEventListener('touchend', release, {{passive: true}});
 pad.addEventListener('touchcancel', release, {{passive: true}});
+pad.addEventListener('mousedown', (ev) => ev.preventDefault());              // Chrome's own press after a tap would take the keyboard away again
 // Selecting text in the terminal is poor on a phone: what is on screen, as plain text, selects natively.
 const hist = document.getElementById('hist'), histBtn = document.getElementById('history');
 termEl.appendChild(hist);                           // over the terminal, between the chips and the keys
