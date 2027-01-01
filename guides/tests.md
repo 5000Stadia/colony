@@ -7,11 +7,12 @@ The runner starts the workers. Respect project limits and leave timing-sensitive
 A run of about ten core-minutes or more goes to the cloud computers, private code included (rule u944f9b98), from either
 program: `colony cloud run --tree PATH --setup FILE --pieces FILE --out DIR` in the background; it ends when every result
 is in DIR. Quick tests, timing checks and what needs this computer's own programs, sign-ins or data stay here. Compare a
-project's first cloud run with the same commit's run here before a release rests on one, and explain each difference.
-What differed in the first comparison: files outside the tree or left out, old commits (`--history REV …` sends them, with
+project's first cloud run with the same commit's run here, and explain each difference. Once that holds, a release may
+rest on a cloud run, with the tests that stay here run here on the same commit (gate g76eb049e).
+What differed the first time: files outside the tree or left out, old commits (`--history REV …` sends them, with
 their authors' names and addresses), a path written in full, fonts (page heights, print, text read from a PDF), a newer Chrome, packages
 expected in an offline cache. For a run a release rests on, `--setup` puts this computer's own versions there first: the
-same Chrome, the fonts the pages use, any missing program (flowSmith's: from 19 failing groups of 99 to one). Compare by test id, not
+same Chrome, the fonts the pages use, any missing program. Compare by test id, not
 only by count: a missing browser can skip a whole class in silence (`DIR/passed` keeps the last 1,000 characters of each
 passing piece: end it with its summary and, where the runner doesn't name its tests, a digest of their list). Each run's sessions keep a copy of the code on claude.ai until the person deletes them there.
 
@@ -19,8 +20,8 @@ It's worth giving every project one whole run on a cloud computer left as it com
 instructions name, and another before a release that changed pages, print or installing (those tests alone will do). A second
 computer shows what leans on this one, and matching its fonts and versions hides that. Read each failure there as a
 possible fault in the product before calling it the setup's: in one project, tests that passed here
-and failed there led to printed totals running together, a phone page cut off and a record saved by the wrong button. It is Linux and Chrome as well, so
-it says nothing about an iPhone or Windows.
+and failed there led to printed totals running together, a phone page cut off and a record saved by the wrong button. It says
+nothing about an iPhone or Windows.
 
 Before trusting a new check, give it a case you know is good and one you know is bad, wrong in each direction that
 matters. A check that can't fail looks like coverage: one speed check ran on sample books that held no orders, and one
