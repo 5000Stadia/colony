@@ -4077,6 +4077,9 @@ class LibraryTest(BoardBase):
         with self.assertRaises(ValueError):
             board.link_given(self.root, "Elsewhere#C3")
         self.assertEqual(board.link_given(self.root, "What is open"), f"pin:{pin['id']}", "a page by itself, as before")
+        shown = showcase.add(self.root, "What is open", "the list, shown", link="list.html")   # the same title, often
+        self.assertEqual(board.link_given(self.root, "What is open"), f"entry:{shown['id']}")
+        self.assertEqual(board.link_given(self.root, "What is open#C3"), f"pin:{pin['id']}#C3", "the page has the place")
         gate = board.add_gate(self.root, "Weekly?", why="It came back clean.", options=["Yes", "No"], recommended="Yes",
                               link=board.link_given(self.root, "What is open#C3"))
         [group] = board.moments(self.root)

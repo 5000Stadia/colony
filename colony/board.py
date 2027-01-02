@@ -14534,11 +14534,13 @@ def link_given(p, given):
     if given.startswith("clip:"):
         raise ValueError(f"{given[5:]} isn't open on the clipboard (colony clip show).")
     things = board_things(p)
-    named = lambda s: next(((k, x) for title, k, x in things if s == x["id"] or s.lower() == title.lower()), None)
+    named = lambda s, among=things: next(((k, x) for title, k, x in among if s == x["id"] or s.lower() == title.lower()), None)
     hit = named(given)
     title, _, at = given.rpartition("#")
-    if not hit and title and at and (page := named(title)):         # a place in a page of the Library: "Clipboard#C3" (R377)
-        if page[0] != "pin" or page[1]["kind"] != "file":
+    if not hit and title and at and named(title):                   # a place in a page of the Library: "Clipboard#C3" (R377)
+        # a Showcase entry often has its page's title, and only the page has places (Brainstorming, Jan 1)
+        page = named(title, [t for t in things if t[1] == "pin" and t[2]["kind"] == "file"])
+        if not page:
             raise ValueError("Only a page of the project in its Library has places a card can open (TITLE#PLACE).")
         return f"pin:{page[1]['id']}#{at}"
     if not hit:
