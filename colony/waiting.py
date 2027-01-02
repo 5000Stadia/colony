@@ -209,8 +209,8 @@ def pause_word(payload):
 
 def hook(console, stdin=None, stdout=None):
     """The PreToolUse hook: reads the program's payload, prints its deny when the command waits by sleeping or
-    commits after a piped test run, or once, when colony has paused the project at a usage limit. Any error lets the
-    command through."""
+    commits after a piped test run, or once, when colony has paused the project at a usage limit. A handed helper's
+    command takes in what its agent told it meanwhile (hand.hear). Any error lets the command through."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     out = ""
     try:
@@ -233,8 +233,13 @@ def hook(console, stdin=None, stdout=None):
             out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                      "permissionDecisionReason": CLEANUP if why == "cleanup" else UNREAD if why == "unread"
                                                      else provider.WAIT_FREE}})
-        elif provider.HOOK_NEEDS_JSON:
-            out = "{}"
+        else:
+            out = "{}" if provider.HOOK_NEEDS_JSON else ""
+            if os.environ.get("COLONY_HAND") and isinstance(payload, dict):
+                from . import hand
+                line = hand.hear(payload)
+                if line:
+                    out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": line}})
     except Exception:
         out = "{}" if console == "codex" else ""     # PROVIDER: Codex's hooks answer in JSON, as its others do
     if out:

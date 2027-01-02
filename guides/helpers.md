@@ -9,7 +9,8 @@ and other computing that keeps cores busy for minutes (a simulation, an analysis
 so the machine's cores are shared among every project's runs. Review each result
 before it lands, have each commit only its own paths, and when one lands, tell the helpers still running what changed.
 Return review fixes to the builder where possible. Resume a native helper or tell a running handed helper with
-`colony hand --tell JOB "line"`. A completed hand cannot resume. Continue from its report and branch yourself for
+`colony hand --tell JOB "line"`: it gets the line with its next command, and a test it is running carries on (`--now`
+cuts that off). A completed hand cannot resume. Continue from its report and branch yourself for
 small fixes. For larger ones give a new hand the branch, review findings and remaining checks. Paired with another
 project's agent, keep to your agreed role and talk at hand-offs.
 

@@ -39,9 +39,12 @@ SHELLS = {"bash", "sh", "dash", "zsh", "fish"}
 WRAP = 15 * 60                      # how long a run stopped at LONGEST has to give it, before it is ended
 STEP = 5                            # how often a run looks for the agent's word to stop or carry on with an amendment
 SETTLE = 30                         # seconds a paused run has to stop its turn itself before it is ended
-TELL_WAIT = 60                      # seconds an amendment can wait for a running command to finish
+TELL_WAIT = 60                      # seconds an amendment waits for the helper's next command to take it (hear), before a
+                                    # run that is inside no command is interrupted for it
 AMENDED = ("Carry on with your task in this conversation. If the pause cut off a command you still need, run it "
            "again. Your final message is still your report to the agent.")
+TOLD = ("From the agent you work for, while you work (colony hand --tell). It amends your brief; what you have running "
+        "carries on unless this says otherwise:\n\n")
 GO_ON = ("Colony paused you mid-task at your program's usage limit, and the limit has since reset. Carry on with your "
          "task where you stopped: what you did before is kept, but a command that was running when you paused was "
          "cut off, so run it again if you still need it. Your final message is still your report to the agent.")
@@ -414,8 +417,9 @@ def stop(root, ident, why=""):
             "(what it left, its last lines) comes to you as a note.")
 
 
-def tell(root, ident, line):
-    """Queue an amendment for the runner to pick up in the same poll as a stop. (message, queued)."""
+def tell(root, ident, line, now=False):
+    """Queue an amendment: the helper gets it with its next command (hear), nothing it runs cut off. now: its run is
+    interrupted for it, with whatever it is running. (message, queued)."""
     directory = folder(root)
     path = directory / f"{ident}.json"
     restart = "Stop and restart the helper with the amended brief if you still need it."
@@ -446,9 +450,35 @@ def tell(root, ident, line):
             return f"Job {ident} started with a runner that cannot take amendments. {restart}", False
         if not line.strip():
             return "Give the helper a nonempty line.", False
-        job["tells"].append(dict(at=board.now(), line=line))
+        job["tells"].append(dict(at=board.now(), line=line, **({"now": True} if now else {})))
         board.save_json(path, job)
-    return f"Queued an amendment for job {ident} in its current conversation.", True
+    return (f"Queued an amendment for job {ident} in its current conversation: " +
+            ("its run is interrupted for it, and what it was running is cut off." if now else
+             "it gets it with its next command, and what it is running carries on. To cut that off for it, add --now."),
+            True)
+
+
+def hear(payload):
+    """The amendments waiting for the handed helper whose command this hook sees, marked sent, as text to go in with the
+    command; "" when there are none. Until Jan 2 each one interrupted the run after a minute, and the program ended what
+    it had started with it: 57 of 219 cut a command off, one a project's walk of 338 steps, twice."""
+    ident, root = os.environ.get("COLONY_HAND"), os.environ.get("COLONY_PROJECT")
+    if not ident or not root or payload.get("agent_id"):            # a helper's own helper is not the one told
+        return ""
+    path = folder(root) / f"{ident}.json"
+    job = json.loads(path.read_text())
+    if job.get("state") != "running" or all("sent" in entry for entry in job.get("tells", [])):
+        return ""
+    session = providers.get(job["program"]).hand_session(_since(folder(root) / f"{ident}.progress.log", 0))
+    if not session or payload.get("session_id") != session:         # another program it started, in its environment
+        return ""
+    with board.board_lock(f"hand-{ident}"):
+        job = json.loads(path.read_text())
+        fresh = [entry for entry in job.get("tells", []) if "sent" not in entry]
+        for entry in fresh:
+            entry["sent"] = board.now()
+        board.save_json(path, job)
+    return TOLD + "\n\n".join(entry["line"] for entry in fresh) if fresh else ""
 
 
 def descendants(pid):
@@ -776,12 +806,14 @@ def run(root, ident, popen=None, resume=False):
         session = job.get("session") or p.hand_session(_since(progress, start_at))
         return session and p.hand_resume_command(job["model"], job.get("effort"), job["cwd"], answer, perms, session)
 
-    def launch(cmd, brief):
+    def launch(cmd, brief, since=None):
         nonlocal report_at, tell_since, launched, launched_at
         if job.get("blind") and (why := _blind_folder(job["cwd"])):
             raise OSError(why)
         current = json.loads(path.read_text())
-        batch = [(i, entry["line"]) for i, entry in enumerate(current.get("tells", [])) if "sent" not in entry]
+        # since: one the helper's hook took as the run was being interrupted may be lost with that command: given again
+        batch = [(i, entry["line"]) for i, entry in enumerate(current.get("tells", []))
+                 if "sent" not in entry or (since and entry["sent"] >= since)]
         if batch:
             brief += "\n\nAmendments from the agent, in order:\n\n" + "\n\n".join(line for _, line in batch)
             # The report needs to answer the amended brief, even if the previous turn wrote one as it ended.
@@ -856,11 +888,13 @@ def run(root, ident, popen=None, resume=False):
                 read_usage()
                 at = time.monotonic()
                 current = json.loads(path.read_text())
-                pending = any("sent" not in entry for entry in current.get("tells", []))
+                waiting = [entry for entry in current.get("tells", []) if "sent" not in entry]
+                pending, cut = bool(waiting), any(entry.get("now") for entry in waiting)
+                tell_since = tell_since if pending else None
                 if launched is not None and (not providers.supplies(p, "hand_session")
                                              or p.hand_session(_since(progress, launched_at))):
                     launched = None
-                scan = (not late or pending) and (at - scanned >= QUIET_LOOK or (pending and tell_since is None))
+                scan = (not late or pending) and (at - scanned >= QUIET_LOOK or pending)
                 running = watched(running, proc.pid, scan) if not late or pending else []
                 scanned = at if scan else scanned
                 if pending and tell_since is None:
@@ -887,12 +921,14 @@ def run(root, ident, popen=None, resume=False):
                         continue
                     stopped = (f"it ran past {LONGEST // 3600} hours and was stopped"
                                + (f", and gave no report in the {WRAP // 60} minutes it was given" if late else ""))
-                # Give a test near its end time to finish before SIGINT cuts it off. Bound the wait so a long
-                # command cannot keep the helper working from an outdated brief indefinitely.
-                elif (pending and (at - tell_since >= TELL_WAIT or not any(c["gone"] is None for c in running))
+                # The helper's next command takes an amendment in (hear). One that runs none for a while is interrupted
+                # for it; one inside a command is not, however long, unless the agent said --now.
+                elif (pending and (cut or (at - tell_since >= TELL_WAIT
+                                           and not any(c["gone"] is None for c in running)))
                       and (again := resume_command())):
+                    since = board.now()
                     settle(proc)
-                    proc, running = launch(again, WRAP_UP if late else AMENDED), []
+                    proc, running = launch(again, WRAP_UP if late else AMENDED, since), []
                     continue
                 elif not late and not told and time.monotonic() - began > CHECK_IN:
                     told = True

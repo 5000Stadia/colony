@@ -1059,7 +1059,68 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(note["kind"], "helper")
         self.assertIn("Built it; tests pass.", note["text"])
 
-    def test_tell_waits_for_a_command_and_carries_amendments_into_the_same_session(self):
+    def test_a_tell_goes_in_with_the_helpers_next_command_and_cuts_nothing_off(self):
+        # a project's report, Jan 2: a walk of 338 steps was ended twice by an amendment, which interrupted the helper
+        # after a minute; its program ends what it started in the background with it
+        from colony import waiting
+        choice = dict(program="claude", model="claude-opus-5-6", effort="low", why="room")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Walk it."}, str(self.root), popen=MagicMock())
+        session = "77109f1e-484a-433a-adb1-c098b60b2ed5"
+        (hand.folder(self.root) / f"{job['id']}.progress.log").write_text(json.dumps(dict(type="system", session_id=session)))
+        said, queued = hand.tell(self.root, job["id"], "Read the known points too.")
+        self.assertTrue(queued)
+        self.assertIn("carries on", said)
+
+        def command(env=None, **more):
+            out = io.StringIO()
+            payload = dict(tool_name="Bash", tool_input={"command": "ls"}, session_id=session, **more)
+            with patch.dict(os.environ, {"COLONY_HAND": job["id"], "COLONY_PROJECT": str(self.root), **(env or {})}):
+                waiting.hook("claude", io.StringIO(json.dumps(payload)), out)
+            return out.getvalue()
+        self.assertEqual(command(agent_id="a1"), "", "a helper's own helper is not the one told")
+        self.assertEqual(command({"COLONY_HAND": ""}), "", "nor is the lead")
+        given = json.loads(command())["hookSpecificOutput"]
+        self.assertIn("Read the known points too.", given["additionalContext"])
+        self.assertNotIn("permissionDecision", given, "its command runs as it would have")
+        self.assertEqual(command(), "", "told once")
+        self.assertTrue(json.loads((hand.folder(self.root) / f"{job['id']}.json").read_text())["tells"][0]["sent"])
+
+    def _told_inside_a_command(self, now):
+        """Whether a run inside a command that outlasts TELL_WAIT is interrupted for an amendment."""
+        import subprocess
+        choice = dict(program="codex", model="gpt-6.2-sol", effort="medium", why="cheaper")
+        job = hand.start(self.root, "routine", choice, {"prompt": "Walk it."}, str(self.root), popen=MagicMock())
+        proc, again = MagicMock(returncode=None, pid=4242), MagicMock(returncode=0)
+        clock, runs = [1000.0], []
+
+        def wait(timeout):
+            clock[0] += 30
+            if proc.wait.call_count == 1:
+                self.assertTrue(hand.tell(self.root, job["id"], "Report it at once.", now=now)[1])
+            if proc.wait.call_count > 20:
+                proc.returncode = 0
+            if proc.returncode is not None:
+                return proc.returncode
+            raise subprocess.TimeoutExpired("codex", timeout)
+
+        def launch(cmd, **kw):
+            runs.append(cmd)
+            kw["stdout"].write("session id: 01a20a68-bfa3-7491-aa05-2c117cd0d906\n")
+            Path(cmd[cmd.index("-o") + 1]).write_text("Walked.")
+            return proc if len(runs) == 1 else again
+        proc.wait.side_effect = wait
+        with patch.object(hand, "watched", return_value=[dict(gone=None, age=1, tree={}, command="walk", pid=1)]), \
+                patch.object(hand.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(hand, "settle", side_effect=lambda p: setattr(p, "returncode", 1)) as settle:
+            done = hand.run(self.root, job["id"], popen=launch)
+        self.assertTrue(done["tells"][0]["sent"], "given at its end at the latest")
+        return settle.called
+
+    def test_a_long_command_is_cut_off_for_a_tell_only_when_the_agent_says_now(self):
+        self.assertFalse(self._told_inside_a_command(False))
+        self.assertTrue(self._told_inside_a_command(True))
+
+    def test_a_tell_no_command_takes_in_is_carried_into_the_same_session(self):
         import signal
         import subprocess
         from colony import cli
@@ -1103,7 +1164,7 @@ class PoolTest(unittest.TestCase):
         original.wait.side_effect = wait
         first_resume.stdin.write.side_effect = during_resume
         with patch.object(board, "root_of", return_value=self.root), patch("sys.stdout", new_callable=io.StringIO), \
-                patch.object(hand, "watched", side_effect=[[{"gone": None}], []]) as watched, \
+                patch.object(hand, "watched", side_effect=[[{"gone": None}], []]) as watched, patch.object(hand, "TELL_WAIT", 0), \
                 patch.object(hand.os, "kill", side_effect=interrupt) as kill:
             done = hand.run(self.root, ident, popen=launch)
         kill.assert_called_once()

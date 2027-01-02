@@ -765,7 +765,7 @@ def cmd_hand(a):
         print(said, file=sys.stdout if started else sys.stderr)
         return 0 if started else 1
     if a.tell:
-        said, queued = hand.tell(board.root_of(), *a.tell)
+        said, queued = hand.tell(board.root_of(), *a.tell, now=a.now)
         print(said, file=sys.stdout if queued else sys.stderr)
         return 0 if queued else 1
     try:
@@ -3091,7 +3091,9 @@ def main(argv=None):
                      "it normally recommends a native helper unless you specify --blind")
     one.add_argument("--stop", metavar="JOB", help="stop handed job JOB (its id, h...) and everything it started; its report comes as a note")
     one.add_argument("--tell", nargs=2, metavar=("JOB", "LINE"),
-                     help="amend a running hand. For a completed hand, continue from its report and branch")
+                     help="amend a running hand: it gets the line with its next command, and what it is running carries "
+                     "on. For a completed hand, continue from its report and branch")
+    p.add_argument("--now", action="store_true", help="with --tell: interrupt it for the line, cutting off what it is running")
     p.add_argument("--worktree", action="store_true", help="with --start: in a worktree of its own")
     p.add_argument("--program", help="with --start: the program the person named for this "
                    "helper, in place of colony's pick (--why: their ask). On the lead's program without --blind, "
