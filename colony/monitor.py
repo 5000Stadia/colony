@@ -330,7 +330,10 @@ class Watcher:
             return woke_starting
         # An agent waiting on its mail mid-turn (waiting.py) is handed it at once where its program takes a line then
         waits_on_mail = bool(letters) and provider.MAIL_MIDTURN and mail.waiting_on(p) is not None
-        if not at_prompt and not ((urgent or pressing or resume or waits_on_mail) and state == 'working'):
+        # One in its program's own sleep waits on news of any kind: told that news ends it, it sleeps long (flowSmith, Jan 1)
+        sleeps = (state == 'working' and not at_prompt and provider.MAIL_MIDTURN
+                  and provider.waits_for_news((context.session(p) or {}).get('path')))
+        if not at_prompt and not ((urgent or pressing or resume or waits_on_mail or sleeps) and state == 'working'):
             return woke_starting
         starting = console.age(name) < STARTUP_WINDOW
         if starting and woke_starting:

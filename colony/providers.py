@@ -553,6 +553,10 @@ class Provider:
         """When the current turn started according to its transcript, if the program records it."""
         return None
 
+    def waits_for_news(self, path):
+        """Whether its conversation now sits in a wait of the program's own that a line typed into its console ends."""
+        return False
+
     def unfreeze(self, root):
         """Before a frozen console restarts, stop what runs its turn outside the console's own process if that froze
         too; False when it still answers and was kept, so the turn goes on."""
@@ -3126,7 +3130,7 @@ class Codex(Provider):
              "PreCompact": "colony context --hook before --console codex"}  # Stop requires JSON output
     # PROVIDER: Codex matches its shell and unified exec (exec_command) as Bash, the command at tool_input.command
     # (learn.chatgpt.com/docs/hooks), nested calls from code mode too. Its sleep tool is left alone: it ends when news
-    # arrives, so a long one is a free wait; the guidance asks for one long sleep rather than short ones.
+    # arrives (waits_for_news: the watcher types Colony's in), so a long one is a free wait; the guidance asks for one long sleep rather than short ones.
     # PROVIDER: its helpers start through its spawn tool, whose full name carries a prefix (collaborationspawn_agent on
     # Codex 0.172, Nov 27: a matcher of the short name alone, or its alias Agent, never fired; matchers are regexes):
     # a colony tier going to another program this time is caught there (hand.py).
@@ -3876,6 +3880,29 @@ class Codex(Provider):
             return None
         cls._turns[rollout] = (at, started)
         return started
+
+    def waits_for_news(self, path):
+        """PROVIDER: its sleep and wait_agent tools. The call is in the rollout as it begins and its output as it ends;
+        a line typed meanwhile ended a 180 s sleep at once (0.180.0, Jan 1)."""
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - (1 << 18)))
+                lines = f.read().split(b"\n")
+        except (OSError, TypeError):
+            return False
+        waits = set()
+        for line in lines:
+            if b'"function_call' not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload") or {}
+            except ValueError:
+                continue
+            if p.get("type") == "function_call" and p.get("name") in ("sleep", "wait_agent"):
+                waits.add(p.get("call_id"))
+            elif p.get("type") == "function_call_output":
+                waits.discard(p.get("call_id"))
+        return bool(waits)
 
     # Its own views that the agent may open (the subagent picker, "← for agents") are drawn as a choice, but they are
     # no question for the person: one is open while its heading is on screen with no prompt to type at below it.

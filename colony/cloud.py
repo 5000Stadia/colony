@@ -268,6 +268,10 @@ def conversation(out, session):
         s.key("C-o")
         if "Showing detailed transcript" not in s.until("Showing detailed transcript", seconds=30):
             return None, last_words(s.text())               # folded, it would hide what the commands printed
+        # It shows only the newest messages until asked: about two hours in, the oldest answers were gone from the count,
+        # a machine hard at work looked silent, and the word sent to wake it broke off its wait (Jan 1, two runs).
+        s.key("C-e")
+        s.until(r"ctrl\+e to (?:collapse|hide)", seconds=10)
         before, end = None, time.time() + 30
         while (text := s.text(True)) != before and time.time() < end:
             before = text
@@ -300,19 +304,25 @@ def unread(m):
 
 
 def take(m, text, now):
-    """Count the runner's waits until it finishes. Reprinting a block never buys another wait."""
+    """Count the runner's waits and new blocks until it finishes. Reprinting a block never buys another wait."""
+    had = len(m["blocks"])
     m["blocks"].update({str(k): v for k, v in blocks(text).items()})
     m["turns"] = max(m.get("turns", 0), len(re.findall(r"^\s*● ", text, re.M)))
     if "total" not in m:
         waits = len(re.findall(r"waiting: \d+ of \d+ pieces", text))
         if over := re.findall(r"finished blocks=(\d+)", text):
             m.update(total=int(over[-1]), changed=now, nudged=0)
-        elif waits > m["seen"]:
-            m.update(seen=waits, changed=now, nudged=0)
+        elif waits > m["seen"] or len(m["blocks"]) > had:
+            m.update(seen=max(waits, m["seen"]), changed=now, nudged=0)
+    limits = list(re.finditer(r"You've hit your .*", text))
+    if len(limits) > m.get("limits", 0):
+        m["limits"] = len(limits)
+        if not re.search(r"waiting: \d+ of|finished blocks=", text[limits[-1].start():]):
+            m["stopped"] = limits[-1].group().strip()[:150]     # no word moves it until that lifts
     lost = unread(m)
     m["done"] = "total" in m and not lost
     delay = EVERY - 5 if lost else QUIET
-    if m["done"] or now - m["changed"] < delay + m["nudged"] * EVERY:
+    if m["done"] or m.get("stopped") or now - m["changed"] < delay + m["nudged"] * EVERY:
         return None
     m["nudged"] += 1
     if lost:
@@ -376,13 +386,15 @@ def follow(out, state):
             word = take(m, text, now) if text is not None else None
             if not finished and "total" in m:
                 print(f"cloud computer {n} finished, {len(m['blocks'])} of {m['total']} blocks read.", flush=True)
-            if not m.get("done") and (m["nudged"] > NUDGES or now - m["changed"] >= 30 * 60):
+            if not m.get("done") and (m.get("stopped") or m["nudged"] > NUDGES or now - m["changed"] >= 30 * 60):
                 have = {r["name"] for block in m["blocks"].values() for r in block}
                 left = [p for p in m["pieces"] if p not in have]
                 missing = ", ".join(left[:5]) or "the final report"
                 if len(left) > 5:
                     missing += f" and {len(left) - 5} more pieces"
-                if lost := unread(m):
+                if m.get("stopped"):
+                    why = f"Claude's limit stopped it ({m['stopped']})"
+                elif lost := unread(m):
                     why = "block " + ", ".join(lost) + " still unread after retries"
                 print(f"cloud computer {n} is missing {missing}: {why or 'it went silent'}.", flush=True)
                 given_up.append(m)                         # the others still have results to bring
@@ -410,6 +422,7 @@ def report(out, r):
         print(f"and {len(bad) - 12} more failed pieces")
     if r["missing"]:
         print("NOT COMPLETE, no result for: " + ", ".join(r["missing"][:12]) + (" …" if len(r["missing"]) > 12 else ""))
+        print(f"Before sending those again: colony cloud read {out} goes on with the computers that stopped, where they stopped.")
     print(f"Everything: {out}/results.json, failed pieces' logs in {out}/logs, the end of each passing one's in {out}/passed. The sessions stay on claude.ai until deleted there.")
     return 3 if not r["complete"] else 1 if bad else 0
 
@@ -439,7 +452,10 @@ def main(a):
             state = json.loads((out / "run.json").read_text())
             for m in state["machines"]:
                 if m.get("id") and not m.get("done"):
-                    m.update(nudged=0, changed=time.time(), seen=0)
+                    if m.pop("stopped", None):
+                        m.update(nudged=0, changed=time.time() - QUIET)     # its limit may have lifted: spoken to at once
+                    else:
+                        m.update(nudged=0, changed=time.time(), seen=0)
         return report(out, follow(out, state))
     except (Stop, OSError, subprocess.SubprocessError) as e:
         print(e)

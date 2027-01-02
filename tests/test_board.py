@@ -8194,6 +8194,28 @@ class MailWakeTest(BoardBase):
             w.mail()
         self.assertEqual(len(self.typed), 1, "nor mid-turn where the program wouldn't hand the line over")
 
+    def test_an_agent_in_its_programs_own_sleep_is_handed_mail_and_reports_at_once(self):
+        call = lambda kind, **p: json.dumps({"type": "response_item", "payload": {"type": kind, "call_id": "c1", **p}}) + "\n"
+        rollout = self.root / "rollout.jsonl"
+        rollout.write_text(call("function_call", name="exec") + call("function_call_output", output="ok"))
+        codex, program, w = providers.get("codex"), type(providers.of(self.root)), monitor.Watcher()
+        self.state["state"] = "working"
+        with patch.object(program, "MAIL_MIDTURN", True), patch("colony.context.session", return_value={"path": str(rollout)}), \
+                patch.object(program, "waits_for_news", lambda _, path: type(codex).waits_for_news(codex, path)):
+            board.add_note(self.root, None, "A helper's report.", author="colony")
+            w.mail()
+            self.assertEqual(self.typed, [], "an agent at work is not interrupted")
+            with rollout.open("a") as f:
+                f.write(call("function_call", name="sleep", namespace="clock"))
+            w.mail()
+            self.assertEqual(self.typed, ["[colony] You have an update from Colony."], "the report ends its sleep")
+            with rollout.open("a") as f:
+                f.write(call("function_call_output", output="Sleep interrupted by new input."))
+            mail.send("plants", "the new version is out")
+            w.mail()
+            self.assertEqual(len(self.typed), 1, "awake again, it is left to work")
+        self.assertFalse(codex.waits_for_news(None))
+
     def test_between_turns_plain_mail_is_read_first_and_what_needs_nothing_waits_for_the_next_turn(self):
         import time as clock
         w, read = monitor.Watcher(), []

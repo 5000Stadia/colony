@@ -57,9 +57,12 @@ elif "--cloud" in args:
     print("Resume with: claude --teleport session_01Fake", flush=True)
 else:
     tty.setraw(0)
-    print(("❯ This repository\n" + (said.read_text() if said.exists() else "") + "∷ Session resumed").replace("\n", "\r\n"), flush=True)
+    whole = "❯ This repository\n" + (said.read_text() if said.exists() else "") + "∷ Session resumed"
+    print(whole[-60:].replace("\n", "\r\n"), flush=True)
     os.read(0, 8)
-    print("  Showing detailed transcript", flush=True)
+    print("  Showing detailed transcript · ctrl+e to show all", flush=True)
+    os.read(0, 8)
+    print("\033[2J\033[H" + (whole + "\n  Showing detailed transcript · ctrl+e to collapse").replace("\n", "\r\n"), flush=True)
     os.read(0, 8)
 '''
 
@@ -268,6 +271,31 @@ class Parts(unittest.TestCase):
     def test_a_machine_gone_silent_stops_with_its_missing_piece(self):
         self.assertRegex(self.stalled(""), r"computer 1.*slow.*silent")
         self.assertRegex(self.stalled(None), r"computer 1.*slow.*no connection")
+
+    def test_a_machine_stopped_by_a_limit_is_left_alone_and_a_later_read_speaks_to_it_at_once(self):
+        limit = "  ⎿  You've hit your weekly limit · resets 11pm (UTC)\n"
+        said = io.StringIO()
+        machine = {"id": "s", "blocks": {}, "seen": 0, "changed": time.time(), "nudged": 0, "pieces": ["slow"]}
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(said), patch.object(cloud.signal, "signal"), \
+                patch.object(cloud, "conversation", return_value=("waiting: 0 of 1 pieces\n" + limit, "")) as read, \
+                patch.object(cloud, "nudge") as ask, patch.object(cloud, "EVERY", 0):
+            cloud.follow(Path(out), {"commit": "c", "label": "", "began": 0, "machines": [machine]})
+            self.assertRegex(said.getvalue(), r"slow: Claude's limit stopped it .*resets 11pm")
+            ask.assert_not_called()
+            ask.side_effect = lambda *_: setattr(read, "return_value", ("waiting: 0 of 1 pieces\n" + limit * 2, ""))
+            self.assertEqual(cli.main(["cloud", "read", out]), 3)
+            self.assertEqual(ask.call_count, 1, "asked once, and told again that the limit stands")
+        m = {"blocks": {}, "seen": 1, "changed": 0, "nudged": 0, "pieces": ["slow"]}
+        cloud.take(m, "waiting: 0 of 1 pieces\n" + limit + "waiting: 0 of 1 pieces\n", 9)
+        self.assertEqual((m.get("stopped"), m["changed"]), (None, 9), "it went on by itself")
+
+    def test_a_new_block_is_a_sign_of_work_when_the_count_of_waits_is_cut(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cloud_there.say(1, cloud_there.packed([{"name": "a", "exit": 0, "seconds": 1, "last": ""}]))
+        m = {"blocks": {}, "seen": 13, "changed": 0, "nudged": 0, "pieces": ["a", "b"]}
+        self.assertIsNone(cloud.take(m, said.getvalue() + "waiting: 1 of 2 pieces\n", cloud.QUIET + 1))
+        self.assertIn("isn't finished", cloud.take(m, said.getvalue(), 2 * cloud.QUIET + 2))
 
     def test_one_silent_machine_doesnt_end_the_reading_of_the_others(self):
         block = cloud_there.packed([{"name": "late", "exit": 0, "seconds": 1, "last": ""}])
