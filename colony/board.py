@@ -14538,7 +14538,7 @@ def link_given(p, given):
     hit = named(given)
     title, _, at = given.rpartition("#")
     if not hit and title and at and named(title):                   # a place in a page of the Library: "Clipboard#C3" (R377)
-        # a Showcase entry often has its page's title, and only the page has places (Brainstorming, Jan 1)
+        # a Showcase entry often has its page's title, and only the page has places (a project's report, Jan 1)
         page = named(title, [t for t in things if t[1] == "pin" and t[2]["kind"] == "file"])
         if not page:
             raise ValueError("Only a page of the project in its Library has places a card can open (TITLE#PLACE).")
